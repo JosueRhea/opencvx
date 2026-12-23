@@ -142,7 +142,7 @@ pub fn Tx.select(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table:
         let fields = tx.index_fields(meta, table, index) ?? []
         steps.push(Step { side: .Eq, field: fields.get_cloned(0) ?? "", value: .Some(v.clone()) })
     }
-    let s = tx.stream(meta, 0, Query { table: table.clone(), index: .Some(index.clone()), steps, desc, nodes: [], text: "", ours: true })?
+    let s = tx.stream(meta, 0, Query { table: table.clone(), index: .Some(index.clone()), steps, search: .None, prefixes: true, desc, nodes: [], text: "", ours: true })?
     while out.len() < most {
         let doc = try { tx.pull(mut c, mut s, most - out.len())? } catch { Stop { message, .. } => fail refuse(message), _ => ? }
         let .Some(d) = doc else { break }
@@ -281,6 +281,7 @@ priv fn opened(tx: Tx, meta: blod.store.Meta, id: u64, args: str) -> Stream fail
     let raw = a.need("query")?
     a.check_version()?
     let q = try { read_query(raw)? } catch { blod.BadValue { why } => fail a.bad("query", why) }
+    q.prefixes = a.prefixes()?
     tx.stream(meta, id, q)?
 }
 

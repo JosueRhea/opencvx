@@ -1,0 +1,139 @@
+/// Whatever way a search takes, through a warm cache, a cold one or none, it finds what the documents say.
+namespace blod.store
+
+const TEXT: str = "\"text\":{\"type\":\"search\",\"searchField\":\"s\",\"filterFields\":[\"g\"],\"ix\":18}"
+const VECTOR: str = "\"near\":{\"type\":\"vector\",\"vectorField\":\"v\",\"dimensions\":2,\"filterFields\":[\"g\"],\"ix\":19}"
+const LATER: str = "\"later\":{\"type\":\"search\",\"searchField\":\"s\",\"filterFields\":[\"g\"],\"ix\":20,\"state\":\"backfilling\"},\"later_near\":{\"type\":\"vector\",\"vectorField\":\"v\",\"dimensions\":2,\"filterFields\":[\"g\"],\"ix\":21,\"state\":\"backfilling\"}"
+const SOME_WORDS: [str; 6] = ["ant", "antler", "bee", "beetle", "cat", "dog"]
+
+@overflow(wrap)
+priv fn roll(mut dice: u64, n: u64) -> u64 {
+    dice = dice * 6364136223846793005 + 1442695040888963407
+    (dice >> 33) % n
+}
+
+priv fn words_doc(k: u64, mut dice: u64) -> blod.Val {
+    let d = a_doc(k, roll(mut dice, 3), roll(mut dice, 100))
+    let text = ""
+    for _i in 0..roll(mut dice, 12) { text.push("${SOME_WORDS[roll(mut dice, 6)]} ") }
+    d.set("s", .Some(.Str(text)))
+    // Some have no vector that fits.
+    let v: Vec<blod.Val> = []
+    for _i in 0..(if roll(mut dice, 5) == 0 { 1u64 } else { 2u64 }) { v.push(.Num(roll(mut dice, 9).to_f64() - 4.0)) }
+    d.set("v", .Some(.List(v)))
+    d.set("_creationTime", .Some(.Num(1000.0 + (k % 4).to_f64())))
+    d
+}
+
+/// The searches that are compared, in the text index `ix` and the vector index after it.
+priv fn searches(dep: u64, ix: u32, at: u64) -> Vec<Search> {
+    let out: Vec<Search> = []
+    let g = blod.search.filter_hash(0, .Some(blod.Val.Num(1.0)))
+    let sets: Vec<Vec<u64>> = [[], [g]]
+    for text in ["ant", "bee cat", "dog ant bee", "zebra"] {
+        for filters in sets { out.push(Search { dep, ix, at, what: .Text { q: blod.search.TextQuery.new(text, true, filters.clone()), own: blod.search.TextIndex.new(.None), changed: [] } }) }
+    }
+    for filters in sets { out.push(Search { dep, ix: ix + 1, at, what: .Vector { q: blod.search.VectorQuery { numbers: [1.0f32, -2.0f32], limit: 7, filters: filters.clone() } } }) }
+    out
+}
+
+priv fn show_found(f: Found) -> str {
+    let out = ""
+    for h in f.hits { out.push("${h.id.raw()[0]}:${h.score.to_bits()} ") }
+    for n in f.near { out.push("${n.id.raw()[0]}:${n.score.to_bits()} ") }
+    out
+}
+
+priv fn ask_all(mut c: Db, all: [Search]) -> Vec<str> needs { Io } fails { blod.StoreError } {
+    let out: Vec<str> = []
+    for s in all { out.push(show_found(search(mut c, s)?)) }
+    out
+}
+
+/// The same from the documents themselves.
+priv fn by_hand(mut c: Db, meta: Meta, all: [Search]) -> Vec<str> needs { Io } fails { blod.StoreError } {
+    let out: Vec<str> = []
+    for s in all {
+        let (kind, size) = match s.what { .Text { .. } => (blod.search.Kind.Text, 0u32), .Vector { .. } => (blod.search.Kind.Vector, 2u32) }
+        let def = blod.search.Def { kind, field: if kind == blod.search.Kind.Text { "s" } else { "v" }, filters: ["g"], size }
+        let h = Held.new(meta.dep, s.ix, size)
+        for r in scan(mut c, meta.dep, blod.KeyRange { ix: BY_G, lo: [], hi: .None }, s.at, false, 10_000)? { Held.add(mut h, blod.search.Id.of(r.id.raw), 1, def.body(r.doc), kind) }
+        let f = Found { hits: [], near: [] }
+        match s.what { .Text { q, own, changed } => f.hits = h.text.search(s.at, q, own, changed), .Vector { q } => h.vectors.search(s.at, q, mut f.near) }
+        out.push(show_found(f))
+    }
+    out
+}
+
+priv fn check_search(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+    let _ = push_meta(mut c, dep, meta_text("$PLAIN,$TEXT,$VECTOR"))?
+    let dice = 7u64
+    let earlier = 0u64
+    for round in 0..30u64 {
+        let begin = latest(mut c, dep)?.0
+        let meta = current(mut c, dep)?
+        let writes: Vec<blod.DocWrite> = []
+        let used: Vec<u64> = []
+        for _i in 0..(1 + roll(mut dice, 12)) {
+            let k = roll(mut dice, 60)
+            if used.contains(k) { continue }
+            used.push(k)
+            let old = get(mut c, dep, T, doc_id(k).raw, begin)?
+            let new: Option<blod.Val> = if old is .Some(_) && roll(mut dice, 3) == 0 { .None } else { .Some(words_doc(k, mut dice)) }
+            writes.push(put_doc(k, old, new))
+        }
+        let _ = try { put_all(mut c, meta, begin, [meta_range()], writes)? } catch { blod.Conflict { .. } => 0, _ => ? }
+        let at = latest(mut c, dep)?.0
+        let all = searches(dep, 18, at)
+        let right = by_hand(mut c, meta, all)?
+        // The warm cache misses some rounds, and housekeeping may delete what it has not seen.
+        if round % 3 != 1 { assert ask_all(mut c, all)? == right }
+        if round % 6 == 4 { let _ = housekeep(mut c, dep, 0, std.u64.MAX)?; earlier = 0 }
+        if earlier > 0 { assert ask_all(mut c, searches(dep, 18, earlier))? == by_hand(mut c, meta, searches(dep, 18, earlier))? }
+        earlier = at
+        let streamed: Vec<str> = []
+        for s in all { streamed.push(show_found(stream(mut c, s)?)) }
+        assert streamed == right
+        let cold = connect(url)?
+        let found: Result<Vec<str>, blod.StoreError> = try ask_all(mut cold, all)
+        cold.close()
+        assert found? == right
+    }
+    // Indexes that come later are filled from the documents.
+    let _ = push_meta(mut c, dep, meta_text("$PLAIN,$TEXT,$VECTOR,$LATER"))?
+    let _ = housekeep(mut c, dep, WINDOW_NS, std.u64.MAX)?
+    let at = latest(mut c, dep)?.0
+    assert ask_all(mut c, searches(dep, 20, at))? == ask_all(mut c, searches(dep, 18, at))?
+    // Nothing is left but what can be read, and nothing at all of an index that was dropped.
+    let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
+    assert tally(mut c, "search WHERE body IS NULL")? == 0
+    assert tally(mut c, "search WHERE ix = 18")? == tally(mut c, "docs WHERE tbl = 16")?
+    assert tally(mut c, "(SELECT DISTINCT id FROM search WHERE ix = 18) x")? == tally(mut c, "docs WHERE tbl = 16")?
+    let _ = push_meta(mut c, dep, meta_text(PLAIN))?
+    for _i in 0..3 { let _ = housekeep(mut c, dep, 0, std.u64.MAX)? }
+    assert tally(mut c, "search")? == 0
+}
+
+test "a search finds what the documents say, however it gets there" {
+    provide { std.sys.Host } { in_rig(.Search)? }
+}
+
+priv fn in_index(ix: u32) -> Search { Search { dep: 1, ix, at: 1, what: .Vector { q: blod.search.VectorQuery { numbers: [], limit: 1, filters: [] } } } }
+
+test "indexes that take too much memory leave their shelves, the longest unused first" {
+    let list: Vec<Shelf> = []
+    for i in 1..4u32 {
+        let (place, large) = take_shelf(mut list, in_index(i), i.to_u64())
+        assert place == i.to_u64() - 1 && !large
+        assert settle(mut list, place, in_index(i), SEARCH_BYTES / 3, 0).len() == 0
+    }
+    // The first is used again, so the second goes.
+    assert take_shelf(mut list, in_index(1), 9).0 == 0
+    let place = take_shelf(mut list, in_index(4), 10).0
+    assert settle(mut list, place, in_index(4), SEARCH_BYTES / 3, 0) == [1]
+    assert settle(mut list, place, in_index(4), 0, 100) == Vec<u64>.new()
+    assert take_shelf(mut list, in_index(4), 50).1 && !take_shelf(mut list, in_index(4), 200).1
+    // The shelf went to another index meanwhile.
+    list[place] = Shelf { dep: 2, ix: 4, used: 1, bytes: 0, large_until: 0 }
+    assert settle(mut list, place, in_index(4), 5, 0) == [place]
+}

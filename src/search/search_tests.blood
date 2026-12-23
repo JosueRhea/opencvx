@@ -1,0 +1,122 @@
+/// Ranking, versions and prefixes, without a database.
+namespace blod.search
+
+priv fn text_def() -> Def { Def { kind: .Text, field: "text", filters: ["lang"] } }
+
+priv fn text_doc(n: u64, text: str, lang: str) -> blod.Val {
+    let d = blod.Val.empty_obj()
+    d.set("_creationTime", .Some(.Num(n.to_f64())))
+    d.set("text", .Some(.Str(text.clone())))
+    d.set("lang", .Some(.Str(lang.clone())))
+    d
+}
+
+priv fn nth(n: u64) -> Id { Id { hi: 0, lo: n } }
+
+priv fn text_index(texts: [str]) -> TextIndex {
+    let t = TextIndex.new(.None)
+    for i in 0..texts.len() { t.add(nth(i), i + 1, text_def().body(text_doc(i, texts[i], if i % 2 == 0 { "en" } else { "pt" }))) }
+    t
+}
+
+priv fn found(t: TextIndex, at: u64, text: str) -> str {
+    let out = ""
+    for h in t.search(at, TextQuery.new(text, true, []), TextIndex.new(.None), []) { out.push("${h.id.lo} ") }
+    out
+}
+
+test "words are runs of letters and digits, in lower case, below 32 bytes" {
+    let out: Vec<str> = []
+    each_word("Olá, don't x²! İ ΟΔΟΣ snake_case ${"a".repeat(31)} ${"a".repeat(32)} 日本語", { w => out.push(w.clone()); true })
+    assert std.text.join(out, " ") == "olá don t x² i\u{307} οδοσ snake case ${"a".repeat(31)} 日本語"
+}
+
+test "BM25 orders by frequency, length and rarity, and ties by age" {
+    assert found(text_index(["ant", "ant ant", "ant ant ant ant", "ant bee", "bee"]), 9, "ant") == "2 1 0 3 "
+    assert found(text_index(["ant bee cow dog", "ant bee", "ant", "ant bee cow dog elk fox gnu"]), 9, "ant bee") == "1 0 3 2 "
+    assert found(text_index(["antler", "ant", "antelope", "antelope antler", "ant antler", "bee"]), 9, "ant") == "1 4 3 2 0 "
+}
+
+test "a snapshot sees its own documents and statistics" {
+    let t = text_index(["ant", "bee", "ant ant"])
+    assert found(t, 1, "ant") == "0 "
+    t.add(nth(0), 4, .None)
+    t.add(nth(2), 5, text_def().body(text_doc(2, "cow", "en")))
+    assert found(t, 3, "ant") == "2 0 " && found(t, 4, "ant") == "2 " && found(t, 5, "ant") == "" && found(t, 5, "co") == "2 "
+    assert t.totals(View { at: 3, hidden: Set.new() }) == (3, 4) && t.totals(View { at: 5, hidden: Set.new() }) == (2, 2)
+}
+
+test "what no snapshot can see is forgotten" {
+    let t = TextIndex.new(.None)
+    for i in 0..3000u64 { t.add(nth(i % 10), i + 1, text_def().body(text_doc(i, "ant w$i", "en"))) }
+    let before = t.bytes
+    t.compact(2995)
+    assert t.docs.len() == 15 && t.bytes < before / 10
+    assert found(t, 3000, "w2999") == "9 " && found(t, 2996, "w2989") == "9 " && found(t, 3000, "ant") == "9 8 7 6 5 4 3 2 1 0 "
+}
+
+test "a transaction's own documents replace the committed ones" {
+    let t = text_index(["ant", "ant ant", "bee"])
+    let own = TextIndex.new(.None)
+    own.add(nth(1), 0, text_def().body(text_doc(1, "bee bee", "pt")))
+    own.add(nth(7), 0, text_def().body(text_doc(7, "ant", "pt")))
+    let q = TextQuery.new("ant", true, [])
+    let hits = t.search(9, q, own, [nth(1), nth(7)])
+    assert hits.len() == 2 && hits[0].id == nth(7) && hits[1].id == nth(0)
+    q.filters = [filter_hash(0, .Some(blod.Val.Str("en")))]
+    assert t.search(9, q, own, [nth(1), nth(7)]).len() == 1
+    q.filters.push(filter_hash(0, .Some(blod.Val.Str("en"))))
+    assert t.search(9, q, own, []).len() == 0
+}
+
+test "a prefix stands for 64 words at most, and the log names the words" {
+    let texts: Vec<str> = []
+    for i in 0..100u64 { texts.push("pre${100 + i}") }
+    let t = text_index(texts)
+    assert t.search(200, TextQuery.new("pre", true, []), TextIndex.new(.None), []).len() == 64
+    assert t.search(200, TextQuery.new("pre", false, []), TextIndex.new(.None), []).len() == 0
+    let l = Logged.new()
+    if text_def().body(text_doc(1, "ant antler", "en")) is .Some(b) { l.add(b) }
+    let hits = 0u64
+    for r in TextQuery.new("ant", true, []).ranges() {
+        for k in l.keys() { if blod.store.within(k, blod.KeyRange { ix: 1, lo: r.0.clone(), hi: .Some(r.1.clone()) }) { hits += 1 } }
+    }
+    assert l.keys().len() == 2 && hits == 2
+}
+
+test "lengths keep three significant bits" {
+    assert norm_length(norm_of(40)) == 40 && norm_length(norm_of(41)) == 40 && norm_length(norm_of(43)) == 42 && norm_length(norm_of(1010)) == 984
+}
+
+priv fn near_ids(x: VectorIndex, at: u64, numbers: [f32], filters: [u64]) -> str {
+    let best: Vec<Near> = []
+    x.search(at, VectorQuery { numbers: numbers.to_vec(), limit: 2, filters: filters.to_vec() }, mut best)
+    let out = ""
+    for b in best { out.push("${b.id.lo} ") }
+    out
+}
+
+priv fn vector_doc(numbers: [f64], tag: str) -> blod.Val {
+    let list: Vec<blod.Val> = []
+    for n in numbers { list.push(.Num(n)) }
+    let o = blod.Val.empty_obj()
+    o.set("v", .Some(.List(list)))
+    o.set("tag", .Some(.Str(tag.clone())))
+    o
+}
+
+test "the nearest vectors, by version and filter" {
+    let d = Def { kind: .Vector, field: "v", filters: ["tag"], size: 2 }
+    let x = VectorIndex.new(2)
+    x.add(nth(1), 1, d.body(vector_doc([1.0, 0.0], "a")), 0)
+    x.add(nth(2), 2, d.body(vector_doc([5.0, 5.0], "b")), 0)
+    x.add(nth(3), 3, d.body(vector_doc([0.0, 1.0], "a")), 0)
+    assert d.body(vector_doc([1.0], "a")) is .None
+    assert near_ids(x, 9, [3.0f32, 1.0f32], []) == "1 2 " && near_ids(x, 1, [3.0f32, 1.0f32], []) == "1 "
+    assert near_ids(x, 9, [3.0f32, 1.0f32], [filter_hash(0, .Some(blod.Val.Str("a")))]) == "1 3 "
+    x.add(nth(1), 4, .None, 0)
+    assert near_ids(x, 9, [3.0f32, 1.0f32], []) == "2 3 " && near_ids(x, 3, [3.0f32, 1.0f32], []) == "1 2 "
+    // Its place is free once no snapshot can see it.
+    x.add(nth(4), 5, d.body(vector_doc([3.0, 1.0], "c")), 4)
+    assert x.docs.len() == 3 && near_ids(x, 9, [3.0f32, 1.0f32], []) == "4 2 "
+}

@@ -50,4 +50,11 @@ export default defineSchema({
   filesRows: defineTable({ name: v.string(), value: v.optional(v.number()), note: v.optional(v.string()), ref: v.optional(v.id("filesRefs")), file: v.optional(v.id("_storage")) }).index("by_name", ["name"]),
   filesRefs: defineTable({ label: v.string() }),
   filesAny: defineTable(v.any()).index("by_k", ["k"]),
+  searchDocs: defineTable(v.any()).index("by_n", ["n"])
+    .searchIndex("by_text", { searchField: "text", filterFields: ["lang", "kind", "o.p"] })
+    .searchIndex("by_deep", { searchField: "o.text" }),
+  searchVecs: defineTable(v.any()).index("by_n", ["n"])
+    .vectorIndex("by_v", { vectorField: "v", dimensions: 4, filterFields: ["tag", "kind", "o.p"] })
+    .vectorIndex("by_wide", { vectorField: "o.wide", dimensions: 100 })
+    .vectorIndex("by_large", { vectorField: "large", dimensions: 1536, filterFields: ["tag"] }),
 });

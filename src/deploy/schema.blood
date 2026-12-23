@@ -210,6 +210,8 @@ priv fn wanted(schema: blod.Val) -> Vec<Ix> {
             }
         }
     }
+    // They are reported by table and name, whatever their kind.
+    out.sort_by_key({ x => (x.table.clone(), x.name.clone()) })
     out
 }
 

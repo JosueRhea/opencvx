@@ -73,10 +73,14 @@ pub struct Table {
     /// Indexes that commits maintain but queries must not use yet: still being filled, or staged.
     pub building: Vec<Index>
     pub trials: Vec<Trial> = []
+    /// Text and vector indexes, which commits maintain even before they are `ready`.
+    pub search: Vec<SearchIndex>
 }
 
 /// A validator that is not enforced, or not yet.
 pub struct Trial { pub run: str, pub doc: blod.Val, pub staged: bool }
+
+pub struct SearchIndex { pub name: str, pub ix: u32, pub def: blod.search.Def, pub ready: bool }
 
 pub struct Component {
     pub path: str
@@ -145,11 +149,14 @@ pub fn Meta.read(dep: u64, raw: blod.Val, ts: u64) -> Meta {
 priv fn read_table(name: str, v: blod.Val) -> Table {
     let indexes: Vec<Index> = []
     let building: Vec<Index> = []
+    let search: Vec<SearchIndex> = []
     if v.field("indexes") is .Some(xs) && xs is .Obj(xs) {
         for x in xs {
+            let ready = text_of(x.val, "state") != "backfilling" && !flag_of(x.val, "staged")
+            if blod.search.Def.read(x.val) is .Some(def) { search.push(SearchIndex { name: x.key.clone(), ix: num_of(x.val, "ix").to_u32(), def, ready }) }
             if text_of(x.val, "type") == "database" {
                 let index = Index { name: x.key.clone(), ix: num_of(x.val, "ix").to_u32(), fields: strings(x.val, "fields") }
-                if text_of(x.val, "state") == "backfilling" || flag_of(x.val, "staged") { building.push(index) } else { indexes.push(index) }
+                if ready { indexes.push(index) } else { building.push(index) }
             }
         }
     }
@@ -157,7 +164,7 @@ priv fn read_table(name: str, v: blod.Val) -> Table {
     if v.field("trials") is .Some(xs) && xs is .List(xs) {
         for x in xs { trials.push(Trial { run: text_of(x, "run"), doc: match x.field("doc") { .Some(d) => d.to_owned(), .None => .Null }, staged: flag_of(x, "staged") }) }
     }
-    Table { name: name.clone(), tablet: num_of(v, "tablet").to_u32(), number: num_of(v, "number").to_u32(), indexes, building, trials }
+    Table { name: name.clone(), tablet: num_of(v, "tablet").to_u32(), number: num_of(v, "number").to_u32(), indexes, building, trials, search }
 }
 
 pub fn strings(v: blod.Val, key: str) -> Vec<str> {
@@ -255,6 +262,7 @@ priv fn stamps(fields: [str], doc: Option<blod.Val>) -> Vec<u64> {
 /// The index entries that `writes` add and remove.
 pub fn entries_of(m: Meta, writes: [blod.DocWrite]) -> Vec<Entry> {
     let out: Vec<Entry> = []
+    let words: Map<u32, blod.search.Logged> = Map.new()
     for w in writes {
         if w.tablet == META_TABLET {
             out.push(Entry { ix: IX_META, key: [0], tablet: w.tablet, id: w.id, present: true })
@@ -284,7 +292,21 @@ pub fn entries_of(m: Meta, writes: [blod.DocWrite]) -> Vec<Entry> {
             }
             if new_key is .Some(k) { out.push(Entry { ix: x.ix, key: k.clone(), tablet: w.tablet, id: w.id, present: true, stamps: stamps(x.fields, w.new) }) }
         }
+        for x in t.search {
+            let was: Option<Vec<u8>> = match w.old { .Some(d) => x.def.body(d), .None => .None }
+            let body: Option<Vec<u8>> = match w.new { .Some(d) => x.def.body(d), .None => .None }
+            if was == body { continue }
+            let remake: Option<blod.search.Def> = match w.new { .Some(d) => if d.wants_commit_ts() { .Some(x.def.clone()) } else { .None }, .None => .None }
+            if x.def.kind == blod.search.Kind.Text {
+                let l = words.remove(x.ix) ?? blod.search.Logged.new()
+                if was is .Some(b) { l.add(b) }
+                if body is .Some(b) { l.add(b) }
+                words.insert(x.ix, l)
+            }
+            out.push(Entry { ix: x.ix, key: [], tablet: w.tablet, id: w.id, present: true, same: true, search: .Some(SearchRow { body, remake }) })
+        }
     }
+    words.for_each({ ix, l => for k in l.keys() { out.push(Entry { ix: ix | WORDS, key: k.clone(), tablet: 0, id: meta_id(), present: true, same: true }) } })
     out
 }
 
@@ -296,7 +318,7 @@ pub fn Meta.clash(m: Meta, conflict: blod.Conflict) -> Option<str> {
     for c in m.components {
         for x in c.tables {
             if by_id && x.tablet == n { return .Some(x.name.clone()) }
-            if !by_id && (x.indexes.any({ i => i.ix == n }) || x.building.any({ i => i.ix == n })) { return .Some(x.name.clone()) }
+            if !by_id && (x.indexes.any({ i => i.ix == n }) || x.building.any({ i => i.ix == n }) || x.search.any({ i => (i.ix | WORDS) == n })) { return .Some(x.name.clone()) }
         }
     }
     .None

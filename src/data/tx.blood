@@ -18,6 +18,7 @@ pub struct Tx {
     next_creation: f64
     streams: Vec<Stream>
     own: Vec<OwnIndex>
+    own_text: Vec<OwnText>
     created: Vec<Created>
     reads: Vec<IndexReads>
     undo: Vec<Undo>
@@ -119,6 +120,7 @@ pub fn Tx.new(dep: u64, begin: u64, component: str, now_ms: f64, kind: blod.UdfK
         next_creation: std.f64.max(now_ms, floor)
         streams: []
         own: []
+        own_text: []
         created: []
         reads: []
         undo: []
@@ -194,6 +196,7 @@ pub fn Tx.rollback(mut tx: Tx, move m: Mark) {
         }
     }
     tx.txn.writes.truncate(m.writes)
+    tx.own_text = []
     if tx.created.len() > m.created {
         tx.created.truncate(m.created)
         tx.tables_rev += 1
@@ -283,7 +286,7 @@ fn Tx.table_for_insert(mut tx: Tx, meta: blod.store.Meta, name: str) -> TableRef
             name: name.clone()
             tablet: (blod.store.num_of(next, "tablet") + n).to_u32()
             number: number_of(name) ?? (blod.store.num_of(next, "number") + n).to_u32()
-            indexes, building: []
+            indexes, building: [], search: []
         }
     })
     tx.tables_rev += 1
@@ -325,6 +328,13 @@ pub fn Tx.look(mut tx: Tx, range: blod.KeyRange) {
     let at = tx.reads.find_index({ x => x.ix == range.ix }) ?? tx.reads.len()
     if at == tx.reads.len() { tx.reads.push(IndexReads { ix: range.ix, spans: [] }) }
     add_span(mut tx.reads[at].spans, range.lo, range.hi ?? [0xff])
+}
+
+/// Notes a range of an index that is not made of documents, which the limits do not count.
+fn Tx.note_read(mut tx: Tx, ix: u32, lo: [u8], hi: [u8]) {
+    let at = tx.reads.find_index({ r => r.ix == ix }) ?? tx.reads.len()
+    if at == tx.reads.len() { tx.reads.push(IndexReads { ix, spans: [] }) }
+    add_span(mut tx.reads[at].spans, lo, hi)
 }
 
 /// Adds a range to disjoint sorted ranges, joining those that touch it.
@@ -457,6 +467,7 @@ fn Tx.put(mut tx: Tx, meta: blod.store.Meta, r: TableRef, id: blod.DocId, move o
         let was = std.mem.replace(mut tx.txn.writes[slot].new, new)
         if tx.marks > 0 { tx.undo.push(.Doc { slot, was }) }
     }
+    for o in mut tx.own_text { o.todo.push(slot) }
     tx.set_own(blod.store.IX_BY_ID, by_id, Own { slot, present })
     for e in move gone { let (ix, key) = e; tx.set_own(ix, key, Own { slot, present: false }) }
     for e in move here { let (ix, key) = e; tx.set_own(ix, key, Own { slot, present: true }) }

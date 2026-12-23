@@ -29,6 +29,11 @@ priv struct Request {
     entry_keys: str
     entry_tablets: str
     entry_ids: str
+    /// Rows of `search`.
+    searches: u64
+    search_ids: str
+    search_ixs: str
+    search_bodies: str
     /// Changes of table sizes: the row's ID, documents and bytes.
     sizes: u64
     size_ids: str
@@ -80,7 +85,15 @@ priv fn request(txn: blod.Txn, entries: [Entry], wall: u64, token: [u8; 16]) -> 
     let keys: Vec<Vec<u8>> = []
     let etabs: Vec<u64> = []
     let eids: Vec<Option<Vec<u8>>> = []
+    let sids: Vec<Vec<u8>> = []
+    let sixs: Vec<u64> = []
+    let sbodies: Vec<Option<Vec<u8>>> = []
     for e in entries {
+        if e.search is .Some(row) {
+            sids.push(e.id.raw[0..16].to_vec())
+            sixs.push(e.ix.to_u64())
+            sbodies.push(row.body.clone())
+        }
         if e.same { continue }
         ixs.push(e.ix.to_u64())
         keys.push(stored_key(e.key))
@@ -121,6 +134,10 @@ priv fn request(txn: blod.Txn, entries: [Entry], wall: u64, token: [u8; 16]) -> 
         entry_keys: array_inside(byteas_text(keys))
         entry_tablets: array_inside(ints_text(etabs))
         entry_ids: array_inside(opt_byteas_text(eids))
+        searches: sids.len()
+        search_ids: array_inside(byteas_text(sids))
+        search_ixs: array_inside(ints_text(sixs))
+        search_bodies: array_inside(opt_byteas_text(sbodies))
         sizes: size_ids.len()
         size_ids: array_inside(byteas_text(size_ids))
         size_docs: size_docs.into_str_lossy()
@@ -139,7 +156,12 @@ priv fn stamped(d: Draft, r: Request, ts: u64) -> Request {
     let txn = d.txn.clone()
     for w in mut txn.writes { if w.new is .Some(v) { w.new = .Some(v.with_commit_ts(ts.to_i64())) } }
     let entries = d.entries.clone()
-    for e in mut entries { e.stamp(ts) }
+    for e in mut entries {
+        e.stamp(ts)
+        let def: Option<blod.search.Def> = match e.search { .Some(row) => row.remake.clone(), .None => .None }
+        let .Some(remake) = def else { continue }
+        for w in txn.writes { if w.id == e.id && w.new is .Some(v) { e.search = .Some(SearchRow { body: remake.body(v), remake: .None }) } }
+    }
     request(txn, entries, r.wall, r.token)
 }
 
@@ -200,6 +222,7 @@ const LOCK: str = "SELECT last_ts FROM deployments WHERE id = $$1 FOR UPDATE"
 const LOG_AFTER: str = "SELECT ts, keys FROM (SELECT ts, keys, sum(octet_length(keys)) OVER (ORDER BY ts) - octet_length(keys) AS before FROM (SELECT ts, keys FROM commits WHERE dep = $$1 AND ts > $$2 ORDER BY ts LIMIT $$3) l) w WHERE before < $MAX_LOG_BYTES ORDER BY ts"
 const PUT_DOCS: str = "INSERT INTO docs SELECT $$1, t, i, s, b FROM unnest($$2::int[], $$3::bytea[], $$4::bigint[], $$5::text[]) AS u(t, i, s, b)"
 const PUT_IDX: str = "INSERT INTO idx SELECT $$1, x, k, s, t, i FROM unnest($$2::int[], $$3::bytea[], $$4::bigint[], $$5::int[], $$6::bytea[]) AS u(x, k, s, t, i)"
+const PUT_SEARCH: str = "INSERT INTO search SELECT $$1, i, x, s, b FROM unnest($$2::bytea[], $$3::int[], $$4::bigint[], $$5::bytea[]) AS u(i, x, s, b)"
 const PUT_COMMITS: str = "INSERT INTO commits (dep, ts, token, keys) SELECT $$1, s, t, k FROM unnest($$2::bigint[], $$3::uuid[], $$4::bytea[]) AS u(s, t, k)"
 const SET_CLOCK: str = "UPDATE deployments SET last_ts = $$2 WHERE id = $$1"
 const NOTE_JOBS: str = "SELECT note_jobs($$1, $$2, $$3, $$4, $$5)"
@@ -262,6 +285,7 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
     add(mut second, PUT_IDX, [int(dep), array(group.ixs), array(group.entry_keys), array(group.entry_ts), array(group.entry_tablets), array(group.entry_ids)])
     add(mut second, PUT_COMMITS, [int(dep), array(group.ts), array(group.tokens), array(group.keys)])
     add(mut second, SET_CLOCK, [int(dep), int(ts)])
+    if group.search_ids.len() > 0 { add(mut second, PUT_SEARCH, [int(dep), array(group.search_ids), array(group.search_ixs), array(group.search_ts), array(group.search_bodies)]) }
     if group.size_ids.len() > 0 { add(mut second, ADD_SIZES, [int(dep), array(group.size_ids), array(group.size_docs), array(group.size_bytes)]) }
     if accepted.any({ i => rs[i].meta is .Some(_) }) { add(mut second, WAKE, [int(dep)]) }
     if group.due_ids.len() > 0 { add(mut second, NOTE_JOBS, [int(dep), array(group.due_pools), array(group.due_ids), array(group.due_ats), pg.Param.text("${std.time.wall_ns()}")]) }
@@ -352,6 +376,10 @@ priv struct Group {
     ts: std.bytes.Bytes
     tokens: std.bytes.Bytes
     keys: std.bytes.Bytes
+    search_ids: std.bytes.Bytes
+    search_ixs: std.bytes.Bytes
+    search_ts: std.bytes.Bytes
+    search_bodies: std.bytes.Bytes
     size_ids: std.bytes.Bytes
     size_docs: std.bytes.Bytes
     size_bytes: std.bytes.Bytes
@@ -365,6 +393,7 @@ priv fn Group.new() -> Group {
         doc_tablets: std.bytes.Bytes.new(), doc_ids: std.bytes.Bytes.new(), doc_ts: std.bytes.Bytes.new(), doc_bodies: std.bytes.Bytes.new()
         ixs: std.bytes.Bytes.new(), entry_keys: std.bytes.Bytes.new(), entry_ts: std.bytes.Bytes.new(), entry_tablets: std.bytes.Bytes.new(), entry_ids: std.bytes.Bytes.new()
         ts: std.bytes.Bytes.new(), tokens: std.bytes.Bytes.new(), keys: std.bytes.Bytes.new()
+        search_ids: std.bytes.Bytes.new(), search_ixs: std.bytes.Bytes.new(), search_ts: std.bytes.Bytes.new(), search_bodies: std.bytes.Bytes.new()
         size_ids: std.bytes.Bytes.new(), size_docs: std.bytes.Bytes.new(), size_bytes: std.bytes.Bytes.new()
         due_pools: std.bytes.Bytes.new(), due_ids: std.bytes.Bytes.new(), due_ats: std.bytes.Bytes.new()
     }
@@ -380,6 +409,10 @@ priv fn Group.add(mut g: Group, r: Request, ts: u64) {
     join(mut g.entry_tablets, r.entry_tablets, r.entries)
     join(mut g.entry_ids, r.entry_ids, r.entries)
     for _i in 0..r.entries { join(mut g.entry_ts, "$ts", 1) }
+    join(mut g.search_ids, r.search_ids, r.searches)
+    join(mut g.search_ixs, r.search_ixs, r.searches)
+    join(mut g.search_bodies, r.search_bodies, r.searches)
+    for _i in 0..r.searches { join(mut g.search_ts, "$ts", 1) }
     join(mut g.size_ids, r.size_ids, r.sizes)
     join(mut g.size_docs, r.size_docs, r.sizes)
     join(mut g.size_bytes, r.size_bytes, r.sizes)

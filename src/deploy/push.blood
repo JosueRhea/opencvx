@@ -355,7 +355,7 @@ priv fn prepare_indexes(mut raw: blod.Val, mut comp: blod.Val, schema: blod.Val,
                 x.set("ix", .Some(jn(blod.store.take_next(mut raw, "ix"))))
                 x.set("fresh", .Some(.Bool(true)))
                 if ch.ix.staged { x.set("staged", .Some(.Bool(true))) }
-                if text(x, "type") == "database" && !has_str(created, ch.ix.table) { x.set("state", .Some(js("backfilling"))) }
+                if !has_str(created, ch.ix.table) { x.set("state", .Some(js("backfilling"))) }
                 indexes.set("${ch.ix.name}$PENDING", .Some(x))
             }
         }

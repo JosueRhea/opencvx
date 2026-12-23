@@ -41,7 +41,7 @@ priv fn write_docs(mut c: Db, dep: u64, from: u64, to: u64, add: u64) needs { Io
 priv fn tally(mut c: Db, sql: str) -> u64 needs { Io } fails { blod.StoreError } { num(query(mut c, "SELECT count(*) FROM $sql", [])?, 0, 0) }
 
 @derive(Copy)
-priv enum Case { Once, Checks, Drops, Floor, Sizes, Bundles, Reads, Stuck, Tick }
+priv enum Case { Once, Checks, Drops, Floor, Sizes, Bundles, Reads, Stuck, Tick, Search }
 
 /// Runs a check with a fresh database and a deployment in it, and cleans up when it succeeds.
 priv fn in_rig(what: Case) needs { Io, std.sys.Fs, std.test.Asserts } fails { blod.StoreError } {
@@ -59,6 +59,7 @@ priv fn in_rig(what: Case) needs { Io, std.sys.Fs, std.test.Asserts } fails { bl
             .Reads => check_reads(mut c, d.id)?
             .Stuck => check_stuck(mut c, d.id, url)?
             .Tick => check_tick(mut c, d.id)?
+            .Search => check_search(mut c, d.id, url)?
         })
     } catch { e => .Err(e) }
     c.close()
