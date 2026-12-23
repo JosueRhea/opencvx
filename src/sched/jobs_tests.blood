@@ -109,7 +109,7 @@ priv fn skipped(mut c: blod.store.Db) needs { blod.store.Io, std.sys.Stdio, std.
             t.next.set("nextTs", .Some(.Int(due + i)))
             conclude_run(mut tx, meta, mut c, t, Ending { result: .Ok(.Null), lines: [], seconds: 0.5 })?
             // A slow node that still believes in the last run changes nothing.
-            end_run(mut tx, meta, mut c, Run { dep: 1, pool: CRONS_POOL, key: [], component: "", raw: key, request_id: "", execution: "", due: due + i, started: false, began: 0 }, failure("late"))?
+            end_run(mut tx, meta, mut c, Run { dep: 1, pool: CRONS_POOL, key: [], at: 0, component: "", raw: key, request_id: "", execution: "", due: due + i, started: false, began: 0 }, failure("late"))?
             let .Some(after) = load_timer(mut tx, meta, mut c, key)? else { return }
             assert whole_of(after.next, "prevTs") == .Some(due + i)
             assert whole_of(after.next, "nextTs") == .Some(due + i + 40 * SECOND)

@@ -35,3 +35,5 @@ export const hoard = action({ args: { url: v.string(), times: v.number(), mb: v.
   await new Promise((r) => setTimeout(r, 3000));
   return kept.length;
 } });
+export const later = mutation({ args: { ms: v.number(), box: v.string(), after: v.number() }, handler: async (ctx, { ms, box, after }) => { await ctx.scheduler.runAfter(after, api.work.waitThenPut, { ms, box }); } });
+export const jobs = query({ args: {}, handler: (ctx) => ctx.db.system.query("_scheduled_functions").collect() });
