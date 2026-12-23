@@ -1,134 +1,225 @@
-/// The public HTTP API: which path does what. Functions run here; the bytes are net's business.
+/// From a request to its answer. Functions run here; the bytes are net's business.
 namespace blod.http
 
-const JSON: str = "application/json"
-const CORS: str = "access-control-allow-origin: *\r\nvary: origin\r\n"
-
-struct Answer {
-    status: u16
-    content_type: str
-    body: str
+/// What `net` does with the body of a request whose head has arrived. It runs on the thread that
+/// owns the sockets, so it only looks at the table.
+pub fn plan(r: blod.net.Request) -> blod.net.Plan {
+    let .Some(route) = route_of(r) else { return .Skip }
+    if !lists_word(route.methods, r.method) { return .Skip }
+    match route.size {
+        .None => .Skip
+        .Small => if r.method == "POST" { .Whole(MAX_SMALL) } else { .Skip }
+        .Large => .Whole(MAX_LARGE)
+        .Push => .Whole(MAX_PUSH)
+        .Site => if r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS" { .Skip } else { .Whole(MAX_SITE) }
+        .Stream => .Stream(MAX_ECHO)
+    }
 }
 
-priv fn json(v: blod.Val) -> Answer { Answer { status: 200, content_type: JSON, body: v.json() } }
-priv fn empty() -> Answer { Answer { status: 200, content_type: "", body: "" } }
-priv fn unauthorized(message: str) -> blod.ApiError { blod.ApiError { status: 401, code: "BadDeployKey", message: message.clone() } }
+/// Whether a request belongs on the threads for things that wait.
+pub fn is_slow(r: blod.net.Request) -> bool { match route_of(r) { .Some(route) => route.slow, .None => false } }
 
-/// The key that administers a deployment.
-pub fn admin_key(d: blod.store.Deployment) -> str {
-    let mac: Vec<u8> = []
-    for b in std.crypto.hmac_sha256(d.secret, "admin key") { mac.push(b) }
-    "${d.name}|${std.text.to_hex(mac)}"
+/// Answers one request.
+pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, move r: blod.net.Request) needs { blod.exec.Env } {
+    let .Some(route) = route_of(r) else {
+        send(hub, r.conn, none(404))
+        return
+    }
+    let version: Option<str> = if route.path == "/api/{}/sync" { .Some(segment(r.path(), 1)) } else { .None }
+    let age: Option<(str, str)> = .None
+    let cl = Client.unknown()
+    if route.path != "/version" {
+        let refusal: Option<Answer> = try {
+            cl = client_of(r, version)?
+            age = cl.age()
+            if age is .Some(a) && a.0 == "Unsupported" { .Some(failure(bad("ClientVersionUnsupported", a.1))) } else { .None }
+        } catch { e => .Some(failure(e)) }
+        if refusal is .Some(a) {
+            tell_age(mut a.head, age)
+            send(hub, r.conn, a)
+            return
+        }
+    }
+    let a: Option<Answer> = .None
+    if lists_word(route.methods, r.method) {
+        a = try { answer_for(hub, mut k, mut c, mut f, r, route, cl)? } catch {
+            blod.ApiError { status, code, message } => .Some(failure(blod.ApiError { status, code, message }))
+            blod.StoreError { why, .. } => .Some(failure(internal_error("store: $why")))
+        }
+    } else if r.method == "OPTIONS" && route.cors { a = .Some(preflight(r, route.methods)) } else {
+        let refused = none(405)
+        refused.head.add("allow", route.methods)
+        a = .Some(refused)
+    }
+    if a is .Some(done) {
+        if route.cors { add_cors(mut done.head, r) }
+        tell_age(mut done.head, age)
+        send(hub, r.conn, done)
+    }
 }
 
-/// The deployment a request is for.
-priv fn deployment_of(hub: blod.Hub, mut c: blod.store.Db) -> blod.store.Deployment needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
-    let .Some(d) = blod.store.deployment(mut c, hub.config.deployment)? else { fail blod.ApiError { status: 404, code: "InstanceNotFound", message: "No such deployment" } }
+priv fn tell_age(mut head: blod.net.Head, age: Option<(str, str)>) {
+    if age is .Some(a) {
+        head.add("x-convex-deprecation-state", a.0)
+        head.add("x-convex-deprecation-message", a.1)
+    }
+}
+
+/// An empty answer whose length is told even to `HEAD`, except that the reference says nothing at
+/// all to a `HEAD` for something that is not there.
+priv fn none(status: u16) -> Answer {
+    let a = empty(status)
+    if status != 404 { a.head.add("content-length", "0") }
+    a
+}
+
+priv fn send(hub: blod.Hub, conn: u64, a: Answer) { hub.send(.Reply { conn, head: a.head.clone(), body: a.body.clone() }) }
+
+/// What each route does. `None` if it has answered, or will, by itself.
+priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, route: Route, cl: Client) -> Option<Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    match route.path {
+        "/" => .Some(answer(200, TEXT, "This Convex deployment is running. See https://docs.convex.dev/."))
+        // The reference is not told its version either unless it is released.
+        "/version" | "/instance_version" => .Some(answer(200, TEXT, "unknown"))
+        "/instance_name" => .Some(answer(200, TEXT, f.find(hub, mut c, r, .None)?.name))
+        "/echo" => { echo(hub, r); .None }
+        "/http/**" | "/**" => { run_action(hub, mut k, mut c, mut f, r)?; .None }
+        "/api/sync" | "/api/{}/sync" => { upgrade(hub, mut c, mut f, r)?; .None }
+        "/api/query" => .Some(if r.method == "POST" { call_function(hub, mut k, mut c, mut f, r, cl, .Query, false)? } else { query_by_get(r)? })
+        "/api/mutation" => .Some(call_function(hub, mut k, mut c, mut f, r, cl, .Mutation, false)?)
+        "/api/action" => .Some(call_function(hub, mut k, mut c, mut f, r, cl, .Action, false)?)
+        "/api/query_at_ts" => .Some(call_function(hub, mut k, mut c, mut f, r, cl, .Query, true)?)
+        "/api/query_ts" => .Some(query_ts(hub, mut c, mut f, r)?)
+        "/api/query_batch" => .Some(query_batch(hub, mut k, mut c, mut f, r, cl)?)
+        "/api/function" => .Some(call_as_admin(hub, mut k, mut c, mut f, r, cl)?)
+        "/api/run/*" => .Some(call_by_path(hub, mut k, mut c, mut f, r)?)
+        "/api/run_test_function" => .Some(run_test_function(hub, mut c, mut f, r)?)
+        "/api/shapes2" => .Some(shapes(hub, mut k, mut c, mut f, r)?)
+        "/api/get_config_hashes" => .Some(json({ let p = push(hub, mut k, mut c, mut f, r)?; blod.deploy.config_hashes(mut c, p.meta)? }))
+        "/api/deploy2/evaluate_schema" => .Some(json({ let p = push(hub, mut k, mut c, mut f, r)?; blod.deploy.evaluate_schema(mut k, p.meta, p.body)? }))
+        "/api/deploy2/start_push" => .Some(json({ let p = push(hub, mut k, mut c, mut f, r)?; blod.deploy.start_push(mut k, mut c, p.meta, p.body)? }))
+        "/api/deploy2/wait_for_schema" => { let _ = push(hub, mut k, mut c, mut f, r)?; .Some(json_text("{\"type\":\"complete\"}")) }
+        "/api/deploy2/finish_push" => .Some(json({ let p = push(hub, mut k, mut c, mut f, r)?; blod.deploy.finish_push(mut k, mut c, p.d.id, p.body)? }))
+        "/api/update_environment_variables" => {
+            let d = administered(hub, mut c, mut f, r)?
+            blod.deploy.update_env(mut k, mut c, d.id, body_of(r)?)?
+            .Some(empty(200))
+        }
+        _ => {
+            std.sys.Stdio.eprintln("http: ${r.method} ${route.path} is not implemented")
+            fail blod.ApiError { status: 501, code: "NotImplemented", message: "${route.path} is not implemented" }
+        }
+    }
+}
+
+/// The deployment whose administrator sends `r`, going by the header.
+pub fn administered(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> blod.store.Deployment needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let d = f.find(hub, mut c, r, token_of(r)?.key())?
+    check_admin(d, r)?
     d
 }
 
-priv fn check_admin(d: blod.store.Deployment, r: blod.net.Request, body: blod.Val) fails { blod.ApiError } {
-    let key = blod.store.text_of(body, "adminKey")
-    if r.header("authorization") is .Some(a) && a.starts_with("Convex ") { key = a["Convex ".len()..].clone() }
-    if !std.crypto.ct_eq(key, admin_key(d)) { fail unauthorized("The provided deploy key was invalid for this instance") }
+/// A request that carries its admin key in its body, as pushes do.
+pub struct Push {
+    pub d: blod.store.Deployment
+    pub meta: blod.store.Meta
+    pub body: blod.Val
 }
 
-/// Answers one request.
-pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request) needs { blod.exec.Env } {
+priv fn push(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> Push needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let text = unpacked(r)?
+    let key = text_at(read_json(std.bytes.of_str(text), "Request", [need("adminKey", .Text)])?, 0)
+    let d = f.find(hub, mut c, r, .Some(plain_key(key)))?
+    check_key(d, plain_key(key))?
+    Push { meta: blod.exec.current_meta(mut k, mut c, d.id)?, d, body: parsed(text)? }
+}
+
+/// The body of `r` as a value.
+pub fn body_of(r: blod.net.Request) -> blod.Val fails { blod.ApiError } { parsed(unpacked(r)?)? }
+
+priv fn parsed(text: str) -> blod.Val fails { blod.ApiError } {
+    try { blod.Val.parse(text)? } catch { blod.BadValue { why } => fail bad("BadJsonBody", why) }
+}
+
+/// The body of `r` as text. Pushes compress theirs.
+priv fn unpacked(r: blod.net.Request) -> str fails { blod.ApiError } {
+    match r.fault {
+        .TooLarge => fail bad("BadJsonBody", "Failed to buffer the request body: length limit exceeded")
+        .Broken => fail bad("BadJsonBody", "Failed to buffer the request body: error reading a body from connection")
+        .None => ()
+    }
+    if r.header("content-encoding") is .Some("br") {
+        let raw = brotli.decompress(r.body, MAX_PUSH) ?? fail bad("BadBody", "The body is not valid brotli")
+        return std.bytes.to_str(raw) ?? fail bad("BadJsonBody", "The body is not UTF-8")
+    }
+    std.bytes.to_str(r.body) ?? fail bad("BadJsonBody", "The body is not UTF-8")
+}
+
+/// `POST /echo`: the body comes back while it is still arriving.
+priv fn echo(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock } {
+    let head = blod.net.Head.new(200)
+    head.add("content-type", "application/octet-stream")
+    head.add("x-content-type-options", "nosniff")
+    add_cors(mut head, r)
+    if r.length is .Some(n) { head.add("content-length", "$n") } else if !r.chunked { head.add("content-length", "0") }
+    let started = false
+    loop {
+        match hub.read_body(r.conn) {
+            .Data(bytes) => {
+                if !started { hub.start(r.conn, head) }
+                started = true
+                if !hub.part(r.conn, bytes) { return }
+            }
+            .End => {
+                if !started { hub.start(r.conn, head) }
+                hub.end(r.conn)
+                return
+            }
+            .Failed(fault) => {
+                if started { hub.abort(r.conn) } else {
+                    let a = answer(if fault == .TooLarge { 413 } else { 400 }, TEXT, if fault == .TooLarge { "length limit exceeded" } else { "error reading a body from connection" })
+                    add_cors(mut a.head, r)
+                    send(hub, r.conn, a)
+                }
+                return
+            }
+            .Gone => return
+        }
+    }
+}
+
+/// Starts a sync session.
+priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    if !r.lists("connection", "upgrade") { fail bad("InvalidConnectionHeader", "Connection header did not include upgrade") }
+    if !r.lists("upgrade", "websocket") { fail bad("InvalidUpgradeHeader", "Upgrade header did not include websocket") }
+    if !((r.header("sec-websocket-version") ?? "") == "13") { fail bad("InvalidWebSocketVersionHeader", "Sec-WebSocket-Version header did not include 13") }
+    let key: str = match r.header("sec-websocket-key") { .Some(x) => x.to_owned(), .None => fail bad("WebSocketKeyHeaderMissing", "Sec-WebSocket-Key header missing") }
+    let d = f.find(hub, mut c, r, .None)?
+    let dep = d.id
     let conn = r.conn
-    if r.method == "GET" && r.header("sec-websocket-key") is .Some(_) {
-        upgrade(hub, mut c, r)
-        return
-    }
-    let a: Answer = try { route(hub, mut k, mut c, r)? } catch {
-        blod.ApiError { status, code, message } => failure(status, code, message)
-        blod.StoreError { why, .. } => {
-            std.sys.Stdio.eprintln("store: $why")
-            failure(500, "InternalServerError", "Your request couldn't be completed. Try again later.")
-        }
-    }
-    hub.send(.Reply { conn, bytes: blod.net.response(a.status, a.content_type, CORS, a.body) })
+    let head = blod.net.Head.new(101)
+    add_cors(mut head, r)
+    head.add("upgrade", "websocket")
+    head.add("sec-websocket-accept", blod.net.accept_key(key))
+    // The two offers the reference takes. To any other it answers without compression.
+    let offer = r.header("sec-websocket-extensions") ?? ""
+    let deflate = offer == "permessage-deflate" || offer == "permessage-deflate; client_max_window_bits"
+    if deflate { head.add("sec-websocket-extensions", "permessage-deflate") }
+    hub.slots.with({ mut slots => slots.insert(conn, blod.Slot { inbox: [], busy: false, dep, session: .Some(blod.sync.Session.new(conn, dep)) }) })
+    hub.send(.Upgrade { conn, head, deflate })
 }
 
-priv fn failure(status: u16, code: str, message: str) -> Answer {
-    Answer { status, content_type: JSON, body: "{\"code\":${blod.sync.quote(code)},\"message\":${blod.sync.quote(message)}}" }
-}
-
-/// Starts a sync session: `/api/VERSION/sync`.
-priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request) needs { blod.exec.Env } {
-    let conn = r.conn
-    let d: Option<blod.store.Deployment> = try { .Some(deployment_of(hub, mut c)?) } catch {
-        blod.StoreError { why, .. } => {
-            std.sys.Stdio.eprintln("store: $why")
-            .None
-        }
-        blod.ApiError { .. } => .None
-    }
-    let path = r.path()
-    if d is .Some(d) && path.starts_with("/api/") && path.ends_with("/sync") && blod.net.handshake(r) is .Some(bytes) {
-        let dep = d.id
-        hub.slots.with({ mut slots => slots.insert(conn, blod.Slot { inbox: [], busy: false, dep, session: .Some(blod.sync.Session.new(conn, dep)) }) })
-        hub.send(.Upgrade { conn, bytes })
-        return
-    }
-    hub.send(.Reply { conn, bytes: blod.net.response(404, "", CORS, "") })
-}
-
-priv fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    if r.site { fail blod.ApiError { status: 404, code: "NotFound", message: "HTTP actions are not implemented" } }
-    let path = r.path()
-    match path {
-        "/version" => return Answer { status: 200, content_type: "text/plain; charset=utf-8", body: "unknown" }
-        "/instance_name" => return Answer { status: 200, content_type: "text/plain; charset=utf-8", body: deployment_of(hub, mut c)?.name }
-        _ => ()
-    }
-    if r.method != "POST" { return Answer { status: 404, content_type: "", body: "" } }
-    let bytes = r.body.clone()
-    if r.header("content-encoding") is .Some("br") { bytes = brotli.decompress(r.body, blod.net.MAX_BODY) ?? fail blod.deploy.bad("BadBody", "The body is not valid brotli") }
-    let text = std.bytes.to_str(bytes) ?? fail blod.deploy.bad("BadJsonBody", "The body is not UTF-8")
-    let body = try { blod.Val.parse(text)? } catch { blod.BadValue { why } => fail blod.deploy.bad("BadJsonBody", why) }
-    let d = deployment_of(hub, mut c)?
-    match path {
-        "/api/query" => return function(mut k, mut c, d, r, body, .Query)?
-        "/api/mutation" => return function(mut k, mut c, d, r, body, .Mutation)?
-        "/api/action" => return function(mut k, mut c, d, r, body, .Action)?
-        _ => ()
-    }
-    check_admin(d, r, body)?
-    let meta = blod.exec.current_meta(mut k, mut c, d.id)?
-    match path {
-        "/api/get_config_hashes" => json(blod.deploy.config_hashes(mut c, meta)?)
-        "/api/deploy2/evaluate_schema" => json(blod.deploy.evaluate_schema(mut k, meta, body)?)
-        "/api/deploy2/start_push" => json(blod.deploy.start_push(mut k, mut c, meta, body)?)
-        "/api/deploy2/wait_for_schema" => Answer { status: 200, content_type: JSON, body: "{\"type\":\"complete\"}" }
-        "/api/deploy2/finish_push" => json(blod.deploy.finish_push(mut k, mut c, d.id, body)?)
-        "/api/delete_tables" => {
-            blod.data.delete_tables(mut k, mut c, d.id, text)?
-            empty()
-        }
-        "/api/update_environment_variables" => {
-            blod.deploy.update_env(mut k, mut c, d.id, body)?
-            empty()
-        }
-        _ => {
-            std.sys.Stdio.eprintln("not implemented: $path")
-            Answer { status: 404, content_type: "", body: "" }
-        }
-    }
-}
-
-/// `POST /api/query` and its like: `{path, args, format}` to `{status, value | errorMessage, logLines}`.
-priv fn function(mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, r: blod.net.Request, body: blod.Val, kind: blod.UdfKind) -> Answer needs { blod.exec.Env } fails { blod.StoreError } {
-    let args: blod.Val = match body.field("args") { .Some(a) => match a { .List(_) => a.to_owned(), _ => .List([a.to_owned()]) }, .None => .List([]) }
-    let admin = try { check_admin(d, r, body)?; true } catch { blod.ApiError { .. } => false }
-    let call = blod.Call { dep: d.id, component: "", path: blod.store.text_of(body, "path"), kind, args, caller: if admin { .Admin(.None) } else { .Anonymous }, request_id: "", allow_internal: admin, journal: .None }
-    let o = blod.exec.run(mut k, mut c, call, .None)?
-    let logs = blod.sync.quote_all(o.logs)
-    match o.result {
-        .Ok(v) => Answer { status: 200, content_type: JSON, body: "{\"status\":\"success\",\"value\":${v.json()},\"logLines\":$logs}" }
-        .Err(e) => {
-            let data = match e.data { .Some(x) => ",\"errorData\":${x.json()}", .None => "" }
-            Answer { status: 560, content_type: JSON, body: "{\"status\":\"error\",\"errorMessage\":${blod.sync.quote(e.message)}$data,\"logLines\":$logs}" }
-        }
-    }
+/// `POST /api/run_test_function`: a query that is not deployed, from the CLI or the dashboard.
+priv fn run_test_function(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let module: Vec<Slot> = [need("path", .Text), need("source", .Text), may("sourceMap", .Text), may("environment", .Text)]
+    let got = read_body(r, "RunTestFunctionArgs", [need("adminKey", .Text), need("bundle", .Struct { name: "ModuleJson", fields: module }), need("args", .Any), need("format", .Text), may("componentId", .Text)])?
+    let key = plain_key(text_at(got, 0))
+    let d = f.find(hub, mut c, r, .Some(key.clone()))?
+    check_key(d, key)?
+    let _ = format_of(opt_text_at(got, 3), .Clean)?
+    let path = if got.get_cloned(1) is .Some(b) && b is .Struct(fields) { text_at(fields, 0) } else { "" }
+    if bad_module(path) is .Some(why) { fail bad("BadConvexModuleIdentifier", "Invalid module path '$path': $why") }
+    // It needs a way to run a module that is in no bundle, which the runtime package has to offer.
+    std.sys.Stdio.eprintln("http: run_test_function waits for blod.exec.run_source (deployment ${d.id})")
+    fail blod.ApiError { status: 501, code: "NotImplemented", message: "/api/run_test_function is not implemented" }
 }

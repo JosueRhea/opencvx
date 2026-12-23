@@ -1,0 +1,437 @@
+/// Request bodies as JSON of a known shape. The texts of the errors, and the positions in them,
+/// are what clients of the reference see, so the reader checks shape and syntax in one pass and in
+/// the same order.
+namespace blod.http
+
+/// What a field of a body must hold.
+pub enum Want {
+    Text
+    /// Any JSON. It is kept as text, because only its user knows what it means.
+    Any
+    /// An object. Its name appears in errors.
+    Struct { name: str, fields: Vec<Slot> }
+    /// A list of such objects.
+    Each { name: str, fields: Vec<Slot> }
+}
+
+pub struct Slot {
+    pub name: str
+    pub want: Want
+    /// May be missing or null.
+    pub optional: bool
+}
+
+/// What a body holds, in the order of the slots.
+pub enum Got {
+    None
+    Text { text: str }
+    Any { json: str }
+    Struct { fields: Vec<Got> }
+    Each { items: Vec<Vec<Got>> }
+}
+
+pub fn need(name: str, move want: Want) -> Slot { Slot { name: name.clone(), want, optional: false } }
+pub fn may(name: str, move want: Want) -> Slot { Slot { name: name.clone(), want, optional: true } }
+
+/// The text in a slot; empty if there is none.
+pub fn text_at(got: Vec<Got>, i: u64) -> str { opt_text_at(got, i) ?? "" }
+
+pub fn opt_text_at(got: Vec<Got>, i: u64) -> Option<str> {
+    match got.get_view(i) { .Some(g) => match g { .Text(text) => .Some(text.clone()), .Any(json) => .Some(json.clone()), _ => .None }, .None => .None }
+}
+
+/// Reads the body of `r` as the object `name`.
+pub fn read_body(r: blod.net.Request, name: str, fields: Vec<Slot>) -> Vec<Got> fails { blod.ApiError } {
+    if !is_json(r.header("content-type") ?? "") { fail bad_body("Expected request with `Content-Type: application/json`") }
+    match r.fault {
+        .TooLarge => fail bad_body("Failed to buffer the request body: length limit exceeded")
+        .Broken => fail bad_body("Failed to buffer the request body: error reading a body from connection")
+        .None => ()
+    }
+    read_json(r.body, name, fields)?
+}
+
+pub fn read_json(b: [u8], name: str, fields: Vec<Slot>) -> Vec<Got> fails { blod.ApiError } {
+    let at = 0u64
+    let path: Vec<str> = []
+    try {
+        let got = object(b, mut at, mut path, name, fields)?
+        skip_space(b, mut at)
+        if at < b.len() { fail ahead(b, at, "trailing characters") }
+        got
+    } catch { Wrong { syntax, why, at } => {
+        let line = 1u64
+        let start = 0u64
+        for i in 0..std.num.min(at, b.len()) {
+            if b[i] == '\n' {
+                line += 1
+                start = i + 1
+            }
+        }
+        let place = ""
+        for i in 0..path.len() {
+            if i > 0 && !path[i].starts_with("[") { place.push(".") }
+            place.push(path[i])
+        }
+        if path.len() > 0 { place.push(": ") }
+        let what = if syntax { "Failed to parse the request body as JSON" } else { "Failed to deserialize the JSON body into the target type" }
+        fail bad_body("$what: $place$why at line $line column ${at - start}")
+    } }
+}
+
+priv fn bad_body(message: str) -> blod.ApiError { blod.ApiError { status: 400, code: "BadJsonBody", message: message.clone() } }
+
+/// `application/json` and `application/ANYTHING+json`, with or without parameters.
+priv fn is_json(content_type: str) -> bool {
+    let end = content_type.find(";") ?? content_type.len()
+    let t = content_type[0..end].trim().ascii_lower_str()
+    t == "application/json" || (t.starts_with("application/") && t.ends_with("+json"))
+}
+
+/// `at` counts the bytes before the reported position.
+struct Wrong {
+    syntax: bool
+    why: str
+    at: u64
+}
+
+priv fn here(at: u64, why: str) -> Wrong { Wrong { syntax: true, why: why.clone(), at } }
+/// The error is about the next byte, which has been looked at but not taken.
+priv fn ahead(b: [u8], at: u64, why: str) -> Wrong { here(std.num.min(at + 1, b.len()), why) }
+priv fn shape(at: u64, why: str) -> Wrong { Wrong { syntax: false, why: why.clone(), at } }
+
+priv fn skip_space(b: [u8], mut at: u64) { while at < b.len() && (b[at] == ' ' || b[at] == '\n' || b[at] == '\r' || b[at] == '\t') { at += 1 } }
+
+/// The next byte after white space, or the error that there is none.
+priv fn peek(b: [u8], mut at: u64, eof: str) -> u8 fails { Wrong } {
+    skip_space(b, mut at)
+    if at >= b.len() { fail here(b.len(), "EOF while parsing $eof") }
+    b[at]
+}
+
+/// One object of known fields. A list of its values in order is accepted as well.
+priv fn object(b: [u8], mut at: u64, mut path: Vec<str>, name: str, fields: Vec<Slot>) -> Vec<Got> fails { Wrong } {
+    let c = peek(b, mut at, "a value")?
+    if c == '[' { return in_order(b, mut at, mut path, name, fields)? }
+    if c != '{' { fail other(b, mut at, "struct $name")? }
+    at += 1
+    let got: Vec<Got> = []
+    let seen: Vec<bool> = []
+    for s in fields {
+        got.push(.None)
+        seen.push(false)
+    }
+    let first = true
+    loop {
+        let c = peek(b, mut at, "an object")?
+        if c == '}' {
+            at += 1
+            break
+        }
+        if !first {
+            if c != ',' { fail ahead(b, at, "expected `,` or `}`") }
+            at += 1
+            if peek(b, mut at, "a value")? == '}' { fail ahead(b, at, "trailing comma") }
+        }
+        first = false
+        if peek(b, mut at, "a value")? != '"' { fail ahead(b, at, "key must be a string") }
+        let key = string(b, mut at)?
+        let slot = fields.find_index({ s => s.name == key })
+        if slot is .Some(i) && seen[i] { fail shape(at, "duplicate field `$key`") }
+        if peek(b, mut at, "an object")? != ':' { fail ahead(b, at, "expected `:`") }
+        at += 1
+        path.push(key)
+        if slot is .Some(i) {
+            seen[i] = true
+            got[i] = value(b, mut at, mut path, fields[i])?
+        } else { skip_value(b, mut at)? }
+        let _ = path.pop() ?? ""
+    }
+    for i in 0..fields.len() { if !seen[i] && !fields[i].optional { fail shape(at, "missing field `${fields[i].name}`") } }
+    got
+}
+
+priv fn in_order(b: [u8], mut at: u64, mut path: Vec<str>, name: str, fields: Vec<Slot>) -> Vec<Got> fails { Wrong } {
+    at += 1
+    let got: Vec<Got> = []
+    while got.len() < fields.len() {
+        let c = peek(b, mut at, "a list")?
+        if c == ']' { break }
+        if got.len() > 0 {
+            if c != ',' { fail ahead(b, at, "expected `,` or `]`") }
+            at += 1
+            if peek(b, mut at, "a value")? == ']' { fail ahead(b, at, "trailing comma") }
+        }
+        path.push("[${got.len()}]")
+        got.push(value(b, mut at, mut path, fields[got.len()])?)
+        let _ = path.pop() ?? ""
+    }
+    let c = peek(b, mut at, "a list")?
+    if c == ',' {
+        at += 1
+        fail ahead(b, at, if peek(b, mut at, "a list")? == ']' { "trailing comma" } else { "trailing characters" })
+    }
+    if c != ']' { fail ahead(b, at, "trailing characters") }
+    at += 1
+    if got.len() < fields.len() { fail shape(at, "invalid length ${got.len()}, expected struct $name with ${fields.len()} element${if fields.len() == 1 { "" } else { "s" }}") }
+    got
+}
+
+priv fn value(b: [u8], mut at: u64, mut path: Vec<str>, s: Slot) -> Got fails { Wrong } {
+    let c = peek(b, mut at, "a value")?
+    if s.optional && c == 'n' {
+        word(b, mut at, "null")?
+        return .None
+    }
+    match s.want {
+        .Text => {
+            if c != '"' { fail other(b, mut at, "a string")? }
+            .Text(string(b, mut at)?)
+        }
+        .Any => {
+            let from = at
+            skip_value(b, mut at)?
+            let json = std.bytes.to_str(b[from..at]) ?? fail here(at - 1, "invalid unicode code point")
+            .Any(json)
+        }
+        .Struct { name, fields } => .Struct(object(b, mut at, mut path, name, fields)?)
+        .Each { name, fields } => {
+            if c != '[' { fail other(b, mut at, "a sequence")? }
+            at += 1
+            let items: Vec<Vec<Got>> = []
+            loop {
+                let c = peek(b, mut at, "a list")?
+                if c == ']' {
+                    at += 1
+                    break
+                }
+                if items.len() > 0 {
+                    if c != ',' { fail ahead(b, at, "expected `,` or `]`") }
+                    at += 1
+                    if peek(b, mut at, "a value")? == ']' { fail ahead(b, at, "trailing comma") }
+                }
+                path.push("[${items.len()}]")
+                items.push(object(b, mut at, mut path, name, fields)?)
+                let _ = path.pop() ?? ""
+            }
+            .Each(items)
+        }
+    }
+}
+
+/// The error for a value of the wrong type, unless its syntax is wrong too.
+priv fn other(b: [u8], mut at: u64, expected: str) -> Wrong fails { Wrong } {
+    let c = peek(b, mut at, "a value")?
+    let from = at
+    let what = match c {
+        '{' => "map"
+        '[' => "sequence"
+        '"' => "string ${debug(string(b, mut at)?)}"
+        'n' => { word(b, mut at, "null")?; "null" }
+        't' => { word(b, mut at, "true")?; "boolean `true`" }
+        'f' => { word(b, mut at, "false")?; "boolean `false`" }
+        _ => {
+            number(b, mut at)?
+            let text = std.bytes.to_str(b[from..at]) ?? ""
+            let whole = (try text.find(".")).ok() is .None && (try text.find("e")).ok() is .None && (try text.find("E")).ok() is .None && text != "-0"
+            if whole && ((try std.num.parse_u64(text)).ok() is .Some(_) || (try std.num.parse_i64(text)).ok() is .Some(_)) { "integer `$text`" } else {
+                let x = std.num.parse_f64(text) ?? std.f64.INFINITY
+                if !x.is_finite() { fail here(at, "number out of range") }
+                "floating point `${number_text(x)}`"
+            }
+        }
+    }
+    shape(at, "invalid type: $what, expected $expected")
+}
+
+/// A string as Rust prints it for debugging.
+pub fn debug(s: str) -> str {
+    let out = "\""
+    for c in s.chars() {
+        match c {
+            '"' => out.push("\\\"")
+            '\\' => out.push("\\\\")
+            '\n' => out.push("\\n")
+            '\r' => out.push("\\r")
+            '\t' => out.push("\\t")
+            0 => out.push("\\0")
+            _ => if c < 32 || c == 127 {
+                let hex = std.bytes.Bytes.new()
+                hex.push_hex(c.to_u64(), 1, .Lower)
+                out.push("\\u{${hex.into_str_lossy()}}")
+            } else { out.push_scalar(c) }
+        }
+    }
+    out.push("\"")
+    out
+}
+
+/// A double as the reference writes it: always recognisable as one.
+pub fn number_text(x: f64) -> str {
+    let s = ""
+    s.push_f64_shortest(x)
+    let at = s.find("e") ?? return s
+    if at + 1 < s.len() && std.text.is_ascii_digit(s.byte(at + 1)) { "${s[0..at + 1]}+${s[at + 1..]}" } else { s }
+}
+
+priv fn word(b: [u8], mut at: u64, w: str) fails { Wrong } {
+    for i in 0..w.len() {
+        if at >= b.len() { fail here(b.len(), "EOF while parsing a value") }
+        at += 1
+        if b[at - 1] != w.byte(i) { fail here(at, "expected ident") }
+    }
+}
+
+priv fn number(b: [u8], mut at: u64) fails { Wrong } {
+    if at < b.len() && b[at] == '-' {
+        at += 1
+        if at >= b.len() { fail here(at, "EOF while parsing a value") }
+        if !std.text.is_ascii_digit(b[at]) { fail ahead(b, at, "invalid number") }
+    }
+    if at < b.len() && b[at] == '0' {
+        at += 1
+        if at < b.len() && std.text.is_ascii_digit(b[at]) { fail ahead(b, at, "invalid number") }
+    } else if at < b.len() && std.text.is_ascii_digit(b[at]) { digits(b, mut at)? } else { fail ahead(b, at, "expected value") }
+    if at < b.len() && b[at] == '.' {
+        at += 1
+        digits(b, mut at)?
+    }
+    if at < b.len() && (b[at] == 'e' || b[at] == 'E') {
+        at += 1
+        if at < b.len() && (b[at] == '+' || b[at] == '-') { at += 1 }
+        digits(b, mut at)?
+    }
+}
+
+priv fn digits(b: [u8], mut at: u64) fails { Wrong } {
+    if at >= b.len() { fail here(at, "EOF while parsing a value") }
+    if !std.text.is_ascii_digit(b[at]) { fail ahead(b, at, "invalid number") }
+    while at < b.len() && std.text.is_ascii_digit(b[at]) { at += 1 }
+}
+
+const EOF_STRING: str = "EOF while parsing a string"
+const CONTROL: str = "control character (\\u0000-\\u001F) found while parsing a string"
+
+/// Four hexadecimal digits.
+priv fn hex4(b: [u8], mut at: u64) -> u32 fails { Wrong } {
+    if b.len() - at < 4 { fail here(b.len(), EOF_STRING) }
+    let n = 0u32
+    let ok = true
+    for i in 0..4 {
+        match std.enc.hex_nibble(b[at + i]) { .Some(d) => n = (n << 4) | d.to_u32(), .None => ok = false }
+    }
+    at += 4
+    if !ok { fail here(at, "invalid escape") }
+    n
+}
+
+/// The start of the second half of a surrogate pair.
+priv fn expect_escape(b: [u8], mut at: u64, want: u8) fails { Wrong } {
+    if at >= b.len() { fail here(at, EOF_STRING) }
+    at += 1
+    if b[at - 1] != want { fail here(at, "unexpected end of hex escape") }
+}
+
+/// A string that is needed, decoded.
+priv fn string(b: [u8], mut at: u64) -> str fails { Wrong } {
+    at += 1
+    let out = std.bytes.Bytes.new()
+    let from = at
+    loop {
+        while at < b.len() && b[at] >= 32 && b[at] != '"' && b[at] != '\\' { at += 1 }
+        out.push_bytes(b[from..at])
+        if at >= b.len() { fail here(at, EOF_STRING) }
+        let c = b[at]
+        at += 1
+        if c == '"' { return out.into_str() ?? fail here(at - 1, "invalid unicode code point") }
+        if c != '\\' { fail here(at, CONTROL) }
+        if at >= b.len() { fail here(at, EOF_STRING) }
+        let e = b[at]
+        at += 1
+        match e {
+            '"' | '\\' | '/' => out.push_byte(e)
+            'b' => out.push_byte(8)
+            'f' => out.push_byte(12)
+            'n' => out.push_byte('\n')
+            'r' => out.push_byte('\r')
+            't' => out.push_byte('\t')
+            'u' => {
+                let n = hex4(b, mut at)?
+                if n >= 0xdc00 && n < 0xe000 { fail here(at, "lone leading surrogate in hex escape") }
+                if n >= 0xd800 && n < 0xdc00 {
+                    expect_escape(b, mut at, '\\')?
+                    expect_escape(b, mut at, 'u')?
+                    let low = hex4(b, mut at)?
+                    if low < 0xdc00 || low >= 0xe000 { fail here(at, "lone leading surrogate in hex escape") }
+                    n = 0x10000 + ((n - 0xd800) << 10) + (low - 0xdc00)
+                }
+                let _ = out.push_scalar(n)
+            }
+            _ => fail here(at, "invalid escape")
+        }
+        from = at
+    }
+}
+
+/// A string that is only passed over.
+priv fn skip_string(b: [u8], mut at: u64) fails { Wrong } {
+    at += 1
+    loop {
+        while at < b.len() && b[at] >= 32 && b[at] != '"' && b[at] != '\\' { at += 1 }
+        if at >= b.len() { fail here(at, EOF_STRING) }
+        if b[at] < 32 { fail here(at, CONTROL) }
+        at += 1
+        if b[at - 1] == '"' { return }
+        if at >= b.len() { fail here(at, EOF_STRING) }
+        at += 1
+        match b[at - 1] {
+            '"' | '\\' | '/' | 'b' | 'f' | 'n' | 'r' | 't' => ()
+            'u' => { let _ = hex4(b, mut at)? }
+            _ => fail here(at, "invalid escape")
+        }
+    }
+}
+
+/// Passes over any value. It keeps the open brackets in a list of its own, so depth costs no stack.
+priv fn skip_value(b: [u8], mut at: u64) fails { Wrong } {
+    let open: Vec<u8> = []
+    loop {
+        let c = peek(b, mut at, "a value")?
+        let opened = c == '{' || c == '['
+        match c {
+            '"' => skip_string(b, mut at)?
+            'n' => word(b, mut at, "null")?
+            't' => word(b, mut at, "true")?
+            'f' => word(b, mut at, "false")?
+            '{' | '[' => {
+                at += 1
+                open.push(c)
+            }
+            _ => number(b, mut at)?
+        }
+        // Close what ends here, then find the start of the next value.
+        let fresh = opened
+        loop {
+            if open.len() == 0 { return }
+            let list = open[open.len() - 1] == '['
+            let c = peek(b, mut at, if list { "a list" } else { "an object" })?
+            if c == (if list { ']' } else { '}' }) {
+                at += 1
+                let _ = open.pop() ?? 0
+                fresh = false
+                continue
+            }
+            if !fresh {
+                if c != ',' { fail ahead(b, at, if list { "expected `,` or `]`" } else { "expected `,` or `}`" }) }
+                at += 1
+            }
+            if !list {
+                if peek(b, mut at, "an object")? != '"' { fail ahead(b, at, "key must be a string") }
+                skip_string(b, mut at)?
+                if peek(b, mut at, "an object")? != ':' { fail ahead(b, at, "expected `:`") }
+                at += 1
+            }
+            break
+        }
+    }
+}

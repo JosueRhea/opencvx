@@ -1,0 +1,140 @@
+/// Which client is asking. Very old ones are told to upgrade.
+namespace blod.http
+
+@derive(Copy, Eq)
+struct Version {
+    major: u64
+    minor: u64
+    patch: u64
+    /// `1.0.0-beta` comes before `1.0.0`.
+    pre: bool
+}
+
+pub struct Client {
+    pub name: str
+    pub version: str
+    /// `None` if it is not a version at all.
+    priv parsed: Option<Version>
+}
+
+priv fn v(major: u64, minor: u64, patch: u64) -> Version { Version { major, minor, patch, pre: false } }
+
+priv fn at_most(a: Version, b: Version) -> bool {
+    if a.major != b.major { return a.major < b.major }
+    if a.minor != b.minor { return a.minor < b.minor }
+    if a.patch != b.patch { return a.patch < b.patch }
+    a.pre || !b.pre
+}
+
+pub fn Client.unknown() -> Client { Client { name: "unknown", version: "unknownversion", parsed: .None } }
+
+/// The client of a request, from its header or else from the version in a sync path.
+pub fn client_of(r: blod.net.Request, version: Option<str>) -> Client fails { blod.ApiError } {
+    if r.header("convex-client") is .Some(h) { return named(h.to_owned())? }
+    let .Some(text) = version else { return Client.unknown() }
+    let parsed = try { parse_version(text)? } catch { why => fail bad("InvalidClientVersion", "Failed to parse client version: ${why.text}") }
+    Client { name: "npm", version: text.clone(), parsed: .Some(parsed) }
+}
+
+/// `NAME-VERSION`, where both may contain dashes.
+priv fn named(s: str) -> Client fails { blod.ApiError } {
+    let from = s.find("-") ?? fail bad("InvalidClientVersion", "Failed to parse client version string: '$s'. Expected format is {client_name}-{semver}, e.g. my-esolang-client-0.0.1")
+    let at = from
+    loop {
+        let text = s[at + 1..].clone()
+        let parsed: Option<Version> = try { .Some(parse_version(text)?) } catch { NoVersion { .. } => .None }
+        if parsed is .Some(_) { return Client { name: s[0..at].clone().ascii_lower_str(), version: text, parsed } }
+        let next = (try s.find_from("-", at + 1)).ok()
+        if next is .None { return Client { name: s[0..from].clone().ascii_lower_str(), version: s[from + 1..].clone(), parsed: .None } }
+        at = next ?? at
+    }
+}
+
+struct NoVersion { text: str }
+
+priv fn no(text: str) -> NoVersion { NoVersion { text: text.clone() } }
+
+/// A semantic version. The texts are those of the library the reference uses.
+priv fn parse_version(s: str) -> Version fails { NoVersion } {
+    if s.len() == 0 { fail no("empty string, expected a semver version") }
+    let at = 0u64
+    let major = part(s, mut at, "major")?
+    dot(s, mut at, "major")?
+    let minor = part(s, mut at, "minor")?
+    dot(s, mut at, "minor")?
+    let patch = part(s, mut at, "patch")?
+    let pre = at < s.len() && s.byte(at) == '-'
+    if pre { identifiers(s, mut at, "pre-release identifier", true)? }
+    if at < s.len() && s.byte(at) == '+' { identifiers(s, mut at, "build metadata", false)? }
+    if at < s.len() { fail no("unexpected character ${char_at(s, at)} after ${if pre { "pre-release identifier" } else { "patch version number" }}") }
+    Version { major, minor, patch, pre }
+}
+
+priv fn char_at(s: str, at: u64) -> str {
+    for c in s[at..].chars() { return quoted(c) }
+    "''"
+}
+
+priv fn part(s: str, mut at: u64, what: str) -> u64 fails { NoVersion } {
+    let from = at
+    while at < s.len() && std.text.is_ascii_digit(s.byte(at)) {
+        at += 1
+        if at - from > 1 && s.byte(from) == '0' { fail no("invalid leading zero in $what version number") }
+    }
+    if at == from { fail no(if at == s.len() { "unexpected end of input while parsing $what version number" } else { "unexpected character ${char_at(s, at)} while parsing $what version number" }) }
+    std.num.parse_u64(s[from..at]) ?? fail no("value of $what version number exceeds u64::MAX")
+}
+
+priv fn dot(s: str, mut at: u64, what: str) fails { NoVersion } {
+    let next = if what == "major" { "minor" } else { "patch" }
+    if at == s.len() { fail no("unexpected end of input while parsing $what version number") }
+    if s.byte(at) != '.' { fail no("unexpected character ${char_at(s, at)} after $what version number") }
+    at += 1
+    if at == s.len() { fail no("unexpected end of input while parsing $next version number") }
+}
+
+/// Dot-separated words after a `-` or `+`.
+priv fn identifiers(s: str, mut at: u64, what: str, numbers: bool) fails { NoVersion } {
+    loop {
+        at += 1
+        let from = at
+        let digits = true
+        while at < s.len() && (std.text.is_ascii_alnum(s.byte(at)) || s.byte(at) == '-') {
+            if !std.text.is_ascii_digit(s.byte(at)) { digits = false }
+            at += 1
+        }
+        if at == from { fail no("empty identifier segment in $what") }
+        if numbers && digits && at - from > 1 && s.byte(from) == '0' { fail no("invalid leading zero in $what") }
+        if at == s.len() || s.byte(at) != '.' { return }
+    }
+}
+
+@derive(Copy, Eq)
+enum Family { Npm, Python, Rust, Other }
+
+priv fn Client.family(c: Client) -> Family {
+    match c.name { "npm" | "npm-cli" | "actions" => .Npm, "python" | "python-convex" => .Python, "rust" => .Rust, _ => .Other }
+}
+
+/// Something that is not a version counts as older than any.
+priv fn Client.below(c: Client, limit: Version) -> bool { match c.parsed { .Some(p) => at_most(p, limit), .None => true } }
+
+/// What to tell this client about its age: a state and a sentence.
+pub fn Client.age(c: Client) -> Option<(str, str)> {
+    let (dead, old, advice) = match c.family() {
+        .Npm => (v(0, 19, 1), v(0, 19, 1), "Update your Convex npm version with `npx convex update` or `npm update`.")
+        .Python => (v(0, 0, 2), v(0, 2, 0), "Update your Convex python version with `pip install --upgrade convex`.")
+        .Rust => (v(0, 0, 1), v(0, 0, 1), "Update your Convex rust version with `cargo update -p convex` or by updating `Cargo.toml`.")
+        .Other => return .None
+    }
+    let name = if c.name == "python-convex" { "python" } else { c.name.clone() }
+    if c.below(dead) { return .Some(("Unsupported", "The Convex $name package at version ${c.version} is no longer supported. $advice")) }
+    if c.below(old) { return .Some(("UpgradeRequired", "The Convex $name package at ${c.version} is deprecated and will no longer be supported soon. When this version is no longer supported, requests to Convex will fail, so it is best to upgrade and redeploy your application as soon as possible. $advice")) }
+    .None
+}
+
+/// Whether plain JSON is what this client expects when it asks for nothing else.
+pub fn Client.takes_plain_json(c: Client) -> bool {
+    let .Some(p) = c.parsed else { return true }
+    match c.family() { .Npm => at_most(v(1, 4, 1), p), .Python => at_most(v(0, 5, 0), p), _ => true }
+}
