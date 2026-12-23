@@ -103,3 +103,6 @@ export const rsa = query({ args: { format: v.string(), key: v.any() }, handler: 
   const k = await crypto.subtle.importKey(format as any, key, { name, hash: "SHA-256" }, true, ["sign"]);
   return (await crypto.subtle.sign(name, k, new Uint8Array(3))).byteLength;
 } });
+const kinds = Array.from({ length: 200 }, (_, i) => v.object({ kind: v.literal(`k${i}`), a: v.any() }));
+export const member = query({ args: { x: v.union(...kinds) }, handler: () => 1 });
+export const anything = query({ args: { x: v.any() }, handler: () => 1 });

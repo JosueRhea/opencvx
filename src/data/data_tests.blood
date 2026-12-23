@@ -141,8 +141,8 @@ test "validators explain themselves with the path" {
     let meta = small_meta()
     let tx = writer()
     let is = js("{\"type\":\"object\",\"value\":{\"a\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"number\"}},\"optional\":false}}}")
-    fit(tx, meta, is, js("{\"a\":[1,2]}"), false)?
-    let said = try { fit(tx, meta, is, js("{\"a\":[1,\"x\"]}"), false)?; "" } catch { u => u.text() }
+    fit(tx, meta, is, js("{\"a\":[1,2]}"), false, true)?
+    let said = try { fit(tx, meta, is, js("{\"a\":[1,\"x\"]}"), false, true)?; "" } catch { u => u.text() }
     assert said == "Value does not match validator.\nPath: .a[1]\nValue: \"x\"\nValidator: v.float64()"
 }
 
