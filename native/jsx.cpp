@@ -1214,6 +1214,8 @@ void finish_fetch(const std::shared_ptr<Fetch>& f, CURLcode rc) {
   }
   if (tell) deliver(f->box, f->epoch, std::move(item));
   end_fetch(f.get());
+  std::lock_guard<std::mutex> l(f->mu);
+  std::string().swap(f->fixed);
 }
 
 void events() {
@@ -1290,7 +1292,19 @@ void n_fetch(const Args& a) {
   const uint8_t* p;
   size_t n;
   if (a[4]->IsTrue()) f->streams = true;
-  else if (bytes_of(a[4], &p, &n)) f->fixed.assign(reinterpret_cast<const char*>(p), n);
+  else if (bytes_of(a[4], &p, &n)) {
+    // A request keeps its body until the answer is complete, outside of what the allocator counts.
+    size_t held = n;
+    for (auto& [id, other] : r->fetches) {
+      std::lock_guard<std::mutex> l(other->mu);
+      held += other->fixed.size();
+    }
+    if (held > 2 * kMaxBuffers) {
+      r->oom = true;
+      return iso->TerminateExecution();
+    }
+    f->fixed.assign(reinterpret_cast<const char*>(p), n);
+  }
   f->box = r->inbox;
   f->epoch = epoch_of(r);
   r->fetches[f->id] = f;
