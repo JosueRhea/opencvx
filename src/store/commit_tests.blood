@@ -248,3 +248,34 @@ test "forgetting old versions while connections are cut changes nothing that can
         drop_rig(url)?
     }
 }
+
+priv fn stamped_run(mut c: Db) needs { Io } fails { blod.StoreError, blod.Conflict, blod.BadValue } {
+    let d = create_deployment(mut c, "a", [1u8; 32], "{}")?
+    let doc = a_doc(1, 0, 1)
+    doc.set("g", .Some(blod.Val.Obj([blod.Field { key: "$$commitTs", val: .Null }])))
+    let ts = put_all(mut c, rig_meta(d.id)?, 1, [], [put_doc(1, .None, .Some(doc.clone()))])?
+    let wanted = doc.with_commit_ts(ts.to_i64())
+    let seen = log_since(mut c, d.id, 1)?
+    let key = index_key(["g"], wanted)
+    let end = key.clone()
+    end.push(0xff)
+    let range = blod.KeyRange { ix: BY_G, lo: key, hi: .Some(end) }
+    let found = scan(mut c, d.id, range, ts, false, 10)?
+    assert found.len() == 1 && found[0].doc == wanted
+    assert touched_range(seen[0].1, [range]) is .Some(_)
+}
+
+test "a document that holds its commit's timestamp is stored and found with it" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let url = rig()?
+        let c = connect(url)?
+        let failed: Option<str> = try { stamped_run(mut c)?; .None } catch {
+            blod.StoreError { why, .. } => .Some(why.clone())
+            blod.Conflict { table } => .Some("conflict on $table")
+            blod.BadValue { .. } => .Some("bad value")
+        }
+        c.close()
+        drop_rig(url)?
+        assert failed == .None
+    }
+}

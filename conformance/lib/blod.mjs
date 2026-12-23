@@ -28,7 +28,7 @@ export async function startBlod({ port, sitePort, log = "blod" }) {
   const siteUrl = `http://127.0.0.1:${sitePort}`;
   const args = ["serve", "--db", db, "--port", `${port}`, "--site-port", `${sitePort}`, "--site-url", siteUrl, "--deployment", name];
   fs.mkdirSync(path.join(ROOT, ".oracle"), { recursive: true });
-  const p = track(spawn(bin, args, { stdio: ["ignore", "pipe", "pipe"] }), path.join(ROOT, `.oracle/${log}.log`));
+  const p = track(spawn(bin, args, { env: { ...process.env, BLOD_ALLOW_PRIVATE_FETCH: "1" }, stdio: ["ignore", "pipe", "pipe"] }), path.join(ROOT, `.oracle/${log}.log`));
   await waitFor(`http://127.0.0.1:${port}/version`, 20000, p.status);
   return {
     name: "blod",

@@ -33,6 +33,15 @@ pub struct Entry {
     pub stamps: Vec<u64> = []
 }
 
+/// Fills in the timestamp of the commit.
+pub fn Entry.stamp(mut e: Entry, ts: u64) {
+    if e.stamps.len() == 0 { return }
+    let field = std.bytes.Bytes.new()
+    blod.push_key(mut field, .Some(blod.Val.Int(ts.to_i64())))
+    let bytes = field.into_vec()
+    for at in e.stamps { for i in 0..8u64 { e.key[at + i] = bytes[1 + i] } }
+}
+
 /// The part of a key that Postgres stores.
 pub fn stored_key(key: [u8]) -> Vec<u8> {
     if key.len() <= MAX_KEY { return key.to_vec() }

@@ -78,6 +78,9 @@ merged, change them only with their callers' agreement.
 
 - Commit on your branch in small steps, each one compiling. Never push, never rebase or edit another branch, never
   commit secrets. The lead merges.
+- The full gate takes about two minutes with the default `GATE_JOBS=4`. While others work, use `GATE_JOBS=2`.
+  `GATE_OUT=DIR` keeps the transcripts; `node conformance/lib/left.mjs DIR [SCENARIO]` lists what differs.
+- In scripts, search output for `identical`: when the reference dies, no `DIFF` line is printed either.
 - The machine is shared: one full gate per agent at a time. Use your own `--out` directory, free
   ports and databases named `blod_NAME_*`; drop them afterwards. Stop only processes you started.
 - Rebuild with `native/build.sh` after changing `native/`, `runtime/` or `sql/`: they are embedded in the library.

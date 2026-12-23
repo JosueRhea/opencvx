@@ -36,7 +36,11 @@ priv struct Request {
     size_bytes: str
     /// The new metadata document, if this commit writes one.
     meta: Option<blod.Val>
+    /// Set when documents contain the timestamp of this commit: what to encode again once it is known.
+    draft: Option<Draft>
 }
+
+priv struct Draft { txn: blod.Txn, entries: Vec<Entry> }
 
 /// How one commit of a group ended.
 priv enum Fate {
@@ -109,7 +113,17 @@ priv fn request(txn: blod.Txn, entries: [Entry], wall: u64, token: [u8; 16]) -> 
         size_docs: size_docs.into_str_lossy()
         size_bytes: size_bytes.into_str_lossy()
         meta
+        draft: if txn.writes.any({ w => match w.new { .Some(v) => v.wants_commit_ts(), .None => false } }) { .Some(Draft { txn: txn.clone(), entries: entries.to_vec() }) } else { .None }
     }
+}
+
+/// The request that `d` becomes at `ts`.
+priv fn stamped(d: Draft, r: Request, ts: u64) -> Request {
+    let txn = d.txn.clone()
+    for w in mut txn.writes { if w.new is .Some(v) { w.new = .Some(v.with_commit_ts(ts.to_i64())) } }
+    let entries = d.entries.clone()
+    for e in mut entries { e.stamp(ts) }
+    request(txn, entries, r.wall, r.token)
 }
 
 /// What a document adds to its table: one, and its size.
@@ -199,18 +213,26 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
     let ts = last
     let group = Group.new()
     let accepted: Vec<u64> = []
+    let ours: Vec<LogEntry> = []
     for i in 0..rs.len() {
         let clash: Option<str> = match judge(c.node, dep, rs[i].begin, last, rs[i].reads) { .Clean => .None, .Touched(t) => .Some(t), .Unsure => .Some("") }
         // What it read below the floor may have been half deleted.
         if rs[i].begin < low { clash = .Some("") }
         // The group behaves as if its commits had come one after another.
-        for j in accepted { if clash is .None { clash = touched_range(rs[j].keys, rs[i].reads) } }
+        for o in ours { if clash is .None { clash = touched_range(o.keys, rs[i].reads) } }
         if clash is .Some(table) {
             fates.push(.Conflict(table.clone()))
             continue
         }
         ts = std.num.max(ts + 1, rs[i].wall)
-        group.add(rs[i], ts)
+        if rs[i].draft is .Some(d) {
+            let r = stamped(d, rs[i], ts)
+            group.add(r, ts)
+            ours.push(LogEntry { ts, keys: r.keys.clone() })
+        } else {
+            group.add(rs[i], ts)
+            ours.push(LogEntry { ts, keys: rs[i].keys.clone() })
+        }
         accepted.push(i)
         fates.push(.Done(ts))
     }
@@ -237,12 +259,6 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
         if !sent { roll_back(mut c) }
         fail Trouble { why: "$e", sent, again: transient(e) }
     } }
-    let ours: Vec<LogEntry> = []
-    let at = last
-    for j in accepted {
-        at = std.num.max(at + 1, rs[j].wall)
-        ours.push(LogEntry { ts: at, keys: rs[j].keys.clone() })
-    }
     learn(c.node, dep, last, ts, move ours)
 }
 

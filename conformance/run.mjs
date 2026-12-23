@@ -6,6 +6,8 @@
 // node run.mjs --coverage            also list every part of the reference's surface not exercised
 // node run.mjs --coverage --owner W  only the items work package W owns
 // node run.mjs --app DIR             another app directory
+// node run.mjs --jobs N              N pairs of backends share the scenarios (default 4); the split is
+//                                    always the same for the same list and N
 // node run.mjs --out DIR             where the transcripts go; concurrent runs need their own
 import { spawn } from "node:child_process";
 import http from "node:http";
@@ -26,9 +28,10 @@ const inspect = (v) => JSON.stringify(v, (_, x) => (typeof x === "bigint" ? `${x
 
 async function echoServer() {
   const s = http.createServer(async (req, res) => {
+    req.on("error", () => {}); // a client that hangs up halfway
     const u = new URL(req.url, "http://x");
     let body = "";
-    for await (const c of req) body += c;
+    try { for await (const c of req) body += c; } catch { return; }
     if (u.pathname === "/json") return res.setHeader("content-type", "application/json").end('{"ok":true}');
     if (u.pathname === "/echo") return res.end(JSON.stringify({ method: req.method, body, x: req.headers["x-test"] }));
     if (u.pathname === "/redirect") return res.writeHead(302, { location: "/json" }).end();
@@ -61,8 +64,8 @@ function cli(dir, target, args, ms = 60000) {
 }
 const cleanCli = (s, dir) => s.replaceAll(dir, "<app>").replaceAll(fs.realpathSync(dir), "<app>").replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\d+(\.\d+)?m?s\b/g, "<dur>").replace(/\d{1,2}:\d{2}:\d{2}( [AP]M)?/g, "<clock>").replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏].*\n?/g, "").split("\n").map((l) => l.trimEnd()).filter((l) => l && !/^[-✔] (Imported|Importing)( "|$)/.test(l)); // progress frames depend on timing
 
-async function runAll(start, echo, [port, sitePort, proxyPort], log, tamper) {
-  log = `${log}-${process.pid}`; // several runs may share this checkout
+async function runAll(list, start, echo, [port, sitePort, proxyPort], log, tamper) {
+  log = `${log}-${process.pid}-${port}`; // several runs may share this checkout
   const direct = await start({ port, sitePort, log });
   const seen = new Set();
   const proxy = await recordingProxy(direct.url, proxyPort, seen, tamper);
@@ -75,8 +78,6 @@ async function runAll(start, echo, [port, sitePort, proxyPort], log, tamper) {
     const norm0 = makeNormalizer(target);
     out.push = [["deploy", norm0({ code: push.code, err: cleanCli(push.err, dir), out: cleanCli(push.out, dir) })]];
     if (push.code !== 0) return { out, seen, target: direct.name, failed: push.err.slice(-3000) };
-    const list = Object.entries(scenarios).filter(([n]) => !only || only.includes(n));
-    // The heavy, independent scenarios overlap; anything touching shared tables stays in order.
     for (const [name, fn] of list) {
       const norm = makeNormalizer(target);
       const lines = [];
@@ -128,15 +129,28 @@ const twin = flag("self") || flag("sabotage");
 const candidate = twin ? startOracle : (await import("./lib/blod.mjs")).startBlod;
 // Four small lies: a number, an error text, a document order and a boolean.
 const lies = (s) => s.replace(/"value":1(?=[,}])/g, '"value":2').replace(/nonexistent/g, "missing").replace(/"value":\["([^"]+)","([^"]+)"/g, '"value":["$2","$1"').replace(/"value":true/g, '"value":false');
-const ports = await freePorts(6);
-const [a, b] = await Promise.all([runAll(startOracle, echo, ports.slice(0, 3), "reference"), runAll(candidate, echo, ports.slice(3), "candidate", flag("sabotage") ? lies : undefined)]);
+// Each pair of backends takes a share. Shares are balanced by how long the scenarios took when
+// timing.json was written, and otherwise do not depend on the machine.
+const timed = JSON.parse(fs.readFileSync(path.join(ROOT, "timing.json"), "utf8"));
+const all = Object.entries(scenarios).filter(([n]) => !only || only.includes(n));
+const jobs = Math.max(1, Math.min(+(opt("jobs") ?? 4), all.length));
+const cost = ([n]) => timed[n] ?? 1000;
+const shares = Array.from({ length: jobs }, () => []);
+for (const s of [...all].sort((x, y) => cost(y) - cost(x) || x[0].localeCompare(y[0]))) shares.reduce((m, x) => (x.reduce((n, y) => n + cost(y), 0) < m.reduce((n, y) => n + cost(y), 0) ? x : m)).push(s);
+for (const s of shares) s.sort((x, y) => all.indexOf(x) - all.indexOf(y));
+const join = (rs) => ({ out: Object.assign({}, ...rs.map((r) => r.out)), timing: Object.assign({}, ...rs.map((r) => r.timing)), seen: new Set(rs.flatMap((r) => [...r.seen])), failed: rs.map((r) => r.failed).find(Boolean) });
+const ports = await freePorts(6 * jobs);
+const pairs = await Promise.all(shares.map((s, i) => Promise.all([runAll(s, startOracle, echo, ports.slice(6 * i, 6 * i + 3), "reference"), runAll(s, candidate, echo, ports.slice(6 * i + 3, 6 * i + 6), "candidate", flag("sabotage") ? lies : undefined)])));
+const [a, b] = [join(pairs.map((p) => p[0])), join(pairs.map((p) => p[1]))];
+a.out = Object.fromEntries(["push", ...all.map(([n]) => n)].filter((n) => a.out[n]).map((n) => [n, a.out[n]]));
 echo.stop();
 const outDir = path.resolve(opt("out") ?? path.join(ROOT, ".out"));
 fs.mkdirSync(outDir, { recursive: true });
-fs.writeFileSync(path.join(ROOT, ".out/reference.json"), JSON.stringify(a.out, null, 1));
-fs.writeFileSync(path.join(ROOT, ".out/candidate.json"), JSON.stringify(b.out, null, 1));
+fs.writeFileSync(path.join(outDir, "reference.json"), JSON.stringify(a.out, null, 1));
+fs.writeFileSync(path.join(outDir, "candidate.json"), JSON.stringify(b.out, null, 1));
+fs.writeFileSync(path.join(outDir, "timing.json"), JSON.stringify(a.timing, null, 1));
 const cov = coverage(a.seen);
-fs.writeFileSync(path.join(ROOT, ".out/coverage.json"), JSON.stringify(cov, null, 1));
+fs.writeFileSync(path.join(outDir, "coverage.json"), JSON.stringify(cov, null, 1));
 
 // A reference that failed to run proves nothing about the candidate.
 const broken = Object.entries(a.out).flatMap(([n, ls]) => ls.filter(([l]) => l === "scenario aborted" || l === "backend died").map(([l, v]) => `${n}: ${l}: ${v}`));

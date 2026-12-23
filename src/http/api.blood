@@ -97,8 +97,8 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
         "/api/run_test_function" => .Some(run_test_function(hub, mut k, mut c, mut f, r)?)
         "/api/shapes2" => .Some(shapes(hub, mut k, mut c, mut f, r)?)
         "/api/delete_tables" => {
-            let p = push(hub, mut k, mut c, mut f, r)?
-            blod.data.delete_tables(mut k, mut c, p.d.id, unpacked(r)?)?
+            let d = administered(hub, mut c, mut f, r)?
+            blod.data.delete_tables(mut k, mut c, d.id, unpacked(r)?)?
             .Some(empty(200))
         }
         _ => {

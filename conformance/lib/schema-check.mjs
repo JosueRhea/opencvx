@@ -10,7 +10,7 @@ await admin.query(`CREATE DATABASE ${name}`);
 url.pathname = "/" + name;
 const db = new pg.Client({ connectionString: url.href });
 let bad = 0;
-const scan = (dir, limit) => `SELECT s.key, d.body FROM (SELECT * FROM (SELECT DISTINCT ON (key) key, ts, tbl, id FROM idx WHERE dep=2 AND ix=16 AND key>='\\x00000010' AND key<'\\x00000800' AND ts<=3 ORDER BY key ${dir}, ts DESC) v WHERE id IS NOT NULL LIMIT ${limit}) s, LATERAL (SELECT body FROM docs WHERE dep=2 AND tbl=s.tbl AND id=s.id AND ts=s.ts) d ORDER BY s.key ${dir}`;
+const scan = (dir, limit) => `SELECT s.key, d.body FROM (SELECT * FROM (SELECT DISTINCT ON (key) key, ts, tbl, id FROM idx WHERE dep=2 AND ix=16 AND key>='\\x00000010' AND key<'\\x00000800' AND ts<=3 ORDER BY key ${dir}, ts DESC) v WHERE id IS NOT NULL LIMIT ${limit}) s, LATERAL (SELECT body FROM docs WHERE dep=2 AND tbl=s.tbl AND id=s.id AND ts<=3 ORDER BY ts DESC LIMIT 1) d ORDER BY s.key ${dir}`;
 try {
   await db.connect();
   await db.query(fs.readFileSync(new URL("../../sql/schema.sql", import.meta.url), "utf8"));

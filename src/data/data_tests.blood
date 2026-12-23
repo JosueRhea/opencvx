@@ -133,7 +133,7 @@ test "every commit timestamp in a key is found" {
     w.new = .Some(doc.clone())
     let entries = blod.store.entries_of(meta, [w])
     assert entries.len() == 2
-    entries[1].key = entries[1].key.clone()
+    entries[1].stamp(1234567890123)
     assert entries[1].key == blod.store.index_key(["k"], doc.with_commit_ts(1234567890123))
 }
 

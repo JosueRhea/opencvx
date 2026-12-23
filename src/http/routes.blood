@@ -40,7 +40,8 @@ priv fn api(move path: str, move methods: str, size: Size, slow: bool) -> Route 
 priv fn bare(move path: str, move methods: str) -> Route { Route { path, methods, size: .None, slow: false, cors: false } }
 priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", size: .Site, slow: true, cors: false } }
 
-const ROUTES: [Route; 26] = [
+/// The first that fits counts.
+const ROUTES: [Route; 45] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -62,6 +63,26 @@ const ROUTES: [Route; 26] = [
     api("/api/deploy2/wait_for_schema", "POST", .Push, true)
     api("/api/deploy2/finish_push", "POST", .Push, true)
     api("/api/update_environment_variables", "POST", .Large, false)
+    api("/api/list_environment_variables", "GET,HEAD", .None, false)
+    api("/api/v1/list_environment_variables", "GET,HEAD", .None, false)
+    api("/api/v1/update_environment_variables", "POST", .Large, false)
+    api("/api/v1/environment_variables", "GET,HEAD,PATCH", .Large, false)
+    api("/api/update_canonical_url", "POST", .Large, false)
+    api("/api/v1/update_canonical_url", "POST", .Large, false)
+    api("/api/v1/get_canonical_urls", "GET,HEAD", .None, false)
+    api("/api/v1/deployment_info", "GET,HEAD", .None, false)
+    api("/api/v1/pause_deployment", "POST", .Large, false)
+    api("/api/v1/unpause_deployment", "POST", .Large, false)
+    api("/api/get_config", "POST", .Large, false)
+    api("/api/push_config", "POST", .Push, true)
+    api("/api/prepare_schema", "POST", .Push, true)
+    api("/api/deploy2/evaluate_push", "POST", .Push, true)
+    api("/api/deploy2/report_push_completed", "POST", .Large, false)
+    api("/api/schema_state/{}", "GET,HEAD", .None, false)
+    api("/api/get_indexes", "GET,HEAD", .None, false)
+    api("/api/delete_component", "POST", .Large, false)
+    // data
+    api("/api/delete_tables", "POST", .Large, false)
     // Everything that is not below /api.
     api("/", "GET,HEAD", .None, false)
     api("/instance_name", "GET,HEAD", .None, false)

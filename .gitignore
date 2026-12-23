@@ -2,7 +2,7 @@
 native/build/
 native/lib/
 bin/
-node_modules/
+node_modules
 conformance/apps/*/convex/_generated/
 .env.local
 *.log
