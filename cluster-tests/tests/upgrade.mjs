@@ -63,9 +63,12 @@ export default async (t, flag) => {
       }
     });
     const restart = async (n, bin) => {
-      const gone = new Promise((r) => n.p.child.once("exit", r));
-      n.signal("SIGTERM");
-      await gone;
+      // The last upgrade ends all others by themselves, perhaps before we ask.
+      if (n.status() === null) {
+        const gone = new Promise((r) => n.p.child.once("exit", r));
+        n.signal("SIGTERM");
+        await gone;
+      }
       n.bin = bin;
       await n.start(false);
     };
