@@ -22,7 +22,7 @@ x-node: &node
   cap_add: [CHOWN, DAC_OVERRIDE, KILL, NET_ADMIN, SETGID, SETUID]
   tmpfs: ["/var/tmp:exec,mode=755,size=${BLOD_NODE_DISK:-2g}"]
   security_opt: ["no-new-privileges:true"]
-  # Without them one node could take the memory of Postgres and of the other. See "Sizes" in docs/deploy.md.
+  # Without them one node could take the memory of Postgres and of the other. See "Memory" in docs/capacity.md.
   mem_limit: ${BLOD_MEMORY:-4g}
   pids_limit: 8192
   # A node that is told to stop finishes what runs for up to 30 seconds.

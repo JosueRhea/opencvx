@@ -18,9 +18,29 @@
 
 ## What is not proven
 
-- **It has never run in production.** Everything here comes from tests on one laptop.
+- **It has never run in production.** Everything here comes from tests.
 - **Growing over several machines.** All nodes were on the same machine in every test.
-- **amd64.** The image was built and started under emulation only. The test suites ran on arm64.
 - **A real S3 store.** Tests used a small substitute.
 - **Encrypted connections to Postgres** use the TLS of the Blood packages, which nobody has audited. Clients' TLS ends at the load balancer.
 - **Blood itself** is young. The compiler version is fixed, and a fault in it would be a fault in blod.
+
+## A trial with a large app
+
+On 23 December 2026 a real app with about 2.4 million documents, without its files, ran on Convex's backend and on blod next to each other, on one
+rented server (16 cores of an AMD Genoa, 32 GB). Both got the same calls. While functions wrote, neither could reach the internet.
+
+| | Convex | blod |
+|---|---|---|
+| Import of the backup | 25 min 17 s | 20 min 0 s |
+| 2,594 queries | | the same answers, but for 2 that depend on the time and 113 with a warning about their duration |
+| 2,326 mutations | | 2,165 the same; the rest differs in times, warnings, random values and what follows from them, except for two records (below) |
+| First call of a query, median | 337 ms | 368 ms |
+| The same again, from the cache | 2.3 ms | 2.8 ms |
+| Different queries, 12 at a time | 20.4 per second | 18.7 per second |
+| 60 actions at once | 11 to 15 s | 13 to 23 s |
+
+- The import shared the machine with the other one for about half of the time, so these two numbers are rough.
+- **Two of the records differ for a reason that is not proven:** a total that one of the servers had updated and the other had not. Actions that failed
+  without internet probably caused it.
+- **After a restart** a node has to load a large app again: its first calls take about 4 seconds, the first text search about 6.
+- blod needs much more memory for such an app than for small ones ([capacity.md](capacity.md#memory)).
