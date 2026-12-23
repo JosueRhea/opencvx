@@ -34,10 +34,9 @@ pub fn run_source(mut k: Caches, mut c: blod.store.Db, home: blod.Val, asked: bl
     let wrappers: Vec<u8> = Vec.filled(Jsx.wrappers_len(), 0u8)
     Jsx.wrappers_copy(mut wrappers)
     push_module(mut pack, "_system/repl/wrappers.js", std.text.from_utf8_lossy(wrappers))
-    let (begin, meta_ts) = blod.store.latest(mut c, call.dep)?
-    load_meta(mut k, mut c, call.dep, begin, meta_ts)?
-    let meta: blod.store.Meta = match k.metas.get_view(call.dep) { .Some(m) => m.to_owned(), .None => fail vanished() }
-    meta = blod.deploy.with_origin(meta, home)
+    let (begin, m) = blod.store.meta_now(mut c, call.dep)?
+    let meta = m.with({ meta => blod.deploy.with_origin(meta, home) })
+    std.sync.Shared.release(move m)
     if standstill(meta) is .Some(why) { return Settled { ran: Ran { result: .Err(refused(why)) }, ts: begin }.outcome(call) }
     let env = environment(meta, call.component)
     let about = about_source(mut k, pack, path, env)?

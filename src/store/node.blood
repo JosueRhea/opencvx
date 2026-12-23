@@ -13,6 +13,7 @@ pub struct Node {
     priv logs: std.sync.Shared<std.sync.Mutex<Logs>>
     priv bells: std.sync.Shared<Bells>
     priv search: std.sync.Shared<Shelves>
+    priv metas: std.sync.Shared<Metas>
     priv paces: std.sync.Shared<std.sync.Mutex<Map<u64, Pace>>>
     /// How many bytes a deployment may write in a second. 0 is no limit.
     pub write_limit: u64
@@ -50,20 +51,22 @@ pub fn Node.new() -> Node {
         logs: std.sync.Shared.new_mutex<Logs>(Logs { of: Map.new(), bytes: 0 })
         bells: std.sync.Shared.new<Bells>(Bells { all: bells, news: std.sync.Semaphore.new(0), work: std.sync.Semaphore.new(0), ends: std.sync.Atomic.new(false) })
         search: std.sync.Shared.new<Shelves>(Shelves.new())
+        metas: std.sync.Shared.new<Metas>(Metas.new())
         paces: std.sync.Shared.new_mutex<Map<u64, Pace>>(Map.new())
         write_limit: 4_194_304
     }
 }
 
-pub fn Node.share(n: Node) -> Node { Node { turns: n.turns.share(), logs: n.logs.share(), bells: n.bells.share(), search: n.search.share(), paces: n.paces.share(), write_limit: n.write_limit } }
+pub fn Node.share(n: Node) -> Node { Node { turns: n.turns.share(), logs: n.logs.share(), bells: n.bells.share(), search: n.search.share(), metas: n.metas.share(), paces: n.paces.share(), write_limit: n.write_limit } }
 
 pub fn Node.release(move n: Node) {
-    let Node { turns, logs, bells, search, paces, .. } = move n
+    let Node { turns, logs, bells, search, metas, paces, .. } = move n
     std.sync.Shared.release_mutex(move turns)
     std.sync.Shared.release_mutex(move logs)
     std.sync.Shared.release_mutex(move paces)
     std.sync.Shared.release(move bells)
     std.sync.Shared.release_with(move search, { move s => s.close() })
+    std.sync.Shared.release_with(move metas, { move m => m.close() })
 }
 
 priv fn take_bell(n: Node) -> Option<u64> { n.turns.with_mutex { mut t => (try t.free.pop()).ok() } }

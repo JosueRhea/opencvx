@@ -48,6 +48,9 @@
 #include <thread>
 #include <unordered_map>
 #include <vector>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 
 using namespace v8;
 using Clock = std::chrono::steady_clock;
@@ -209,14 +212,12 @@ struct Runner {
   bool may_import = false;
   double clock = std::numeric_limits<double>::quiet_NaN();
   bool looked = false;
-  // What this isolate has of `g_code`, and of `g_warm` if it is the warm one of a thread or else of
+  // What this isolate has of `g_code`, and of `g_warm` if it is a warm one of a thread or else of
   // `g_memory`.
   size_t code = 0, memory = 0;
   bool warm = false;
   // What it held after the last full collection.
   size_t live = 0;
-  // Tells isolates apart, also those that are gone.
-  uint64_t number = 0;
   // Bytes of messages that Blood has not taken yet.
   size_t queued = 0;
   // CPU accounting: only time spent inside V8 counts against the budget, and only while the machine
@@ -2031,14 +2032,15 @@ size_t max_memory() {
 }
 std::atomic<size_t> g_code{0}, g_memory{0};
 
-// The thread inside V8 has room of its own, so the one isolate that it uses again and again for what
-// never waits does not count with those that do. If it did, a dozen busy threads with a large app would
-// fill `max_memory`, and each run would end with a collection that forgets all compiled code. There are
-// limits to this too: many threads, or a small machine. What only comes back from an action gets no more
-// than half, so that the threads for queries and mutations always find room.
+// The thread inside V8 has room of its own, so the isolates that it uses again and again for what never waits
+// do not count with those that do. If they did, a dozen busy threads with a large app would fill `max_memory`,
+// and each run would end with a collection that forgets all compiled code. A thread needs one for each level of
+// functions that call others. There are limits to this too: many threads, or a small machine. What only comes
+// back from an action gets no more than half, so that the threads for queries and mutations always find room.
+constexpr int kWarm = 3;
 constexpr size_t kMaxWarm = size_t{2560} << 20;
 std::atomic<size_t> g_warm{0};
-thread_local uint64_t t_warm = 0;
+thread_local int t_warm = 0;
 
 void count(Runner* r, size_t code, size_t memory) {
   g_code += code - r->code;
@@ -2047,12 +2049,12 @@ void count(Runner* r, size_t code, size_t memory) {
   r->memory = memory;
 }
 
-// Makes `r` the warm isolate of this thread if it has none, or lets it count with the others.
+// Makes `r` a warm isolate of this thread if there is room, or lets it count with the others.
 void set_warm(Runner* r, bool warm, bool idle = false) {
   static const size_t most = std::min(kMaxWarm, machine_memory() / 4);
-  if (warm && t_warm != r->number && (t_warm || g_warm + r->memory > (idle ? most / 2 : most))) warm = false;
-  if (warm) t_warm = r->number; else if (t_warm == r->number) t_warm = 0;
+  if (warm && !r->warm && (t_warm >= kWarm || g_warm + r->memory > (idle ? most / 2 : most))) warm = false;
   if (warm == r->warm) return;
+  t_warm += warm ? 1 : -1;
   (r->warm ? g_warm : g_memory) -= r->memory;
   r->warm = warm;
   (r->warm ? g_warm : g_memory) += r->memory;
@@ -2240,6 +2242,12 @@ void jsx_init(int32_t allow_private) {
     // JavaScript sees one time zone and one language wherever the node runs.
     setenv("TZ", "UTC", 1);
     setenv("LC_ALL", "en_US.UTF-8", 1);
+#ifdef __GLIBC__
+    // Otherwise glibc learns from the first large value, such as the code of an app, to keep the room of all that
+    // follow, for each thread by itself: a node would grow by a gigabyte.
+    mallopt(M_MMAP_THRESHOLD, 512 << 10);
+    mallopt(M_TRIM_THRESHOLD, 1 << 20);
+#endif
     tzset();
     curl_global_init(CURL_GLOBAL_DEFAULT);
     g_multi = curl_multi_init();
@@ -2321,9 +2329,7 @@ int32_t jsx_bundle_put(const char* id, size_t n, const uint8_t* pack, size_t len
 
 int64_t jsx_new(uint64_t heap_mb) {
   std::call_once(g_snapshot_once, take_snapshot);
-  static std::atomic<uint64_t> made{0};
   auto* r = new Runner();
-  r->number = ++made;
   r->alloc = std::make_unique<Buffers>(r);
   Isolate::CreateParams p;
   p.array_buffer_allocator = r->alloc.get();
@@ -2360,7 +2366,7 @@ void jsx_free(int64_t h) {
 // Whether there is room for the native code of another run that may wait for long.
 int32_t jsx_room() { return g_code < kMaxCode; }
 
-// Whether its thread keeps an isolate that has ended: 2 if it is the warm one, 1 if there is plenty of room.
+// Whether its thread keeps an isolate that has ended: 2 if it is a warm one, 1 if there is plenty of room.
 // Idle ones that count with the waiting actions would take their room for ever.
 int32_t jsx_keep(int64_t h) { return reinterpret_cast<Runner*>(h)->warm ? 2 : g_memory < max_memory() / 4; }
 

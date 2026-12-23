@@ -209,9 +209,15 @@ priv fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db
 
 /// Runs the HTTP action that `r` asks for. It answers on `r.conn` by itself.
 pub fn http_action(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, dep: u64, r: blod.http.HttpCall) needs { Env } fails { blod.StoreError } {
+    let (_, m) = blod.store.meta_now(mut c, dep)?
+    let done: Result<(), blod.StoreError> = m.with({ meta => try http_action_of(hub, mut k, mut c, meta, dep, r) })
+    std.sync.Shared.release(move m)
+    match done { .Ok(_) => {}, .Err(e) => fail e }
+}
+
+priv fn http_action_of(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, meta: blod.store.Meta, dep: u64, r: blod.http.HttpCall) needs { Env } fails { blod.StoreError } {
     let method = if r.method == "HEAD" { "GET" } else { r.method.clone() }
     let path = match (try std.url.parse(r.url)) { .Ok(u) => u.path.clone(), .Err(_) => "/" }
-    let meta = current_meta(mut k, mut c, dep)?
     let (began, entered) = (std.time.wall_ns(), std.sys.Clock.now())
     if standstill(meta) is .Some(why) { site_failure(hub, r.conn, r.request_id, refused(why)); return }
     if blod.deploy.route_http(meta, method, path) is .Some(found) {

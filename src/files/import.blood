@@ -861,7 +861,7 @@ fn Importer.step(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db)
         if (try x.after.pop()).ok() is .Some(meta) && meta.ts == changed {
             return Step { tx: blod.data.Tx.new(x.dep, begin, "", now_ms().to_f64(), .Mutation, .None), meta }
         }
-        let now = blod.exec.current_meta(mut k, mut c, x.dep)?
+        let now = blod.exec.current_meta(mut c, x.dep)?
         x.after = [blod.store.Meta.read(x.dep, afterwards(now.raw, plan_of(x.doc), x.want.mode == "ReplaceAll"), now.ts)]
     }
     fail trouble("the metadata keeps changing")

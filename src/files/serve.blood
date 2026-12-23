@@ -147,7 +147,7 @@ pub fn upload(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
     let invalid = blod.ApiError { status: 401, code: "StorageTokenInvalid", message: "Couldn't decode the StoreFileAuthorization token" }
     let .Some((made, id)) = open_token(d.secret, UPLOAD, token) else { fail invalid }
     if now_ms() > made + UPLOAD_MS { fail blod.ApiError { status: 401, code: "StorageTokenExpired", message: "Store File Authorization expired" } }
-    let meta = blod.exec.current_meta(mut k, mut c, d.id)?
+    let meta = blod.exec.current_meta(mut c, d.id)?
     let component = if id == "" { "" } else { component_at(meta, id) ?? fail invalid }
     let mime: Option<str> = match r.header("content-type") {
         .Some(t) => .Some(normal_mime(t.to_owned()) ?? fail bad_header("content-type"))

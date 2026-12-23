@@ -113,7 +113,7 @@ priv fn count_known(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
         }
         let spoiled: Vec<(str, u64)> = []
         if t.spoiled.len() > 0 {
-            let meta = blod.exec.current_meta(mut k, mut c, t.dep)?
+            let meta = blod.exec.current_meta(mut c, t.dep)?
             t.spoiled.for_each({ at, n => {
                 let cut = at.find("\n") ?? 0
                 let place: str = at[std.num.min(cut + 1, at.len())..].clone()

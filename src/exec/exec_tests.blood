@@ -137,31 +137,33 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             for h in hs { Jsx.end(h); Jsx.free(h) }
         }
         .Warm => {
-            // A thread has one, and what may wait counts with all that does.
+            // A thread has three, for functions that call others. What may wait counts with all that does.
             let pack = pack_of("export default { invokeQuery: async () => 'x', invokeAction: async () => { await new Promise((r) => setTimeout(r, 60000)); } };")
             assert Jsx.bundle_put("warm", pack) == 0
             let t = Target { path: "f.js", name: "default", bundle: "warm", env: "{}", pushed: 0.0, about: .Null }
-            let (a, b) = (Jsx.new(HEAP_MB), Jsx.new(HEAP_MB))
-            let _ = Jsx.begin(a, "warm", init_text("query", "[]", t, "", ""), 1000, 0)
-            let _ = Jsx.begin(b, "warm", init_text("query", "[]", t, "", ""), 1000, 0)
-            assert Jsx.keep(a) == 2 && Jsx.keep(b) != 2
-            Jsx.end(b)
-            Jsx.end(a)
-            assert Jsx.keep(a) == 2 && Jsx.keep(b) != 2
+            let hs: Vec<i64> = []
+            for _i in 0..4 {
+                let h = Jsx.new(HEAP_MB)
+                let _ = Jsx.begin(h, "warm", init_text("query", "[]", t, "", ""), 1000, 0)
+                hs.push(h)
+            }
+            let (a, b, c, d) = (hs[0], hs[1], hs[2], hs[3])
+            assert Jsx.keep(a) == 2 && Jsx.keep(b) == 2 && Jsx.keep(c) == 2 && Jsx.keep(d) != 2
+            Jsx.end(d)
+            assert Jsx.keep(d) != 2
             let _ = Jsx.begin(a, "warm", init_text("action", "[]", t, "", ""), 1000, 7)
             assert Jsx.keep(a) != 2
-            Jsx.end(b)
-            assert Jsx.keep(b) == 2
+            Jsx.end(d)
+            assert Jsx.keep(d) == 2
             Jsx.end(a)
             assert Jsx.keep(a) != 2
             let pool = Pool.new()
-            pool_give(mut pool, b, true)
+            pool_give(mut pool, d, true)
             pool_give(mut pool, a, true)
-            // What an action leaves behind does not take the place of the warm one.
-            assert pool_take(mut pool) == b
+            // What an action leaves behind does not take the place of a warm one.
+            assert pool_take(mut pool) == d
             assert pool_take(mut pool) == a
-            Jsx.free(b)
-            Jsx.free(a)
+            for h in hs { Jsx.free(h) }
         }
         .Litter => {
             // Each of these actions has made 40 MB of garbage when it begins to wait, as loading a large app does.
@@ -202,7 +204,7 @@ test "a greedy function is stopped, and the next one runs" { provide { std.sys.H
 test "a run leaves nothing behind" { provide { std.sys.Host, blod.exec.Jsx } { check(.Leaks) } }
 test "the host takes any bytes" { provide { std.sys.Host, blod.exec.Jsx } { check(.Garbage) } }
 test "waiting costs no thread" { provide { std.sys.Host, blod.exec.Jsx } { check(.Waiting) } }
-test "a thread keeps one isolate warm" { provide { std.sys.Host, blod.exec.Jsx } { check(.Warm) } }
+test "a thread keeps a few isolates warm" { provide { std.sys.Host, blod.exec.Jsx } { check(.Warm) } }
 test "actions that wait do not keep their garbage" { provide { std.sys.Host, blod.exec.Jsx } { check(.Litter) } }
 test "positions come from source maps" { provide { std.sys.Host, blod.exec.Jsx } { check(.Positions) } }
 

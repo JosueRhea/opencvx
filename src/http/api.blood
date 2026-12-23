@@ -327,7 +327,7 @@ priv fn run_test_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.st
     if opt_text_at(module, 3) is .Some(e) && e != "isolate" { fail bad("InvalidTestQueryEnvironment", "Test queries must use the Convex runtime.") }
     let args = try { read_args(text_at(got, 2))? } catch { blod.BadValue { why } => fail bad("InvalidArguments", why) }
     let component = match opt_text_at(got, 4) {
-        .Some(id) => blod.deploy.component_with_id(blod.exec.current_meta(mut k, mut c, d.id)?, id) ?? fail internal()
+        .Some(id) => blod.deploy.component_with_id(blod.exec.current_meta(mut c, d.id)?, id) ?? fail internal()
         .None => ""
     }
     let call = blod.Call { dep: d.id, component, path, kind: .Query, args, caller: .Admin(.None), request_id: new_request_id(), allow_internal: true, journal: .None, via: blod.Via { by: "Tester" } }

@@ -571,7 +571,7 @@ pub fn delete_tables(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, bo
     let names = blod.store.strings(v, "tableNames")
     for _attempt in 0..20 {
         let (begin, _) = blod.store.latest(mut c, dep)?
-        let meta = blod.exec.current_meta(mut k, mut c, dep)?
+        let meta = blod.exec.current_meta(mut c, dep)?
         if meta.ts > begin { continue }
         let id = blod.store.text_of(v, "componentId")
         let path = if id == "" { "" } else { component_path(meta, id) ?? fail blod.ApiError { status: 404, code: "ComponentNotFound", message: "Component $id not found" } }

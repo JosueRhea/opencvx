@@ -127,7 +127,7 @@ priv fn wished(mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Depl
     let request_id = new_request_id()
     let args = try { read_args(w.args)? } catch { blod.BadValue { why } => {
         // The function comes first: if there is none, its arguments do not matter.
-        let meta = blod.exec.current_meta(mut k, mut c, d.id)?
+        let meta = blod.exec.current_meta(mut c, d.id)?
         if kind_of(meta, w.component, w.path, w.internal) is .None { return .Err(refused(request_id, missing(w.path, w.component, w.internal))) }
         let (module, name) = blod.exec.split_path(w.path)
         return .Err(refused(request_id, "Invalid arguments for $module${if name == "default" { "" } else { ":$name" }}: $why"))
@@ -263,10 +263,12 @@ priv fn kind_of(meta: blod.store.Meta, component: str, path: str, internal: bool
 
 /// Runs a function of any kind. `None` if it is an action, which answers `r` when it is done.
 priv fn call_any(hub: blod.Hub, r: blod.net.Request, mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, who: blod.Caller, path: str, args: str, component: str, internal: bool) -> Option<blod.Outcome> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let meta = blod.exec.current_meta(mut k, mut c, d.id)?
+    let (_, m) = blod.store.meta_now(mut c, d.id)?
     // The root exists even before the first push.
-    if component != "" && meta.raw_component(component) is .None { fail internal_error("no component '$component'") }
-    let .Some(kind) = kind_of(meta, component, path, internal) else {
+    let (exists, kind) = m.with({ meta => (component == "" || meta.raw_component(component) is .Some(_), kind_of(meta, component, path, internal)) })
+    std.sync.Shared.release(move m)
+    if !exists { fail internal_error("no component '$component'") }
+    let .Some(kind) = kind else {
         return .Some(refused(new_request_id(), missing(path, component, true)))
     }
     match wished(mut k, mut c, d, who, Wish { path: path.clone(), args: args.clone(), component: component.clone(), kind, internal, from: origin_of(r) })? {

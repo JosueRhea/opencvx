@@ -91,7 +91,7 @@ fn caller_of(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: bl
             .Admin(acting_as.clone())
         }
         .User(jwt) => {
-            let providers = blod.exec.auth_providers(mut k, mut c, d.id)?
+            let providers = blod.exec.auth_providers(mut c, d.id)?
             let .Some(v) = blod.auth.judge(hub, d.id, providers, jwt, .Http(r.clone()))? else { fail blod.ApiError { status: ASIDE, code: "", message: "" } }
             .User(v.claims)
         }

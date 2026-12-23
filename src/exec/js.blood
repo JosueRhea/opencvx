@@ -120,6 +120,6 @@ priv fn pool_take(mut p: Pool) -> i64 needs { Jsx } {
 priv fn pool_give(mut p: Pool, h: i64, healthy: bool) needs { Jsx } {
     Jsx.end(h)
     let keep = if healthy && p.idle.len() < MAX_IDLE && Jsx.room() != 0 { Jsx.keep(h) } else { 0 }
-    // The warm one goes on top. Any other would be used in its place, and lose its compiled code each time.
+    // Warm ones go on top. Any other would be used in their place, and lose its compiled code each time.
     if keep == 2 { p.idle.push(h) } else if keep == 1 { try { p.idle.insert(0, h)? } catch { NotFound { .. } => Jsx.free(h) } } else { Jsx.free(h) }
 }

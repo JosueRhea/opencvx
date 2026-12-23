@@ -363,7 +363,7 @@ priv fn Session.caller_of(s: Session, hub: blod.Hub, mut k: blod.exec.Caches, mu
             .Some((.Admin(acting_as.clone()), .Key { key: value.clone(), seen: std.sys.Clock.now() }))
         }
         .User(jwt) => {
-            let .Some(v) = blod.auth.judge(hub, s.dep, blod.exec.auth_providers(mut k, mut c, s.dep)?, jwt, .Session(s.conn))? else { return .None }
+            let .Some(v) = blod.auth.judge(hub, s.dep, blod.exec.auth_providers(mut c, s.dep)?, jwt, .Session(s.conn))? else { return .None }
             .Some((.User(v.claims), .Until(v.until)))
         }
     }

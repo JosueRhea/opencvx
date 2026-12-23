@@ -13,11 +13,10 @@ const PAGE_ROWS: u64 = 500
 
 /// The newest metadata together with a snapshot that contains it.
 pub fn snapshot(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> (u64, blod.store.Meta) needs { blod.exec.Env } fails { blod.StoreError } {
-    loop {
-        let (begin, _) = blod.store.latest(mut c, dep)?
-        let meta = blod.exec.current_meta(mut k, mut c, dep)?
-        if meta.ts <= begin { return (begin, meta) }
-    }
+    let (begin, m) = blod.store.meta_now(mut c, dep)?
+    let meta = m.with({ meta => meta.clone() })
+    std.sync.Shared.release(move m)
+    (begin, meta)
 }
 
 /// Replaces the metadata, and writes `more` and what the audit log says about it. `None` when somebody else

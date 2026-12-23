@@ -41,7 +41,7 @@ priv fn write_docs(mut c: Db, dep: u64, from: u64, to: u64, add: u64) needs { Io
 priv fn tally(mut c: Db, sql: str) -> u64 needs { Io } fails { blod.StoreError } { num(query(mut c, "SELECT count(*) FROM $sql", [])?, 0, 0) }
 
 @derive(Copy)
-priv enum Case { Once, Checks, Drops, Floor, Sizes, Bundles, Reads, Stuck, Tick, Search }
+priv enum Case { Once, Checks, Drops, Floor, Sizes, Bundles, Reads, Stuck, Tick, Search, Metas }
 
 /// Runs a check with a fresh database and a deployment in it, and cleans up when it succeeds.
 priv fn in_rig(what: Case) needs { Io, std.sys.Fs, std.test.Asserts } fails { blod.StoreError } {
@@ -60,6 +60,7 @@ priv fn in_rig(what: Case) needs { Io, std.sys.Fs, std.test.Asserts } fails { bl
             .Stuck => check_stuck(mut c, d.id, url)?
             .Tick => check_tick(mut c, d.id)?
             .Search => check_search(mut c, d.id, url)?
+            .Metas => check_metas(mut c, d.id)?
         })
     } catch { e => .Err(e) }
     c.close()
@@ -306,3 +307,41 @@ test "packages for Node.js are bundles in use" {
     assert uses_of(raw).bundles == ["0a", "0b"]
     assert duties(raw, blod.Val.empty_obj(), 0).add.len() == 2
 }
+
+/// How many deployments' metadata this node keeps.
+priv fn kept(c: Db) -> u64 { c.node.metas.with({ m => m.list.with({ mut all => all.len() }) }) }
+
+priv fn words_of(mut c: Db, dep: u64, at: u64, meta_ts: u64) -> str needs { Io } fails { blod.StoreError } {
+    let m = meta_at(mut c, dep, at, meta_ts)?
+    let out = m.with({ meta => "${meta.ts} ${meta.raw.field("env") is .Some(_)} ${meta.components.len()}" })
+    std.sync.Shared.release(move m)
+    out
+}
+
+priv fn check_metas(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+    let first = latest(mut c, dep)?
+    assert words_of(mut c, dep, first.0, first.1)? == "${first.1} true 0"
+    assert kept(c) == 1
+    push_meta(mut c, dep, meta_text(PLAIN))?
+    let (last, changed) = latest(mut c, dep)?
+    assert changed > first.1
+    // Whoever still looks at the older snapshot gets what was true then, and nobody else gets that.
+    assert words_of(mut c, dep, first.0, changed)? == "0 true 0"
+    assert words_of(mut c, dep, last, changed)? == "$changed true 1"
+    assert words_of(mut c, dep, first.0, changed)? == "0 true 0"
+    assert words_of(mut c, dep, last, changed)? == "$changed true 1"
+    assert kept(c) == 1
+    // Another deployment has its own.
+    let e = create_deployment(mut c, "e", [1], first_meta())?
+    let other = latest(mut c, e.id)?
+    assert words_of(mut c, e.id, other.0, other.1)? == "${other.1} true 0"
+    assert kept(c) == 2
+    // When there is too much, what was used the longest ago goes, but never the newest.
+    c.node.metas.with({ m => m.list.with({ mut all => for i in 0..all.len() { all[i].bytes = META_BYTES } }) })
+    push_meta(mut c, dep, meta_text(WITH_N))?
+    let (last, changed) = latest(mut c, dep)?
+    assert words_of(mut c, dep, last, changed)? == "$changed true 1"
+    assert kept(c) == 1
+}
+
+test "metadata is shared" { provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Metas)? } }

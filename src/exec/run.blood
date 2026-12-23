@@ -4,7 +4,6 @@ namespace blod.exec
 /// What one worker thread keeps between requests. All of it is a cache.
 pub struct Caches {
     pub pool: Pool
-    metas: Map<u64, blod.store.Meta>
     /// What has run, for the logs and the metrics. `blod.ops.take` collects it after each job.
     pub notes: Vec<blod.ops.Note> = []
     /// Who has sent the request that is being answered, for the audit log.
@@ -13,7 +12,7 @@ pub struct Caches {
     pub used: Option<(u64, blod.ops.Used)> = .None
 }
 
-pub fn Caches.new() -> Caches { Caches { pool: Pool.new(), metas: Map.new() } }
+pub fn Caches.new() -> Caches { Caches { pool: Pool.new() } }
 
 const QUERY_CPU_MS: u64 = 1000
 pub const MAX_DEPTH: u64 = 8
@@ -72,29 +71,19 @@ fn Fault.outer(f: Fault, request_id: str) -> blod.UdfError {
     blod.UdfError { message: "[Request ID: $request_id] Server Error\n${f.text}\n${f.frames}", data: f.data.clone() }
 }
 
-/// The metadata as of `at`. `meta_ts` is when it last changed.
-priv fn load_meta(mut k: Caches, mut c: blod.store.Db, dep: u64, at: u64, meta_ts: u64) needs { Env } fails { blod.StoreError } {
-    if k.metas.get_view(dep) is .Some(m) && m.ts == meta_ts && meta_ts <= at { return }
-    let raw = blod.store.get(mut c, dep, blod.store.META_TABLET, blod.store.meta_id().raw, at)? ?? blod.Val.empty_obj()
-    k.metas.insert(dep, blod.store.Meta.read(dep, raw, if meta_ts <= at { meta_ts } else { 0 }))
-}
-
-priv fn vanished() -> blod.StoreError { blod.StoreError { why: "metadata vanished", unknown: false } }
-
-/// The current metadata of a deployment.
-pub fn current_meta(mut k: Caches, mut c: blod.store.Db, dep: u64) -> blod.store.Meta needs { Env } fails { blod.StoreError } {
-    let (last, meta_ts) = blod.store.latest(mut c, dep)?
-    load_meta(mut k, mut c, dep, last, meta_ts)?
-    let .Some(m) = k.metas.get_view(dep) else { fail vanished() }
-    m.to_owned()
+/// A copy of the current metadata of a deployment, for whoever changes it or is seldom called. That of a large app
+/// takes a tenth of a second: what runs often borrows it from `blod.store.meta_now`.
+pub fn current_meta(mut c: blod.store.Db, dep: u64) -> blod.store.Meta needs { Env } fails { blod.StoreError } {
+    let (_, m) = blod.store.meta_now(mut c, dep)?
+    defer std.sync.Shared.release(move m)
+    m.with({ meta => meta.clone() })
 }
 
 /// The auth providers of a deployment.
-pub fn auth_providers(mut k: Caches, mut c: blod.store.Db, dep: u64) -> blod.Val needs { Env } fails { blod.StoreError } {
-    let (last, meta_ts) = blod.store.latest(mut c, dep)?
-    load_meta(mut k, mut c, dep, last, meta_ts)?
-    let .Some(m) = k.metas.get_view(dep) else { fail vanished() }
-    match m.raw.field("auth") { .Some(a) => a.to_owned(), .None => .List([]) }
+pub fn auth_providers(mut c: blod.store.Db, dep: u64) -> blod.Val needs { Env } fails { blod.StoreError } {
+    let (_, m) = blod.store.meta_now(mut c, dep)?
+    defer std.sync.Shared.release(move m)
+    m.with({ meta => match meta.raw.field("auth") { .Some(a) => a.to_owned(), .None => .List([]) } })
 }
 
 /// `dir/mod:fn`, `mod.js:fn` or `mod` as `(dir/mod.js, fn)`.
@@ -548,58 +537,66 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
                 (at ?? last, changed)
             }
         }
-        load_meta(mut k, mut c, call.dep, begin, meta_ts)?
-        let .Some(meta) = k.metas.get_view(call.dep) else { fail vanished() }
-        let wall = std.time.wall_ns()
-        let now = wall_ms()
-        if paced {
-            try { blod.store.check_pace(mut c, call.dep, 1)? } catch { e => {
-                if waits >= PACE_RETRIES || e.why != blod.store.TOO_MANY_WRITES { fail e }
-                waits += 1
-                std.sys.Clock.sleep(std.time.millis(100))
-                continue
-            } }
-        }
-        let tx = new_tx(call, begin, now)
-        tx.txn.source = source.clone()
-        if recalled(mut c, mut tx, call)? is .Some(s) { return s }
-        let began = std.sys.Clock.now()
-        if !enter_job(mut tx, meta, mut c, call)? { return Settled { ran: Ran { result: .Err(refused("")) }, ts: begin, gone: true } }
-        let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0 })?
-        if ran.result is .Ok(_) { tx.fail_trials(mut c)? }
-        if ran.result is .Ok(v) { leave_job(mut tx, meta, mut c, call, v, ran.logs, began)? }
-        // Written down with the commit's timestamp still missing: the commit fills it in here too.
-        if ran.result is .Ok(v) { remember(mut tx, call, if ran.text == "" { v.clone() } else { value_of(raw_of(ran.text) ?? .Null) ?? v.clone() }, ran.logs) }
-        let note = note_of(call, ran, tx, meta, wall, std.sys.Clock.now() - began, tries)
-        let entries = close_tx(mut tx, meta)
-        if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {
-            // This node may have stood still while others deleted what it read. A commit looks for itself.
-            let slow = std.sys.Clock.now() - chosen > SURE_NS || at is .Some(_) && begin.saturating_add(SURE_NS) < std.time.wall_ns().to_u64()
-            if slow && begin < blod.store.floor(mut c, call.dep)? {
-                if at is .Some(_) { fail blod.StoreError { why: "the snapshot is no longer there", unknown: false } }
-                continue
-            }
-            tell_of(mut k.notes, note)
-            return Settled { ran, ts: begin, reads: tx.txn.reads.clone(), journal: journal_of(tx) }
-        }
-        let met = blod.Conflict { table: "" }
-        let committed: Option<u64> = try { .Some(blod.store.commit(mut c, tx.txn, entries, blod.store.new_token()?)?) } catch {
-            blod.Conflict { table, id, source } => { met = blod.Conflict { table, id, source }; .None }
-            _ => ?
-        }
-        if committed is .Some(ts) {
-            tell_of(mut k.notes, note)
-            if ran.text != "" { ran.result = .Ok(blod.Val.parse(ran.text.replace(COMMIT_TS, blod.Val.Int(ts.to_i64()).json())) ?? .Null) }
-            return Settled { ran, ts }
-        }
-        tell_of(mut k.notes, beaten(note, meta, met, tries + 1 < MAX_ATTEMPTS))
-        tries += 1
-        if tries >= MAX_ATTEMPTS {
-            ran.result = .Err(refused("Documents read from or written to the table changed while this mutation was being run and on every subsequent retry."))
-            return Settled { ran, ts: begin, conflicts: true }
-        }
-        std.sys.Clock.sleep(std.time.millis(std.num.min(tries * 2, 50).to_i64()))
+        let m = blod.store.meta_at(mut c, call.dep, begin, meta_ts)?
+        let r: Result<Option<Settled>, blod.StoreError> = m.with({ meta => try attempt(mut k, mut c, meta, call, at, source, begin, chosen, mut tries, mut waits) })
+        std.sync.Shared.release(move m)
+        match move r { .Ok(.Some(s)) => return s, .Ok(.None) => {}, .Err(e) => fail e }
     }
+}
+
+/// Runs `call` once. Nothing comes back if it has to run again.
+priv fn attempt(mut k: Caches, mut c: blod.store.Db, meta: blod.store.Meta, call: blod.Call, at: Option<u64>, source: str, begin: u64, chosen: u64, mut tries: u64, mut waits: u64) -> Option<Settled> needs { Env } fails { blod.StoreError } {
+    let wall = std.time.wall_ns()
+    let now = wall_ms()
+    // Only mutations of apps have a source, and only they are held back.
+    if source != "" {
+        try { blod.store.check_pace(mut c, call.dep, 1)? } catch { e => {
+            if waits >= PACE_RETRIES || e.why != blod.store.TOO_MANY_WRITES { fail e }
+            waits += 1
+            std.sys.Clock.sleep(std.time.millis(100))
+            return .None
+        } }
+    }
+    let tx = new_tx(call, begin, now)
+    tx.txn.source = source.clone()
+    if recalled(mut c, mut tx, call)? is .Some(s) { return .Some(s) }
+    let began = std.sys.Clock.now()
+    if !enter_job(mut tx, meta, mut c, call)? { return .Some(Settled { ran: Ran { result: .Err(refused("")) }, ts: begin, gone: true }) }
+    let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0 })?
+    if ran.result is .Ok(_) { tx.fail_trials(mut c)? }
+    if ran.result is .Ok(v) { leave_job(mut tx, meta, mut c, call, v, ran.logs, began)? }
+    // Written down with the commit's timestamp still missing: the commit fills it in here too.
+    if ran.result is .Ok(v) { remember(mut tx, call, if ran.text == "" { v.clone() } else { value_of(raw_of(ran.text) ?? .Null) ?? v.clone() }, ran.logs) }
+    let note = note_of(call, ran, tx, meta, wall, std.sys.Clock.now() - began, tries)
+    let entries = close_tx(mut tx, meta)
+    if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {
+        // This node may have stood still while others deleted what it read. A commit looks for itself.
+        let slow = std.sys.Clock.now() - chosen > SURE_NS || at is .Some(_) && begin.saturating_add(SURE_NS) < std.time.wall_ns().to_u64()
+        if slow && begin < blod.store.floor(mut c, call.dep)? {
+            if at is .Some(_) { fail blod.StoreError { why: "the snapshot is no longer there", unknown: false } }
+            return .None
+        }
+        tell_of(mut k.notes, note)
+        return .Some(Settled { ran, ts: begin, reads: tx.txn.reads.clone(), journal: journal_of(tx) })
+    }
+    let met = blod.Conflict { table: "" }
+    let committed: Option<u64> = try { .Some(blod.store.commit(mut c, tx.txn, entries, blod.store.new_token()?)?) } catch {
+        blod.Conflict { table, id, source: by } => { met = blod.Conflict { table, id, source: by }; .None }
+        _ => ?
+    }
+    if committed is .Some(ts) {
+        tell_of(mut k.notes, note)
+        if ran.text != "" { ran.result = .Ok(blod.Val.parse(ran.text.replace(COMMIT_TS, blod.Val.Int(ts.to_i64()).json())) ?? .Null) }
+        return .Some(Settled { ran, ts })
+    }
+    tell_of(mut k.notes, beaten(note, meta, met, tries + 1 < MAX_ATTEMPTS))
+    tries += 1
+    if tries >= MAX_ATTEMPTS {
+        ran.result = .Err(refused("Documents read from or written to the table changed while this mutation was being run and on every subsequent retry."))
+        return .Some(Settled { ran, ts: begin, conflicts: true })
+    }
+    std.sys.Clock.sleep(std.time.millis(std.num.min(tries * 2, 50).to_i64()))
+    .None
 }
 
 /// How the mutation of a job ended. Its error is what `_scheduled_functions` shows.

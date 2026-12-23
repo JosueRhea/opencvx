@@ -1,0 +1,103 @@
+/// The metadata of deployments, which all threads of a node share. Every function reads it, and that of a
+/// large app takes 50 MB once it is parsed: too much for each thread to have its own.
+namespace blod.store
+
+const GATES: u64 = 16
+/// How much is kept of what was not used lately, counted as text. In memory it is about six times that.
+const META_BYTES: u64 = 64_000_000
+
+pub struct Metas {
+    priv list: std.sync.Mutex<Vec<Kept>>
+    /// Whoever finds nothing reads it behind the gate of its deployment, so that not all threads read it at once.
+    priv gates: Vec<std.sync.Mutex<bool>>
+}
+
+priv struct Kept { dep: u64, ts: u64, bytes: u64, used: u64, meta: std.sync.Shared<Meta> }
+
+fn Metas.new() -> Metas {
+    let gates: Vec<std.sync.Mutex<bool>> = Vec.new_linear()
+    for _i in 0..GATES { gates.push_linear(std.sync.Mutex.new(false)) }
+    let list: Vec<Kept> = Vec.new_linear()
+    Metas { list: std.sync.Mutex.new(move list), gates }
+}
+
+fn Metas.close(move m: Metas) {
+    let Metas { list, gates } = move m
+    let all = std.sync.Mutex.into_inner(move list)
+    all.drain_with({ move k => k.drop() })
+    gates.drain_with({ move g => { let _ = std.sync.Mutex.into_inner(move g) } })
+}
+
+priv fn Kept.drop(move k: Kept) {
+    let Kept { meta, .. } = move k
+    std.sync.Shared.release(move meta)
+}
+
+priv fn Metas.find(m: Metas, dep: u64, ts: u64, now: u64) -> Option<std.sync.Shared<Meta>> {
+    m.list.with({ mut all => {
+        for i in 0..all.len() {
+            if all[i].dep == dep && all[i].ts == ts {
+                all[i].used = now
+                return .Some(all[i].meta.share())
+            }
+        }
+        .None
+    } })
+}
+
+/// Keeps `meta` in place of an older one, and forgets what was used the longest ago when it is too much.
+priv fn Metas.keep(m: Metas, move meta: Meta, now: u64) -> std.sync.Shared<Meta> {
+    let (dep, ts, bytes) = (meta.dep, meta.ts, meta.raw.json().len())
+    let shared = std.sync.Shared.new<Meta>(move meta)
+    m.list.with({ mut all => {
+        let gone: Vec<u64> = []
+        let total = bytes
+        for i in 0..all.len() { if all[i].dep == dep { gone.push(i) } else { total += all[i].bytes } }
+        for i in gone { drop_at(mut all, i) }
+        while total > META_BYTES && all.len() > 0 {
+            let oldest = 0u64
+            for i in 0..all.len() { if all[i].used < all[oldest].used { oldest = i } }
+            total -= all[oldest].bytes
+            drop_at(mut all, oldest)
+        }
+        all.push_linear(Kept { dep, ts, bytes, used: now, meta: shared.share() })
+    } })
+    shared
+}
+
+priv fn drop_at(mut all: Vec<Kept>, i: u64) {
+    let k = try all.swap_remove(i)
+    match move k { .Ok(k) => k.drop(), .Err(_) => {} }
+}
+
+priv fn read_meta(mut c: Db, dep: u64, at: u64, ts: u64) -> Meta needs { Io } fails { blod.StoreError } {
+    Meta.read(dep, get(mut c, dep, META_TABLET, meta_id().raw, at)? ?? blod.Val.empty_obj(), ts)
+}
+
+/// The metadata as of `at`. `meta_ts` is when it last changed. Whoever gets it has to release it.
+pub fn meta_at(mut c: Db, dep: u64, at: u64, meta_ts: u64) -> std.sync.Shared<Meta> needs { Io } fails { blod.StoreError } {
+    // It has changed since, so hardly anybody else will ask for this one.
+    if meta_ts > at { return std.sync.Shared.new<Meta>(read_meta(mut c, dep, at, 0)?) }
+    let node = c.node.share()
+    let r = node.metas.with({ m => find_or_read(mut c, m, dep, at, meta_ts) })
+    node.release()
+    match move r { .Ok(m) => m, .Err(e) => fail e }
+}
+
+priv fn find_or_read(mut c: Db, m: Metas, dep: u64, at: u64, ts: u64) -> Result<std.sync.Shared<Meta>, blod.StoreError> needs { Io } {
+    let now = std.sys.Clock.now()
+    match m.find(dep, ts, now) { .Some(s) => return .Ok(s), .None => {} }
+    m.gates[dep % GATES].with({ mut _g => match m.find(dep, ts, now) {
+        .Some(s) => .Ok(s)
+        .None => {
+            let r = try read_meta(mut c, dep, at, ts)
+            match move r { .Ok(meta) => .Ok(m.keep(move meta, now)), .Err(e) => .Err(e) }
+        }
+    } })
+}
+
+/// The newest metadata, and the newest commit of its deployment.
+pub fn meta_now(mut c: Db, dep: u64) -> (u64, std.sync.Shared<Meta>) needs { Io } fails { blod.StoreError } {
+    let (last, meta_ts) = latest(mut c, dep)?
+    (last, meta_at(mut c, dep, last, meta_ts)?)
+}

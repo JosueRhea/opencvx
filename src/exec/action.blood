@@ -438,6 +438,14 @@ fn Act.result(a: Act, meta: blod.store.Meta, over: Result<str, Fault>) -> Ran {
     ran
 }
 
+/// The same, by what its return value has to be now.
+priv fn Act.result_of(a: Act, mut c: blod.store.Db, over: Result<str, Fault>) -> Ran needs { Env } fails { blod.StoreError } {
+    let (_, m) = blod.store.meta_now(mut c, a.call.dep)?
+    let ran = m.with({ meta => a.result(meta, over) })
+    std.sync.Shared.release(move m)
+    ran
+}
+
 /// What the action has said since the last time, for the log, which shows it while the action runs.
 priv fn Act.progress(mut a: Act) -> Option<blod.ops.Note> needs { std.sys.Clock } {
     if a.lines.len() == a.told { return .None }
@@ -470,9 +478,13 @@ priv fn refused_note(call: blod.Call, e: Fault) -> Option<blod.ops.Note> needs {
 
 /// Finds the action `call` names and starts it. Refusals are results like any other.
 priv fn open_act(mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then: Then, depth: u64, tag: u64, more: str) -> Result<Act, Fault> needs { Env } fails { blod.StoreError } {
-    let (last, meta_ts) = blod.store.latest(mut c, call.dep)?
-    load_meta(mut k, mut c, call.dep, last, meta_ts)?
-    let .Some(meta) = k.metas.get_view(call.dep) else { fail vanished() }
+    let (last, m) = blod.store.meta_now(mut c, call.dep)?
+    let r: Result<Result<Act, Fault>, blod.StoreError> = m.with({ meta => try open_with(mut k, mut c, meta, last, call, then, depth, tag, more) })
+    std.sync.Shared.release(move m)
+    match move r { .Ok(a) => a, .Err(e) => fail e }
+}
+
+priv fn open_with(mut k: Caches, mut c: blod.store.Db, meta: blod.store.Meta, last: u64, call: blod.Call, then: Then, depth: u64, tag: u64, more: str) -> Result<Act, Fault> needs { Env } fails { blod.StoreError } {
     let t = try { resolve(meta, call)? } catch { e => return .Err(e) }
     if call.kind is .Action {
         let tx = new_tx(call, last, wall_ms())
@@ -482,14 +494,14 @@ priv fn open_act(mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then
         let setup = blod.node.setup_of(meta, call.component, t.bundle, t.env)
         let about = node_about(meta, call, t)
         return match blod.node.start(mut c, setup, call, about, depth, tag)? {
-            .Ok(task) => .Ok(Act { call: call.clone(), t, h: 0, node: .Some(task), depth, then, begun: .None, sending: Sending { parts: std.VecDeque.new() }, began: std.time.wall_ns(), entered: std.sys.Clock.now() })
+            .Ok(task) => .Ok(Act { call: call.clone(), t, h: 0, node: .Some(task), depth, then: then.clone(), begun: .None, sending: Sending { parts: std.VecDeque.new() }, began: std.time.wall_ns(), entered: std.sys.Clock.now() })
             .Err(why) => .Err(refused(why))
         }
     }
     let bundle = load_bundle(mut c, call.dep, t.bundle)?
     let h = pool_take(mut k.pool)
     let begun = Jsx.begin(h, bundle, init_text(if call.kind is .Action { "action" } else { "http" }, call.args.json(), t, call.request_id, more), ACTION_CPU_MS, tag)
-    .Ok(Act { call: call.clone(), t, h, depth, then, begun: .Some(begun), sending: Sending { parts: std.VecDeque.new() }, began: std.time.wall_ns(), entered: std.sys.Clock.now() })
+    .Ok(Act { call: call.clone(), t, h, depth, then: then.clone(), begun: .Some(begun), sending: Sending { parts: std.VecDeque.new() }, began: std.time.wall_ns(), entered: std.sys.Clock.now() })
 }
 
 // ---- On the threads ------------------------------------------------------------------------------
@@ -596,11 +608,10 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
                     refuse_act(hub, Parked { until: 0, call: a.call.clone(), then: a.then, depth: a.depth, more: "", body: [] })
                     return
                 }
-                let meta = try { current_meta(mut k, mut c, a.call.dep)? } catch { e => {
+                let ran = try { a.result_of(mut c, over)? } catch { e => {
                     leave(hub, id)
                     fail e
                 } }
-                let ran = a.result(meta, over)
                 a.warn(mut ran)
                 tell_of(mut k.notes, a.end_note(ran))
                 leave(hub, id)
@@ -620,11 +631,10 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
             if said.over is .Some(over) {
                 pool_give(mut k.pool, a.h, said.healthy)
                 a.h = 0
-                let meta = try { current_meta(mut k, mut c, a.call.dep)? } catch { e => {
+                let ran = try { a.result_of(mut c, over)? } catch { e => {
                     leave(hub, id)
                     fail e
                 } }
-                let ran = a.result(meta, over)
                 a.warn(mut ran)
                 tell_of(mut k.notes, a.end_note(ran))
                 if !(a.then is .Site(_)) || ran.result is .Err(_) && !a.sending.begun {
@@ -696,9 +706,13 @@ enum Meant {
 
 priv fn action_call(mut k: Caches, mut c: blod.store.Db, call: blod.Call, ask: Ask, depth: u64) -> Meant needs { Env } fails { blod.StoreError } {
     if schedule_in_action(mut k, mut c, call, ask.op, ask.args)? is .Some(r) { return .Now(r) }
-    let (last, meta_ts) = blod.store.latest(mut c, call.dep)?
-    load_meta(mut k, mut c, call.dep, last, meta_ts)?
-    let .Some(meta) = k.metas.get_view(call.dep) else { fail vanished() }
+    let (last, m) = blod.store.meta_now(mut c, call.dep)?
+    let r: Result<Meant, blod.StoreError> = m.with({ meta => try meant(mut c, meta, last, call, ask, depth) })
+    std.sync.Shared.release(move m)
+    match move r { .Ok(x) => x, .Err(e) => fail e }
+}
+
+priv fn meant(mut c: blod.store.Db, meta: blod.store.Meta, last: u64, call: blod.Call, ask: Ask, depth: u64) -> Meant needs { Env } fails { blod.StoreError } {
     if file_step(call, ask) is .Some(inner) { return .Run(inner) }
     let (kind, what): (blod.UdfKind, str) = match ask.op {
         "1.0/actions/query" => (.Query, "runQuery")
@@ -772,7 +786,7 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, depth: u64
         tell_of(mut k.notes, a.progress())
         if said.over is .Some(over) {
             pool_give(mut k.pool, a.h, said.healthy)
-            let ran = a.result(current_meta(mut k, mut c, call.dep)?, over)
+            let ran = a.result_of(mut c, over)?
             a.warn(mut ran)
             tell_of(mut k.notes, a.end_note(ran))
             return ran

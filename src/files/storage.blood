@@ -203,7 +203,7 @@ struct Step {
 }
 
 fn Step.begin(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, component: str) -> Step needs { blod.exec.Env } fails { blod.StoreError } {
-    let meta = blod.exec.current_meta(mut k, mut c, dep)?
+    let meta = blod.exec.current_meta(mut c, dep)?
     // The snapshot is not older than the metadata.
     let (begin, _) = blod.store.latest(mut c, dep)?
     Step { tx: blod.data.Tx.new(dep, begin, component, now_ms().to_f64(), .Mutation, .None), meta }

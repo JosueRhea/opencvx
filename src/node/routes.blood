@@ -38,7 +38,7 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f
             let got = blod.http.read_body(r, "VectorSearchRequest", [blod.http.need("query", .Any)])?
             let query = blod.http.text_at(got, 0)
             check_vector_query(query)?
-            let meta = blod.exec.current_meta(mut k, mut c, a.d.id)?
+            let meta = blod.exec.current_meta(mut c, a.d.id)?
             let (last, _) = blod.store.latest(mut c, a.d.id)?
             try { blod.data.nearest(mut c, meta, a.d.id, call.component, last, "{\"query\":$query}")? } catch {
                 blod.UdfError { message, .. } => fail if message == blod.http.internal().message { blod.http.internal() } else { coded(vector_code(message), message) }
@@ -56,13 +56,13 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f
         "create_function_handle" => {
             let got = blod.http.read_body(r, "CreateFunctionHandleRequest", [blod.http.may("udfPath", .Text), blod.http.may("reference", .Text)])?
             let to = address(blod.http.opt_text_at(got, 0), blod.http.opt_text_at(got, 1), .None)?
-            let meta = blod.exec.current_meta(mut k, mut c, a.d.id)?
+            let meta = blod.exec.current_meta(mut c, a.d.id)?
             let (component, path) = try { blod.deploy.target_of(meta, call.component, to)? } catch { e => fail coded(if e.message.starts_with("Child component") { "InvalidReference" } else { "InvalidUdfPath" }, e.message) }
             "{\"handle\":${blod.sync.quote(blod.deploy.handle_of(meta, component, path) ?? fail coded("FunctionHandleNotFound", "Function handle not found"))}}"
         }
         "sign_jwt" => {
             let args = signing(r)?
-            let meta = blod.exec.current_meta(mut k, mut c, a.d.id)?
+            let meta = blod.exec.current_meta(mut c, a.d.id)?
             let token = try { blod.auth.syscall(mut c, meta, call, "1.0/signJwt", args)? ?? "null" } catch {
                 blod.UdfError { message, .. } => fail coded(if message.starts_with("Invalid arguments") { "InvalidArguments" } else { "InvalidJwtRequest" }, message)
                 _ => ?
@@ -102,7 +102,7 @@ priv fn run(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blo
     let given = blod.http.opt_text_at(got, 0)
     if given is .Some(p) && (blod.http.opt_text_at(got, 1) is .Some(_) || blod.http.opt_text_at(got, 2) is .Some(_)) { fail coded("InvalidUdfPathOrFunctionReference", "Both UDF path and function reference provided. Only one must be provided.") }
     let to = address(given, blod.http.opt_text_at(got, 1), blod.http.opt_text_at(got, 2)) ?? fail blod.http.internal()
-    let meta = blod.exec.current_meta(mut k, mut c, a.d.id)?
+    let meta = blod.exec.current_meta(mut c, a.d.id)?
     let (component, path) = try { blod.deploy.target_of(meta, call.component, to)? } catch { e => fail if e.message.starts_with("Child component") { coded("InvalidReference", e.message) } else if e.message == "Function handle not found" { coded("FunctionHandleNotFound", e.message) } else { blod.http.internal() } }
     let args = try { blod.http.read_args(blod.http.text_at(got, 3))? } catch { blod.BadValue { why } => {
         let (module, name) = blod.exec.split_path(path)

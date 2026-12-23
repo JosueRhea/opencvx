@@ -379,15 +379,22 @@ pub fn work(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, claim:
 }
 
 priv fn forget(mut k: blod.exec.Caches, mut c: blod.store.Db, claim: Claim) needs { blod.exec.Env } fails { blod.StoreError } {
-    let meta = blod.exec.current_meta(mut k, mut c, claim.dep)?
+    let meta = blod.exec.current_meta(mut c, claim.dep)?
     for key in claim.keys { if place(meta, key) is .None { drop_job(mut c, claim.dep, claim.pool, key)? } }
     while must(mut k, mut c, claim.dep, .Forget(claim.keys.clone()))? == "more" {}
 }
 
 /// Runs a function that is due. True when it is an action, which is still running then.
 priv fn attend(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, claim: Claim) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+    // The commit is not older than the metadata that comes with it.
+    let (begin, m) = blod.store.meta_now(mut c, claim.dep)?
+    let r: Result<bool, blod.StoreError> = m.with({ meta => try attend_with(hub, mut k, mut c, claim, begin, meta) })
+    std.sync.Shared.release(move m)
+    match r { .Ok(running) => running, .Err(e) => fail e }
+}
+
+priv fn attend_with(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, claim: Claim, begin: u64, meta: blod.store.Meta) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
     let key = claim.keys[0].clone()
-    let (begin, meta) = blod.deploy.snapshot(mut k, mut c, claim.dep)?
     if blod.deploy.is_paused(meta) || blod.ops.is_disabled(meta) { if is_ours(hub, mut c, claim)? { park(mut c, claim.dep, claim.pool, key, PAUSED_NS)? }; return false }
     let .Some(at) = place(meta, key) else { drop_job(mut c, claim.dep, claim.pool, key)?; return false }
     let run = Run { dep: claim.dep, pool: claim.pool, key: key.clone(), at: claim.at, component: at.0.clone(), raw: raw_at(key), request_id: hex_of(8)?, execution: hex_of(16)?, due: 0, started: false, began: std.sys.Clock.now() }

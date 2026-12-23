@@ -23,7 +23,7 @@ priv fn as_admin(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, op: Op
 
 /// `POST /api/cancel_job`
 pub fn cancel_job(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, component_id: str, id: str) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let component = chosen(blod.exec.current_meta(mut k, mut c, dep)?, component_id)?
+    let component = chosen(blod.exec.current_meta(mut c, dep)?, component_id)?
     as_admin(mut k, mut c, dep, .CancelOne { component, id: id.clone() })?
 }
 
@@ -39,7 +39,7 @@ pub fn cancel_all_jobs(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
     let largest = std.i64.MAX.to_u64()
     if (from ?? 0) > largest { fail denied(400, "InvalidStartNextTs", "start_next_ts must be a valid timestamp") }
     if (to ?? 0) > largest { fail denied(400, "InvalidEndNextTs", "end_next_ts must be a valid timestamp") }
-    let component = chosen(blod.exec.current_meta(mut k, mut c, dep)?, component_id)?
+    let component = chosen(blod.exec.current_meta(mut c, dep)?, component_id)?
     as_admin(mut k, mut c, dep, .CancelMany { component, only, from: (from ?? 0).to_i64(), to: (to ?? largest).to_i64() })?
 }
 
