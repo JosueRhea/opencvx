@@ -9,6 +9,10 @@ pub enum Job {
     Session { conn: u64 }
     /// An action called over a WebSocket. It must not hold up its session.
     SessionAction { conn: u64, request_id: u64, call: Call }
+    /// Something of a running action.
+    Work { work: blod.exec.Work }
+    /// An action has ended.
+    Acted { then: blod.exec.Then, outcome: Outcome }
 }
 
 /// Something for a session to deal with, in order.
@@ -35,6 +39,7 @@ pub struct Hub {
     pub outs: std.sync.Channel<blod.net.Out>
     pub slots: std.sync.Mutex<Map<u64, Slot>>
     pub waker: std.sys.Waker
+    pub acts: std.sync.Mutex<blod.exec.Acts>
     pub config: Config
 }
 
@@ -73,10 +78,11 @@ priv fn push_event(mut slots: Map<u64, Slot>, conn: u64, e: Event) -> bool {
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { jobs, actions, outs, slots, waker, .. } = move h
+    let Hub { jobs, actions, outs, slots, waker, acts, .. } = move h
     jobs.release()
     actions.release()
     outs.release()
     let _ = std.sync.Mutex.into_inner(move slots)
     waker.release()
+    let _ = std.sync.Mutex.into_inner(move acts)
 }

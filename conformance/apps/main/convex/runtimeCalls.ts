@@ -71,7 +71,7 @@ const nested = async (ctx: any) => ({
   page: await seen(ctx.runQuery(internal.runtimeCalls.page, {})),
   pages: await seen((async () => [await ctx.runQuery(internal.runtimeCalls.page, {}), await ctx.runQuery(internal.runtimeCalls.page, {})])()),
   who: await ctx.runQuery(internal.runtimeCalls.whoami, {}),
-  deployment: await raw("1.0/getDeploymentMetadata", {}).then((r) => Object.keys(r)),
+  deployment: await raw("1.0/getDeploymentMetadata", {}).then((r) => Object.keys(r).sort()),
   self: await raw("1.0/getFunctionMetadata", {}),
   request: await raw("1.0/getRequestMetadata", {}).then((r) => (typeof r === "object" ? Object.entries(r).map(([k, x]) => `${k}:${x === null ? null : typeof x}`) : r)),
   identity: await raw("1.0/getUserIdentity", {}),

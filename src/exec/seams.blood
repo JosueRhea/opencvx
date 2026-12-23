@@ -12,6 +12,10 @@ priv fn close_tx(mut tx: blod.data.Tx, meta: blod.store.Meta) -> Vec<blod.store.
 
 priv fn journal_of(tx: blod.data.Tx) -> Option<str> { .None }
 
+/// JSON as it was sent, and the Convex value it stands for.
+priv fn raw_of(text: str) -> blod.Val fails { blod.BadValue } { blod.Val.parse(text)? }
+priv fn value_of(v: blod.Val) -> blod.Val fails { blod.BadValue } { v.clone() }
+
 /// Checks arguments and results against the validators in the function's metadata.
 priv fn check_args(tx: blod.data.Tx, meta: blod.store.Meta, about: blod.Val, args: blod.Val) fails { blod.UdfError } {}
 priv fn check_return(tx: blod.data.Tx, meta: blod.store.Meta, about: blod.Val, v: blod.Val) fails { blod.UdfError } {}
@@ -68,6 +72,14 @@ priv fn standstill(meta: blod.store.Meta) -> Option<str> { .None }
 priv fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> Result<str, blod.UdfError> needs { Env } fails { blod.StoreError } {
     .Err(refusal("System functions are not implemented"))
 }
+
+// ---- Answers to HTTP requests ---------------------------------------------------------------------
+// TODO(http): nothing starts a `.Site` action before that package brings bodies in pieces.
+priv fn site_start(hub: blod.Hub, conn: u64, o: Opening) {}
+priv fn site_part(hub: blod.Hub, conn: u64, bytes: [u8]) -> Fate { .Gone }
+priv fn site_end(hub: blod.Hub, conn: u64) {}
+priv fn site_cut(hub: blod.Hub, conn: u64) {}
+priv fn site_failure(hub: blod.Hub, conn: u64, request_id: str, text: str, frames: str) {}
 
 /// Lists what the modules of a push export.
 const LISTER: str = r#"
