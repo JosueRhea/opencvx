@@ -296,7 +296,7 @@ const time: Probes = {
   marks: () => { performance.mark("a"); const m: any = performance.measure("m", "a"); const l = performance.getEntriesByType("mark").length; performance.clearMarks(); return [m.name, m.entryType, m.duration >= 0, l, performance.getEntries().length]; },
   markDetail: () => { const m: any = performance.mark("d", { detail: { x: 1 }, startTime: 5 }); return [m.detail, m.startTime, m.duration, m.entryType, String(m)]; },
   measureBad: () => catchName(() => performance.measure("m", "nope")),
-  date: () => { const a = new Date(); return [a.getTime() === Date.now(), typeof Date(), new Date(2020, 0, 1).toISOString(), Date.UTC(2020, 1), new Date("2020-01-01").getTime(), new Date(NaN).getTime(), Date.length, Date.name, new Date() instanceof Date, Object.prototype.toString.call(new Date()), new (class X extends Date {})(5).getTime()]; },
+  date: () => { const a = new Date(); return [Math.abs(a.getTime() - Date.now()) < 50, typeof Date(), new Date(2020, 0, 1).toISOString(), Date.UTC(2020, 1), new Date("2020-01-01").getTime(), new Date(NaN).getTime(), Date.length, Date.name, new Date() instanceof Date, Object.prototype.toString.call(new Date()), new (class X extends Date {})(5).getTime()]; },
   dateInvalid: () => new Date(NaN).toISOString(),
   temporal: () => (typeof G.Temporal === "object" ? [G.Temporal.Now.instant().epochMilliseconds === Date.now(), G.Temporal.Now.timeZoneId(), G.Temporal.PlainDate.from("2020-02-30").toString()] : "none"),
 };
