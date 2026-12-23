@@ -90,6 +90,8 @@
       name = e.name === undefined ? "Error" : String(e.name);
       message = e.message === undefined ? "" : String(e.message);
     } catch {}
+    // An import that failed names the module that asked, not an error.
+    if (/^convex:\/\S+:\d+:\d+: Couldn't find JavaScript module '/.test(message)) return message;
     // The error of a function this one called has been worded already.
     if (message.startsWith(`Uncaught ${name}: `)) return message;
     return "Uncaught " + (name && message ? `${name}: ${message}` : name || message);
@@ -3946,7 +3948,7 @@
       if (names.length)
         log("WARN", `${names.length} unawaited operation${names.length > 1 ? "s" : ""}: [${[...new Set(names)].sort().join(", ")}]. Async operations should be awaited or they might not run. See https://docs.convex.dev/functions/actions#dangling-promises for more information.`);
     }
-    post({ t: "done", ...result });
+    post({ t: "done", time: N.looked(), ...result });
   };
   const failed = (e) => settle({ err: describe(e) });
   const invoke = {
@@ -3982,6 +3984,7 @@
       left = 0;
       N.mayImport(!pure());
       began = now();
+      N.looked();
       Promise.resolve(invoke[init.kind](module)).then((ok) => settle({ ok: String(ok) }), failed);
     } catch (e) {
       failed(e);

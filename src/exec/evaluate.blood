@@ -5,8 +5,12 @@ namespace blod.exec
 /// string. System calls are never answered, so waiting for one ends in an error like any other.
 /// `globalThis.__position(f, module)` tells it where a function comes from: `[file, line, column]`.
 pub fn evaluate(mut k: Caches, pack: [u8], path: str, args: str, env: str, cpu_ms: u64) -> Result<str, str> needs { Env } {
+    match evaluated(mut k, pack, path, args, env, cpu_ms) { .Ok(s) => .Ok(s), .Err(e) => .Err(e.text) }
+}
+
+priv fn evaluated(mut k: Caches, pack: [u8], path: str, args: str, env: str, cpu_ms: u64) -> Result<str, Fault> needs { Env } {
     let bundle = "push/${std.enc.hex_str(std.crypto.sha256(pack))}"
-    if Jsx.bundle_has(bundle) == 0 && Jsx.bundle_put(bundle, pack) != 0 { return .Err("The modules cannot be read") }
+    if Jsx.bundle_has(bundle) == 0 && Jsx.bundle_put(bundle, pack) != 0 { return .Err(refused("The modules cannot be read")) }
     let h = pool_take(mut k.pool)
     let target = Target { path: path.clone(), name: "run", bundle, env: env.clone(), pushed: 0.0, about: .Null }
     let st = Jsx.begin(h, target.bundle, init_text(target, "analyze", args, "", ""), cpu_ms, 0)
@@ -29,5 +33,5 @@ pub fn evaluate(mut k: Caches, pack: [u8], path: str, args: str, env: str, cpu_m
         result = ending(messages(h))
     }
     pool_give(mut k.pool, h, healthy)
-    match result ?? .Err(refused("no result")) { .Ok(s) => .Ok(s), .Err(e) => .Err(e.text) }
+    result ?? .Err(refused("no result"))
 }

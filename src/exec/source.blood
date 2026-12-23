@@ -1,0 +1,73 @@
+/// Runs a query that is not deployed, for the dashboard and `convex run --inline-query`.
+namespace blod.exec
+
+const ASKER: str = r#"
+export const run = { async invokeAction(_, path) {
+  const out = [];
+  for (const [name, f] of Object.entries(await import("./" + path))) {
+    if ((typeof f !== "function" && typeof f !== "object") || f === null) continue;
+    const kind = f.isQuery ? "Query" : f.isMutation ? "Mutation" : f.isAction ? "Action" : f.isHttp ? "HttpAction" : null;
+    if (kind) out.push({ name, kind, args: f.exportArgs?.() ?? null, returns: f.exportReturns?.() ?? null });
+  }
+  return JSON.stringify(out);
+} };
+"#
+
+/// Appends a module to a pack: two lengths, its path, its source.
+priv fn push_module(mut pack: Vec<u8>, path: str, source: str) {
+    for n in [path.len(), source.len()] { for i in 0..4 { pack.push(((n >> (8 * i)) & 255).to_u8()) } }
+    pack.append_copy(std.bytes.of_str(path))
+    pack.append_copy(std.bytes.of_str(source))
+}
+
+/// Runs the default export of `source`, a query, as if it were deployed as module `call.path`.
+/// What it reads is current, and nothing is cached or written.
+pub fn run_source(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, source: str, source_map: Option<str>) -> blod.Outcome needs { Env } fails { blod.StoreError, blod.ApiError } {
+    let call = with_request_id(asked)?
+    let (path, _) = split_path(call.path)
+    if source.len() > MAX_SOURCE { fail wrong_source("InvalidModules", "The module is too large") }
+    let pack: Vec<u8> = []
+    push_module(mut pack, path, source)
+    if source_map is .Some(m) && m.len() <= MAX_SOURCE { push_module(mut pack, "$path.map", m) }
+    let (begin, meta_ts) = blod.store.latest(mut c, call.dep)?
+    load_meta(mut k, mut c, call.dep, begin, meta_ts)?
+    let meta: blod.store.Meta = match k.metas.get_view(call.dep) { .Some(m) => m.to_owned(), .None => fail vanished() }
+    let env = environment(meta, call.component)
+    let about = about_source(mut k, pack, path, env)?
+    // The hash of the code is its name, so equal code of two deployments must not share one.
+    let bundle = "${call.dep}/loose/${std.enc.hex_str(std.crypto.sha256(pack))}"
+    if Jsx.bundle_has(bundle) == 0 && Jsx.bundle_put(bundle, pack) != 0 { fail blod.StoreError { why: "the module cannot be read", unknown: false } }
+    let pushed: u64 = match meta.raw_component(call.component) { .Some(m) => blod.store.num_of(m, "pushed"), .None => 0 }
+    if pushed == 0 { pushed = meta.ts / 1_000_000 }
+    let now = wall_ms()
+    let loose: Option<Target> = .Some(Target { path, name: "default", bundle, env, pushed: pushed.to_f64(), about })
+    let tx = new_tx(call, begin, now)
+    let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0, loose })?
+    Settled { ran, ts: begin }.outcome(call)
+}
+
+const MAX_SOURCE: u64 = 33_554_432
+
+priv fn wrong_source(code: str, message: str) -> blod.ApiError { blod.ApiError { status: 400, code: code.clone(), message: message.clone() } }
+
+/// The metadata of the one function in a module, which must be a query.
+priv fn about_source(mut k: Caches, pack: [u8], path: str, env: str) -> blod.Val needs { Env } fails { blod.ApiError } {
+    let all = pack.to_vec()
+    push_module(mut all, "__blod_asker.js", ASKER)
+    let text = match evaluated(mut k, all, "__blod_asker.js", path, env, 10_000) {
+        .Ok(s) => s
+        .Err(e) => fail wrong_source("InvalidModules", "Could not analyze the given module:\n${if e.text.starts_with("Uncaught ") { "Failed to analyze $path: " } else { "" }}${e.text}\n${e.frames}")
+    }
+    let found: Option<blod.Val> = .None
+    let all_found: blod.Val = blod.Val.parse(text) ?? .Null
+    if all_found is .List(fs) {
+        for f in fs {
+            if blod.store.text_of(f, "name") != "default" { fail wrong_source("InvalidTestQuery", "Only `export default` is supported.") }
+            found = .Some(f.clone())
+        }
+    }
+    let about = found ?? fail wrong_source("InvalidTestQuery", "Default export is not a Convex function.")
+    let many = match blod.store.text_of(about, "kind") { "Mutation" => "Mutations", "Action" => "Actions", "HttpAction" => "HTTP actions", _ => "" }
+    if many != "" { fail wrong_source("UnsupportedTestQuery", "$many are not supported in the REPL yet.") }
+    about
+}

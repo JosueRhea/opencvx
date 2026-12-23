@@ -53,6 +53,8 @@ namespace {
 
 // The time a run sees, in milliseconds, or NaN for the real one. Set whenever a run enters V8.
 thread_local double t_clock = std::numeric_limits<double>::quiet_NaN();
+// Whether the run that is in V8 has looked at the time.
+thread_local bool t_looked = false;
 
 // The default platform with a clock that can stand still, for Date, Temporal and Intl alike.
 struct Clocked : Platform {
@@ -62,7 +64,7 @@ struct Clocked : Platform {
   int NumberOfWorkerThreads() override { return p->NumberOfWorkerThreads(); }
   std::shared_ptr<TaskRunner> GetForegroundTaskRunner(Isolate* i, TaskPriority t) override { return p->GetForegroundTaskRunner(i, t); }
   double MonotonicallyIncreasingTime() override { return p->MonotonicallyIncreasingTime(); }
-  double CurrentClockTimeMillis() override { return std::isnan(t_clock) ? p->CurrentClockTimeMillis() : t_clock; }
+  double CurrentClockTimeMillis() override { t_looked = true; return std::isnan(t_clock) ? p->CurrentClockTimeMillis() : t_clock; }
   TracingController* GetTracingController() override { return p->GetTracingController(); }
   std::unique_ptr<JobHandle> CreateJobImpl(TaskPriority t, std::unique_ptr<JobTask> job, const SourceLocation& at) override { return p->CreateJob(t, std::move(job), at); }
   void PostTaskOnWorkerThreadImpl(TaskPriority t, std::unique_ptr<Task> task, const SourceLocation& at) override { p->PostTaskOnWorkerThread(t, std::move(task), at); }
@@ -191,6 +193,7 @@ struct Runner {
   EVP_CIPHER_CTX* rng = nullptr;
   bool may_import = false;
   double clock = std::numeric_limits<double>::quiet_NaN();
+  bool looked = false;
   // Bytes of messages that Blood has not taken yet.
   size_t queued = 0;
   // CPU accounting: only time spent inside V8 counts against the budget.
@@ -255,9 +258,10 @@ void watchdog() {
 struct Armed {
   Runner* r;
   int64_t start;
-  explicit Armed(Runner* r) : r(r), start(now_ns()) { r->deadline_ns = start + std::max<int64_t>(r->budget_ns, 1); }
+  explicit Armed(Runner* r) : r(r), start(now_ns()) { r->deadline_ns = start + std::max<int64_t>(r->budget_ns, 1); t_looked = false; }
   ~Armed() {
     r->deadline_ns = 0;
+    r->looked = r->looked || t_looked;
     r->budget_ns -= now_ns() - start;
   }
 };
@@ -347,6 +351,7 @@ std::string normalize(const std::string& base, const std::string& spec) {
 // ---- Module loading --------------------------------------------------------------------------
 
 MaybeLocal<Module> load_module(Local<Context> ctx, const std::string& path);
+Module_* find_module(Runner* r, const std::string& path);
 
 MaybeLocal<Module> resolve(Local<Context> ctx, Local<String> spec, Local<FixedArray>, Local<Module> referrer) {
   Isolate* iso = Isolate::GetCurrent();
@@ -357,7 +362,19 @@ MaybeLocal<Module> resolve(Local<Context> ctx, Local<String> spec, Local<FixedAr
     auto m = r->modules.find(it->second);
     if (m != r->modules.end() && m->second.Get(iso) == referrer) base = it->second;
   }
-  return load_module(ctx, normalize(base, str_of(iso, spec)));
+  std::string path = normalize(base, str_of(iso, spec));
+  if (!find_module(r, path)) {
+    // The message says who asked, with lines and columns counted from zero.
+    Location at(0, 0);
+    Local<FixedArray> asked = referrer->GetModuleRequests();
+    for (int i = 0; i < asked->Length(); i++) {
+      Local<ModuleRequest> q = asked->Get(i).As<ModuleRequest>();
+      if (q->GetSpecifier()->StringEquals(spec)) { at = referrer->SourceOffsetToLocation(q->GetSourceOffset()); break; }
+    }
+    throw_error(iso, "convex:/" + base + ":" + std::to_string(at.GetLineNumber()) + ":" + std::to_string(at.GetColumnNumber()) + ": Couldn't find JavaScript module '" + path + "'. Did you forget to run `npx convex dev`?");
+    return {};
+  }
+  return load_module(ctx, path);
 }
 
 Module_* find_module(Runner* r, const std::string& path) {
@@ -815,6 +832,13 @@ void n_clock(const Args& a) {
   Isolate* iso = a.GetIsolate();
   double ms = a[0]->IsNumber() ? a[0].As<Number>()->Value() : std::numeric_limits<double>::quiet_NaN();
   runner_of(iso)->clock = t_clock = ms;
+}
+
+// looked(): whether the time was read since the last call, by this run.
+void n_looked(const Args& a) {
+  Runner* r = runner_of(a.GetIsolate());
+  a.GetReturnValue().Set(r->looked || t_looked);
+  r->looked = t_looked = false;
 }
 
 void n_load(const Args& a) {
@@ -1799,6 +1823,7 @@ void reset_run(Runner* r) {
   r->deadline_ns = 0;
   r->may_import = false;
   r->clock = std::numeric_limits<double>::quiet_NaN();
+  r->looked = false;
   r->queued = 0;
 }
 
@@ -1865,7 +1890,7 @@ bool boot(Runner* r, Local<Context> ctx, std::string& why) {
   auto native = Object::New(iso);
   const std::pair<const char*, FunctionCallback> natives[] = {
       {"post", n_post}, {"fatal", n_fatal}, {"utf8Encode", n_utf8_encode}, {"utf8Decode", n_utf8_decode}, {"utf8Valid", n_utf8_valid},
-      {"legacyDecode", n_legacy_decode}, {"base64", n_base64}, {"clone", n_clone}, {"random", n_random}, {"seed", n_seed}, {"load", n_load}, {"clock", n_clock},
+      {"legacyDecode", n_legacy_decode}, {"base64", n_base64}, {"clone", n_clone}, {"random", n_random}, {"seed", n_seed}, {"load", n_load}, {"clock", n_clock}, {"looked", n_looked},
       {"mayImport", n_may_import}, {"map", n_map}, {"position", n_position}, {"thrown", n_thrown}, {"getContext", n_get_context},
       {"setContext", n_set_context}, {"state", n_state}, {"fetch", n_fetch}, {"fetchRead", n_fetch_read}, {"fetchWrite", n_fetch_write},
       {"fetchDrop", n_fetch_drop}, {"timer", n_timer}, {"clearTimer", n_clear_timer}, {"digest", n_digest}, {"hmac", n_hmac}, {"aes", n_aes},

@@ -102,6 +102,31 @@ export const scenarios = {
     const kinds = await t.http.action("runtimeFetch:kinds", {});
     for (const kind of kinds) await t.try(kind, () => t.http.action("runtimeFetch:run", { kind, echo: t.echo }));
   },
+  async runtimeSource(t) {
+    const post = async (label, source, more = {}, args = {}) => {
+      const r = await fetch(t.target.url + "/api/run_test_function", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ adminKey: t.target.adminKey, bundle: { path: "testQuery.js", source, environment: "isolate" }, args, format: "json", ...more }) });
+      t.rec(label, { status: r.status, body: await r.text() });
+    };
+    const fn = (kind, body, more = "") => `const f = () => {}; f.is${kind} = true; f.isRegistered = true; f.invoke${kind} = async (text) => { const args = JSON.parse(text)[0]; ${body} };${more} export default f;`;
+    await post("query", fn("Query", "console.log('seen', args); return JSON.stringify({ args, path: typeof process.env.CONVEX_CLOUD_URL });"), {}, { a: 1 });
+    await post("reads", fn("Query", "return await Convex.asyncSyscall('1.0/runUdf', JSON.stringify({ udfType: 'query', name: 'runtimeModule:fixedQ', args: {}, version: '1.0.0' })).then(() => '1');"));
+    await post("throws", fn("Query", "throw new Error('mine');"));
+    await post("mutation", fn("Mutation", "return '1';"));
+    await post("action", fn("Action", "return '1';"));
+    await post("other export", fn("Query", "return '1';", " export const g = f;"));
+    await post("other value", fn("Query", "return '1';", " export const g = 5;"));
+    await post("no function", "export default 5;");
+    await post("no default", "export const a = 5;");
+    await post("import throws", "throw new Error('at import');");
+    await post("syntax", "export default (;");
+    await post("import of another", "import * as x from './fns.js'; export default x;");
+    await post("node", fn("Query", "return '1';"), { bundle: { path: "testQuery.js", source: fn("Query", "return '1';"), environment: "node" } });
+    await post("bad key", fn("Query", "return '1';"), { adminKey: "nope" });
+    await post("bad format", fn("Query", "return '1';"), { format: "nope" });
+    await post("args checked", fn("Query", "return '1';", " f.exportArgs = () => JSON.stringify({ type: 'object', value: { a: { fieldType: { type: 'string' }, optional: false } } });"));
+    await post("not left behind", fn("Query", "return JSON.stringify(typeof globalThis.left);"));
+    await t.try("not deployed", () => t.http.query("testQuery:default", {}));
+  },
   async runtimeHttp(t) {
     const site = async (label, path, init, drop = []) => {
       let r;
