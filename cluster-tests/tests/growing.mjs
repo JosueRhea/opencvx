@@ -53,7 +53,8 @@ export default async (t) => {
     await deploy(a.url, key, plain);
     for (let i = 0; i < 4; i++) await call(a.url, "mutation", "grow:fill");
     let writes = 0; const failed = new Set();
-    const writers = Array.from({ length: 6 }, async (_, i) => { while (on) try { await call(c.nodes[i % 2].url, "mutation", "grow:churn"); writes++; } catch (e) { failed.add(e.message.slice(0, 200)); } });
+    // They contend for the same documents as well, and a mutation that lost every time may say so.
+    const writers = Array.from({ length: 6 }, async (_, i) => { while (on) try { await call(c.nodes[i % 2].url, "mutation", "grow:churn"); writes++; } catch (e) { if (!e.message.includes("changed while this mutation was being run")) failed.add(e.message.slice(0, 200)); } });
     const seen = [];
     for (let round = 0; round < 3; round++) {
       const before = writes;

@@ -58,7 +58,9 @@ export default async (t, flag) => {
       out.deployments = (await c.sql("SELECT name, secret::text, last_ts FROM deployments WHERE id = $1", [dep]))[0];
       return JSON.stringify(out);
     };
-    const before = await state();
+    // The nodes write their counters down every second or so; what the victim did itself has to be there first.
+    let before = await state();
+    await until(async () => { await sleep(2500); const now = await state(), same = now === before; before = now; return same; });
     const leaks = [];
     const look = (what, r) => { if (r.text.includes(SECRET) || r.text.includes(c.keys.victim)) leaks.push(`${what}: ${r.status} ${r.text.slice(0, 200)}`); };
 
@@ -113,7 +115,7 @@ export default async (t, flag) => {
       if (keys[key] !== undefined && how === "header") headers.authorization = `Convex ${keys[key]}`;
       if (keys[key] !== undefined && how === "query") q = `${p.includes("?") ? "&" : "?"}adminKey=${encodeURIComponent(keys[key])}`;
       if (how === "acting") headers.authorization = `Convex ${keys[key]}:${Buffer.from(JSON.stringify({ issuer: "x", subject: "victim", tokenIdentifier: "x|victim" })).toString("base64")}`;
-      return request(pick(c.nodes).port, { method, path: p + q, headers, body: method === "GET" ? undefined : JSON.stringify(body) }).then((r) => (look(`${method} ${p} host ${host} key ${key} (${how})`, r), r));
+      return request(pick(c.nodes).port, { method, path: p + q, headers, body: method === "GET" ? undefined : JSON.stringify(body) }).then((r) => (process.env.ODD && r.status === 500 && r.text.includes('InternalServerError') && console.log(`500 ${method} ${p} key ${key} ${JSON.stringify(body)}`.slice(0, 700)), look(`${method} ${p} host ${host} key ${key} (${how})`, r), r));
     };
     // Public functions of the victim are for everybody who comes without a key, so those are left out.
     const fair = (route, host, key) => !(/^(victim|port|upper)$/.test(host) && PUBLIC.test(route.path) && (key === "none" || /^\/(http|echo)/.test(route.path)));
