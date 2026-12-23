@@ -36,8 +36,15 @@ priv fn check_admin(d: blod.store.Deployment, r: blod.net.Request, body: blod.Va
 /// Answers one request.
 pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request) needs { blod.exec.Env } {
     let conn = r.conn
-    if r.method == "GET" && r.header("sec-websocket-key") is .Some(_) {
-        upgrade(hub, mut c, r)
+    if r.method == "GET" && !r.site && blod.sync.sync_path(r.path()) is .Some(version) {
+        let refused: Option<Answer> = try { upgrade(hub, mut c, r, version)?; .None } catch {
+            blod.ApiError { status, code, message } => .Some(failure(status, code, message))
+            blod.StoreError { why, .. } => {
+                std.sys.Stdio.eprintln("store: $why")
+                .Some(failure(500, "InternalServerError", "Your request couldn't be completed. Try again later."))
+            }
+        }
+        if refused is .Some(a) { hub.send(.Reply { conn, bytes: blod.net.response(a.status, a.content_type, CORS, a.body) }) }
         return
     }
     let a: Answer = try { route(hub, mut k, mut c, r)? } catch {
@@ -54,25 +61,18 @@ priv fn failure(status: u16, code: str, message: str) -> Answer {
     Answer { status, content_type: JSON, body: "{\"code\":${blod.sync.quote(code)},\"message\":${blod.sync.quote(message)}}" }
 }
 
-/// Starts a sync session: `/api/VERSION/sync`.
-priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request) needs { blod.exec.Env } {
+/// Starts a sync session: `/api/sync` or `/api/VERSION/sync`.
+priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request, version: Option<str>) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let conn = r.conn
-    let d: Option<blod.store.Deployment> = try { .Some(deployment_of(hub, mut c)?) } catch {
-        blod.StoreError { why, .. } => {
-            std.sys.Stdio.eprintln("store: $why")
-            .None
-        }
-        blod.ApiError { .. } => .None
-    }
-    let path = r.path()
-    if d is .Some(d) && path.starts_with("/api/") && path.ends_with("/sync") && blod.net.handshake(r) is .Some(bytes) {
-        let dep = d.id
-        let session: Option<blod.sync.Session> = .Some(blod.sync.Session.new(conn, dep, admin_key(d), std.Uuid.text(std.Uuid.v4() ?? std.Uuid.nil()), true))
-        hub.slots.with({ mut slots => slots.insert(conn, blod.Slot { inbox: [], busy: false, dep, session: std.mem.replace(mut session, .None) }) })
-        hub.send(.Upgrade { conn, bytes })
-        return
-    }
-    hub.send(.Reply { conn, bytes: blod.net.response(404, "", CORS, "") })
+    let d = deployment_of(hub, mut c)?
+    let header: Option<str> = match r.header("convex-client") { .Some(h) => .Some(h.to_owned()), .None => .None }
+    let client = blod.sync.client_of(header, version)?
+    client.check()?
+    let .Some(bytes) = blod.net.handshake(r) else { fail blod.ApiError { status: 400, code: "InvalidConnectionHeader", message: "Connection header did not include upgrade" } }
+    let id = std.Uuid.v4() ?? fail blod.StoreError { why: "no entropy", unknown: false }
+    let session: Option<blod.sync.Session> = .Some(blod.sync.Session.new(conn, d.id, admin_key(d), std.Uuid.text(id), client.joins_chunks()))
+    hub.slots.with({ mut slots => slots.insert(conn, blod.Slot { inbox: [], busy: false, dep: d.id, session: std.mem.replace(mut session, .None) }) })
+    hub.send(.Upgrade { conn, bytes })
 }
 
 priv fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
@@ -90,9 +90,9 @@ priv fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: b
     let body = try { blod.Val.parse(text)? } catch { blod.BadValue { why } => fail blod.deploy.bad("BadJsonBody", why) }
     let d = deployment_of(hub, mut c)?
     match path {
-        "/api/query" => return function(mut k, mut c, d, r, body, .Query)?
-        "/api/mutation" => return function(mut k, mut c, d, r, body, .Mutation)?
-        "/api/action" => return function(mut k, mut c, d, r, body, .Action)?
+        "/api/query" => return function(hub, mut k, mut c, d, r, body, .Query)?
+        "/api/mutation" => return function(hub, mut k, mut c, d, r, body, .Mutation)?
+        "/api/action" => return function(hub, mut k, mut c, d, r, body, .Action)?
         _ => ()
     }
     check_admin(d, r, body)?
@@ -115,10 +115,14 @@ priv fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: b
 }
 
 /// `POST /api/query` and its like: `{path, args, format}` to `{status, value | errorMessage, logLines}`.
-priv fn function(mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, r: blod.net.Request, body: blod.Val, kind: blod.UdfKind) -> Answer needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, r: blod.net.Request, body: blod.Val, kind: blod.UdfKind) -> Answer needs { blod.exec.Env } fails { blod.StoreError } {
     let args: blod.Val = match body.field("args") { .Some(a) => match a { .List(_) => a.to_owned(), _ => .List([a.to_owned()]) }, .None => .List([]) }
     let admin = try { check_admin(d, r, body)?; true } catch { blod.ApiError { .. } => false }
     let call = blod.Call { dep: d.id, component: "", path: blod.store.text_of(body, "path"), kind, args, caller: if admin { .Admin(.None) } else { .Anonymous }, request_id: "", allow_internal: admin, journal: .None }
+    if kind is .Query {
+        let (a, _) = blod.sync.query(hub, mut k, mut c, call)?
+        return if a.ok { Answer { status: 200, content_type: JSON, body: "{\"status\":\"success\",${a.body}}" } } else { Answer { status: 560, content_type: JSON, body: "{\"status\":\"error\",${a.body}}" } }
+    }
     let o = blod.exec.run(mut k, mut c, call, .None)?
     let logs = blod.sync.quote_all(o.logs)
     match o.result {

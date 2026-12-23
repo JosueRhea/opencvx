@@ -57,6 +57,7 @@ struct Step {
 struct Mutation { request_id: u64, call: blod.Call }
 
 /// The mutation that is running. It had not committed by `since`.
+@derive(Copy)
 struct Current { once: blod.DocId, since: u64 }
 
 /// The connection is over. `text` is the last thing the client hears; code 0 closes without a code.
@@ -287,12 +288,9 @@ priv fn caller_of(t: Token, admin_key: str) -> blod.Caller fails { AuthFailure }
 /// Why a user's token is refused while no auth provider can be configured.
 priv fn refuse_token(token: str) -> str {
     let parts = token.split(".")
-    let readable = false
-    if parts.len() == 3 {
-        let body: str = parts[1].clone()
-        let bytes = try { std.enc.base64_decode_vec(body, .UrlNoPad)? } catch { _ => [] }
-        readable = try { std.json.Value.parse(std.text.from_utf8_lossy(bytes))?.is_object() } catch { _ => false }
-    }
+    let none: Vec<u8> = []
+    let body = if parts.len() == 3 { std.enc.base64_decode_vec(parts[1], .UrlNoPad) ?? none } else { none }
+    let readable = (std.json.Value.parse(std.text.from_utf8_lossy(body)) ?? .Null).is_object()
     if readable { "No auth provider found matching the given token (no providers configured). Check convex/auth.config.ts." } else {
         "Could not parse JWT payload. Check that the token is a valid JWT format with three base64-encoded parts separated by dots."
     }

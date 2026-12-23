@@ -94,6 +94,7 @@ pub fn Hub.wake_all(h: Hub, conns: [u64]) {
     for conn in start { let _ = h.jobs.send(.Session(conn)) }
 }
 
+@derive(Copy)
 priv enum Pushed { Start, Fine, TooMuch }
 
 priv fn push_event(mut slots: Map<u64, Slot>, conn: u64, move e: Event) -> Pushed {
