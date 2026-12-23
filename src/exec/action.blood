@@ -206,7 +206,8 @@ fn Act.go(mut a: Act, move pokes: Vec<Poke>, late: bool) -> Said needs { Jsx } {
     if late && st == OK { st = TIMEOUT }
     loop {
         if st == OK { st = Jsx.pump(a.h) }
-        if st == WAITING || (st == OK && a.open > 0) { return said }
+        // An HTTP action that waits for nothing is not told so. It hangs until its time is up.
+        if st == WAITING || st == OK && (a.open > 0 || a.sending.full || a.call.kind is .HttpAction) { return said }
         if st != MESSAGES {
             said.over = .Some(.Err(death(st, a.h, MAX_ACTION_S)))
             said.healthy = false
@@ -376,7 +377,7 @@ priv fn finish_act(hub: blod.Hub, call: blod.Call, move then: Then, ran: Ran) {
             let r: Result<str, blod.UdfError> = match ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(true)) }
             poke(hub, act, .Some(Poke { kind: REPLY, id, text: reply_text(r), logs: ran.logs.clone() }))
         }
-        .Site(conn) => { if ran.result is .Err(e) { site_failure(hub, conn, call.request_id, e.text, e.frames) } }
+        .Site(conn) => { if ran.result is .Err(e) { site_failure(hub, conn, call.request_id, e) } }
         other => { let _ = hub.jobs.send(.Acted { then: other, outcome: Settled { ran: ran.clone(), ts: 0 }.outcome(call) }) }
     }
 }

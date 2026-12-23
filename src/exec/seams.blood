@@ -100,15 +100,36 @@ pub fn http_action(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, dep: u64,
     let meta = current_meta(mut k, mut c, dep)?
     if standstill(meta) is .None && blod.deploy.route_http(meta, method, path) is .Some(found) {
         let (component, route) = found
+        if !has_route(meta, component, method, route) {
+            site_text(hub, r.conn, 404, "No matching routes found")
+            return
+        }
         let body: Vec<u8> = match r.body { .Some(b) => b.clone(), .None => [] }
         let call = blod.Call { dep, component, path: "http.js:default", kind: .HttpAction, args: .Null, caller: r.caller.clone(), request_id: r.request_id.clone(), allow_internal: true, journal: .None }
         begin(hub, mut k, mut c, call, .Site(r.conn), 0, request_fields(r, method, route), body)?
     } else {
-        let head = blod.net.Head.new(404)
-        head.add("content-type", "text/plain; charset=utf-8")
-        let why = standstill(meta) ?? "This Convex deployment does not have HTTP actions enabled."
-        hub.send(.Reply { conn: r.conn, head, body: std.bytes.of_str(why) })
+        site_text(hub, r.conn, 404, standstill(meta) ?? "This Convex deployment does not have HTTP actions enabled.")
     }
+}
+
+priv fn has_route(meta: blod.store.Meta, component: str, method: str, path: str) -> bool {
+    let .Some(c) = meta.raw_component(component) else { return false }
+    let .Some(.List(routes)) = c.field("httpRoutes") else { return false }
+    routes.any({ x => match x.field("route") {
+        .Some(r) => {
+            let p = blod.store.text_of(r, "path")
+            blod.store.text_of(r, "method") == method && (p == path || p.ends_with("*") && path.starts_with(p[0..p.len() - 1]))
+        }
+        .None => false
+    } })
+}
+
+priv fn site_text(hub: blod.Hub, conn: u64, status: u16, text: str) {
+    let head = blod.net.Head.new(status)
+    head.add("content-type", "text/plain; charset=utf-8")
+    hub.start(conn, head)
+    let _ = hub.try_part(conn, std.bytes.of_str(text))
+    hub.end(conn)
 }
 
 /// What `start` in the prelude reads about a request.
@@ -137,16 +158,46 @@ priv fn site_end(hub: blod.Hub, conn: u64) { hub.end(conn) }
 priv fn site_cut(hub: blod.Hub, conn: u64) { hub.abort(conn) }
 
 /// The answer to a request whose action failed before it had one.
-priv fn site_failure(hub: blod.Hub, conn: u64, request_id: str, text: str, frames: str) {
+priv fn site_failure(hub: blod.Hub, conn: u64, request_id: str, e: Fault) {
     let body = std.bytes.Bytes.new()
     body.push_str("{\"code\":")
-    std.json.push_str(mut body, "[Request ID: $request_id] Server Error: $text")
+    std.json.push_str(mut body, "[Request ID: $request_id] Server Error: ${e.text}")
     body.push_str(",\"trace\":")
-    std.json.push_str(mut body, "$text\n$frames")
+    std.json.push_str(mut body, "${e.text}\n${e.frames}")
+    if e.data is .Some(d) { body.push_str(",\"data\":"); push_floats(mut body, d) }
     body.push_byte('}')
     let head = blod.net.Head.new(500)
     head.add("content-type", "application/json")
     hub.start(conn, head)
     let _ = hub.try_part(conn, body)
     hub.end(conn)
+}
+
+/// JSON that writes a double as the reference's own serializer does, so `7` is `7.0`.
+priv fn push_floats(mut out: std.bytes.Bytes, v: blod.Val) {
+    match v {
+        .List(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                push_floats(mut out, items[i])
+            }
+            out.push_byte(']')
+        }
+        .Obj(fields) => {
+            out.push_byte('{')
+            for i in 0..fields.len() {
+                if i > 0 { out.push_byte(',') }
+                std.json.push_str(mut out, fields[i].key)
+                out.push_byte(':')
+                push_floats(mut out, fields[i].val)
+            }
+            out.push_byte('}')
+        }
+        .Num(x) => {
+            let special = x - x != 0.0 || (x == 0.0 && x.to_bits() != 0)
+            out.push_str(if special { v.json() } else { blod.http.number_text(x) })
+        }
+        other => out.push_str(other.json())
+    }
 }
