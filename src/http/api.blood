@@ -94,7 +94,7 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
         "/api/query_batch" => .Some(query_batch(hub, mut k, mut c, mut f, r, cl)?)
         "/api/function" => .Some(call_as_admin(hub, mut k, mut c, mut f, r, cl)?)
         "/api/run/*" => .Some(call_by_path(hub, mut k, mut c, mut f, r)?)
-        "/api/run_test_function" => .Some(run_test_function(hub, mut c, mut f, r)?)
+        "/api/run_test_function" => .Some(run_test_function(hub, mut k, mut c, mut f, r)?)
         "/api/shapes2" => .Some(shapes(hub, mut k, mut c, mut f, r)?)
         "/api/delete_tables" => {
             let p = push(hub, mut k, mut c, mut f, r)?
@@ -217,16 +217,18 @@ priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.
 }
 
 /// `POST /api/run_test_function`: a query that is not deployed, from the CLI or the dashboard.
-priv fn run_test_function(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn run_test_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let module: Vec<Slot> = [need("path", .Text), need("source", .Text), may("sourceMap", .Text), may("environment", .Text)]
     let got = read_body(r, "RunTestFunctionArgs", [need("adminKey", .Text), need("bundle", .Struct { name: "ModuleJson", fields: module }), need("args", .Any), need("format", .Text), may("componentId", .Text)])?
     let key = plain_key(text_at(got, 0))
     let d = f.find(hub, mut c, r, .Some(key.clone()))?
     check_key(d, key)?
-    let _ = format_of(opt_text_at(got, 3), .Clean)?
-    let path = if got.get_cloned(1) is .Some(b) && b is .Struct(fields) { text_at(fields, 0) } else { "" }
+    let format = format_of(opt_text_at(got, 3), .Clean)?
+    let module: Vec<Got> = if got.get_cloned(1) is .Some(b) && b is .Struct(fields) { fields.clone() } else { [] }
+    let path = text_at(module, 0)
     if bad_module(path) is .Some(why) { fail bad("BadConvexModuleIdentifier", "Invalid module path '$path': $why") }
-    // It needs a way to run a module that is in no bundle, which the runtime package has to offer.
-    std.sys.Stdio.eprintln("http: run_test_function waits for blod.exec.run_source (deployment ${d.id})")
-    fail blod.ApiError { status: 501, code: "NotImplemented", message: "/api/run_test_function is not implemented" }
+    if opt_text_at(module, 3) is .Some(e) && e != "isolate" { fail bad("InvalidTestQueryEnvironment", "Test queries must use the Convex runtime.") }
+    let args = try { read_args(text_at(got, 2))? } catch { blod.BadValue { why } => fail bad("InvalidArguments", why) }
+    let call = blod.Call { dep: d.id, component: "", path, kind: .Query, args, caller: .Admin(.None), request_id: new_request_id(), allow_internal: true, journal: .None }
+    outcome_answer(blod.exec.run_source(mut k, mut c, call, text_at(module, 1), opt_text_at(module, 2))?, format)
 }

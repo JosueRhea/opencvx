@@ -245,6 +245,8 @@ priv struct Frame {
     now: f64
     seed: str
     depth: u64
+    /// Code that is in no bundle of the deployment. V8's cache has it already.
+    loose: Option<Target> = .None
 }
 
 /// Runs a query or mutation inside `tx`. Functions it calls share `tx`.
@@ -255,8 +257,8 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
             .Err(e) => Ran { result: .Err(refused_by(e)) }
         }
     }
-    let t = try { resolve(meta, f.call)? } catch { e => return Ran { result: .Err(e) } }
-    let bundle = load_bundle(mut c, f.call.dep, t.bundle)?
+    let t: Target = if f.loose is .Some(t) { t.clone() } else { try { resolve(meta, f.call)? } catch { e => return Ran { result: .Err(e) } } }
+    let bundle = if f.loose is .Some(_) { t.bundle.clone() } else { load_bundle(mut c, f.call.dep, t.bundle)? }
     try { check_args(tx, meta, t.about, f.call.args)? } catch { e => return Ran { result: .Err(refused_by(e)) } }
     let more = std.bytes.Bytes.new()
     more.push_str(",\"now\":")
@@ -281,6 +283,7 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
         result = ending(ms)
         for m in ms {
             let what = blod.store.text_of(m, "t")
+            if m.field("time") is .Some(v) && v is .Bool(true) { ran.saw_time = true }
             if what == "log" { push_log(mut ran.logs, log_line(m), MAX_LOG_LINES) }
             // What a function started and did not wait for does not happen.
             if result is .Some(_) || st != OK { continue }
@@ -308,6 +311,7 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
         }
     }
     pool_give(mut pool, h, healthy)
+    if !healthy { ran.saw_time = true }
     ran.take(t, result ?? .Err(refused("no result")))
     if ran.result is .Ok(v) {
         let wrong: Option<Fault> = try { check_return(tx, meta, t.about, v)?; .None } catch { e => .Some(refused_by(e)) }
@@ -368,6 +372,7 @@ priv fn nested(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut 
     }
     for line in r.logs { push_log(mut ran.logs, line, MAX_LOG_LINES) }
     ran.saw_identity = ran.saw_identity || r.saw_identity
+    ran.saw_time = ran.saw_time || r.saw_time
     match r.result { .Ok(v) => v.json(), .Err(e) => fail e.inner(false) }
 }
 
