@@ -1,0 +1,52 @@
+namespace blod.sync
+
+priv fn why_not(text: str) -> str {
+    try { let _ = parse_message(text)?; "fine" } catch { Nonsense { why } => why }
+}
+
+test "broken JSON is explained like serde does" {
+    let cases = [
+        ("hello", "expected value at line 1 column 1")
+        ("", "EOF while parsing a value at line 1 column 0")
+        ("{\"type\":\"Connect\"", "EOF while parsing an object at line 1 column 17")
+        ("{\"type\":\"Event\",\"eventType\":\"x\",\"event\":1} x", "trailing characters at line 1 column 44")
+        ("[1,]", "trailing comma at line 1 column 4")
+        ("{\"a\"\n 1}", "expected `:` at line 2 column 2")
+    ]
+    for c in cases { assert why_not(c.0) == c.1 }
+}
+
+test "wrong fields are explained like serde does" {
+    let cases = [
+        ("5", "invalid type: integer `5`, expected struct ClientMessageJson")
+        ("[]", "invalid type: sequence, expected struct ClientMessageJson")
+        ("{}", "missing field `type`")
+        ("{\"type\":7}", "invalid value: integer `7`, expected variant index 0 <= i < 6")
+        ("{\"type\":\"Nope\"}", "unknown variant `Nope`, expected one of `Connect`, `ModifyQuerySet`, `Mutation`, `Action`, `Authenticate`, `Event`")
+        ("{\"type\":\"Connect\",\"connectionCount\":1.5}", "invalid type: floating point `1.5`, expected u32")
+        ("{\"type\":\"Connect\",\"connectionCount\":-1}", "invalid value: integer `-1`, expected u32")
+        ("{\"type\":\"Connect\",\"connectionCount\":1}", "missing field `sessionId`")
+        ("{\"type\":\"Connect\",\"sessionId\":\"abc\",\"connectionCount\":1}", "invalid length: found 3")
+        ("{\"type\":\"ModifyQuerySet\",\"baseVersion\":0,\"newVersion\":4294967296}", "invalid value: integer `4294967296`, expected u32")
+        ("{\"type\":\"ModifyQuerySet\",\"baseVersion\":0,\"newVersion\":1}", "ModifyQuerySet lacks modifications")
+        ("{\"type\":\"ModifyQuerySet\",\"baseVersion\":0,\"newVersion\":1,\"modifications\":[{\"type\":\"Change\"}]}", "unknown variant `Change`, expected `Add` or `Remove`")
+        ("{\"type\":\"Mutation\",\"requestId\":0,\"udfPath\":\"sy nc:list\",\"args\":[]}", "Invalid module path 'sy nc': Path component sy nc.js can only contain alphanumeric characters, underscores, or periods.")
+        ("{\"type\":\"Mutation\",\"requestId\":0,\"udfPath\":\"sync:1-2\",\"args\":[]}", "Invalid first character '1' in 1-2: Identifiers must start with an alphabetic character or underscore")
+        ("{\"type\":\"Mutation\",\"requestId\":0,\"udfPath\":\"sync:add\"}", "Mutation lacks args")
+        ("{\"type\":\"Mutation\",\"requestId\":0,\"udfPath\":\"dir/sync\",\"args\":[]}", "fine")
+    ]
+    for c in cases { assert why_not(c.0) == c.1 }
+}
+
+test "a long message is cut between characters" {
+    let text = "ab\u{e9}cd"
+    let parts = chunks(text, 3)
+    let whole = ""
+    for p in parts {
+        let v = std.json.Value.parse(p) ?? .Null
+        std.text.push(mut whole, text_at(v, "chunk") ?? "")
+        assert count_at(v, "totalParts") == parts.len()
+    }
+    assert whole == text
+    assert chunks(text, 6).len() == 1
+}

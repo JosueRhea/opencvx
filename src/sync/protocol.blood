@@ -1,0 +1,497 @@
+/// What clients say over the WebSocket, and how the server refuses what makes no sense. Clients show
+/// these texts to people and tests compare them, so they are the official backend's, word for word.
+namespace blod.sync
+
+pub enum Message {
+    Connect { session: str, observed: Option<u64>, client_ts: Option<i64> }
+    Modify { base: u64, next: u64, changes: Vec<Change> }
+    Mutation { ask: Ask }
+    Action { ask: Ask }
+    Authenticate { base: u64, token: Token }
+    Event
+}
+
+pub enum Change {
+    Add { ask: Ask }
+    Remove { id: u64 }
+}
+
+/// A function to call. `id` names the query or the request.
+pub struct Ask {
+    pub id: u64
+    pub path: str
+    pub component: str
+    pub args: blod.Val
+    pub journal: Option<str>
+}
+
+pub enum Token {
+    None
+    User { value: str }
+    Admin { value: str, acting_as: Option<str> }
+}
+
+/// The message is not one. The connection ends with `why`.
+pub struct Nonsense { pub why: str }
+
+@derive(Copy)
+enum Kind {
+    Text
+    TextOrNull
+    Count
+    IntOrNull
+    Any
+}
+
+struct Want {
+    name: str
+    kind: Kind
+    required: bool
+}
+
+priv fn want(name: str, kind: Kind) -> Want { Want { name: name.clone(), kind, required: !(kind is .TextOrNull || kind is .IntOrNull) } }
+
+
+const MESSAGES: [str; 6] = ["Connect", "ModifyQuerySet", "Mutation", "Action", "Authenticate", "Event"]
+
+pub fn parse_message(text: str) -> Message fails { Nonsense } {
+    let v = try { std.json.Value.parse(text)? } catch { _ => fail Nonsense { why: syntax_error(text) } }
+    if !v.is_object() { fail Nonsense { why: "invalid type: ${describe(v)}, expected struct ClientMessageJson" } }
+    if v.get_view("modifications") is .Some(m) && !m.is_array() && !m.is_null() {
+        fail Nonsense { why: "invalid type: ${describe(m)}, expected a sequence" }
+    }
+    let kind = variant(v, "type", MESSAGES)?
+    match kind {
+        "Connect" => {
+            check(v, [want("sessionId", .Text), want("connectionCount", .Count), want("lastCloseReason", .TextOrNull), want("maxObservedTimestamp", .TextOrNull), want("clientTs", .IntOrNull)])?
+            let observed: Option<u64> = match text_at(v, "maxObservedTimestamp") { .Some(s) => .Some(timestamp(s)?), .None => .None }
+            let client_ts: Option<i64> = match v.get_view("clientTs") { .Some(n) => n.as_i64(), .None => .None }
+            .Connect { session: uuid(text_at(v, "sessionId") ?? "")?, observed, client_ts }
+        }
+        "ModifyQuerySet" => {
+            check(v, [want("baseVersion", .Count), want("newVersion", .Count)])?
+            let changes: Vec<Change> = []
+            let .Some(list) = v.get_view("modifications") else { fail Nonsense { why: "ModifyQuerySet lacks modifications" } }
+            if list.is_null() { fail Nonsense { why: "ModifyQuerySet lacks modifications" } }
+            for i in 0..list.len() { if list.at_view(i) is .Some(x) { changes.push(change(x)?) } }
+            .Modify { base: count_at(v, "baseVersion"), next: count_at(v, "newVersion"), changes }
+        }
+        "Mutation" | "Action" => {
+            check(v, [want("requestId", .Count), want("udfPath", .Text), want("componentPath", .TextOrNull)])?
+            check_path(text_at(v, "udfPath") ?? "")?
+            let .Some(args) = args_at(v)? else { fail Nonsense { why: "$kind lacks args" } }
+            let ask = Ask { id: count_at(v, "requestId"), path: text_at(v, "udfPath") ?? "", component: text_at(v, "componentPath") ?? "", args, journal: .None }
+            if kind == "Mutation" { .Mutation(ask) } else { .Action(ask) }
+        }
+        "Authenticate" => {
+            check(v, [want("baseVersion", .Count)])?
+            .Authenticate { base: count_at(v, "baseVersion"), token: token(v)? }
+        }
+        _ => {
+            check(v, [want("eventType", .Text), want("event", .Any)])?
+            .Event
+        }
+    }
+}
+
+priv fn change(v: std.json.Value) -> Change fails { Nonsense } {
+    if !v.is_object() { fail Nonsense { why: "invalid type: ${describe(v)}, expected struct QuerySetModificationJson" } }
+    let kind = variant(v, "type", ["Add", "Remove"])?
+    if kind == "Remove" {
+        check(v, [want("queryId", .Count)])?
+        return .Remove(count_at(v, "queryId"))
+    }
+    if v.get_view("queryId") is .Some(_) { check(v, [want("queryId", .Count)])? }
+    if v.get_view("udfPath") is .Some(_) { check(v, [want("udfPath", .Text)])? }
+    check(v, [want("journal", .TextOrNull), want("componentPath", .TextOrNull)])?
+    let path = text_at(v, "udfPath") ?? ""
+    check_path(path)?
+    .Add(Ask { id: count_at(v, "queryId"), path, component: text_at(v, "componentPath") ?? "", args: args_at(v)? ?? .Null, journal: text_at(v, "journal") })
+}
+
+priv fn token(v: std.json.Value) -> Token fails { Nonsense } {
+    let kind = variant(v, "tokenType", ["Admin", "User", "None"])?
+    if kind == "None" { return .None }
+    check(v, [want("value", .Text)])?
+    let value = text_at(v, "value") ?? ""
+    if kind == "User" { return .User(value) }
+    let key = if v.get_view("impersonating") is .Some(_) { "impersonating" } else { "actingAs" }
+    let .Some(a) = v.get_view(key) else { return .Admin { value, acting_as: .None } }
+    if a.is_null() { return .Admin { value, acting_as: .None } }
+    let named = a.get_view("tokenIdentifier") is .Some(_) || (a.get_view("issuer") is .Some(_) && a.get_view("subject") is .Some(_))
+    if !named { fail Nonsense { why: "Either \"tokenIdentifier\" or \"issuer\" and \"subject\" must be set" } }
+    .Admin { value, acting_as: .Some(a.encode()) }
+}
+
+/// The tag `key` of `v`, which must be one of `names`.
+priv fn variant(v: std.json.Value, key: str, names: [str]) -> str fails { Nonsense } {
+    let .Some(tag) = v.get_view(key) else { fail Nonsense { why: "missing field `$key`" } }
+    if tag.as_str_view() is .Some(s) {
+        for n in names { if n == s { return n.clone() } }
+        let list = ""
+        for i in 0..names.len() {
+            if i > 0 { std.text.push(mut list, if names.len() == 2 { " or " } else { ", " }) }
+            std.text.push(mut list, "`${names[i]}`")
+        }
+        fail Nonsense { why: "unknown variant `$s`, expected ${if names.len() == 2 { "" } else { "one of " }}$list" }
+    }
+    if tag.as_u64() is .Some(n) { fail Nonsense { why: "invalid value: integer `$n`, expected variant index 0 <= i < ${names.len()}" } }
+    fail Nonsense { why: "invalid type: ${describe(tag)}, expected variant identifier" }
+}
+
+/// Wrong types come first, in the order the client wrote them; then what is missing.
+priv fn check(v: std.json.Value, wants: [Want]) fails { Nonsense } {
+    if v is .Object { keys, values } {
+        for i in 0..keys.len() {
+            for w in wants { if w.name == keys[i] { check_kind(values[i], w.kind)? } }
+        }
+    }
+    for w in wants { if w.required && v.get_view(w.name) is .None { fail Nonsense { why: "missing field `${w.name}`" } } }
+}
+
+priv fn check_kind(v: std.json.Value, k: Kind) fails { Nonsense } {
+    match k {
+        .Any => ()
+        .Text => if !v.is_str() { fail Nonsense { why: "invalid type: ${describe(v)}, expected a string" } }
+        .TextOrNull => if !v.is_str() && !v.is_null() { fail Nonsense { why: "invalid type: ${describe(v)}, expected a string" } }
+        .Count => {
+            if v.as_u64() is .Some(n) && n <= 0xffff_ffff { return }
+            let what = if whole(v) { "value" } else { "type" }
+            fail Nonsense { why: "invalid $what: ${describe(v)}, expected u32" }
+        }
+        .IntOrNull => {
+            if v.is_null() || v.as_i64() is .Some(_) { return }
+            let what = if whole(v) { "value" } else { "type" }
+            fail Nonsense { why: "invalid $what: ${describe(v)}, expected i64" }
+        }
+    }
+}
+
+/// Whether a number was written without fraction or exponent.
+priv fn whole(v: std.json.Value) -> bool {
+    if !v.is_number() { return false }
+    let s = v.encode()
+    !s.contains(".") && !s.contains("e") && !s.contains("E")
+}
+
+priv fn describe(v: std.json.Value) -> str {
+    match v.kind() {
+        .Null => "null"
+        .Bool => "boolean `${v.encode()}`"
+        .Number => if whole(v) { "integer `${v.encode()}`" } else { "floating point `${v.encode()}`" }
+        .Str => "string ${v.encode()}"
+        .Array => "sequence"
+        .Object => "map"
+    }
+}
+
+priv fn text_at(v: std.json.Value, key: str) -> Option<str> {
+    match v.get_view(key) { .Some(x) => x.as_str(), .None => .None }
+}
+
+priv fn count_at(v: std.json.Value, key: str) -> u64 {
+    match v.get_view(key) { .Some(x) => x.as_u64() ?? 0, .None => 0 }
+}
+
+priv fn args_at(v: std.json.Value) -> Option<blod.Val> fails { Nonsense } {
+    let .Some(a) = v.get_view("args") else { return .None }
+    if a.is_null() { return .None }
+    try { .Some(blod.Val.parse(a.encode())?) } catch { blod.BadValue { why } => fail Nonsense { why } }
+}
+
+priv fn uuid(s: str) -> str fails { Nonsense } {
+    try { std.Uuid.text(std.Uuid.parse(s)?) } catch { _ => fail Nonsense { why: "invalid length: found ${s.len()}" } }
+}
+
+/// Timestamps travel as base64 of 8 little-endian bytes, because JavaScript numbers are too short.
+priv fn timestamp(s: str) -> u64 fails { Nonsense } {
+    let bytes = try { std.enc.base64_decode_vec(s, .Standard)? } catch { _ => fail Nonsense { why: bad_base64(s) } }
+    if bytes.len() != 8 { fail Nonsense { why: "u64 must be 8 bytes" } }
+    std.bytes.load_u64_le(bytes, 0)
+}
+
+priv fn bad_base64(s: str) -> str {
+    for i in 0..s.len() {
+        let b = std.text.byte(s, i)
+        let ok = is_word(b) && b != '_' || b == '+' || b == '/' || b == '='
+        if !ok { return "Invalid byte $b, offset $i." }
+    }
+    "Encoded text cannot have a 6-bit remainder."
+}
+
+priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') }
+priv fn is_word(b: u8) -> bool { is_letter(b) || (b >= '0' && b <= '9') || b == '_' }
+
+const MAX_NAME: u64 = 64
+
+/// `dir/module:function`, as far as its characters go.
+priv fn check_path(path: str) fails { Nonsense } {
+    let at = path.find(":") ?? path.len()
+    let module: str = path[0..at].clone()
+    if module == "" { fail Nonsense { why: "Invalid module path '': Module paths must be nonempty." } }
+    if module.starts_with("/") { fail Nonsense { why: "Invalid module path '$module': Module paths must be relative." } }
+    let parts = module.split("/")
+    for i in 0..parts.len() {
+        let p: str = parts[i].clone()
+        if i + 1 == parts.len() && !p.contains(".") { std.text.push(mut p, ".js") }
+        let why = bad_component(p)
+        if why != "" { fail Nonsense { why: "Invalid module path '$module': $why" } }
+    }
+    if at == path.len() { return }
+    let name: str = path[at + 1..].clone()
+    let why = bad_name(name)
+    if why != "" { fail Nonsense { why } }
+}
+
+priv fn bad_component(p: str) -> str {
+    if p.len() > MAX_NAME { return "Path component is too long (${p.len()} > maximum $MAX_NAME): ${piece(p, 0, MAX_NAME)}..." }
+    let useful = false
+    for i in 0..p.len() {
+        let b = std.text.byte(p, i)
+        if !is_word(b) && b != '.' { return "Path component $p can only contain alphanumeric characters, underscores, or periods." }
+        if is_word(b) && b != '_' { useful = true }
+    }
+    if useful { "" } else { "Path component $p must have at least one alphanumeric character." }
+}
+
+priv fn bad_name(s: str) -> str {
+    if s == "" { return "Identifier cannot be empty" }
+    let first = std.text.byte(s, 0)
+    if !is_letter(first) && first != '_' { return "Invalid first character '${first_char(s, 0)}' in $s: Identifiers must start with an alphabetic character or underscore" }
+    let useful = false
+    for i in 0..s.len() {
+        let b = std.text.byte(s, i)
+        if !is_word(b) { return "Identifier $s has invalid character '${first_char(s, i)}': Identifiers can only contain alphanumeric characters or underscores" }
+        if b != '_' { useful = true }
+    }
+    if s.len() > MAX_NAME { return "Identifier is too long (${s.len()} > maximum $MAX_NAME)" }
+    if useful { "" } else { "Identifier $s cannot have exclusively underscores" }
+}
+
+/// The character that starts at byte `at`.
+priv fn first_char(s: str, at: u64) -> str {
+    let to = at + 1
+    while to < s.len() && std.text.byte(s, to) & 0xc0 == 0x80 { to += 1 }
+    piece(s, at, to)
+}
+
+priv fn piece(bytes: [u8], from: u64, to: u64) -> str { std.text.from_utf8_lossy(bytes[from..to]) }
+
+// ---- What is wrong with broken JSON -----------------------------------------------------------
+// The standard library's parser says it differently, so this finds the place again. It only runs on
+// text that has already been refused.
+
+struct Scan {
+    at: u64
+    why: str
+}
+
+const MAX_DEPTH: u64 = 128
+
+priv fn syntax_error(b: [u8]) -> str {
+    let s = Scan { at: 0, why: "" }
+    if scan_value(b, mut s, 0) {
+        skip_space(b, mut s)
+        s.why = if s.at < b.len() { "trailing characters" } else { "expected value" }
+    }
+    let line = 1u64
+    let column = 0u64
+    let stop = std.num.min(s.at + 1, b.len())
+    for i in 0..stop {
+        if b[i] == '\n' {
+            line += 1
+            column = 0
+        } else { column += 1 }
+    }
+    "${s.why} at line $line column $column"
+}
+
+priv fn peek(b: [u8], s: Scan) -> u8 { if s.at < b.len() { b[s.at] } else { 0 } }
+
+priv fn skip_space(b: [u8], mut s: Scan) {
+    while s.at < b.len() && (b[s.at] == ' ' || b[s.at] == '\n' || b[s.at] == '\t' || b[s.at] == '\r') { s.at += 1 }
+}
+
+priv fn stop(mut s: Scan, why: str) -> bool {
+    s.why = why.clone()
+    false
+}
+
+/// Moves over one value. False means `s` stands where it is broken.
+priv fn scan_value(b: [u8], mut s: Scan, depth: u64) -> bool {
+    skip_space(b, mut s)
+    if s.at >= b.len() { return stop(mut s, "EOF while parsing a value") }
+    if depth >= MAX_DEPTH { return stop(mut s, "recursion limit exceeded") }
+    match peek(b, s) {
+        '{' => scan_list(b, mut s, depth, true)
+        '[' => scan_list(b, mut s, depth, false)
+        '"' => scan_string(b, mut s)
+        't' => scan_word(b, mut s, "true")
+        'f' => scan_word(b, mut s, "false")
+        'n' => scan_word(b, mut s, "null")
+        c => if c == '-' || (c >= '0' && c <= '9') { scan_number(b, mut s) } else { stop(mut s, "expected value") }
+    }
+}
+
+priv fn scan_word(b: [u8], mut s: Scan, word: str) -> bool {
+    for i in 0..word.len() {
+        if s.at >= b.len() { return stop(mut s, "EOF while parsing a value") }
+        if b[s.at] != std.text.byte(word, i) { return stop(mut s, "expected ident") }
+        s.at += 1
+    }
+    true
+}
+
+priv fn scan_digits(b: [u8], mut s: Scan) -> u64 {
+    let from = s.at
+    while s.at < b.len() && b[s.at] >= '0' && b[s.at] <= '9' { s.at += 1 }
+    s.at - from
+}
+
+priv fn no_digits(b: [u8], mut s: Scan) -> bool { stop(mut s, if s.at >= b.len() { "EOF while parsing a value" } else { "invalid number" }) }
+
+priv fn scan_number(b: [u8], mut s: Scan) -> bool {
+    if peek(b, s) == '-' { s.at += 1 }
+    let zero = peek(b, s) == '0'
+    if zero {
+        s.at += 1
+        if peek(b, s) >= '0' && peek(b, s) <= '9' { return stop(mut s, "invalid number") }
+    } else if scan_digits(b, mut s) == 0 { return no_digits(b, mut s) }
+    if peek(b, s) == '.' {
+        s.at += 1
+        if scan_digits(b, mut s) == 0 { return no_digits(b, mut s) }
+    }
+    if peek(b, s) == 'e' || peek(b, s) == 'E' {
+        s.at += 1
+        if peek(b, s) == '+' || peek(b, s) == '-' { s.at += 1 }
+        if scan_digits(b, mut s) == 0 { return no_digits(b, mut s) }
+    }
+    true
+}
+
+priv fn scan_string(b: [u8], mut s: Scan) -> bool {
+    s.at += 1
+    loop {
+        if s.at >= b.len() { return stop(mut s, "EOF while parsing a string") }
+        let c = b[s.at]
+        if c < 0x20 { return stop(mut s, "control character (\\u0000-\\u001F) found while parsing a string") }
+        s.at += 1
+        if c == '"' { return true }
+        if c != '\\' { continue }
+        if s.at >= b.len() { return stop(mut s, "EOF while parsing a string") }
+        let e = b[s.at]
+        let known = e == '"' || e == '\\' || e == '/' || e == 'b' || e == 'f' || e == 'n' || e == 'r' || e == 't' || e == 'u'
+        if !known { return stop(mut s, "invalid escape") }
+        s.at += 1
+        if e != 'u' { continue }
+        for _ in 0..4 {
+            if s.at >= b.len() { return stop(mut s, "EOF while parsing a string") }
+            let h = b[s.at]
+            if !((h >= '0' && h <= '9') || (h >= 'a' && h <= 'f') || (h >= 'A' && h <= 'F')) { return stop(mut s, "invalid escape") }
+            s.at += 1
+        }
+    }
+}
+
+priv fn scan_list(b: [u8], mut s: Scan, depth: u64, object: bool) -> bool {
+    let end: u8 = if object { '}' } else { ']' }
+    let cut = if object { "EOF while parsing an object" } else { "EOF while parsing a list" }
+    s.at += 1
+    let first = true
+    loop {
+        skip_space(b, mut s)
+        if s.at >= b.len() { return stop(mut s, cut) }
+        if b[s.at] == end {
+            s.at += 1
+            return true
+        }
+        if !first {
+            if b[s.at] != ',' { return stop(mut s, if object { "expected `,` or `}`" } else { "expected `,` or `]`" }) }
+            s.at += 1
+            skip_space(b, mut s)
+            if s.at >= b.len() { return stop(mut s, "EOF while parsing a value") }
+            if b[s.at] == end { return stop(mut s, "trailing comma") }
+        }
+        first = false
+        if object {
+            if b[s.at] != '"' { return stop(mut s, "key must be a string") }
+            if !scan_string(b, mut s) { return false }
+            skip_space(b, mut s)
+            if s.at >= b.len() { return stop(mut s, cut) }
+            if b[s.at] != ':' { return stop(mut s, "expected `:`") }
+            s.at += 1
+        }
+        if !scan_value(b, mut s, depth + 1) { return false }
+    }
+}
+
+// ---- What the server says ---------------------------------------------------------------------
+
+pub fn b64_u64(n: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(n)
+    std.enc.base64_str(b.view_of(), .Standard)
+}
+
+pub fn quote(s: str) -> str {
+    let v: blod.Val = .Str(s.clone())
+    v.json()
+}
+
+pub fn quote_all(xs: [str]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for i in 0..xs.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_str(quote(xs[i]))
+    }
+    out.push_byte(']')
+    out.into_str_lossy()
+}
+
+/// The version of a client's picture: its query set, its identity and the snapshot.
+@derive(Copy, Eq)
+pub struct Version {
+    pub query_set: u64
+    pub identity: u64
+    pub ts: u64
+}
+
+priv fn Version.json(v: Version) -> str { "{\"querySet\":${v.query_set},\"identity\":${v.identity},\"ts\":\"${b64_u64(v.ts)}\"}" }
+
+priv fn fatal(why: str) -> str { "{\"type\":\"FatalError\",\"error\":${quote(why)}}" }
+
+/// The answer to a mutation or an action.
+priv fn response_text(kind: str, request_id: u64, o: blod.Outcome) -> str {
+    let logs = quote_all(o.logs)
+    let good = o.result is .Ok(_)
+    let ts = if kind != "Mutation" { "" } else if good { ",\"ts\":\"${b64_u64(o.ts)}\"" } else { ",\"ts\":null" }
+    let head = "{\"type\":\"${kind}Response\",\"requestId\":$request_id,\"success\":$good"
+    match o.result {
+        .Ok(v) => "$head,\"result\":${v.json()}$ts,\"logLines\":$logs}"
+        .Err(e) => {
+            let data = match e.data { .Some(d) => ",\"errorData\":${d.json()}", .None => "" }
+            "$head,\"result\":${quote(e.message)}$ts,\"logLines\":$logs$data}"
+        }
+    }
+}
+
+const CHUNK: u64 = 5_000_000
+
+/// A message in pieces of at most `size` bytes, or whole if it fits in one. Characters stay whole.
+priv fn chunks(b: [u8], size: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    if b.len() <= size { return [std.text.from_utf8_lossy(b)] }
+    let pieces: Vec<str> = []
+    let at = 0u64
+    while at < b.len() {
+        let to = std.num.min(at + size, b.len())
+        while to < b.len() && to > at + 1 && b[to] & 0xc0 == 0x80 { to -= 1 }
+        pieces.push(piece(b, at, to))
+        at = to
+    }
+    for i in 0..pieces.len() {
+        out.push("{\"type\":\"TransitionChunk\",\"chunk\":${quote(pieces[i])},\"partNumber\":$i,\"totalParts\":${pieces.len()},\"transitionId\":\"${b.len()}\"}")
+    }
+    out
+}

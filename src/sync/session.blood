@@ -26,45 +26,14 @@ pub fn Session.new(conn: u64, dep: u64) -> Session {
     Session { conn, dep, caller: .Anonymous, queries: [], query_set: 0, ts: 0, identity: 0, owed: false }
 }
 
-priv fn b64_u64(n: u64) -> str {
-    let b = std.bytes.Bytes.new()
-    b.push_u64_le(n)
-    std.enc.base64_str(b.view_of(), .Standard)
-}
-
 priv fn version(query_set: u64, identity: u64, ts: u64) -> str {
     "{\"querySet\":$query_set,\"identity\":$identity,\"ts\":\"${b64_u64(ts)}\"}"
-}
-
-pub fn quote(s: str) -> str {
-    let v: blod.Val = .Str(s.clone())
-    v.json()
-}
-
-pub fn quote_all(xs: [str]) -> str {
-    let out = std.bytes.Bytes.new()
-    out.push_byte('[')
-    for i in 0..xs.len() {
-        if i > 0 { out.push_byte(',') }
-        out.push_str(quote(xs[i]))
-    }
-    out.push_byte(']')
-    out.into_str_lossy()
 }
 
 /// A function's failure as the fields of a sync message.
 priv fn error_fields(key: str, e: blod.UdfError) -> str {
     let data = match e.data { .Some(d) => ",\"errorData\":${d.json()}", .None => "" }
     "\"$key\":${quote(e.message)}$data"
-}
-
-priv fn response_text(kind: str, request_id: u64, o: blod.Outcome) -> str {
-    let logs = quote_all(o.logs)
-    let ts = if kind == "Mutation" { ",\"ts\":\"${b64_u64(o.ts)}\"" } else { "" }
-    match o.result {
-        .Ok(v) => "{\"type\":\"${kind}Response\",\"requestId\":$request_id,\"success\":true,\"result\":${v.json()}$ts,\"logLines\":$logs}"
-        .Err(e) => "{\"type\":\"${kind}Response\",\"requestId\":$request_id,\"success\":false,${error_fields("result", e)},\"logLines\":$logs}"
-    }
 }
 
 /// Reads a call out of a client's message.

@@ -1,0 +1,68 @@
+namespace blod.sync
+
+/// A repeatable stream of small numbers.
+priv fn next(mut seed: u64, below: u64) -> u64 {
+    seed = (seed ^ (seed << 13)) & 0xffff_ffff_ffff
+    seed = seed ^ (seed >> 7)
+    seed = (seed ^ (seed << 17)) & 0xffff_ffff_ffff
+    seed % below
+}
+
+priv fn some_range(mut seed: u64) -> blod.KeyRange {
+    let ix = next(mut seed, 3).to_u32()
+    let a = next(mut seed, 200)
+    let b = a + 1 + next(mut seed, 30)
+    let kind = next(mut seed, 12)
+    let hi: Option<Vec<u8>> = if kind == 0 { .None } else { .Some([b.to_u8()]) }
+    blod.KeyRange { ix, lo: if kind == 1 { [] } else { [a.to_u8()] }, hi }
+}
+
+priv fn packed(ix: u32, key: [u8]) -> Vec<u8> {
+    blod.store.pack_keys([blod.store.Entry { ix, key: key.to_vec(), tablet: 0, id: blod.store.meta_id(), present: true }])
+}
+
+test "the index finds the same queries as looking at each one" {
+    let seed = 88172645463325252u64 & 0xffff_ffff_ffff
+    let x = Index.new()
+    let watching: Map<u64, Vec<blod.KeyRange>> = Map.new()
+    for round in 1..1500u64 {
+        let who = 1 + next(mut seed, 400)
+        if watching.remove(who) is .Some(old) { x.remove(who, old) } else {
+            let reads: Vec<blod.KeyRange> = []
+            for _ in 0..1 + next(mut seed, 4) { reads.push(some_range(mut seed)) }
+            let merged = merge(reads)
+            x.add(who, merged)
+            watching.insert(who, merged)
+        }
+        if round % 10 != 0 { continue }
+        let ix = next(mut seed, 3).to_u32()
+        let keys = packed(ix, [next(mut seed, 240).to_u8(), 7])
+        let found = x.touched(keys) ?? []
+        found.sort()
+        let slow: Vec<u64> = []
+        watching.for_each({ who, ranges => if blod.store.touches(keys, ranges) { slow.push(who) } })
+        slow.sort()
+        assert found == slow
+    }
+    for who in watching.keys() { x.remove(who, watching.get_cloned(who) ?? []) }
+    assert x.shelves.len() == 0
+}
+
+test "merged ranges hold the same keys" {
+    let seed = 1234567u64
+    for _ in 0..200 {
+        let reads: Vec<blod.KeyRange> = []
+        for _ in 0..next(mut seed, 8) { reads.push(some_range(mut seed)) }
+        let merged = merge(reads)
+        for _ in 0..20 {
+            let ix = next(mut seed, 3).to_u32()
+            let keys = packed(ix, [next(mut seed, 240).to_u8()])
+            assert touches(merged, keys) == blod.store.touches(keys, reads)
+        }
+    }
+}
+
+test "broken log bytes touch everyone" {
+    assert touches([], [1, 2, 3])
+    assert Index.new().touched([1, 0, 0, 0, 200, 0, 0, 0, 1]) is .None
+}
