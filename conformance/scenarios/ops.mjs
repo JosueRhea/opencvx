@@ -388,7 +388,7 @@ export const scenarios = {
     const heads = (g) => Object.fromEntries(Object.entries(g.headers).filter(([k]) => /^(authorization|content-type|x-|user-agent)/.test(k)).map(([k, v]) => [k, v.replace(/sentry_timestamp=[0-9.]+/, "sentry_timestamp=<s>")]));
     for (const p of ["/decide", "/api/7", "/i/v1/logs", "/i/v0/e/"]) t.rec(`to ${p}`, { url: all(p)[0].url, method: all(p)[0].method, headers: heads(all(p)[0]) });
     const one = namer();
-    t.rec("errors", all("/i/v0/e/").flatMap((g) => JSON.parse(g.text)).map((b) => strip(b, one)).flatMap((b) => b.batch.map((e) => [b.api_key, e])).filter(([, e]) => /^ops/.test(e.properties.convex_function)));
+    t.rec("errors", all("/i/v0/e/").flatMap((g) => JSON.parse(g.text)).flatMap((b) => b.batch.map((e) => [b.api_key, e])).filter(([, e]) => /^ops/.test(e.properties.convex_function)).map((x) => strip(x, one)));
     const envelopes = all("/api/7").flatMap((g) => g.text.split("\n").filter(Boolean)).map((l) => JSON.parse(l)).filter((x) => x.exception && /^ops:/.test(x.tags?.func));
     envelopes.forEach((x, i) => t.rec(`sentry ${i}`, strip({ ...x, timestamp: typeof x.timestamp })));
     const logs = all("/i/v1/logs").flatMap((g) => JSON.parse(g.text).resourceLogs);
@@ -538,6 +538,11 @@ export const scenarios = {
     fs.rmSync(t.tmp("convex/opsMore.ts")); t.write(t.tmp("convex/schema.ts"), schema); t.write(t.tmp("convex/crons.ts"), crons);
     await t.cli("deploy as before", ["deploy", "--typecheck", "disable", "-y"]);
     await t.try("the last", last);
+    // The crons came back with the last push. The schema comes back once more, in the same bundle but with another push.
+    const more = schema.replace("opsRows:", "opsMore: defineTable({ a: v.string() }),\n  opsRows:");
+    t.write(t.tmp("convex/schema.ts"), more); await t.cli("change the schema", ["deploy", "--typecheck", "disable", "-y"]);
+    t.write(t.tmp("convex/schema.ts"), schema); await t.cli("change it back", ["deploy", "--typecheck", "disable", "-y"]);
+    await t.try("the push that a module came with", async () => { const all = (await sys("modules:listForAllComponents", {})).value.map(([, ms]) => Object.fromEntries(ms)).find((ms) => ms["ops.js"]); return all["schema.js"].sourcePackageId === all["crons.js"].sourcePackageId; });
     await t.try("in a component", async () => (await sys("deploymentEvents:lastPushEvent", { componentId: "nope" })).value ?? null);
   },
 

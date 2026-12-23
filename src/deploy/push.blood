@@ -550,10 +550,12 @@ priv fn kept_packages(mut c: blod.store.Db, dep: u64, old: blod.Val, bundle: str
     let out = blod.Val.empty_obj()
     let before = stored_modules(mut c, dep, had)?
     let after = stored_modules(mut c, dep, bundle)?
+    // Code that is as it was before has the bundle that it had then, but it came with another push.
+    let back = fields(jo([("all", packages.clone())]), "all").any({ x => blod.store.text_of(packages, x.key) == bundle })
     for m in after {
-        let i = before.find_index({ x => x.path == m.path }) ?? continue
-        if before[i].source != m.source || before[i].map != m.map || before[i].environment != m.environment { continue }
-        out.set(m.path, .Some(if is_set(packages, m.path) { at(packages, [m.path.clone()]) } else { js(had) }))
+        let same = before.any({ x => x.path == m.path && x.source == m.source && x.map == m.map && x.environment == m.environment })
+        if !same { if back { out.set(m.path, .Some(js("$bundle after $had"))) } }
+        else { out.set(m.path, .Some(if is_set(packages, m.path) { at(packages, [m.path.clone()]) } else { js(had) })) }
     }
     out
 }
