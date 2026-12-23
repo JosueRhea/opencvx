@@ -87,7 +87,7 @@ fn Turn.commit_with(mut t: Turn, mut c: blod.store.Db, raw: blod.Val, tries: u64
 
 fn Turn.send(t: Turn, mut c: blod.store.Db, entries: [blod.store.Entry], tries: u64) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
     try {
-        let _ = blod.store.commit(mut c, t.tx.txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?
+        let _ = blod.store.commit(mut c, t.tx.txn, entries, blod.store.new_token()?)?
         true
     } catch {
         blod.Conflict { .. } => {

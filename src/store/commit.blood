@@ -179,7 +179,7 @@ priv fn weight(d: Option<blod.Val>) -> (i64, i64) {
 /// Validates and writes `txn`, returning its commit timestamp. Any node may call this at any time:
 /// the deployment's row lock is what orders commits. It rides out restarts and lost connections.
 /// The caller's idea of the time counts for nothing. When it fails with `unknown`, even a long search could not find out whether it happened.
-pub fn commit(mut c: Db, txn: blod.Txn, entries: [Entry], _wall_ns: u64, token: [u8; 16]) -> u64 needs { Io } fails { blod.StoreError, blod.Conflict } {
+pub fn commit(mut c: Db, txn: blod.Txn, entries: [Entry], token: [u8; 16]) -> u64 needs { Io } fails { blod.StoreError, blod.Conflict } {
     let r = request(txn, entries, token)
     let fate = commit_grouped(mut c, move r)
     match fate {

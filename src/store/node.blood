@@ -334,8 +334,9 @@ pub fn write_less(c: Db) -> str { "Too many writes per second. Your deployment i
 /// Fails if the commits of the last second have written more than a deployment may. `latest` must have
 /// just been called: it brought the sum of everything ever written. As long as that has not grown by too much since
 /// some time before the last second, there is nothing more to find out.
-pub fn check_pace(mut c: Db, dep: u64) needs { Io } fails { blod.StoreError } {
-    let most = c.node.write_limit
+/// Work in the background passes a `share` above 1, to leave the rest to everybody else.
+pub fn check_pace(mut c: Db, dep: u64, share: u64) needs { Io } fails { blod.StoreError } {
+    let most = c.node.write_limit / share
     if most == 0 { return }
     let now = std.sys.Clock.now()
     let wrote = c.wrote

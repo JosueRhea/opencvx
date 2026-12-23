@@ -191,7 +191,7 @@ priv fn transact(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, op: Op
         }
         let entries = tx.finish(meta)
         if tx.txn.writes.len() == 0 { return .Ok(said) }
-        let done = try { let _ = blod.store.commit(mut c, tx.txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?; true } catch {
+        let done = try { let _ = blod.store.commit(mut c, tx.txn, entries, blod.store.new_token()?)?; true } catch {
             blod.Conflict { .. } => false
             _ => ?
         }

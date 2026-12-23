@@ -83,5 +83,5 @@ priv fn groups(lo: u64, hi: u64) -> blod.KeyRange {
 /// Commits `writes` having read `reads` at `begin`.
 priv fn put_all(mut c: Db, meta: Meta, begin: u64, reads: [blod.KeyRange], writes: [blod.DocWrite]) -> u64 needs { Io } fails { blod.StoreError, blod.Conflict } {
     let txn = blod.Txn { dep: meta.dep, begin, reads: reads.to_vec(), writes: writes.to_vec() }
-    commit(mut c, txn, entries_of(meta, writes), std.time.wall_ns().to_u64(), new_token()?)?
+    commit(mut c, txn, entries_of(meta, writes), new_token()?)?
 }

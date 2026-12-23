@@ -552,7 +552,7 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         let wall = std.time.wall_ns()
         let now = wall_ms()
         if paced {
-            try { blod.store.check_pace(mut c, call.dep)? } catch { e => {
+            try { blod.store.check_pace(mut c, call.dep, 1)? } catch { e => {
                 if waits >= PACE_RETRIES || e.why != blod.store.TOO_MANY_WRITES { fail e }
                 waits += 1
                 std.sys.Clock.sleep(std.time.millis(100))
@@ -583,7 +583,7 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
             return Settled { ran, ts: begin, reads: tx.txn.reads.clone(), journal: journal_of(tx) }
         }
         let met = blod.Conflict { table: "" }
-        let committed: Option<u64> = try { .Some(blod.store.commit(mut c, tx.txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?) } catch {
+        let committed: Option<u64> = try { .Some(blod.store.commit(mut c, tx.txn, entries, blod.store.new_token()?)?) } catch {
             blod.Conflict { table, id, source } => { met = blod.Conflict { table, id, source }; .None }
             _ => ?
         }

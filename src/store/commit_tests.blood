@@ -280,32 +280,3 @@ test "a document that holds its commit's timestamp is stored and found with it" 
         assert failed == .None
     }
 }
-
-test "a node whose clock is wrong stamps its commits with the time of the others" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
-        let url = rig()?
-        let c = connect(url)?
-        let hour = 3_600_000_000_000i64
-        let off: Vec<i64> = []
-        let failed: Option<str> = try {
-            let d = create_deployment(mut c, "a", [1u8; 32], "{}")?
-            let meta = rig_meta(d.id)?
-            for wrong in [-hour, hour, -hour] {
-                let writes = [put_doc(1, .None, .Some(a_doc(1, 0, 1)))]
-                let txn = blod.Txn { dep: d.id, begin: latest(mut c, d.id)?.0, reads: [], writes: writes.to_vec() }
-                let ts = commit(mut c, txn, entries_of(meta, writes), (std.time.wall_ns() + wrong).to_u64(), new_token()?)?
-                off.push((ts.to_i64() - std.time.wall_ns()) / 1_000_000_000)
-            }
-            .None
-        } catch {
-            blod.StoreError { why, .. } => .Some(why.clone())
-            blod.Conflict { table } => .Some("conflict on $table")
-            blod.BadValue { .. } => .Some("bad value")
-        }
-        c.close()
-        drop_rig(url)?
-        assert failed == .None
-        assert off.len() == 3
-        for x in off { assert x > -60 && x < 60 }
-    }
-}

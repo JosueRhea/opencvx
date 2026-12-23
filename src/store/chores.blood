@@ -560,7 +560,7 @@ priv fn finish_fill(mut c: Db, dep: u64, ix: u64) needs { Io } fails { blod.Stor
         let write = blod.DocWrite { tablet: META_TABLET, id: meta_id(), old: .Some(old), new: .Some(new) }
         let entries = entries_of(Meta.read(dep, .Null, begin), [write.clone()])
         let txn = blod.Txn { dep, begin, reads: [meta_range()], writes: [write] }
-        let ok = try { let _ = commit(mut c, txn, entries, std.time.wall_ns().to_u64(), new_token()?)?; true } catch {
+        let ok = try { let _ = commit(mut c, txn, entries, new_token()?)?; true } catch {
             blod.Conflict { .. } => false
             _ => ?
         }

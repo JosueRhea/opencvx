@@ -88,6 +88,11 @@ priv fn bound(s: str) -> Option<Option<u64>> {
     if n is .None { .None } else { .Some(n) }
 }
 
+/// A deployment that is paused or over a limit neither takes files nor gives any.
+priv fn must_run(meta: blod.store.Meta) fails { blod.ApiError } {
+    if blod.deploy.is_paused(meta) || blod.ops.is_disabled(meta) { fail blod.http.bad("BackendIsNotRunning", "Cannot perform this operation when the backend is not running") }
+}
+
 /// `GET /api/storage/{}`. Whoever knows the name of a file may have it.
 pub fn download(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> Option<blod.http.Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let name = ""
@@ -97,6 +102,7 @@ pub fn download(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mu
     let .Some(uuid) = uuid_of(name) else { fail blod.http.bad("InvalidStoragePath", "Invalid storage path: \"$name\". Please use `storage.getUrl(storageId: Id<\"_storage\">)` to generate a valid URL to retrieve files. See https://docs.convex.dev/file-storage/serve-files for more details") }
     let d = f.find(hub, mut c, r, .None)?
     let s = Step.begin(mut k, mut c, d.id, "")?
+    must_run(s.meta)?
     if component is .Some(id) {
         if blod.DocId.decode(id) is .None { fail blod.http.internal() }
         s.tx.component = component_at(s.meta, id) ?? fail blod.http.bad("IndexNotFoundError", "Index _file_storage.by_storage_id not found.")
@@ -153,6 +159,7 @@ pub fn upload(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
         if digest is .Some(_) { fail bad_header("digest") }
         digest = .Some(digest_of(h.value) ?? fail bad_header("digest"))
     }
+    must_run(meta)?
     let content = receive(hub, mut c, r, d.id, 0xffff_ffff_ffff_ffff, blod.ApiError { status: 413, code: "RequestTooLarge", message: "length limit exceeded" })?
     if digest is .Some(want) && mismatch(want, content.sha256) is .Some(why) {
         discard(mut c, d.id, content.key)?

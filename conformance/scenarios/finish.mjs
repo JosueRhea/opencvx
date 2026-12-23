@@ -355,6 +355,38 @@ export const scenarios = {
     await whole("nothing", null);
     await restore(t);
   },
+  // Files of a deployment that is paused, and requests that make no sense.
+  async finishStopped(t) {
+    const run = call(t), key = { authorization: `Convex ${t.target.adminKey}` };
+    const go = async (method, url, body, headers = key) => {
+      const r = await t.fetch(url, { method, headers: { "content-type": "application/json", ...headers }, body: body && JSON.stringify(body) });
+      const text = await r.text();
+      try { return { status: r.status, body: JSON.parse(text) }; } catch { return { status: r.status, body: text }; }
+    };
+    const there = async (url, how = {}) => { const r = await fetch(url, how), text = await r.text(); let body = text; try { body = JSON.parse(text); if (body.storageId) body.storageId = "ID"; } catch {} return { status: r.status, body }; };
+    const upload = async () => new URL((await run("mutation", "more:uploadUrl")).body.value);
+    const [one, two] = [await upload(), await upload()];
+    const put = (u) => there(t.target.url + u.pathname + u.search, { method: "POST", body: "stopped" });
+    const id = (await (await fetch(t.target.url + one.pathname + one.search, { method: "POST", body: "stopped" })).json()).storageId;
+    const url = new URL((await run("query", "more:fileUrl", { id })).body.value), file = t.target.url + url.pathname;
+    await t.try("file", () => there(file));
+    await go("POST", "/api/v1/pause_deployment");
+    try {
+      await t.try("file while paused", () => there(file));
+      await t.try("part of a file while paused", () => there(file, { headers: { range: "bytes=1-3" } }));
+      await t.try("no file while paused", () => there(`${t.target.url}/api/storage/0a0b0c0d-0a0b-4c0d-8a0b-0a0b0c0d0e0f`));
+      await t.try("upload while paused", () => put(two));
+      await t.try("upload with a bad token while paused", () => there(`${t.target.url}/api/storage/upload?token=x`, { method: "POST", body: "x" }));
+    } finally { await go("POST", "/api/v1/unpause_deployment"); }
+    await t.try("upload again", () => put(two));
+    await t.try("system query as an action", () => run("action", "_system/cli/tables"));
+    await t.try("system query as a mutation", () => run("mutation", "_system/frontend/listAuthProviders"));
+    await t.try("mutation at a time", async () => run("query_at_ts", "db:bump", { name: "stopped" }, t.target.adminKey, { ts: (await go("POST", "/api/query_ts", {})).body.ts }));
+    await t.try("no component to delete", () => go("POST", "/api/delete_component", {}));
+    await t.try("a component that is not there", () => go("POST", "/api/delete_component", { componentId: "jn708c02xm0hkc9zx0rs2hrwcqg4vbs9" }));
+    await t.try("the root component", () => go("POST", "/api/delete_component", { componentId: null }));
+    await t.try("the schema that is a file", () => go("GET", `/api/schema_state/${id}`));
+  },
   // A component that is no longer mounted is still there, without functions.
   async finishRemoved(t) {
     const dir = t.tmp("convex/fingone"), file = t.tmp("convex/convex.config.ts"), app = t.tmp("convex/finGone.ts");

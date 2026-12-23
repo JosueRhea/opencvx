@@ -782,6 +782,8 @@ fn Importer.write_rows(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.sto
 
 /// The document once a sheet is done and the next one begins.
 priv fn finished_sheet(move doc: blod.Val, i: u64, component: str, table: str, rows: u64, documents: u64) -> blod.Val {
+    // Another node that took this import over may be further already. It has counted these.
+    if blod.store.num_of(field(doc, "$$at"), "sheet") > i { return doc }
     let out = doc
     counted(mut out, component, table, rows)
     let total = blod.store.num_of(field(out, "$$at"), "total") + documents
@@ -816,6 +818,7 @@ fn Importer.write_batch(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.st
             size += batch[to].size()
             to += 1
         }
+        x.wait_turn(mut c, mut j)?
         let done = from + to
         // What the reference says after as many rows.
         let text = if to == batch.len() && batch.len() > MAX_ROWS { "Importing \"$table\" (${with_commas(done)} documents)" } else { "" }
@@ -827,6 +830,19 @@ fn Importer.write_batch(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.st
             out
         } })?
         at = to
+    }
+}
+
+/// An import writes half as fast as a deployment may, so that its mutations go on meanwhile. Where those
+/// alone write as much, it takes its chances with them after a while.
+fn Importer.wait_turn(x: Importer, mut c: blod.store.Db, mut j: Job) needs { blod.exec.Env } fails { blod.StoreError } {
+    let waits = 0u64
+    loop {
+        let _ = blod.store.latest(mut c, x.dep)?
+        waits += 1
+        try { blod.store.check_pace(mut c, x.dep, if waits < 20 { 2 } else { 1 })?; return } catch { e => if e.why != blod.store.TOO_MANY_WRITES { fail e } }
+        j.renew(mut c)?
+        std.sys.Clock.sleep(std.time.millis(100))
     }
 }
 

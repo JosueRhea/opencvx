@@ -31,7 +31,7 @@ pub fn put_meta(mut c: blod.store.Db, meta: blod.store.Meta, begin: u64, raw: bl
     entries.append_move(blod.store.entries_of(next, more))
     for w in more { txn.writes.push(w.clone()) }
     for r in reads { txn.reads.push(r.clone()) }
-    try { .Some(blod.store.commit(mut c, txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?) } catch {
+    try { .Some(blod.store.commit(mut c, txn, entries, blod.store.new_token()?)?) } catch {
         blod.Conflict { .. } => .None
         _ => ?
     }
@@ -39,7 +39,7 @@ pub fn put_meta(mut c: blod.store.Db, meta: blod.store.Meta, begin: u64, raw: bl
 
 priv fn put(mut c: blod.store.Db, meta: blod.store.Meta, txn: blod.Txn) -> Option<u64> needs { blod.store.Io } fails { blod.StoreError } {
     let entries = blod.store.entries_of(meta, txn.writes)
-    try { .Some(blod.store.commit(mut c, txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?) } catch {
+    try { .Some(blod.store.commit(mut c, txn, entries, blod.store.new_token()?)?) } catch {
         blod.Conflict { .. } => .None
         _ => ?
     }

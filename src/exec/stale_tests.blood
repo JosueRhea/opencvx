@@ -31,7 +31,7 @@ priv fn note(mut c: blod.store.Db, meta: blod.store.Meta, old: Option<blod.Val>,
     d.set("n", .Some(.Num(n.to_f64())))
     let writes = [blod.DocWrite { tablet: 16, id, old: old.clone(), new: .Some(d.clone()) }]
     let txn = blod.Txn { dep: meta.dep, begin: blod.store.latest(mut c, meta.dep)?.0, reads: [], writes: writes.to_vec() }
-    (blod.store.commit(mut c, txn, blod.store.entries_of(meta, writes), 0, blod.store.new_token()?)?, d)
+    (blod.store.commit(mut c, txn, blod.store.entries_of(meta, writes), blod.store.new_token()?)?, d)
 }
 
 /// What a query says about a snapshot whose versions are gone, asked `by` nanoseconds later than now.

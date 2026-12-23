@@ -8,7 +8,11 @@ import { fileURLToPath } from "node:url";
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const ORACLE_TAG = "precompiled-2026-12-23-0de5c98";
-const ORACLE_SHA = { "aarch64-apple-darwin": "5dfb7e9d7127161fc5529be0dd72d8203092b207b10072cd3871cf12b0a77958" };
+const ORACLE_SHA = {
+  "aarch64-apple-darwin": "5dfb7e9d7127161fc5529be0dd72d8203092b207b10072cd3871cf12b0a77958",
+  "aarch64-unknown-linux-gnu": "ec17c8004b06b2406d761a4d8444c2ad1cca41154f7a67e6a4c0163a0f0c41fc",
+  "x86_64-unknown-linux-gnu": "550c44de36b5805f1d9669cbad680ab7415dc1d48ddaa22dce8299f281c7c561",
+};
 const SECRET = createHash("sha256").update("blod conformance").digest("hex");
 
 // `dead` tells why the server is gone, so that a crash is reported at once.

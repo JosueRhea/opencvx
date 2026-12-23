@@ -214,7 +214,7 @@ fn Step.tell(mut s: Step, by: blod.ops.Author, action: str, more: [(str, blod.Va
 /// The same for a transaction that is complete.
 fn Step.send_off(s: Step, mut c: blod.store.Db, tries: u64, entries: [blod.store.Entry]) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
     try {
-        let _ = blod.store.commit(mut c, s.tx.txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?
+        let _ = blod.store.commit(mut c, s.tx.txn, entries, blod.store.new_token()?)?
         true
     } catch {
         blod.Conflict { .. } => {
