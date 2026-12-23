@@ -18,6 +18,8 @@ const errors: Record<string, () => any> = {
   rejection: () => { void Promise.reject(new Error("dangling")); return new Response("sent"); },
   badStatus: () => new Response("x", { status: 99 }),
 };
+async function status(_: any, req: Request) { return new Response("s", { status: Number(param(req, "s")), statusText: "Mine" }); }
+async function failing(_: any, req: Request) { return errors[param(req, "kind")!](); }
 export const routes: [string, string, Handler][] = [
   ["POST", "/runtime/inspect", async (_, req) => Response.json({ method: req.method, path: new URL(req.url).pathname, type: req.headers.get("content-type"), used: req.bodyUsed, hasBody: req.body !== null, body: await req.text(), after: req.bodyUsed, isRequest: req instanceof Request, signal: typeof req.signal })],
   ["GET", "/runtime/inspect", async (_, req) => Response.json({ hasBody: req.body !== null, body: await req.text(), url: req.url.replace(/^https?:\/\/[^/]+/, ""), x: req.headers.get("x-test") })],
@@ -34,9 +36,9 @@ export const routes: [string, string, Handler][] = [
   ["GET", "/runtime/cookies", async () => { const h = new Headers({ "x-one": "1" }); h.append("set-cookie", "a=1"); h.append("set-cookie", "b=2"); h.append("x-two", "a"); h.append("x-two", "b"); return new Response("ok", { headers: h }); }],
   ["GET", "/runtime/empty", async () => new Response(null, { status: 204 })],
   ["GET", "/runtime/big", async (_, req) => new Response(new Uint8Array(Number(param(req, "n"))))],
-  ["GET", "/runtime/error", async (_, req) => errors[param(req, "kind")!]()],
+  ["GET", "/runtime/error", failing],
   ["GET", "/runtime/streamError", async () => new Response(parts(["begun "], 0, () => { throw new Error("mid stream"); }))],
-  ["GET", "/runtime/status", async (_, req) => new Response("s", { status: Number(param(req, "s")), statusText: "Mine" })],
+  ["GET", "/runtime/status", status],
   ["GET", "/runtime/chain", async (ctx) => { const n = await ctx.runMutation(internal.runtimeCalls.add, { name: "runtimeHttp", by: 0 }); return Response.json([n, await ctx.runQuery(internal.runtimeCalls.whoami, {}), await ctx.runAction(internal.runtimeCalls.slowAction, { ms: 1, tag: "t" })]); }],
   ["GET", "/runtime/env", async (_, req) => Response.json([new URL(req.url).origin === process.env.CONVEX_SITE_URL])],
   ["POST", "/runtime/pipe", async (_, req) => new Response(req.body)],

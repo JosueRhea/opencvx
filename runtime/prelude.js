@@ -59,11 +59,13 @@
       where = `${at[0]}:${at[1]}:${at[2]}`;
     }
     const fn = s.getFunctionName(), method = s.getMethodName();
-    const what = s.isConstructor() ? `new ${fn || "<anonymous>"}` : s.isToplevel() || s.isAsync() ? fn || "<anonymous>" : fn ? (method ? `${fn} [as ${method}]` : fn) : `${s.getTypeName()}.${method || "<anonymous>"}`;
+    const what = s.isConstructor() ? `new ${fn || "<anonymous>"}` : s.isToplevel() || s.isAsync() ? fn || "<anonymous>" : fn ? (method ? `${fn} [as ${method}]` : fn) : "<anonymous>";
     return `${s.isAsync() ? "async " : ""}${what} (${where})`;
   };
   const stack = (error, sites) => {
-    const lines = sites.map(frame).filter((x) => x !== null);
+    // What the engine calls on behalf of this file is as invisible as the file.
+    const ours = (s) => !s || s.getFileName() === "blod:runtime";
+    const lines = sites.map((s, i) => (!s.getFileName() && !s.isAsync() && ours(sites[i + 1]) ? null : frame(s))).filter((x) => x !== null);
     while (lines.length && IMPL.test(lines[0])) lines.shift();
     while (lines.length && IMPL.test(lines[lines.length - 1])) lines.pop();
     const text = lines.map((x) => `    at ${x}`).join("\n");
@@ -2487,6 +2489,9 @@
         async text() { return withoutBom(N.utf8Decode(await consume(bodyOf(this), "text", on))); },
         async json() { return parse(withoutBom(N.utf8Decode(await consume(bodyOf(this), "json", on)))); },
         async formData() {
+          const body = bodyOf(this);
+          const early = body.stream ? await consume(body, "formData", on) : null;
+          const read = async () => early ?? consume(body, "formData", on);
           const type = this.headers.get("content-type");
           if (type === null) throw new TypeError("Body cannot be decoded as form data");
           const kind = /^\s*([^/;\s]+\/[^/;\s]+)\s*(;.*)?$/.exec(type);
@@ -2494,14 +2499,16 @@
           switch (kind[1].toLowerCase()) {
             case "application/x-www-form-urlencoded": {
               const form = new FormData();
-              for (const [k, v] of new L.URLSearchParams(N.utf8Decode(await consume(bodyOf(this), "formData", on)))) form.append(k, v);
+              for (const [k, v] of new L.URLSearchParams(N.utf8Decode(await read()))) form.append(k, v);
               return form;
             }
             case "multipart/form-data": {
               const m = /;\s*boundary=(?:"([^"]*)"|([^;\s]*))/i.exec(type);
               if (!m) throw new TypeError("Missing boundary parameter in mime type of multipart formdata.");
               if (pure()) throw new Error(`Can't use formData() ${ACTION}`);
-              return readForm(await consume(bodyOf(this), "formData", on), m[1] ?? m[2]);
+              const bytes = await read();
+              // Nobody is named as the caller of what goes wrong in there.
+              return new Promise((resolve) => resolve()).then(() => readForm(bytes, m[1] ?? m[2]));
             }
           }
           throw new TypeError("Body cannot be decoded as form data");
@@ -3873,8 +3880,7 @@
   const respond = async () => {
     const { headersOf, responseState } = L.$bodies;
     const { status, headers, body } = responseState(response);
-    // Of several cookies only the last one leaves, as in the official backend.
-    const list = [...new Map(headersOf(headers))];
+    const list = headersOf(headers);
     if (body.used) throw new TypeError("Body has already been used");
     const { bytes, stream } = body;
     post({ t: "head", status, headers: list, size: stream || !bytes ? null : bytes.length });
