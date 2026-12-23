@@ -167,8 +167,7 @@ priv fn bound_key(base: [u8], s: Step, beyond: bool) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     out.push_bytes(base)
     push_opt(mut out, s.value)
-    if beyond { out.push_byte(0xff) }
-    out.into_vec()
+    if beyond { past(out) } else { out.into_vec() }
 }
 
 priv fn not_indexed(name: str, fields: [str], field: str) -> blod.UdfError {

@@ -298,11 +298,17 @@ pub fn Tx.read_set(tx: Tx) -> Vec<blod.KeyRange> {
     out
 }
 
-/// The end of the range of keys that start with `prefix`. No key contains a lone 0xff.
+/// The end of the range of keys that start with `prefix`: the prefix counted up by one. For the
+/// string "a" those include the keys of "a\0" and whatever follows it, as in the reference.
 priv fn past(prefix: [u8]) -> Vec<u8> {
     let out = prefix.to_vec()
-    out.push(0xff)
-    out
+    while out.try_pop() is .Some(last) {
+        if last < 0xff {
+            out.push(last + 1)
+            return out
+        }
+    }
+    [0xff]
 }
 
 /// The smallest key after `key`.

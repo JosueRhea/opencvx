@@ -110,6 +110,9 @@ export const scenarios = {
       by("by_k_v", [["gt", "k", 1], ["eq", "v", 2]]), by("by_k_v", [["eq", "zip", 1]]), by("by_k_v", [["gt", "zip", 1]]), by("by_k_v", [["eq", "_id", "x"]]), by("by_k_v", [["eq", "k", "a"], ["eq", "_creationTime", 5]]), by("by_id", [["eq", "k", "a"]]), by("by_creation_time", [["eq", "_id", "a"]]), by("by_k_v", [["eq", "k", { b: [1n, 1.5, NaN, -0, 1e300, 1e21, 1e-7, null, true, "q\"\n\\é", new Uint8Array([1, 2]).buffer] }], ["eq", "k", 1]]), by("by_k_v", [["gt", "k", "@undef"], ["gt", "k", 1]]),
       by("nope", []), by("by_nope", [["eq", "x", 1]]), by("search_body", []), ["pluck", "v", { table: "messages", index: "search_body", range: [] }], ["pluck", "v", { table: "vectors", index: "by_e", range: [] }], ["pluck", "v", { table: "never_seen", index: "by_x", range: [] }], ["pluck", "v", { table: "dataDocs", index: "_x" }], ["pluck", "v", { table: "dataDocs", index: "by-x" }], ["pluck", "v", { table: "bad name" }], ["pluck", "v", { table: "_tables" }], ["pluck", "v", { table: "_tables", index: "by_id" }], ["pluck", "v", { table: "_modules" }]];
     await steps(t, "good", good, "qry");
+    // A zero byte inside a string is where an encoding of keys shows.
+    await steps(t, "zero bytes", [...["a", "a\0", "a\0b", "a\0\0", "a\x01", "ab"].map((s, i) => ["insert", "dataDocs", { k: { s }, v: i }]), ...["a", "a\0", "a\0\0", "a\x01"].flatMap((s) => ["eq", "gt", "gte", "lt", "lte"].map((o) => by("by_k_v", [["gte", "k", {}], [o, "k", { s }]].slice(o[0] === "l" ? 0 : 1)))),
+      ...["a", "a\0", "a\0b"].map((s, i) => ["insert", "dataBig", { k: s, i }]), ...["a", "a\0"].flatMap((s) => ["eq", "gt", "gte", "lt", "lte"].map((o) => ["pluck", "i", { table: "dataBig", index: "by_k", range: [[o, "k", s]] }])), ["each", "delete", { table: "dataBig" }]]);
     await steps(t, "bad", bad, "qry");
     // The same ranges over documents this very transaction wrote.
     await steps(t, "own", [["patch", ids[0], { v: 3.5 }], ["delete", ids[2]], ["patch", ids[1], { k: "a" }], ["insert", "dataDocs", { k: "a", v: 2.5 }], ...good]);
@@ -157,6 +160,8 @@ export const scenarios = {
     await t.try("filter", async () => brief(await page({ numItems: 3 }, { filters: [["eq", ["mod", F("i"), L(7)], L(0)]] })));
     await t.try("filter finds nothing", async () => brief(await page({ numItems: 3 }, { filters: [["eq", F("i"), L(99)]] })));
     await t.try("limit", async () => { const a = await page({ numItems: 3 }, { limits: [5] }); return [brief(a), brief(await page({ numItems: 3, cursor: a.continueCursor }, { limits: [5] }))]; });
+    await t.try("limit ends inside the page", async () => { const a = await page({ numItems: 10 }, { limits: [5] }); return [brief(a), brief(await page({ numItems: 10, cursor: a.continueCursor }, { limits: [5] }))]; });
+    await t.try("limit equals the page", async () => brief(await page({ numItems: 5 }, { limits: [5] })));
     await t.try("maximumRowsRead", async () => brief(await page({ numItems: 10, maximumRowsRead: 4 })));
     await t.try("maximumRowsRead 1", async () => brief(await page({ numItems: 10, maximumRowsRead: 1 })));
     await t.try("maximumRowsRead equal", async () => brief(await page({ numItems: 10, maximumRowsRead: 10 })));
@@ -307,12 +312,21 @@ export const scenarios = {
     await page("disabled", { clauses: [{ id: "a", field: "n", op: "eq", value: 2, enabled: false }] });
     await page("two", { clauses: [{ id: "a", field: "n", op: "gt", value: 1 }, { id: "b", field: "s", op: "eq", value: "x" }] });
     await page("unset", { clauses: [{ id: "a", field: "s", op: "eq", value: "__undefined__" }] });
+    const UNSET = "__CONVEX_PLACEHOLDER_undefined_I23atX0jcndVbFgXoQZffsih7eAqktCyFjgUuAeNBtfr3ySOljPSPSEOPFgprkdBO3zXNiGEJxmJ5ZFPc5C5qKesG80QRPvlJe8vgSxAt9feLTwxTg4PHfVwUaTEJU67FDwldWmTxp1guMPwxQ2jOuhEryTBf3mQ";
+    for (const [op, value] of [["eq", UNSET], ["neq", UNSET], ["anyOf", [UNSET, "x"]]]) await page(`really unset ${op}`, { clauses: [{ id: "a", field: "s", op, value }] });
+    await page("no field", { clauses: [{ id: "a", op: "eq", value: 2 }] });
+    await page("bad value", { clauses: [{ id: "a", field: "n", op: "eq", value: { $integer: "zip" } }] });
+    await page("bigint", { clauses: [{ id: "a", field: "n", op: "lt", value: { $integer: "AQAAAAAAAAA=" } }] });
+    for (const [label, clauses] of Object.entries({ range: [{ type: "indexRange", enabled: true, lowerOp: "gt", lowerValue: 0, upperOp: "lte", upperValue: 2 }], disabled: [{ type: "indexEq", enabled: false, value: 1 }], "after disabled": [{ type: "indexEq", enabled: false, value: 1 }, { type: "indexEq", enabled: true, value: 1 }], "too many": Array(5).fill({ type: "indexEq", enabled: true, value: 1 }), "range first": [{ type: "indexRange", enabled: true, lowerOp: "gt", lowerValue: 0 }, { type: "indexEq", enabled: true, value: 1 }, { type: "indexEq", enabled: false, value: 1 }] }))
+      await page(`index ${label}`, { clauses: [], index: { name: "by_k_v", clauses } }, "dataDocs");
     await page("by ID", { clauses: [{ id: "a", field: "_id", op: "eq", value: docs[0]._id }] });
     await page("by bad ID", { clauses: [{ id: "a", field: "_id", op: "eq", value: "zip" }] });
     await page("index", { clauses: [], index: { name: "by_k", clauses: [{ type: "indexEq", enabled: true, value: "zip" }] } }, "dataDocs");
     await page("index missing", { clauses: [], index: { name: "by_nope", clauses: [] } });
     await m("patch", "frontend/patchDocumentsFields:default", { table: "dataBoard", ids: [docs[0]._id], fields: { n: 10, extra: true } });
     await m("patch all", "frontend/patchDocumentsFields:default", { table: "dataBoard", fields: { all: 1 } });
+    await m("patch away", "frontend/patchDocumentsFields:default", { table: "dataBoard", ids: [docs[0]._id], fields: { all: UNSET } });
+    await m("patch gone", "frontend/patchDocumentsFields:default", { table: "dataBoard", ids: ["zip"], fields: { all: 1 } });
     await m("patch bad", "frontend/patchDocumentsFields:default", { table: "dataBoard", ids: [docs[0]._id], fields: { _zip: 1 } });
     await m("replace", "frontend/replaceDocument:default", { id: docs[1]._id, document: { n: 20 } });
     await m("replace bad", "frontend/replaceDocument:default", { id: docs[1]._id, document: { _zip: 1 } });
