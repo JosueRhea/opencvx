@@ -30,6 +30,9 @@ export default async (t, flag) => {
     await call(S, "mutation", "work:put", { box: "s", body: 1 });
     const dep = await id("goes");
     await c.sql(`INSERT INTO docs SELECT $1, 9999, decode(md5(n::text), 'hex'), 5 + n, '{}' FROM generate_series(1, 200000) n`, [dep]);
+    // A file and an upload that was given up.
+    await c.sql(`INSERT INTO blobs (dep, key, part, data) SELECT $1, k, 0, 'x' FROM unnest(ARRAY[repeat('a', 32), repeat('b', 32)]) k`, [dep]);
+    await c.sql(`INSERT INTO docs VALUES ($1, 9998, decode(repeat('07', 16), 'hex'), 5, '{"$file":"' || repeat('a', 32) || '"}')`, [dep]);
     const stays = JSON.stringify(await owned(await id("stays")));
     const watcher = new Client(G);
     watcher.watch("work:list", { box: "g" });

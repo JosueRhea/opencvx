@@ -35,18 +35,23 @@ pub fn reap(mut c: blod.store.Db, stop: u64) -> bool needs { blod.store.Io } fai
     let doomed = blod.store.query(mut c, "SELECT dep, since < now() - make_interval(secs => $$1::int) FROM doomed ORDER BY dep LIMIT 100", [blod.store.int(AFTERMATH_S)])?
     if doomed.rows.len() == 0 { return true }
     // Every table that has the column belongs to deployments, whichever package made it.
-    let tables = blod.store.query(mut c, "SELECT quote_ident(c.relname) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE a.attname = 'dep' AND c.relkind = 'r' AND c.relnamespace = current_schema()::regnamespace AND c.relname <> 'doomed' ORDER BY 1", [])?
+    let tables = blod.store.query(mut c, "SELECT quote_ident(c.relname) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE a.attname = 'dep' AND c.relkind = 'r' AND c.relnamespace = current_schema()::regnamespace AND c.relname NOT IN ('doomed', 'loose_files') ORDER BY 1", [])?
     for i in 0..doomed.rows.len() {
         let dep = blod.store.num(doomed, i, 0)
         for t in 0..tables.rows.len() {
             let table = blod.store.cell(tables, t, 0)
             loop {
                 if std.sys.Clock.now() > stop { return false }
-                let r = blod.store.query(mut c, "WITH g AS (DELETE FROM $table WHERE ctid = ANY(ARRAY(SELECT ctid FROM $table WHERE dep = $$1 LIMIT $$2)) RETURNING 1) SELECT count(*) FROM g", [blod.store.int(dep), blod.store.int(PAGE)])?
+                // Contents may live outside of Postgres. `blod.files.sweep` deletes those that are noted here.
+                let note = if table == "docs" { ", l AS (INSERT INTO loose_files SELECT DISTINCT $$1::bigint, substring(body from 11 for 32), 0 FROM g WHERE body LIKE '{\"$$file\":\"%' ON CONFLICT (dep, key) DO UPDATE SET until = 0)" } else { "" }
+                let r = blod.store.query(mut c, "WITH g AS (DELETE FROM $table WHERE ctid = ANY(ARRAY(SELECT ctid FROM $table WHERE dep = $$1 LIMIT $$2)) RETURNING ${if table == "docs" { "body" } else { "1" }})$note SELECT count(*) FROM g", [blod.store.int(dep), blod.store.int(PAGE)])?
                 if blod.store.num(r, 0, 0) == 0 { break }
             }
         }
-        if blod.store.cell(doomed, i, 1) == "t" { let _ = blod.store.query(mut c, "DELETE FROM doomed WHERE dep = $$1", [blod.store.int(dep)])? }
+        if blod.store.cell(doomed, i, 1) != "t" { continue }
+        // Uploads that nobody will finish.
+        let _ = blod.store.query(mut c, "UPDATE loose_files SET until = 0 WHERE dep = $$1 AND until > 0", [blod.store.int(dep)])?
+        let _ = blod.store.query(mut c, "DELETE FROM doomed WHERE dep = $$1 AND NOT EXISTS (SELECT 1 FROM loose_files WHERE dep = $$1)", [blod.store.int(dep)])?
     }
     true
 }

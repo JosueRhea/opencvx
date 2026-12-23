@@ -38,7 +38,9 @@ let oom = 0;
 const call = async (url, kind, name, args) => {
   const r = await (await fetch(`${url}/api/${kind}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: `schedNodes:${name}`, args, format: "json" }) })).json();
   if (r.errorMessage?.includes("ran out of memory") && oom++ < 20) return call(url, kind, name, args);
-  if (r.status !== "success") throw new Error(`${name}: ${r.errorMessage}`);
+  // Three threads let few mutations of one deployment run at once, and refuse those that wait for long.
+  if (r.code === "TooManyConcurrentRequests") { await sleep(100); return call(url, kind, name, args); }
+  if (r.status !== "success") throw new Error(`${name}: ${r.errorMessage ?? JSON.stringify(r)}`);
   return r.value;
 };
 const states = async (url) => { const all = []; for (let cursor = null; ;) { const p = await call(url, "query", "states", { cursor }); all.push(...p.page); if (p.done) return all; cursor = p.cursor; } };

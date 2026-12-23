@@ -76,7 +76,8 @@ pub fn seek(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io, std.sys.
                 renew(hub, mut c)?
                 renewed = now
             }
-            pause = std.num.min(claim(hub, mut c)?, LOOK_NS)
+            // A node that stops leaves new jobs to the others, but keeps those it has.
+            pause = if hub.stopping.load(.SeqCst) { LOOK_NS } else { std.num.min(claim(hub, mut c)?, LOOK_NS) }
             .None
         } catch { e => .Some(e) }
         if failed is .Some(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }

@@ -20,7 +20,10 @@ export function postgres(data, port) {
         fs.mkdirSync(data, { recursive: true });
         run("initdb", "-D", data, "-U", "blod", "-A", "trust", "-E", "UTF8", "--locale=C");
       }
-      if (!running()) run("pg_ctl", "-D", data, "-w", "-l", path.join(data, "server.log"), "-o", `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c max_connections=1000 ${options}`, "start");
+      if (running()) return;
+      try { run("pg_ctl", "-D", data, "-w", "-l", path.join(data, "server.log"), "-o", `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c max_connections=1000 ${options}`, "start"); }
+      // Another test may have started it at the same moment.
+      catch (e) { for (let i = 0; !running(); i++) { if (i === 20) throw e; execFileSync("sleep", ["0.5"]); } }
     },
     stop() { if (running()) run("pg_ctl", "-D", data, "-w", "-m", "fast", "stop"); },
     remove() { this.stop(); fs.rmSync(data, { recursive: true, force: true }); },

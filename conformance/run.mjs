@@ -82,6 +82,10 @@ async function runAll(list, start, echo, [port, sitePort, proxyPort], log, tampe
       const norm = makeNormalizer(target);
       const lines = [];
       const client = new ConvexHttpClient(target.url, { logger: false });
+      // Scenarios run side by side and share the reference's limit on bytes written in a second. A
+      // refused mutation did nothing, so it is safe to send it again.
+      const mutate = client.mutation.bind(client);
+      client.mutation = async (...args) => { for (let i = 0; ; i++) try { return await mutate(...args); } catch (e) { if (i === 20 || !String(e?.message).includes('"TooManyWrites"')) throw e; await new Promise((r) => setTimeout(r, 500)); } };
       const t0 = Date.now();
       const t = {
         target, echo: echo.url, http: client, show: inspect,
