@@ -59,10 +59,16 @@ important one compares every answer with the one of Convex's own backend.
 - Teams, billing and Convex's hosted dashboard are not part of it.
 - The two OpenAPI documents that Convex's backend serves are missing.
 
+## Licence
+
+No code comes from Convex's backend, whose licence (FSL-1.1) forbids building a competing product with it. Using blod yourself is
+fine; **get legal advice before you sell it as a service**.
+
 ## What is not proven
 
 - **It has never run in production.** Everything here comes from tests on one laptop.
 - **Growing over several machines.** All nodes were on the same machine in every test.
+- **amd64.** The image was built and started under emulation only. The test suites ran on arm64.
 - **A real S3 store.** Tests used a small substitute.
 - **Encrypted connections to Postgres** use the TLS of the Blood packages, which nobody has audited. Clients' TLS ends at the load balancer.
 - **Blood itself** is young. The compiler version is fixed, and a fault in it would be a fault in blod.
