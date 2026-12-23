@@ -19,6 +19,17 @@ pub fn plan(r: blod.net.Request) -> blod.net.Plan {
 /// Whether a request belongs on the threads for things that wait.
 pub fn is_slow(r: blod.net.Request) -> bool { match route_of(r) { .Some(route) => route.slow, .None => false } }
 
+/// Whether a request may be told to come back later. Administration waits.
+pub fn may_refuse(r: blod.net.Request) -> bool { match route_of(r) { .Some(route) => route.size is .Small || route.size is .Site, .None => false } }
+
+/// Tells a client that its deployment has too much to do: `most` things at once are allowed.
+pub fn refuse_busy(hub: blod.Hub, r: blod.net.Request, most: u64) {
+    let what = if r.site || r.path().starts_with("/http/") { "HTTP actions" } else if r.path().starts_with("/api/mutation") { "mutations" } else if r.path().starts_with("/api/query") { "queries" } else { "actions" }
+    let a = failure(blod.ApiError { status: 429, code: "TooManyConcurrentRequests", message: "Too many concurrent requests. Your backend is limited to $most concurrent $what. If you need more resources, please contact support." })
+    if !r.site { add_cors(mut a.head, r) }
+    send(hub, r.conn, a)
+}
+
 /// Answers one request. A request that called an action comes twice: the second time with what
 /// became of it.
 pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, move r: blod.net.Request, done: Option<blod.Outcome>) needs { blod.exec.Env } {

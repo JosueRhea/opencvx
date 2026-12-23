@@ -3,6 +3,8 @@ namespace blod
 
 const USAGE: str = "usage: blod serve [--db URL] [--port N] [--site-port N] [--url URL] [--site-url URL] [--workers N] [--deployment NAME]\n       blod deployment create NAME [--db URL]\n"
 
+const ACTION_THREADS: u64 = 16
+
 /// The value after `--name`.
 priv fn option(name: str, otherwise: str) -> str needs { std.sys.Env } {
     let i = 0u64
@@ -65,8 +67,8 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
     let poll = blod.net.open()?
     let waker = blod.net.waker(mut poll)?
     let hub = Hub {
-        jobs: std.sync.Channel.unbounded<Job>(), actions: std.sync.Channel.unbounded<Job>(), outs: std.sync.Channel.unbounded<blod.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<blod.exec.Acts>(blod.exec.Acts.new()), node: blod.store.Node.new(), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([])
+        jobs: blod.cluster.Queue.new(config.workers), actions: blod.cluster.Queue.new(ACTION_THREADS), outs: std.sync.Channel.unbounded<blod.net.Out>()
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<blod.exec.Acts>(blod.exec.Acts.new()), node: blod.store.Node.new(), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new())
     }
     let arrived = std.sync.Channel.unbounded<blod.net.In>()
     std.sys.Stdio.eprintln("blod: listening on ${hub.config.port} and ${hub.config.site_port}")
@@ -74,7 +76,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..hub.config.workers { tasks.push_linear(fork { work(hub, hub.jobs) }) }
-        for i in 0..16 { tasks.push_linear(fork { work(hub, hub.actions) }) }
+        for i in 0..ACTION_THREADS { tasks.push_linear(fork { work(hub, hub.actions) }) }
         tasks.push_linear(fork { sort(hub, arrived) })
         tasks.push_linear(fork { tail(hub) })
         tasks.push_linear(fork { watch(hub) })
@@ -91,11 +93,14 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
 }
 
 /// Sends what the sockets brought to the right place.
-priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) {
+priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) needs { std.sys.Clock } {
     while (try arrived.recv()).ok() is .Some(m) {
         match move m {
             .Http(request) => {
-                let _ = if blod.http.is_slow(request) { hub.actions.send(.Http(request)) } else { hub.jobs.send(.Http(request)) }
+                let dep = blod.http.line_of(hub, request)
+                let slow = blod.http.is_slow(request)
+                let back = if slow { hub.actions.put(dep, .Http(request)) } else { hub.jobs.put(dep, .Http(request)) }
+                if back is .Some(j) && j is .Http(r) { blod.http.refuse_busy(hub, r, if slow { hub.actions.most } else { hub.jobs.most }) }
             }
             .Text { conn, text } => hub.deliver(conn, .Text(text))
             .Full(conn) => hub.deliver(conn, .Full)
@@ -130,22 +135,28 @@ priv fn background(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
 }
 
 /// A function thread: one database connection, some isolates, one job at a time.
-priv fn work(hub: Hub, jobs: std.sync.Channel<Job>) needs { blod.exec.Env, std.sys.Stdio } {
+priv fn work(hub: Hub, jobs: blod.cluster.Queue) needs { blod.exec.Env, std.sys.Stdio } {
     let k = blod.exec.Caches.new()
     let f = blod.http.Finder.new()
     let .Some(c) = connect_or_say(hub) else { return }
-    while (try jobs.recv()).ok() is .Some(job) {
-        let conn = match job { .Session(conn) => conn, .SessionAction { conn, .. } => conn, .SessionMutation { conn, .. } => conn, _ => 0 }
+    while jobs.take() is .Some(taken) {
+        let blod.cluster.Taken { job, dep, stale, began } = move taken
+        if stale && job is .Http(r) && blod.http.may_refuse(r) {
+            blod.http.refuse_busy(hub, r, jobs.most)
+            jobs.done(dep, began)
+            continue
+        }
+        let conn = match job { .Session { conn, .. } => conn, .SessionAction { conn, .. } => conn, .SessionMutation { conn, .. } => conn, _ => 0 }
         let failed: Option<StoreError> = try {
             match move job {
                 .Http(request) => blod.http.handle(hub, mut k, mut c, mut f, request, .None)
                 .Work(work) => blod.exec.work(hub, mut k, mut c, work)?
-                .Acted { then, outcome } => match move then {
+                .Acted { then, outcome, .. } => match move then {
                     .Http(request) => blod.http.handle(hub, mut k, mut c, mut f, request, .Some(outcome))
                     .Session { conn, request_id } => blod.sync.acted(hub, conn, request_id, outcome)
                     _ => ()
                 }
-                .Session(conn) => blod.sync.work(hub, mut c, conn)?
+                .Session { conn, .. } => blod.sync.work(hub, mut c, conn)?
                 .SessionAction { conn, request_id, call } => blod.exec.act(hub, mut k, mut c, call, .Session { conn, request_id })?
                 .SessionMutation { conn, request_id, call } => blod.sync.run_mutation(hub, mut k, mut c, conn, request_id, call)?
                 .Query(run) => blod.sync.run_query(hub, mut k, mut c, run)?
@@ -157,6 +168,7 @@ priv fn work(hub: Hub, jobs: std.sync.Channel<Job>) needs { blod.exec.Env, std.s
             // The session lost its place. The client reconnects and gets everything again.
             hub.send(.Close { conn, code: 1011, reason: "InternalServerError" })
         }
+        jobs.done(dep, began)
     }
     c.close()
 }

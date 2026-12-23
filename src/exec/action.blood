@@ -30,10 +30,12 @@ pub enum Then {
 /// Something for a function thread to do.
 pub enum Work {
     /// Let an action go on.
-    Step { act: u64 }
+    Step { act: u64, dep: u64 }
     /// Answer a call of an action.
     Answer { act: u64, ask: Ask, call: blod.Call, depth: u64 }
 }
+
+pub fn Work.dep(w: Work) -> u64 { match w { .Step { dep, .. } => dep, .Answer { call, .. } => call.dep } }
 
 pub struct Ask {
     id: u64
@@ -127,23 +129,23 @@ priv fn reserve(a: std.sync.Mutex<Acts>, dep: u64, end: u64) -> Option<u64> {
 
 priv fn leave(a: std.sync.Mutex<Acts>, id: u64) { a.with({ mut h => { let _ = h.seats.remove(id) } }) }
 
-/// Gives an action something, or only a thread. True if the caller must queue a step.
-priv fn nudge(a: std.sync.Mutex<Acts>, id: u64, move p: Option<Poke>) -> bool {
+/// Gives an action something, or only a thread. The deployment whose step the caller must queue, if any.
+priv fn nudge(a: std.sync.Mutex<Acts>, id: u64, move p: Option<Poke>) -> Option<u64> {
     let given = p
     a.with({ mut h => {
-        let start = false
+        let start: Option<u64> = .None
         let _ = h.seats.modify(id, { mut s => {
             if std.mem.replace(mut given, .None) is .Some(x) { s.inbox.push(x) }
-            start = !s.busy
+            if !s.busy { start = .Some(s.dep) }
             if s.busy { s.again = true } else { s.busy = true }
         } })
         start
     } })
 }
 
-priv fn poke(hub: blod.Hub, id: u64, move p: Option<Poke>) { if nudge(hub.acts, id, p) { queue(hub, .Step(id)) } }
+priv fn poke(hub: blod.Hub, id: u64, move p: Option<Poke>) needs { std.sys.Clock } { if nudge(hub.acts, id, p) is .Some(dep) { queue(hub, .Step { act: id, dep }) } }
 
-priv fn queue(hub: blod.Hub, move w: Work) { let _ = hub.actions.send(.Work(w)) }
+priv fn queue(hub: blod.Hub, move w: Work) needs { std.sys.Clock } { hub.actions.send(.Work(w)) }
 
 /// What there is to do for an action.
 struct Turn {
@@ -312,7 +314,7 @@ priv fn begin(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Cal
 /// Does one piece of work.
 pub fn work(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, move w: Work) needs { Env } fails { blod.StoreError } {
     match move w {
-        .Step(id) => step(hub, mut k, mut c, id)?
+        .Step { act: id, .. } => step(hub, mut k, mut c, id)?
         .Answer { act, ask, call, depth } => {
             let logs: Vec<str> = []
             let r: Option<Result<str, blod.UdfError>> = try { answer(hub, mut k, mut c, call, mut logs, act, ask, depth)? } catch { blod.StoreError { why, .. } => {
@@ -372,14 +374,14 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
 }
 
 /// Tells whoever waits for an action how it ended.
-priv fn finish_act(hub: blod.Hub, call: blod.Call, move then: Then, ran: Ran) {
+priv fn finish_act(hub: blod.Hub, call: blod.Call, move then: Then, ran: Ran) needs { std.sys.Clock } {
     match move then {
         .Act { act, call: id } => {
             let r: Result<str, blod.UdfError> = match ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(true)) }
             poke(hub, act, .Some(Poke { kind: REPLY, id, text: reply_text(r), logs: ran.logs.clone() }))
         }
         .Site(conn) => { if ran.result is .Err(e) { site_failure(hub, conn, call.request_id, e) } }
-        other => { let _ = hub.jobs.send(.Acted { then: other, outcome: Settled { ran: ran.clone(), ts: 0 }.outcome(call) }) }
+        other => hub.jobs.send(.Acted { dep: call.dep, then: other, outcome: Settled { ran: ran.clone(), ts: 0 }.outcome(call) })
     }
 }
 

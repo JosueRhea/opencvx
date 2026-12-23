@@ -19,7 +19,7 @@ export const get = query({ args: { id: v.string() }, handler: (ctx, { id }) => c
 export const page = query({ args: { box: v.string(), paginationOpts: v.any() }, handler: (ctx, { box, paginationOpts }) => ctx.db.query("notes").withIndex("by_box", (q) => q.eq("box", box)).paginate(paginationOpts) });
 export const all = query({ args: {}, handler: async (ctx) => (await ctx.db.query("notes").collect()).map((d) => [d._id, d.box, d.body]) });
 
-const spin = (ms: number) => { let x = 0; for (let i = 0; i < ms * 1e6; i++) x = (x * 31 + i) | 0; return x; };
+const spin = (ms: number) => { let x = 0; for (let i = 0; i < ms * 3e5; i++) x = (x * 31 + i) | 0; return x; };
 export const burn = query({ args: { ms: v.number(), salt: v.any() }, handler: (_, { ms }) => spin(ms) });
 export const burnThenPut = mutation({ args: { ms: v.number(), box: v.string() }, handler: async (ctx, { ms, box }) => { spin(ms); await ctx.db.insert("notes", { box, body: "burnt" }); } });
 export const flood = mutation({ args: { box: v.string(), rows: v.number(), size: v.number() }, handler: async (ctx, { box, rows, size }) => { const body = "x".repeat(size); for (let i = 0; i < rows; i++) await ctx.db.insert("notes", { box, body }); } });
