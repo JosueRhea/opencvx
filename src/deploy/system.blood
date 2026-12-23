@@ -157,7 +157,7 @@ priv fn line_of(x: blod.Val) -> blod.Val { if blod.store.num_of(at(x, ["pos"]), 
 /// What to sort by. What has no place comes first.
 priv fn place_of(f: blod.Val) -> u64 {
     let pos = at(f, ["pos"])
-    if pos is .Null { 0 } else { ((blod.store.num_of(pos, "start_lineno") + 1) << 32) + std.num.min(blod.store.num_of(pos, "start_col"), 0xffff_ffff) }
+    if pos is .Null { 0 } else { ((std.num.min(blod.store.num_of(pos, "start_lineno"), 0xffff_fffe) + 1) << 32) + std.num.min(blod.store.num_of(pos, "start_col"), 0xffff_ffff) }
 }
 
 /// The functions of a component in the order of their places in the source.
