@@ -38,6 +38,9 @@
 #include <list>
 #include <cmath>
 #include <limits>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 #include <map>
 #include <memory>
 #include <mutex>
@@ -201,8 +204,11 @@ struct Runner {
   size_t code = 0, memory = 0;
   // Bytes of messages that Blood has not taken yet.
   size_t queued = 0;
-  // CPU accounting: only time spent inside V8 counts against the budget.
-  std::atomic<int64_t> deadline_ns{0};
+  // CPU accounting: only time spent inside V8 counts against the budget, and only while the machine
+  // gives this thread any. Neighbours that keep it busy cost a function nothing. `latest_ns` is a limit
+  // by the clock, for a run that does not even use its time.
+  std::atomic<int64_t> deadline_ns{0}, latest_ns{0};
+  std::atomic<pthread_t> thread{};
   int64_t budget_ns = 0;
   std::atomic<bool> timed_out{false};
   std::atomic<bool> oom{false};
@@ -228,6 +234,21 @@ int64_t now_ns() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
 }
 
+// The CPU time that a thread has used.
+int64_t cpu_ns(pthread_t t) {
+#ifdef __APPLE__
+  thread_basic_info_data_t i;
+  mach_msg_type_number_t n = THREAD_BASIC_INFO_COUNT;
+  if (thread_info(pthread_mach_thread_np(t), THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&i), &n) != KERN_SUCCESS) return 0;
+  return (int64_t{i.user_time.seconds} + i.system_time.seconds) * 1000000000 + (int64_t{i.user_time.microseconds} + i.system_time.microseconds) * 1000;
+#else
+  clockid_t id;
+  timespec ts;
+  if (pthread_getcpuclockid(t, &id) || clock_gettime(id, &ts)) return 0;
+  return int64_t{ts.tv_sec} * 1000000000 + ts.tv_nsec;
+#endif
+}
+
 // Memory that neither the heap limit nor the allocator sees: resizable buffers and WebAssembly memories.
 void check_memory(Isolate* iso, void* data) {
   auto* r = static_cast<Runner*>(data);
@@ -251,7 +272,10 @@ void watchdog() {
     for (Runner* r : g_watched) {
       int64_t d = r->deadline_ns.load();
       if (d == 0) continue;
-      if (now > d) {
+      int64_t used = cpu_ns(r->thread);
+      // The run may have ended while we looked.
+      if (r->deadline_ns.load() != d) continue;
+      if (used > d || now > r->latest_ns) {
         if (!r->timed_out.exchange(true)) r->iso->TerminateExecution();
       } else {
         r->iso->RequestInterrupt(check_memory, r);
@@ -263,11 +287,16 @@ void watchdog() {
 struct Armed {
   Runner* r;
   int64_t start;
-  explicit Armed(Runner* r) : r(r), start(now_ns()) { r->deadline_ns = start + std::max<int64_t>(r->budget_ns, 1); t_looked = false; }
+  explicit Armed(Runner* r) : r(r), start(cpu_ns(pthread_self())) {
+    r->thread = pthread_self();
+    r->latest_ns = now_ns() + 5 * std::max<int64_t>(r->budget_ns, 0) + 5000000000;
+    r->deadline_ns = start + std::max<int64_t>(r->budget_ns, 1);
+    t_looked = false;
+  }
   ~Armed() {
     r->deadline_ns = 0;
     r->looked = r->looked || t_looked;
-    r->budget_ns -= now_ns() - start;
+    r->budget_ns -= cpu_ns(pthread_self()) - start;
   }
 };
 
@@ -1440,7 +1469,7 @@ void n_kdf(const Args& a) {
     // OpenSSL cannot be interrupted, so the work is cut to what the rest of the CPU budget allows for.
     Runner* r = runner_of(iso);
     double cost = static_cast<double>(rounds) * (static_cast<double>(n) / EVP_MD_get_size(md) + 1) * 150;
-    if (cost > static_cast<double>(r->deadline_ns.load() - now_ns())) {
+    if (cost > static_cast<double>(r->deadline_ns.load() - cpu_ns(pthread_self()))) {
       r->timed_out = true;
       return iso->TerminateExecution();
     }
