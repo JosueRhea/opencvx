@@ -57,12 +57,16 @@ priv fn described(name: str) -> Option<(blod.UdfKind, str)> {
 /// returns JSON. `None` means that the name is not one of this package's.
 pub fn system(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str, args: blod.Val) -> Option<str> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let .Some(d) = described(name) else { return .None }
-    if d.0 is .Query && !(tx.kind is .Query) || d.0 is .Mutation && !(tx.kind is .Mutation) { fail refuse("System function $name was called as another kind of function than it is.\n") }
+    if d.0 is .Query && !(tx.kind is .Query) || d.0 is .Mutation && !(tx.kind is .Mutation) {
+        fail refuse("Function _system/$name is registered as a ${kind_word(d.0)} but is being run as a ${kind_word(tx.kind)}.")
+    }
     try { .Some(checked(mut tx, meta, mut c, name, d.1, args)?) } catch {
-        blod.UdfError { message, data } => fail blod.UdfError { message: "Uncaught ${if data is .Some(_) { "ConvexError" } else { "Error" }}: $message\n", data }
+        blod.UdfError { message, data } => fail blod.UdfError { message: "Uncaught ${if data is .Some(_) { "ConvexError" } else { "Error" }}: $message", data }
         _ => ?
     }
 }
+
+priv fn kind_word(k: blod.UdfKind) -> str { match k { .Query => "query", .Mutation => "mutation", .Action => "action", .HttpAction => "httpAction" } }
 
 priv fn checked(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str, takes: str, args: blod.Val) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let a = blod.Val.empty_obj()
@@ -292,7 +296,14 @@ priv fn add_documents(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, a
 priv fn patch_documents(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, a: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let docs: Vec<blod.Val> = []
     if a.field("ids") is .Some(_) {
-        for id in list_in(a, "ids") { docs.push(op(mut tx, meta, mut c, "get", [("id", id.clone())])?) }
+        let ids = list_in(a, "ids")
+        for i in 0..ids.len() {
+            docs.push(try { op(mut tx, meta, mut c, "get", [("id", ids[i].clone())])? } catch {
+                // The official function is JavaScript that waits for all of them at once, which shows.
+                blod.UdfError { message, .. } => fail refuse("$message\n    at async Promise.all (index $i)")
+                _ => ?
+            })
+        }
     } else {
         let table = blod.store.text_of(a, "table")
         not_system(table)?
@@ -497,10 +508,17 @@ pub fn delete_tables(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, bo
         if !found { return }
         left.set("tables", .Some(tables))
         let raw = meta.raw.clone()
+        let broken = broken_trials(mut c, dep, begin, left, names)?
         with_in(mut raw, ["components", path], left)
         let write = blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(raw) }
-        let entries = blod.store.entries_of(meta, [write.clone()])
-        let txn = blod.Txn { dep, begin, reads: [blod.store.meta_range()], writes: [write] }
+        let reads: Vec<blod.KeyRange> = [blod.store.meta_range()]
+        let writes: Vec<blod.DocWrite> = [write]
+        for b in broken {
+            reads.push(b.0.clone())
+            writes.push(b.1.clone())
+        }
+        let entries = blod.store.entries_of(meta, writes)
+        let txn = blod.Txn { dep, begin, reads, writes }
         let done = try { let _ = blod.store.commit(mut c, txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?; true } catch {
             blod.Conflict { .. } => false
             _ => ?
@@ -508,6 +526,30 @@ pub fn delete_tables(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, bo
         if done { return }
     }
     fail blod.ApiError { status: 503, code: "Conflict", message: "The deployment kept changing" }
+}
+
+/// Staged validators do not keep the tables they name. They stop being true instead: what to read and
+/// what to write for each run that ends this way.
+priv fn broken_trials(mut c: blod.store.Db, dep: u64, begin: u64, component: blod.Val, gone: [str]) -> Vec<(blod.KeyRange, blod.DocWrite)> needs { blod.store.Io } fails { blod.StoreError } {
+    let out: Vec<(blod.KeyRange, blod.DocWrite)> = []
+    let .Some(tables) = component.field("tables") else { return out }
+    let .Obj(tables) = tables else { return out }
+    for t in tables {
+        for x in list_in(t.val, "trials") {
+            let doc: blod.Val = match x.field("doc") { .Some(d) => d.to_owned(), .None => .Null }
+            let name = gone[gone.find_index({ n => mentions(doc, n) }) ?? continue].clone()
+            if !blod.store.flag_of(x, "staged") { continue }
+            let run = blod.store.text_of(x, "run")
+            let id = blod.store.run_id(run)
+            let new = blod.store.get(mut c, dep, blod.store.RUN_TABLET, id.raw, begin)? ?? continue
+            if blod.store.text_of(new, "state") == "failed" { continue }
+            new.set("state", .Some(.Str("failed")))
+            new.set("table", .Some(.Str(t.key.clone())))
+            new.set("error", .Some(.Str("Table $name is referenced by the staged validator for ${t.key} but was deleted or replaced; redeploy to revalidate ${t.key}.")))
+            out.push((blod.store.run_range(run), blod.DocWrite { tablet: blod.store.RUN_TABLET, id, old: .None, new: .Some(new) }))
+        }
+    }
+    out
 }
 
 /// Why the schema needs the table `name`.

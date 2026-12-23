@@ -2,23 +2,94 @@
 /// deployment.
 namespace blod.deploy
 
+/// Why an address leads nowhere. `reading`: it cannot even be read, so the arguments are to blame.
+struct Astray { why: str, reading: bool }
+priv fn unreadable(why: str) -> Astray { Astray { why: why.clone(), reading: true } }
+priv fn nowhere(why: str) -> Astray { Astray { why: why.clone(), reading: false } }
+
 /// The component and the function that `address` means to a function of `component`. The address
 /// is what `ctx.runQuery` and its like send: a `name`, a `functionHandle` or a `reference`.
 pub fn target_of(meta: blod.store.Meta, component: str, address: blod.Val) -> (str, str) fails { blod.UdfError } {
+    try { find_target(meta, component, address)? } catch { e => fail refusal(e.why) }
+}
+
+/// The same with the words that the caller of `what` sees. `in_action`: actions learn only that
+/// there is no such function.
+pub fn target_for(meta: blod.store.Meta, component: str, address: blod.Val, what: str, in_action: bool) -> (str, str) fails { blod.UdfError } {
+    try {
+        let found = find_target(meta, component, address)?
+        if bad_path(found.1) is .Some(why) { fail unreadable(why) }
+        if in_action && !is_function(meta, found) { fail nowhere("") }
+        found
+    } catch { e =>
+        fail refusal(if e.reading { "Invalid arguments for `$what`: ${e.why}" } else if in_action && !is_set(address, "functionHandle") { "Couldn't resolve ${spelled(address)}" } else { e.why })
+    }
+}
+
+/// Fails unless `address` could be one. This comes before anything is looked up.
+pub fn check_address(address: blod.Val, what: str) fails { blod.UdfError } {
+    let any = false
+    for key in ["name", "functionHandle", "reference"] {
+        let v = at(address, [key.clone()])
+        if !(v is .Str(_) | .Null) { fail refusal("Invalid arguments for `$what`: invalid type: ${described(v)}, expected a string") }
+        any = any || v is .Str(_)
+    }
+    if !any { fail refusal("Invalid arguments for `$what`: Missing required argument 'name'") }
+}
+
+priv fn is_function(meta: blod.store.Meta, f: (str, str)) -> bool {
+    let .Some(comp) = meta.raw_component(f.0) else { return false }
+    let (module, name) = blod.exec.split_path(f.1)
+    is_set(at(comp, ["functions"]), "$module:$name")
+}
+
+/// An address as an app writes it: `api.dir.module.name`, or `child.module.name`.
+priv fn spelled(address: blod.Val) -> str {
+    let steps = text(address, "reference").split("/")
+    if steps.len() >= 3 && steps[1] == "childComponent" { return join(steps[2..], ".") }
+    if steps.len() >= 3 && steps[1] == "currentSystemUdfInComponent" { return "_system.${join(steps[2..], ".")}" }
+    let path = if steps.len() >= 3 { join(steps[2..], "/") } else { text(address, "name") }
+    let (module, name) = blod.exec.split_path(path)
+    let stem: str = module[0..module.len() - 3].clone()
+    "api.${stem.replace("/", ".")}.$name"
+}
+
+/// Why no function can have this path, or `None`.
+priv fn bad_path(path: str) -> Option<str> {
+    let at = path.find(":") ?? path.len()
+    let module: str = path[0..at].clone()
+    match blod.http.bad_module(module) {
+        .Some(why) => .Some("Invalid module path '$module': $why")
+        .None => if at == path.len() { .None } else { blod.http.bad_identifier(path[at + 1..].clone()) }
+    }
+}
+
+priv fn find_target(meta: blod.store.Meta, component: str, address: blod.Val) -> (str, str) fails { Astray } {
     if is_set(address, "functionHandle") {
-        return find_handle(meta, text(address, "functionHandle")) ?? fail refusal("Function handle not found")
+        let handle = text(address, "functionHandle")
+        if !handle.starts_with(HANDLE) { fail unreadable("Invalid function handle $handle") }
+        let id: str = handle[HANDLE.len()..handle.find("#") ?? handle.len()].clone()
+        let _ = try { blod.data.decode_id(id)? } catch { e => fail unreadable(e.why) }
+        return find_handle(meta, handle) ?? fail nowhere("Function handle not found")
     }
     if !is_set(address, "reference") { return (component.clone(), text(address, "name")) }
     let reference = text(address, "reference")
+    if !reference.starts_with("_reference/") { fail unreadable("Invalid reference: $reference") }
     let steps = reference.split("/")
-    if steps.len() >= 3 && steps[0] == "_reference" && steps[1] == "function" { return (component.clone(), join(steps[2..], "/")) }
-    if steps.len() < 4 || steps[0] != "_reference" || steps[1] != "childComponent" { fail refusal("Invalid reference: $reference") }
+    let unknown = unreadable("Invalid reference $reference")
+    if steps.len() < 3 { fail unknown }
+    if steps[1] == "function" { return (component.clone(), join(steps[2..], "/")) }
+    if steps[1] == "currentSystemUdfInComponent" {
+        let _ = try { blod.data.decode_id(steps[2])? } catch { e => fail unreadable(e.why) }
+        fail nowhere("CurrentSystemUdfInComponent must be called from a system UDF")
+    }
+    if steps[1] != "childComponent" { fail unknown }
     let child = steps[2].clone()
     let path = if component == "" { child.clone() } else { "$component/$child" }
     let comp: blod.Val = match meta.raw_component(path) { .Some(c) => c.to_owned(), .None => .Null }
-    if text(comp, "state") != "active" { fail refusal("Child component '$child' not found") }
+    if text(comp, "state") != "active" { fail nowhere("Child component '$child' not found") }
     let (module, name) = steps_path(steps[3..])
-    if !blod.store.flag_of(at(comp, ["functions", "$module:$name"]), "public") { fail refusal("Child component '$child' does not export '${join(steps[3..], ".")}'") }
+    if !blod.store.flag_of(at(comp, ["functions", "$module:$name"]), "public") { fail nowhere("Child component '$child' does not export '${join(steps[3..], ".")}'") }
     (path, "$module:$name")
 }
 
@@ -26,7 +97,10 @@ pub fn target_of(meta: blod.store.Meta, component: str, address: blod.Val) -> (s
 pub fn syscall(meta: blod.store.Meta, call: blod.Call, op: str, args: blod.Val) -> Option<str> fails { blod.UdfError } {
     match op {
         "1.0/createFunctionHandle" => {
-            let (component, path) = target_of(meta, call.component, args)?
+            // A handle is its own handle, whether or not it leads anywhere.
+            if is_set(args, "functionHandle") && at(args, ["functionHandle"]) is .Str(h) { return .Some(js(h).json()) }
+            check_address(args, "createFunctionHandle")?
+            let (component, path) = target_for(meta, call.component, args, "createFunctionHandle", call.kind is .Action || call.kind is .HttpAction)?
             let handle = handle_of(meta, component, path) ?? fail refusal("Function handle not found")
             .Some(js(handle).json())
         }

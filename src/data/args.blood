@@ -257,7 +257,7 @@ fn Args.check_version(a: Args) fails { blod.UdfError } {
 }
 
 /// Decodes a document ID.
-priv fn decode_id(text: str) -> blod.DocId fails { blod.BadValue } {
+pub fn decode_id(text: str) -> blod.DocId fails { blod.BadValue } {
     if blod.DocId.decode(text) is .Some(id) { return id }
     fail bad_value("Unable to decode ID: ${id_trouble(text)}")
 }

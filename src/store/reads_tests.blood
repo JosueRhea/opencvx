@@ -92,7 +92,7 @@ priv fn check_tick(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { b
     write_docs(mut c, dep, 0, 200, 0)?
     let _ = push_meta(mut c, dep, meta_text(WITH_N))?
     for i in 0..5 { let _ = create_deployment(mut c, "other$i", [1], first_meta())? }
-    for _i in 0..3 { tick(mut c)? }
+    for _i in 0..3 { let _ = tick(mut c)? }
     assert current(mut c, dep)?.components[0].tables[0].indexes.len() == 2
     // Nothing is old enough to be forgotten.
     assert log_since(mut c, dep, 1)?.len() >= 6

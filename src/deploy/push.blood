@@ -155,7 +155,10 @@ priv fn start_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, meta: b
         let schema: blod.Val = match find_definition(all, n.definition) { .Some(d) => d.schema.clone(), .None => .Null }
         wanted_schemas.push(Wanted { path: n.path.clone(), name: n.name.clone(), schema })
     }
-    let change = submit_schemas(mut k, mut c, dep, wanted_schemas, dry)?
+    let change = try { submit_schemas(mut k, mut c, dep, wanted_schemas, dry)? } catch {
+        blod.ApiError { status, code, message } => fail while_pushing(blod.ApiError { status, code, message })
+        _ => ?
+    }
     if only_evaluate { return jo([("schemaChange", change)]) }
     jo([
         ("environmentVariables", variable_times(meta)), ("externalDepsId", .Null), ("componentDefinitionPackages", packages)
@@ -183,37 +186,53 @@ priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
         let ids = blod.Val.empty_obj()
         let diffs = blod.Val.empty_obj()
         let more: Vec<blod.DocWrite> = []
+        let reads: Vec<blod.KeyRange> = []
         for w in all {
             let comp = at(components, [w.path.clone()])
+            let was = comp.clone()
             if comp is .Null {
                 comp = jo([("id", js(random_id(COMPONENTS_NUMBER)?)), ("state", js("new")), ("name", match w.name { .Some(n) => js(n), .None => .Null })])
                 if w.path != "" { allocated.set(w.path, .Some(at(comp, ["id"]))) }
             }
             let changes = compare(wanted(w.schema), installed(comp))
             diffs.set(w.path, .Some(diff_of(changes)))
+            let proven = proven_tables(mut c, dep, begin, comp, w.schema, mut reads)?
+            let todo = tables_to_check(at(comp, ["tables"]), at(comp, ["schema"]), w.schema, proven)
+            let both: Vec<str> = []
+            for name in todo { if !(staged_type(w.schema, name) is .Null) { both.push(name.clone()) } }
+            if both.len() > 0 {
+                fail bad("StagedSchemaWithEnforcedValidatorChanges", "Cannot stage validators on tables whose enforced validator change needs their documents walked: ${join(both, ", ")}. Put the whole change in the staged validator instead, so the table is walked once, in the background.")
+            }
             if dry {
                 ids.set(w.path, .Some(.Null))
                 continue
             }
             prepare_indexes(mut raw, mut comp, w.schema, changes)
-            let before = text(at(comp, ["pending"]), "id")
+            let before = at(comp, ["pending"])
+            let failed = !(before is .Null) && run_of(mut c, dep, text(before, "run"), begin)?.state == "failed"
             let id = ""
-            if w.schema is .Null { comp.set("pending", .None) }
+            comp.set("pending", .None)
+            if w.schema is .Null { () }
             else if at(comp, ["schema"]) == w.schema {
                 id = text(comp, "schemaId")
-                comp.set("pending", .None)
-            } else if at(comp, ["pending", "schema"]) == w.schema { id = before.clone() }
-            else {
+                comp.set("staged", .Some(renewed(mut c, dep, begin, at(comp, ["staged"]), mut more, mut reads)?))
+            } else if at(before, ["schema"]) == w.schema && !failed {
+                id = text(before, "id")
+                before.set("staged", .Some(renewed(mut c, dep, begin, at(before, ["staged"]), mut more, mut reads)?))
+                comp.set("pending", .Some(before))
+            } else {
                 id = random_id(SCHEMAS_NUMBER)?
-                comp.set("pending", .Some(jo([("id", js(id)), ("schema", w.schema.clone())])))
+                let pending = jo([("id", js(id)), ("schema", w.schema.clone()), ("staged", staged_runs(mut c, dep, begin, was, w.schema, mut more, mut reads)?)])
+                if blod.store.flag_of(w.schema, "schemaValidation") {
+                    let r = new_run(todo, todo)?
+                    more.push(run_write(r))
+                    pending.set("run", .Some(js(r.id)))
+                }
+                comp.set("pending", .Some(pending))
             }
-            if before != "" && before != id { more.push(progress_write(before, .None)) }
-            let retry = id != "" && id == before && progress_of(mut c, dep, id, begin)?.state == "failed"
-            if id != "" && (id != before || retry) && id != text(comp, "schemaId") {
-                let todo = tables_to_check(meta.component(w.path), at(comp, ["schema"]), w.schema)
-                if todo.len() > 0 { more.push(progress_write(id, .Some(Progress { state: "pending", from: begin, tables: todo.clone(), todo, cursor: "", error: "", table: "", checked: blod.Val.empty_obj() }))) }
-                else if retry { more.push(progress_write(id, .None)) }
-            }
+            note_trials(mut comp)
+            let kept = runs_in(comp)
+            for old in runs_in(was) { if !has_str(kept, old) { more.push(no_run(old)) } }
             ids.set(w.path, .Some(if id == "" { .Null } else { js(id) }))
             components.set(w.path, .Some(comp))
         }
@@ -221,9 +240,75 @@ priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
         if dry { return change }
         raw.set("components", .Some(components))
         if raw == meta.raw && more.len() == 0 { return change }
-        if put_meta(mut c, meta, begin, raw, [], more)? is .Some(_) { return change }
+        if put_meta(mut c, meta, begin, raw, reads, more)? is .Some(_) { return change }
     }
     fail keeps_changing()
+}
+
+/// The tables of `schema` that need no check, because a staged validator that is just as strict was
+/// already found to hold.
+priv fn proven_tables(mut c: blod.store.Db, dep: u64, begin: u64, comp: blod.Val, schema: blod.Val, mut reads: Vec<blod.KeyRange>) -> Vec<str> needs { blod.store.Io } fails { blod.StoreError } {
+    let out: Vec<str> = []
+    for x in fields(comp, "staged") {
+        let id = text(at(comp, ["staged"]), x.key)
+        let doc = document_type(schema, x.key)
+        if doc is .Null || !accepts_no_more(staged_type(at(comp, ["schema"]), x.key), doc) { continue }
+        reads.push(blod.store.run_range(id))
+        if run_of(mut c, dep, id, begin)?.state == "validated" { out.push(x.key.clone()) }
+    }
+    out
+}
+
+/// The runs of the staged validators of `schema`, which replaces what `comp` has. One that goes on, or
+/// that allows more than one found to hold, does not start over.
+priv fn staged_runs(mut c: blod.store.Db, dep: u64, begin: u64, comp: blod.Val, schema: blod.Val, mut more: Vec<blod.DocWrite>, mut reads: Vec<blod.KeyRange>) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
+    let out = blod.Val.empty_obj()
+    for t in items(schema, "tables") {
+        let doc = at(t, ["stagedDocumentType"])
+        if doc is .Null { continue }
+        let name = text(t, "tableName")
+        let run = ""
+        let proven = false
+        for from in stages(comp) {
+            let id = text(from.runs, name)
+            if id == "" || proven { continue }
+            reads.push(blod.store.run_range(id))
+            let old = staged_type(from.schema, name)
+            match run_of(mut c, dep, id, begin)?.state {
+                "validated" => if accepts_no_more(old, doc) {
+                    proven = true
+                    run = if old == doc { id } else { "" }
+                }
+                "pending" => if old == doc { run = id }
+                _ => ()
+            }
+        }
+        if run == "" {
+            let todo: Vec<str> = []
+            if !proven && !(at(comp, ["tables", name.clone()]) is .Null) { todo.push(name.clone()) }
+            let r = new_run([name.clone()], todo)?
+            more.push(run_write(r))
+            run = r.id.clone()
+        }
+        out.set(name, .Some(js(run)))
+    }
+    out
+}
+
+/// Pushing a schema again gives its staged validators that failed another chance.
+priv fn renewed(mut c: blod.store.Db, dep: u64, begin: u64, staged: blod.Val, mut more: Vec<blod.DocWrite>, mut reads: Vec<blod.KeyRange>) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
+    let out = blod.Val.empty_obj()
+    let .Obj(all) = staged else { return out }
+    for x in all {
+        let .Str(id) = x.val else { continue }
+        out.set(x.key, .Some(js(id)))
+        reads.push(blod.store.run_range(id))
+        if run_of(mut c, dep, id, begin)?.state != "failed" { continue }
+        let r = new_run([x.key.clone()], [x.key.clone()])?
+        more.push(run_write(r))
+        out.set(x.key, .Some(js(r.id)))
+    }
+    out
 }
 
 /// Table numbers that appear in the IDs of things the metadata holds. No user table has them.
@@ -353,7 +438,6 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, hub: blod.Hub
         let reads: Vec<blod.KeyRange> = []
         let more: Vec<blod.DocWrite> = []
         let diffs = blod.Val.empty_obj()
-        let again = false
         for n in nodes {
             let analysis = at(start, ["analysis", n.definition.clone()])
             let old = at(components, [n.path.clone()])
@@ -363,33 +447,32 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, hub: blod.Hub
             if !(schema is .Null) && id == "" && !dry { fail bad("BadPush", "startPush has no schema ID for \"${n.path}\"") }
             if id != "" && id != text(old, "schemaId") {
                 if id != text(at(old, ["pending"]), "id") { fail bad("SchemaAlreadyOverwritten", "Schema has already been overwritten.") }
-                let p = progress_of(mut c, dep, id, begin)?
-                let .Some(component) = meta.component(n.path) else { fail keeps_changing() }
-                // Documents written since the last page are checked here. Those written from now
-                // on make this transaction start over.
-                if p.state == "validated" && p.tables.len() > 0 && p.from + LOG_NS >= begin {
-                    if check_changed(mut c, meta, component, schema, p.tables, p.from, begin)? is .Some(b) {
-                        p.state = "failed"
-                        p.error = b.1.clone()
-                    }
-                    for name in p.tables { if component.table(name) is .Some(t) { reads.push(table_range(t.tablet)) } }
-                } else if p.state == "validated" && p.tables.len() > 0 { restart_check(mut c, meta, id, begin, p)?; again = true }
+                // A write that does not fit fails the run, so whoever read it sees that.
+                let run = text(at(old, ["pending"]), "run")
+                reads.push(blod.store.run_range(run))
+                let p = run_of(mut c, dep, run, begin)?
                 if p.state == "failed" { fail bad("SchemaAlreadyFailed", "Schema has already been failed with error: ${p.error}") }
                 if p.state != "validated" { fail bad("SchemaNotReady", "The documents of the deployment are still being checked against the new schema.") }
-                if p.tables.len() > 0 { more.push(progress_write(id, .None)) }
             }
+            let (ready, all) = index_counts(old)
+            if ready < all && !dry { fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } }
             let next = next_component(old, analysis, n, text(bundles, n.definition), at(contents, [n.definition.clone()]), id)
             let .Some(tables) = settle_tables(old, schema) else { fail bad("SchemaAlreadyOverwritten", "Schema has already been overwritten.") }
             next.set("tables", .Some(tables))
+            next.set("staged", .Some(if id == "" { .Null } else if id == text(old, "schemaId") { at(old, ["staged"]) } else { at(old, ["pending", "staged"]) }))
+            note_trials(mut next)
+            let kept = runs_in(next)
+            for r in runs_in(old) { if !has_str(kept, r) { more.push(no_run(r)) } }
+            next.set("packages", .Some(kept_packages(mut c, dep, old, text(next, "bundle"))?))
             diffs.set(n.path, .Some(component_diff(old, next, finished_diff(old, schema))))
             components.set(n.path, .Some(next))
         }
-        if again { continue }
         for old in fields(raw, "components") {
             if nodes.any({ n => n.path == old.key }) || text(old.val, "state") == "unmounted" { continue }
             // A push that never finished left it.
             if text(old.val, "state") == "new" { components.set(old.key, .None); continue }
             let next = unmounted(old.val)
+            for r in runs_in(old.val) { more.push(no_run(r)) }
             let diff = component_diff(old.val, next, diff_of([]))
             diff.set("diffType", .Some(jo([("type", js("unmount"))])))
             diffs.set(old.key, .Some(diff))
@@ -410,17 +493,6 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, hub: blod.Hub
 }
 
 const FINISH_WAIT_MS: u64 = 10000
-
-/// Begins a check again whose last page is too long ago.
-priv fn restart_check(mut c: blod.store.Db, meta: blod.store.Meta, id: str, begin: u64, p: Progress) needs { blod.store.Io } fails { blod.StoreError } {
-    let fresh = p.clone()
-    fresh.state = "pending"
-    fresh.todo = p.tables.clone()
-    fresh.cursor = ""
-    fresh.checked = blod.Val.empty_obj()
-    fresh.from = begin
-    let _ = put(mut c, meta, blod.Txn { dep: meta.dep, begin, reads: [progress_key(id), blod.store.meta_range()], writes: [progress_write(id, .Some(fresh))] })?
-}
 
 /// A component's metadata after the push, `tables` aside.
 priv fn next_component(old: blod.Val, analysis: blod.Val, n: Installed, bundle: str, modules: blod.Val, schema_id: str) -> blod.Val {
@@ -445,6 +517,23 @@ priv fn next_component(old: blod.Val, analysis: blod.Val, n: Installed, bundle: 
     ])
 }
 
+/// The dashboard shows which push a module came with. A module that did not change stays with the
+/// bundle it had: `{path: bundle}` for those that are older than `bundle`.
+priv fn kept_packages(mut c: blod.store.Db, dep: u64, old: blod.Val, bundle: str) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
+    let had = text(old, "bundle")
+    let packages: blod.Val = if at(old, ["packages"]) is .Obj(_) { at(old, ["packages"]) } else { blod.Val.empty_obj() }
+    if had == bundle { return packages }
+    let out = blod.Val.empty_obj()
+    let before = stored_modules(mut c, dep, had)?
+    let after = stored_modules(mut c, dep, bundle)?
+    for m in after {
+        let i = before.find_index({ x => x.path == m.path }) ?? continue
+        if before[i].source != m.source || before[i].map != m.map || before[i].environment != m.environment { continue }
+        out.set(m.path, .Some(if is_set(packages, m.path) { at(packages, [m.path.clone()]) } else { js(had) }))
+    }
+    out
+}
+
 /// A component that the app no longer uses keeps its tables, and nothing that could run.
 priv fn unmounted(old: blod.Val) -> blod.Val {
     let out = old.clone()
@@ -455,6 +544,8 @@ priv fn unmounted(old: blod.Val) -> blod.Val {
     out.set("httpRoutes", .Some(.Null))
     out.set("bundle", .Some(js("")))
     out.set("pending", .None)
+    out.set("staged", .None)
+    note_trials(mut out)
     out
 }
 

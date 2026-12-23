@@ -33,6 +33,8 @@ pub linear struct Db {
     priv bell: Option<u64>
     /// Which deployment housekeeping looks at next.
     priv round: u64
+    /// Deployments that housekeeping found with documents to check.
+    priv checks: Vec<u64>
     /// `REPLY_NS`, except in the test of what happens then.
     priv reply_ns: u64
 }
@@ -79,7 +81,7 @@ priv fn await_reply(fd: std.os.BorrowedFd, reply_ns: u64) needs { std.sys.Poll }
 /// A connection that shares nothing with others. `Node.connect` is for threads of a node.
 pub fn connect(url: str) -> Db needs { Io } fails { blod.StoreError } {
     let conn = try { dial(url)? } catch { e => fail unavailable(e) }
-    Db { conn, url: url.clone(), broken: false, node: Node.new(), bell: .None, round: 0, reply_ns: REPLY_NS }
+    Db { conn, url: url.clone(), broken: false, node: Node.new(), bell: .None, round: 0, checks: [], reply_ns: REPLY_NS }
 }
 
 /// A connection for one thread of this node. Its commits are grouped with those of the others, and
@@ -88,7 +90,7 @@ pub fn Node.connect(n: Node, url: str) -> Db needs { Io } fails { blod.StoreErro
     let conn = try { dial(url)? } catch { e => fail unavailable(e) }
     let node = n.share()
     let bell = take_bell(node)
-    Db { conn, url: url.clone(), broken: false, node, bell, round: 0, reply_ns: REPLY_NS }
+    Db { conn, url: url.clone(), broken: false, node, bell, round: 0, checks: [], reply_ns: REPLY_NS }
 }
 
 priv fn dial(url: str) -> pg.Conn needs { Io } fails { pg.Error } {

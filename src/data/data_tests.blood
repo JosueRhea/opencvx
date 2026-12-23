@@ -217,3 +217,10 @@ test "whatever user code sends is answered, never a crash" {
     }
     assert opened_ok > 0
 }
+
+test "the books count each module, component and variable once" {
+    let tx = Tx.new(1, 1, "", 0.0, .Query, .None)
+    let start = tx.usage.queries
+    for what in ["module /a.js", "module /a.js", "variable A", "component "] { tx.consult(what) }
+    assert tx.usage.queries == start + 2
+}

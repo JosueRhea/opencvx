@@ -7,11 +7,17 @@ namespace blod.deploy
 /// or absent, `string|null`.
 const COMPONENT_ARG: str = "componentId:string?"
 
+/// The modules that are all here and in src/data/system.blood. What is here of them are queries.
+const MODULES: str = "cli/convexUrl.js cli/modules.js cli/queryEnvironmentVariables.js cli/queryTable.js cli/tableData.js cli/tableSize.js cli/tables.js frontend/addDocument.js frontend/backendState.js frontend/clearTablePage.js frontend/components.js frontend/convexCloudUrl.js frontend/convexSiteUrl.js frontend/createTable.js frontend/deleteDocuments.js frontend/deploymentState.js frontend/getById.js frontend/getSchemas.js frontend/getTableMapping.js frontend/getVersion.js frontend/indexes.js frontend/listById.js frontend/listEnvironmentVariables.js frontend/listTableScan.js frontend/modules.js frontend/paginatedTableDocuments.js frontend/patchDocumentsFields.js frontend/replaceDocument.js frontend/tableSize.js"
+
 /// Runs the system function `call` names. Another package adds its own with one line in the match.
 pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> Result<blod.Val, blod.UdfError> needs { blod.store.Io } fails { blod.StoreError } {
     if !(call.caller is .Admin(_)) { return .Err(refusal("You don't have permission to perform this operation.")) }
-    if call.component != "" && meta.raw_component(call.component) is .None { return .Err(refusal("Component path '${call.component}' not found")) }
     let (module, name) = blod.exec.split_path(call.path)
+    let own: str = module["_system/".len()..].clone()
+    let known = MODULES.split(" ").contains(own)
+    let mistaken = known && !(call.kind is .Query)
+    let other_kind = refusal("Function $module:$name is registered as a query but is being run as a mutation.")
     let args = match call.args { .List(xs) => if xs.len() > 0 { xs[0].clone() } else { blod.Val.empty_obj() }, _ => blod.Val.empty_obj() }
     let answer: Option<blod.Val> = try {
         match "$module:$name" {
@@ -45,22 +51,24 @@ pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
             "_system/frontend/getSchemas.js:default" => { expect(args, COMPONENT_ARG)?; .Some(schema_texts(component_named(meta, at(args, ["componentId"]))?.val)) }
             "_system/frontend/getSchemas.js:schemaValidationProgress" => { expect(args, COMPONENT_ARG)?; .Some(check_progress(mut tx, mut c, component_named(meta, at(args, ["componentId"]))?.val, false)?) }
             "_system/frontend/getSchemas.js:schemaValidationProgressByTable" => { expect(args, COMPONENT_ARG)?; .Some(check_progress(mut tx, mut c, component_named(meta, at(args, ["componentId"]))?.val, true)?) }
-            // `read_schema` refuses staged validators, so there never are any.
-            "_system/frontend/getSchemas.js:stagedSchemaValidationProgress" => { expect(args, COMPONENT_ARG)?; .Some(.List([])) }
-            "_system/frontend/indexes.js:default" => { expect(args, "tableName:string?,tableNamespace:string|null")?; .Some(table_indexes(meta, args)?) }
-            "_system/frontend/indexes.js:backfilling" => { expect(args, "")?; .Some(filling_indexes(component_named(meta, .Null)?.val)) }
+            "_system/frontend/getSchemas.js:stagedSchemaValidationProgress" => { expect(args, COMPONENT_ARG)?; .Some(staged_progress(mut tx, mut c, component_named(meta, at(args, ["componentId"]))?.val)?) }
+            "_system/frontend/indexes.js:default" => { expect(args, "tableName:string?,tableNamespace:string|null")?; .Some(table_indexes(meta, args, blod.store.fillings(mut c, meta.dep)?, blod.store.table_sizes(mut c, meta.dep)?)?) }
+            "_system/frontend/indexes.js:backfilling" => { expect(args, "")?; .Some(filling_indexes(component_named(meta, .Null)?.val, blod.store.fillings(mut c, meta.dep)?, blod.store.table_sizes(mut c, meta.dep)?)) }
             _ => .None
         }
     } catch {
-        blod.UdfError { message, data } => return .Err(blod.UdfError { message, data })
+        blod.UdfError { message, data } => return .Err(if mistaken { other_kind } else { blod.UdfError { message, data } })
         _ => ?
     }
-    match answer { .Some(v) => .Ok(v), .None => .Err(refusal(unknown_system(call.path, module, name))) }
+    match answer {
+        .Some(v) => if mistaken { .Err(other_kind) } else { .Ok(v) }
+        .None => {
+            .Err(refusal(if known { "Couldn't find \"$name\" in module \"$module\"." } else { "Couldn't find system module '\"$own\"'." }))
+        }
+    }
 }
 
 priv fn refusal(message: str) -> blod.UdfError { blod.UdfError { message: message.clone(), data: .None } }
-
-priv fn unknown_system(_path: str, module: str, _name: str) -> str { "Couldn't find system module '\"${module["_system/".len()..]}\"'." }
 
 /// Checks the arguments of a system function.
 priv fn expect(args: blod.Val, shape: str) fails { blod.UdfError } {
@@ -82,7 +90,14 @@ priv fn component_named(meta: blod.store.Meta, id: blod.Val) -> blod.Field fails
     let wanted = match id { .Str(s) => s.clone(), _ => "" }
     for x in fields(meta.raw, "components") { if (wanted == "" && x.key == "") || (wanted != "" && text(x.val, "id") == wanted) { return x.clone() } }
     if wanted == "" { return blod.Field { key: "", val: blod.Val.empty_obj() } }
+    let _ = try { blod.data.decode_id(wanted)? } catch { e => fail refusal("Uncaught Error: Invalid arguments for `runUdf`: ${e.why}") }
     fail refusal("Component $wanted not found")
+}
+
+/// The path of the component with this ID.
+pub fn component_with_id(meta: blod.store.Meta, id: str) -> Option<str> {
+    for x in fields(meta.raw, "components") { if id != "" && text(x.val, "id") == id { return .Some(x.key.clone()) } }
+    .None
 }
 
 // ---- Variables --------------------------------------------------------------------------------
@@ -110,13 +125,26 @@ priv fn one_variable(meta: blod.store.Meta, name: str) -> blod.Val fails { blod.
 
 // ---- Modules and functions --------------------------------------------------------------------
 
+/// An object without the fields that are null.
+priv fn jo_some(all: [(str, blod.Val)]) -> blod.Val {
+    let out = blod.Val.empty_obj()
+    for f in all { if !(f.1 is .Null) { out.set(f.0, .Some(f.1.clone())) } }
+    out
+}
+
 priv fn line_of(x: blod.Val) -> blod.Val { at(x, ["pos", "start_lineno"]) }
+
+/// What to sort by. What has no place comes first.
+priv fn place_of(f: blod.Val) -> u64 {
+    let pos = at(f, ["pos"])
+    if pos is .Null { 0 } else { ((blod.store.num_of(pos, "start_lineno") + 1) << 32) + std.num.min(blod.store.num_of(pos, "start_col"), 0xffff_ffff) }
+}
 
 /// The functions of a component in the order of their places in the source.
 priv fn functions_of(comp: blod.Val) -> Vec<blod.Field> {
     let all = fields(comp, "functions")
     all.sort_by({ a, b =>
-        let (x, y) = (blod.store.num_of(at(a.val, ["pos"]), "start_lineno"), blod.store.num_of(at(b.val, ["pos"]), "start_lineno"))
+        let (x, y) = (place_of(a.val), place_of(b.val))
         if x == y { a.key.cmp(b.key) } else { x.cmp(y) }
     })
     all
@@ -179,18 +207,18 @@ priv fn api_spec_page(meta: blod.store.Meta, args: blod.Val) -> blod.Val fails {
 
 priv fn module_list(comp: blod.Val) -> blod.Val {
     let out: Vec<blod.Val> = []
-    let package = package_id(text(comp, "bundle"))
     for m in listed_modules(comp) {
         let functions: Vec<blod.Val> = []
         for f in functions_of(comp) {
-            if f.key.starts_with("$m:") { functions.push(jo([("name", js(f.key[m.len() + 1..].clone())), ("lineno", line_of(f.val)), ("udfType", at(f.val, ["kind"])), ("visibility", visibility(f.val))])) }
+            if f.key.starts_with("$m:") { functions.push(jo_some([("name", js(f.key[m.len() + 1..].clone())), ("lineno", line_of(f.val)), ("udfType", at(f.val, ["kind"])), ("visibility", visibility(f.val))])) }
         }
         if m == "http.js" {
             for r in items(comp, "httpRoutes") {
-                functions.push(jo([("name", js("${text(at(r, ["route"]), "method")} ${text(at(r, ["route"]), "path")}")), ("lineno", line_of(r)), ("udfType", js("HttpAction")), ("visibility", jo([("kind", js("public"))]))]))
+                functions.push(jo_some([("name", js("${text(at(r, ["route"]), "method")} ${text(at(r, ["route"]), "path")}")), ("lineno", line_of(r)), ("udfType", js("HttpAction")), ("visibility", jo([("kind", js("public"))]))]))
             }
         }
-        let entry = jo([("functions", .List(functions)), ("sourcePackageId", js(package))])
+        let bundle = if is_set(at(comp, ["packages"]), m) { text(at(comp, ["packages"]), m) } else { text(comp, "bundle") }
+        let entry = jo([("functions", .List(functions)), ("sourcePackageId", js(package_id(text(comp, "id"), bundle)))])
         if m == "crons.js" {
             let specs: Vec<blod.Val> = []
             for x in items(comp, "crons") { specs.push(.List([at(x, ["identifier"]), shown_cron(at(x, ["spec"]))])) }
@@ -201,9 +229,9 @@ priv fn module_list(comp: blod.Val) -> blod.Val {
     .List(out)
 }
 
-/// The ID of the code package with this hash.
-priv fn package_id(bundle: str) -> str {
-    let digest = std.crypto.sha256("package:$bundle")
+/// The ID of a code package. Every component has its own, even of equal code.
+priv fn package_id(component: str, bundle: str) -> str {
+    let digest = std.crypto.sha256("package:$component:$bundle")
     let raw = [0u8; 16]
     for i in 0..16 { raw[i] = digest[i] }
     blod.DocId { table: PACKAGES_NUMBER, raw }.encode()
@@ -237,27 +265,72 @@ priv fn schema_texts(comp: blod.Val) -> blod.Val {
     out
 }
 
-/// How far the check of a pending schema is, null when none is being checked.
-priv fn check_progress(mut tx: blod.data.Tx, mut c: blod.store.Db, comp: blod.Val, by_table: bool) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
-    let id = text(at(comp, ["pending"]), "id")
-    if id == "" { return .Null }
-    tx.txn.reads.push(progress_key(id))
-    let p = progress_of(mut c, tx.txn.dep, id, tx.txn.begin)?
-    if p.state != "pending" { return .Null }
-    let sum = 0u64
-    let tables: Vec<blod.Val> = []
-    for name in p.tables {
-        let n = blod.store.num_of(p.checked, name)
-        sum += n
-        tables.push(jo([("tableName", js(name)), ("staged", .Bool(false)), ("state", js(if has_str(p.todo, name) { "pending" } else { "valid" })), ("numDocsValidated", jn(n)), ("totalDocs", .Null)]))
+/// The checks that `run` makes, one for each table, as the dashboard lists them.
+priv fn run_rows(mut tx: blod.data.Tx, mut c: blod.store.Db, run: str, staged: bool) -> Vec<blod.Val> needs { blod.store.Io } fails { blod.StoreError } {
+    tx.look(blod.store.run_range(run))
+    let r = run_of(mut c, tx.txn.dep, run, tx.txn.begin)?
+    let out: Vec<blod.Val> = []
+    for name in r.tables {
+        let total = at(r.totals, [name.clone()])
+        let row = jo([("tableName", js(name)), ("staged", .Bool(staged)), ("state", js(if r.state == "failed" { "failed" } else if has_str(r.todo, name) { "pending" } else { "valid" }))])
+        if r.state == "failed" { row.set("error", .Some(js(r.error))) }
+        row.set("numDocsValidated", .Some(jn(blod.store.num_of(r.checked, name))))
+        row.set("totalDocs", .Some(total))
+        out.push(row)
     }
-    let out = jo([("numDocsValidated", jn(sum)), ("totalDocs", .Null)])
-    if by_table { out.set("tables", .Some(.List(tables))) }
+    out
+}
+
+/// The staged validators of the active schema.
+priv fn staged_progress(mut tx: blod.data.Tx, mut c: blod.store.Db, comp: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
+    let out: Vec<blod.Val> = []
+    for x in fields(comp, "staged") {
+        let .Str(run) = x.val else { continue }
+        for row in run_rows(mut tx, mut c, run, true)? {
+            let state = jo([("state", at(row, ["state"]))])
+            if row.field("error") is .Some(e) { state.set("error", .Some(e.to_owned())) }
+            out.push(jo([("tableName", at(row, ["tableName"])), ("state", state), ("numDocsValidated", at(row, ["numDocsValidated"])), ("totalDocs", at(row, ["totalDocs"]))]))
+        }
+    }
+    out.sort_by({ a, b => by_text("tableName", a, b) })
+    .List(out)
+}
+
+/// How far the checks of existing documents are, null when none is under way.
+priv fn check_progress(mut tx: blod.data.Tx, mut c: blod.store.Db, comp: blod.Val, by_table: bool) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
+    let pending = at(comp, ["pending"])
+    let rows: Vec<blod.Val> = []
+    let enforced = text(pending, "run")
+    if enforced != "" { rows = run_rows(mut tx, mut c, enforced, false)? }
+    // Once they are through, the schema is no longer pending, though its staged validators may be.
+    if !(rows.any({ x => text(x, "state") == "pending" })) { rows = [] } else {
+        for x in fields(pending, "staged") { if x.val is .Str(run) { rows.append_move(run_rows(mut tx, mut c, run, true)?) } }
+    }
+    if by_table {
+        for x in fields(comp, "staged") {
+            if x.val is .Str(run) && !(rows.any({ r => text(r, "tableName") == x.key && blod.store.flag_of(r, "staged") })) { rows.append_move(run_rows(mut tx, mut c, run, true)?) }
+        }
+        if !(rows.any({ x => text(x, "state") == "pending" })) { return .Null }
+    }
+    if rows.len() == 0 { return .Null }
+    let sum = 0u64
+    let total = 0u64
+    let known = true
+    for x in rows {
+        sum += blod.store.num_of(x, "numDocsValidated")
+        total += blod.store.num_of(x, "totalDocs")
+        if at(x, ["totalDocs"]) is .Null { known = false }
+    }
+    let out = jo([("numDocsValidated", jn(sum)), ("totalDocs", if known && total > 0 { jn(total) } else { .Null })])
+    if by_table {
+        rows.sort_by({ a, b => match by_text("tableName", a, b) { .Equal => (if blod.store.flag_of(a, "staged") { 1u64 } else { 0 }).cmp(if blod.store.flag_of(b, "staged") { 1u64 } else { 0 }), other => other } })
+        out.set("tables", .Some(.List(rows)))
+    }
     out
 }
 
 /// The indexes of one table as the dashboard lists them, null when there is no such table.
-priv fn table_indexes(meta: blod.store.Meta, args: blod.Val) -> blod.Val fails { blod.UdfError } {
+priv fn table_indexes(meta: blod.store.Meta, args: blod.Val, filled: [(u64, u64)], sizes: [blod.store.TableSize]) -> blod.Val fails { blod.UdfError } {
     let name = text(args, "tableName")
     let comp = component_named(meta, at(args, ["tableNamespace"]))?.val
     if name == "" || at(comp, ["tables", name.clone()]) is .Null { return .Null }
@@ -265,15 +338,27 @@ priv fn table_indexes(meta: blod.store.Meta, args: blod.Val) -> blod.Val fails {
     for x in installed(comp) {
         if x.table != name { continue }
         let state = if x.filling { "backfilling" } else if x.key != x.name { "backfilled" } else { "done" }
-        out.push(jo([("name", js(x.name)), ("staged", .Bool(x.staged)), ("fields", index_fields(x)), ("backfill", jo([("state", js(state))]))]))
+        let backfill = jo([("state", js(state))])
+        let stats = fill_stats(comp, x, filled, sizes)
+        if x.filling && !(stats is .Null) { backfill.set("stats", .Some(stats)) }
+        out.push(jo([("name", js(x.name)), ("staged", .Bool(x.staged)), ("fields", index_fields(x)), ("backfill", backfill)]))
     }
     .List(out)
 }
 
-priv fn filling_indexes(comp: blod.Val) -> blod.Val {
+/// How far the filling of an index is, as of now and not as of the query's snapshot.
+priv fn fill_stats(comp: blod.Val, x: Ix, filled: [(u64, u64)], sizes: [blod.store.TableSize]) -> blod.Val {
+    let i = filled.find_index({ f => f.0 == x.ix }) ?? return .Null
+    let tablet = blod.store.num_of(at(comp, ["tables", x.table.clone()]), "tablet")
+    let total: blod.Val = .Null
+    for s in sizes { if s.tablet.to_u64() == tablet && s.docs > 0 { total = jn(s.docs) } }
+    jo([("numDocsIndexed", jn(filled[i].1)), ("totalDocs", total)])
+}
+
+priv fn filling_indexes(comp: blod.Val, filled: [(u64, u64)], sizes: [blod.store.TableSize]) -> blod.Val {
     let out: Vec<blod.Val> = []
     for x in installed(comp) {
-        if x.filling { out.push(jo([("tableName", js(x.table)), ("name", js(x.name)), ("kind", at(x.def, ["type"])), ("staged", .Bool(x.staged)), ("stats", .Null)])) }
+        if x.filling { out.push(jo([("tableName", js(x.table)), ("name", js(x.name)), ("kind", at(x.def, ["type"])), ("staged", .Bool(x.staged)), ("stats", fill_stats(comp, x, filled, sizes))])) }
     }
     .List(out)
 }

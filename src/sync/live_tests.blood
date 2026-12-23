@@ -49,7 +49,7 @@ test "whatever the order of commits and runs, every session sees one true snapsh
     let seed = 987654321u64
     let l = Live.new()
     let log: Vec<(u64, u64)> = []
-    let _ = l.skip_to(7, 10, 0)
+    let _ = l.skip_to(7, 10, 1, 0)
     let sessions: Vec<Pretend> = []
     for conn in 0..6u64 {
         let queries: Map<u64, Watched> = Map.new()
@@ -112,7 +112,7 @@ test "whatever the order of commits and runs, every session sees one true snapsh
     assert moves > 500
     for conn in 0..6u64 { for w in sessions[conn].queries.values_view() { l.unwatch(7, conn, w.entry) } }
     for r in running { let _ = l.finish(r.0, finished(log, r.1)) }
-    let everything = l.skip_to(7, now + 5, 0)
+    let everything = l.skip_to(7, now + 5, 1, 0)
     assert everything.runs.len() == 0
     assert (l.deps.get_view(7) is .Some(d) && d.entries.len() == 0 && d.names.len() == 0 && d.index.shelves.len() == 0)
 }
@@ -123,15 +123,15 @@ priv fn result(l: Live, body: str, asks: bool) -> Finished {
 
 test "callers share a query until it asks who they are" {
     let l = Live.new()
-    let _ = l.skip_to(7, 10, 0)
+    let _ = l.skip_to(7, 10, 1, 0)
     let a = l.watch(1, call_to("0", .User("a")), "user a", 0)
-    let m = l.look(call_to("0", .User("a")), "user a", 0)
+    let m = l.look(call_to("0", .User("a")), "user a", 0, 0)
     let .Run { job, .. } = m else { assert false; return }
     let _ = l.finish(job, result(l, "x", false))
     let b = l.watch(2, call_to("0", .User("b")), "user b", 0)
     assert a == b
     let _ = l.absorb(7, [(11, packed(20, [1]))])
-    let .Run { job, .. } = l.look(call_to("0", .User("a")), "user a", 0) else { assert false; return }
+    let .Run { job, .. } = l.look(call_to("0", .User("a")), "user a", 0, 0) else { assert false; return }
     let _ = l.finish(job, result(l, "for a", true))
     let queries: Map<u64, Watched> = Map.new()
     queries.insert(0, Watched { call: call_to("0", .User("b")), entry: b, told: "x" })
@@ -142,20 +142,20 @@ test "callers share a query until it asks who they are" {
 
 test "results that depend on the time are for newcomers only while they are young" {
     let l = Live.new()
-    let _ = l.skip_to(7, 10, 0)
-    let .Run { job, .. } = l.look(call_to("0", .Anonymous), "", 0) else { assert false; return }
+    let _ = l.skip_to(7, 10, 1, 0)
+    let .Run { job, .. } = l.look(call_to("0", .Anonymous), "", 0, 0) else { assert false; return }
     let f = result(l, "noon", false)
     f.timed = .Some(1000)
     let _ = l.finish(job, f)
-    assert l.look(call_to("0", .Anonymous), "", 1000 + MAX_AGE) is .Known { .. }
-    assert l.look(call_to("0", .Anonymous), "", 1001 + MAX_AGE) is .Run { .. }
+    assert l.look(call_to("0", .Anonymous), "", 0, 1000 + MAX_AGE) is .Known { .. }
+    assert l.look(call_to("0", .Anonymous), "", 0, 1001 + MAX_AGE) is .Run { .. }
 }
 
 test "a journal is for those who have it, and for newcomers while the page stays the same" {
     let l = Live.new()
-    let _ = l.skip_to(7, 10, 0)
+    let _ = l.skip_to(7, 10, 1, 0)
     let a = l.watch(1, call_to("0", .Anonymous), "", 0)
-    let .Run { job, .. } = l.look(call_to("0", .Anonymous), "", 0) else { assert false; return }
+    let .Run { job, .. } = l.look(call_to("0", .Anonymous), "", 0, 0) else { assert false; return }
     let f = result(l, "page", false)
     f.answer.journal = .Some("j")
     let _ = l.finish(job, f)
@@ -175,9 +175,9 @@ test "answers that differ in their request ID are the same" {
 
 test "what nobody watches is kept only up to a limit" {
     let l = Live.new()
-    let _ = l.skip_to(7, 10, 0)
+    let _ = l.skip_to(7, 10, 1, 0)
     for i in 0..80u64 {
-        let .Run { job, .. } = l.look(call_to("$i", .Anonymous), "", 0) else { continue }
+        let .Run { job, .. } = l.look(call_to("$i", .Anonymous), "", 0, 0) else { continue }
         let f = result(l, "x", false)
         f.answer.body = std.text.repeat("x", 1_000_000)
         let _ = l.finish(job, f)
@@ -187,15 +187,15 @@ test "what nobody watches is kept only up to a limit" {
 
 test "when the log does not reach back, everything that is watched runs again" {
     let l = Live.new()
-    let _ = l.skip_to(7, 10, 0)
+    let _ = l.skip_to(7, 10, 1, 0)
     let entry = l.watch(1, call_to("0", .Anonymous), "", 0)
-    let .Run { job, .. } = l.look(call_to("0", .Anonymous), "", 0) else { assert false; return }
+    let .Run { job, .. } = l.look(call_to("0", .Anonymous), "", 0, 0) else { assert false; return }
     let _ = l.finish(job, result(l, "old", false))
-    let .Run { job, .. } = l.look(call_to("9", .Anonymous), "", 0) else { assert false; return }
+    let .Run { job, .. } = l.look(call_to("9", .Anonymous), "", 0, 0) else { assert false; return }
     let _ = l.finish(job, result(l, "unwatched", false))
     let queries: Map<u64, Watched> = Map.new()
     queries.insert(0, Watched { call: call_to("0", .Anonymous), entry, told: "old" })
-    let again = l.skip_to(7, 5000, 0)
+    let again = l.skip_to(7, 5000, 1, 0)
     assert again.runs.len() == 1
     assert (l.deps.get_view(7) is .Some(d) && d.entries.len() == 1)
     // Until the rerun ends, the session can only stay where the old result was right.
@@ -207,9 +207,109 @@ test "when the log does not reach back, everything that is watched runs again" {
 
 test "a mutation is found in the log by its name" {
     let l = Live.new()
-    let _ = l.skip_to(7, 10, 0)
+    let _ = l.skip_to(7, 10, 1, 0)
     let id = once_id("a:1")
     let _ = l.absorb(7, [(20, packed(blod.store.IX_ONCE, id.raw))])
     assert l.once_by(7, id, 10, 19) == .Some(false)
     assert l.once_by(7, id, 10, 20) == .Some(true)
+}
+
+/// Runs everything that waits in `todo`, and returns the answers for sessions.
+priv fn run_all(mut l: Live, log: [(u64, u64)], todo: Todo) -> Vec<Reply> {
+    let out: Vec<Reply> = []
+    for r in todo.answers { out.push(r.clone()) }
+    for j in todo.runs { if l.start(j) is .Some(s) { for r in l.finish(j, finished(log, s)).answers { out.push(r.clone()) } } }
+    out
+}
+
+test "commits to other things are no news, and results given up are run again for those who need them" {
+    let l = Live.new()
+    let log: Vec<(u64, u64)> = []
+    let _ = l.skip_to(7, 10, 1, 0)
+    let watched: Map<u64, Watched> = Map.new()
+    watched.insert(0, Watched { call: call_to("4", .Anonymous), entry: l.watch(1, call_to("4", .Anonymous), "", 0), told: "" })
+    let first = l.plan(7, 1, "", mut watched, 0, false, 0)
+    assert first is .Some(_)
+    if first is .Some(m) { assert run_all(mut l, log, m.todo).len() == 1 }
+    let _ = watched.modify(0, { mut w => w.told = "0" })
+    // Key 20 is not one of the query's.
+    log.push((11, 20))
+    assert l.absorb(7, [(11, packed(20, [20]))]).runs.len() == 0
+    let second = l.plan(7, 1, "", mut watched, 0, false, 0)
+    assert (match second { .Some(m) => m.to == 11 && m.is_empty(), .None => false })
+    // Without its body, the result still says that this client has it.
+    l.shed(0)
+    let third = l.plan(7, 1, "", mut watched, 0, false, 0)
+    assert (match third { .Some(m) => m.is_empty(), .None => false })
+    let others: Map<u64, Watched> = Map.new()
+    others.insert(0, Watched { call: call_to("4", .Anonymous), entry: l.watch(2, call_to("4", .Anonymous), "", 0), told: "" })
+    let fourth = l.plan(7, 2, "", mut others, 0, false, 0)
+    assert (match fourth { .Some(m) => m.missing.len() == 1 && m.todo.runs.len() == 1, .None => false })
+    if fourth is .Some(m) {
+        let answers = run_all(mut l, log, m.todo)
+        assert answers.len() == 1 && answers[0].conn == 2 && answers[0].answer.body == "0"
+    }
+    // It is known again for the next one.
+    others.insert(0, Watched { call: call_to("4", .Anonymous), entry: l.watch(2, call_to("4", .Anonymous), "", 0), told: "" })
+    let fifth = l.plan(7, 2, "", mut others, 0, false, 0)
+    assert (match fifth { .Some(m) => m.news.len() == 1, .None => false })
+}
+
+test "the text of a result is kept for those who ask in the same format, until a commit changes it" {
+    let l = Live.new()
+    let _ = l.skip_to(7, 10, 1, 0)
+    let .Run { job, at, meta_ts } = l.look(call_to("0", .Anonymous), "", 0, 0) else { assert false; return }
+    assert at == 10 && meta_ts == 1
+    let _ = l.finish(job, result(l, "x", false))
+    let .Known { kept, .. } = l.look(call_to("0", .Anonymous), "", 0, 0) else { assert false; return }
+    l.keep_text(kept, 0, "as text")
+    assert (l.look(call_to("0", .Anonymous), "", 0, 0) is .Written(t) && t == "as text")
+    assert l.look(call_to("0", .Anonymous), "", 1, 0) is .Known { .. }
+    let _ = l.absorb(7, [(11, packed(20, [1]))])
+    let .Run { job, at, .. } = l.look(call_to("0", .Anonymous), "", 0, 0) else { assert false; return }
+    assert at == 11
+    let _ = l.finish(job, result(l, "y", false))
+    // What belongs to the old result comes too late.
+    l.keep_text(kept, 0, "as text")
+    assert (l.look(call_to("0", .Anonymous), "", 0, 0) is .Known { answer, .. } && answer.body == "y")
+}
+
+test "failures are not repeated from memory" {
+    let l = Live.new()
+    let _ = l.skip_to(7, 10, 1, 0)
+    let .Run { job, .. } = l.look(call_to("0", .Anonymous), "", 0, 0) else { assert false; return }
+    let f = result(l, "bad luck", false)
+    f.answer.ok = false
+    let _ = l.finish(job, f)
+    assert l.look(call_to("0", .Anonymous), "", 0, 0) is .Run { .. }
+}
+
+test "only what had happened before the log was read counts as known" {
+    let l = Live.new()
+    assert !l.knows(7, 0)
+    let _ = l.skip_to(7, 10, 1, 0)
+    l.has_checked(7, 500)
+    l.has_checked(7, 400)
+    assert l.knows(7, 500) && !l.knows(7, 501)
+}
+
+test "a commit to the metadata is noticed" {
+    let l = Live.new()
+    let _ = l.skip_to(7, 10, 1, 0)
+    let _ = l.absorb(7, [(11, packed(blod.store.IX_META, [0])), (12, packed(20, [1]))])
+    assert (l.look(call_to("0", .Anonymous), "", 0, 0) is .Run { at, meta_ts, .. } && at == 12 && meta_ts == 11)
+}
+
+test "the log is followed only for those who watch" {
+    let l = Live.new()
+    let _ = l.skip_to(7, 10, 1, 0)
+    let .Run { .. } = l.look(call_to("0", .Anonymous), "", 0, 0) else { assert false; return }
+    assert l.followed(0).len() == 0
+    let id = l.watch(1, call_to("0", .Anonymous), "", 0)
+    let _ = l.watch(1, call_to("0", .Anonymous), "", 0)
+    l.unwatch(7, 1, id)
+    assert l.followed(0) == [7]
+    l.unwatch(7, 1, id)
+    l.unwatch(7, 1, id)
+    assert l.followed(0).len() == 0
 }

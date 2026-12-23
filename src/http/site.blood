@@ -14,6 +14,7 @@ pub struct HttpCall {
     pub headers: Vec<blod.net.Header>
     /// `None` for methods without one.
     pub body: Option<Vec<u8>>
+    pub from: blod.Origin
 }
 
 /// Runs the HTTP action a request is for. It answers by itself.
@@ -28,8 +29,23 @@ priv fn run_action(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
         .None => ()
     }
     let body: Option<Vec<u8>> = if r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS" { .None } else { .Some(r.body.clone()) }
-    let call = HttpCall { conn: r.conn, request_id: new_request_id(), caller, method: r.method.clone(), url, headers: r.headers.clone(), body }
+    let call = HttpCall { conn: r.conn, request_id: new_request_id(), caller, method: r.method.clone(), url, headers: r.headers.clone(), body, from: origin_of(r) }
     blod.exec.http_action(hub, mut k, mut c, d.id, call)?
+}
+
+/// Who sent a request. Like the reference, this believes what a proxy says.
+priv fn origin_of(r: blod.net.Request) -> blod.Origin {
+    let ip = match told(r, "x-forwarded-for") {
+        .Some(h) => h[0..h.find(",") ?? h.len()].trim_view().to_owned()
+        .None => r.peer.clone()
+    }
+    blod.Origin { ip: if ip == "" && r.header("x-forwarded-for") is .None { .None } else { .Some(ip) }, user_agent: told(r, "user-agent") }
+}
+
+/// A header that is plain text.
+priv fn told(r: blod.net.Request, name: str) -> Option<str> {
+    let h = r.header(name) ?? return .None
+    if std.bytes.of_str(h).all({ b => b == '\t' || b >= ' ' && b < 127 }) { .Some(h.to_owned()) } else { .None }
 }
 
 /// The URL of a request, as far as anybody behind a proxy can know it. `port` is the node's own, for

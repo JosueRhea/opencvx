@@ -1,0 +1,67 @@
+/// What a push leaves to be checked, and what shapes say about documents.
+namespace blod.deploy
+
+priv fn parsed_or_null(text: str) -> blod.Val { blod.Val.parse(text) ?? .Null }
+
+const STRICT: str = "{\"type\":\"object\",\"value\":{\"a\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}"
+const WIDE: str = "{\"type\":\"object\",\"value\":{\"a\":{\"fieldType\":{\"type\":\"any\"},\"optional\":true}}}"
+
+priv fn one_table(document: str, staged: str) -> str { "{\"schemaValidation\":true,\"tables\":[{\"tableName\":\"t\",\"documentType\":$document,\"stagedDocumentType\":$staged}]}" }
+
+/// `run|staged` of each trial of table `t`, after `note_trials`.
+priv fn trials_of(component: str) -> Vec<str> {
+    let comp = parsed_or_null(component)
+    note_trials(mut comp)
+    let out: Vec<str> = []
+    for x in items(at(comp, ["tables", "t"]), "trials") { out.push("${text(x, "run")}|${blod.store.flag_of(x, "staged")}") }
+    out
+}
+
+test "writes are held against the validators of runs, each once" {
+    let tables = "\"tables\":{\"t\":{\"tablet\":16,\"number\":10001,\"indexes\":{}}}"
+    assert trials_of("{$tables}").len() == 0
+    assert trials_of("{$tables,\"schema\":${one_table(WIDE, "null")},\"pending\":{\"id\":\"p\",\"run\":\"r1\",\"schema\":${one_table(STRICT, "null")}}}") == ["r1|false"]
+    // What the active schema guarantees already needs no trial.
+    assert trials_of("{$tables,\"schema\":${one_table(STRICT, "null")},\"pending\":{\"id\":\"p\",\"run\":\"r1\",\"schema\":${one_table(WIDE, "null")}}}").len() == 0
+    let both = "{$tables,\"schema\":${one_table(WIDE, STRICT)},\"staged\":{\"t\":\"r2\"},\"pending\":{\"id\":\"p\",\"run\":\"\",\"schema\":${one_table(WIDE, STRICT)},\"staged\":{\"t\":\"r2\"}}}"
+    assert trials_of(both) == ["r2|true"]
+    assert runs_in(parsed_or_null(both)) == ["r2"]
+}
+
+test "only tables with documents that may not fit are checked" {
+    let tables = parsed_or_null("{\"t\":{\"tablet\":16}}")
+    let wide = parsed_or_null(one_table(WIDE, "null"))
+    let strict = parsed_or_null(one_table(STRICT, "null"))
+    assert tables_to_check(tables, wide, strict, []) == ["t"]
+    assert tables_to_check(tables, .Null, strict, []) == ["t"]
+    assert tables_to_check(tables, wide, strict, ["t"]).len() == 0
+    assert tables_to_check(tables, strict, wide, []).len() == 0
+    assert tables_to_check(blod.Val.empty_obj(), wide, strict, []).len() == 0
+}
+
+priv fn seen(values: [str]) -> Shape {
+    let s = Shape {}
+    for v in values { s.add(parsed_or_null(v)) }
+    s
+}
+
+priv fn fits(values: [str], document: str) -> bool { accepts_no_more(seen(values).validator(sample_component()), parsed_or_null(document)) }
+priv fn sample_component() -> blod.store.Component { if sample().component("") is .Some(c) { c.to_owned() } else { blod.store.Component { path: "", bundle: "", tables: [] } } }
+
+test "shapes prove what a validator accepts" {
+    assert fits([r#"{"a":"x"}"#, r#"{"a":"y"}"#], STRICT)
+    assert fits([r#"{"a":"x"}"#, "{}"], WIDE)
+    assert !fits([r#"{"a":"x"}"#, "{}"], STRICT)
+    assert !fits([r#"{"a":"x"}"#, r#"{"a":1}"#], STRICT)
+    assert !fits([r#"{"a":"x","b":1}"#], STRICT)
+}
+
+test "what is seen in two parts is what is seen at once" {
+    let some = [r#"{"a":"x","r":[1,"two words"]}"#, r#"{"a":null}"#]
+    let more = [r#"{"b":{"not a name":1}}"#, r#"{"a":true,"r":[]}"#]
+    let whole = seen(some)
+    whole.merge(seen(more))
+    let all: Vec<str> = some.to_vec()
+    for m in more { all.push(m.clone()) }
+    assert whole.show(sample_component()).json() == seen(all).show(sample_component()).json()
+}

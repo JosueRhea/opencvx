@@ -27,7 +27,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns
                     db, host: 0x7f000001, port: port.to_u16(), site_port: site.to_u16(), site_url: option("--site-url", "http://127.0.0.1:$site")
                     workers: std.num.parse_u64(option("--workers", "10")) ?? 10, deployment: option("--deployment", ""), domain: option("--domain", "")
                 }
-                provide { std.tasks.PoolTasks } { serve(move config)? }
+                provide { std.tasks.PoolTasks, std.os.Libc } { serve(move config)? }
                 0
             } else if verb == "deployment" && (std.sys.Env.arg(1) ?? "") == "create" {
                 let c = blod.store.connect(db)?
@@ -55,7 +55,7 @@ priv fn create(mut c: blod.store.Db, name: str) -> Result<str, StoreError> needs
 }
 
 /// Runs a node until its sockets fail.
-priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tasks.Tasks } fails { StoreError, std.sys.IoError } {
+priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { StoreError, std.sys.IoError } {
     let c = blod.store.connect(config.db)?
     let ready = try { blod.store.prepare(mut c, blod.exec.schema_sql())?; Option<StoreError>.None } catch { e => .Some(e) }
     c.close()
@@ -119,10 +119,14 @@ priv fn connect_or_say(hub: Hub) -> Option<blod.store.Db> needs { blod.store.Io,
 
 /// Everything that happens on its own: one pass a second. Every node runs it, so each task must
 /// tolerate company.
-priv fn background(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
+priv fn background(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
     let .Some(c) = connect_or_say(hub) else { return }
+    let k = blod.exec.Caches.new()
     while !hub.jobs.is_closed() {
-        let failed: Option<StoreError> = try { blod.store.tick(mut c)?; .None } catch { e => .Some(e) }
+        let failed: Option<StoreError> = try {
+            for dep in blod.store.tick(mut c)? { blod.deploy.check_documents(mut k, mut c, dep, std.sys.Clock.now() + 300_000_000)? }
+            .None
+        } catch { e => .Some(e) }
         if failed is .Some(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }
         std.sys.Clock.sleep(std.time.seconds(1))
     }

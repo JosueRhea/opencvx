@@ -40,6 +40,12 @@ priv fn tell(mut o: blod.Outcome, r: Ran) {
     o.saw_time = r.saw_time
 }
 
+/// Counts what the reference would have read to run this code.
+priv fn note_modules(mut tx: blod.data.Tx, component: str, names: str) { for m in names.split("\n") { if m != "" { tx.consult("module $component/$m") } } }
+priv fn note_component(mut tx: blod.data.Tx, component: str) { tx.consult("component $component") }
+/// Only the root component has variables of its own.
+priv fn note_variables(mut tx: blod.data.Tx, component: str, m: blod.Val) { if component == "" { for v in blod.store.strings(m, "vars") { tx.consult("variable $v") } } }
+
 /// The numbers of the component's tables as JSON, for `normalizeId`, which answers without asking.
 priv fn table_numbers(tx: blod.data.Tx, meta: blod.store.Meta) -> str { tx.table_numbers(meta) }
 /// Changes when the transaction makes a table. `new_tables` then lists all it made.
@@ -65,17 +71,10 @@ priv fn about_call(meta: blod.store.Meta, call: blod.Call, op: str, args: str) -
 }
 
 /// The component and the function that `args` of a call name.
-priv fn target_of(meta: blod.store.Meta, component: str, args: blod.Val) -> (str, str) fails { blod.UdfError } { blod.deploy.target_of(meta, component, args)? }
-
-/// Why no function can have this path, or `None`.
-priv fn bad_path(path: str) -> Option<str> {
-    let at = path.find(":") ?? path.len()
-    let module: str = path[0..at].clone()
-    match blod.http.bad_module(module) {
-        .Some(why) => .Some("Invalid module path '$module': $why")
-        .None => if at == path.len() { .None } else { blod.http.bad_identifier(path[at + 1..].clone()) }
-    }
+priv fn target_of(meta: blod.store.Meta, outer: blod.Call, args: blod.Val, what: str) -> (str, str) fails { blod.UdfError } {
+    blod.deploy.target_for(meta, outer.component, args, what, outer.kind is .Action || outer.kind is .HttpAction)?
 }
+priv fn check_address(args: blod.Val, what: str) fails { blod.UdfError } { blod.deploy.check_address(args, what)? }
 
 /// The environment variables a component sees, as JSON.
 priv fn environment(meta: blod.store.Meta, component: str) -> str { blod.deploy.environment(meta, component).json() }
@@ -86,6 +85,7 @@ priv fn standstill(meta: blod.store.Meta) -> Option<str> { if blod.deploy.is_pau
 /// Runs a function that comes with the server.
 priv fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> Result<str, blod.UdfError> needs { Env } fails { blod.StoreError } {
     if !(call.caller is .Admin(_)) { return .Err(refusal("You don't have permission to perform this operation.")) }
+    if call.component != "" && meta.raw_component(call.component) is .None { return .Err(refusal("Component path '${call.component}' not found")) }
     let (module, name) = split_path(call.path)
     try {
         if blod.data.system(mut tx, meta, mut c, "${module["_system/".len()..]}:$name", call.args)? is .Some(json) { return .Ok(json) }
@@ -103,17 +103,18 @@ pub fn http_action(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, dep: u64,
     let method = if r.method == "HEAD" { "GET" } else { r.method.clone() }
     let path = match (try std.url.parse(r.url)) { .Ok(u) => u.path.clone(), .Err(_) => "/" }
     let meta = current_meta(mut k, mut c, dep)?
-    if standstill(meta) is .None && blod.deploy.route_http(meta, method, path) is .Some(found) {
+    if standstill(meta) is .Some(why) { site_failure(hub, r.conn, r.request_id, refused(why)); return }
+    if blod.deploy.route_http(meta, method, path) is .Some(found) {
         let (component, route) = found
         if !has_route(meta, component, method, route) {
             site_text(hub, r.conn, 404, "No matching routes found")
             return
         }
         let body: Vec<u8> = match r.body { .Some(b) => b.clone(), .None => [] }
-        let call = blod.Call { dep, component, path: "http.js:default", kind: .HttpAction, args: .Null, caller: r.caller.clone(), request_id: r.request_id.clone(), allow_internal: true, journal: .None }
+        let call = blod.Call { dep, component, path: "http.js:default", kind: .HttpAction, args: .Null, caller: r.caller.clone(), request_id: r.request_id.clone(), allow_internal: true, journal: .None, from: r.from.clone() }
         begin(hub, mut k, mut c, call, .Site(r.conn), 0, request_fields(r, route), body)?
     } else {
-        site_text(hub, r.conn, 404, standstill(meta) ?? "This Convex deployment does not have HTTP actions enabled.")
+        site_text(hub, r.conn, 404, "This Convex deployment does not have HTTP actions enabled.")
     }
 }
 

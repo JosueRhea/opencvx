@@ -24,7 +24,13 @@ pub struct Tx {
     /// How many marks are open. Without one nothing can be undone, so nothing is remembered.
     marks: u64
     nested: bool
+    /// What `consult` has counted.
+    consulted: Vec<str>
+    misfits: Vec<Misfit>
 }
+
+/// A document that a validator on trial refuses.
+priv struct Misfit { run: str, table: str, why: str }
 
 /// What a function has used of its limits. File and scheduler calls count themselves here.
 @derive(Eq, Show)
@@ -48,7 +54,8 @@ const MAX_DOCS_WRITTEN: u64 = 16000
 const MAX_BYTES_WRITTEN: u64 = 16_777_216
 const MAX_QUERIES: u64 = 4096
 /// What the reference reads for itself before and between functions counts against the limit.
-const QUERIES_AT_START: u64 = 7
+/// See `Tx.consult` for what else it reads.
+const QUERIES_AT_START: u64 = 2
 const QUERIES_TO_NEST: u64 = 2
 const OVER_LIMIT: str = "Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions."
 
@@ -80,6 +87,7 @@ pub struct Mark {
     undo: u64
     writes: u64
     created: u64
+    misfits: u64
     docs_written: u64
     bytes_written: u64
 }
@@ -113,7 +121,17 @@ pub fn Tx.new(dep: u64, begin: u64, component: str, now_ms: f64, kind: blod.UdfK
         undo: []
         marks: 0
         nested: false
+        consulted: ["component $component"]
+        misfits: []
     }
+}
+
+/// Counts something that the reference looks up in a table of its own and we do not: `module PATH`,
+/// `component PATH` or `variable NAME`. It reads each of them once in a transaction.
+pub fn Tx.consult(mut tx: Tx, what: str) {
+    if tx.consulted.contains(what) { return }
+    tx.consulted.push(what.clone())
+    tx.usage.queries += 1
 }
 
 // ---- Nested functions -------------------------------------------------------------------------
@@ -132,6 +150,7 @@ pub fn Tx.mark(mut tx: Tx, kind: blod.UdfKind) -> Mark {
         undo: tx.undo.len()
         writes: tx.txn.writes.len()
         created: tx.created.len()
+        misfits: tx.misfits.len()
         docs_written: tx.usage.docs_written
         bytes_written: tx.usage.bytes_written
     }
@@ -176,6 +195,7 @@ pub fn Tx.rollback(mut tx: Tx, move m: Mark) {
         tx.created.truncate(m.created)
         tx.tables_rev += 1
     }
+    tx.misfits.truncate(m.misfits)
     tx.usage.docs_written = m.docs_written
     tx.usage.bytes_written = m.bytes_written
     let _ = tx.leave(move m)
@@ -258,6 +278,13 @@ fn Tx.saw(mut tx: Tx, ix: u32, lo: [u8], hi: [u8]) fails { Stop } {
     add_span(mut tx.reads[at].spans, lo, hi)
     tx.usage.queries = tx.usage.queries + tx.reads[at].spans.len() - before
     if tx.usage.queries > MAX_QUERIES { fail over("Too many reads in a single function execution (limit: $MAX_QUERIES).") }
+}
+
+/// Notes a read of something that is ours, so that it does not count against the function's limits.
+pub fn Tx.look(mut tx: Tx, range: blod.KeyRange) {
+    let at = tx.reads.find_index({ x => x.ix == range.ix }) ?? tx.reads.len()
+    if at == tx.reads.len() { tx.reads.push(IndexReads { ix: range.ix, spans: [] }) }
+    add_span(mut tx.reads[at].spans, range.lo, range.hi ?? [0xff])
 }
 
 /// Adds a range to disjoint sorted ranges, joining those that touch it.
@@ -379,6 +406,36 @@ fn Tx.put(mut tx: Tx, meta: blod.store.Meta, r: TableRef, id: blod.DocId, move o
     tx.set_own(blod.store.IX_BY_ID, by_id, Own { slot, present })
     for e in move gone { let (ix, key) = e; tx.set_own(ix, key, Own { slot, present: false }) }
     for e in move here { let (ix, key) = e; tx.set_own(ix, key, Own { slot, present: true }) }
+}
+
+/// Notes which validators on trial refuse `doc`, which is about to be written.
+fn Tx.try_out(mut tx: Tx, meta: blod.store.Meta, r: TableRef, doc: blod.Val) {
+    let t = at_ref(tx, meta, r)
+    let found: Vec<Misfit> = []
+    for x in t.trials {
+        if tx.misfits.any({ m => m.run == x.run && m.table == t.name }) { continue }
+        try { fit(tx, meta, x.doc, doc, true)? } catch { u => found.push(Misfit { run: x.run.clone(), table: t.name.clone(), why: u.text() }) }
+    }
+    tx.misfits.append_move(found)
+}
+
+/// Makes the trials fail that this transaction's documents did not pass. Call it before `finish`. A
+/// failure that is there already stays, as the reason is what somebody will look for.
+pub fn Tx.fail_trials(mut tx: Tx, mut c: blod.store.Db) needs { blod.store.Io } fails { blod.StoreError } {
+    let said: Vec<str> = []
+    for m in tx.misfits {
+        if said.contains(m.run) { continue }
+        said.push(m.run.clone())
+        let id = blod.store.run_id(m.run)
+        tx.look(blod.store.run_range(m.run))
+        let .Some(old) = blod.store.get(mut c, tx.txn.dep, blod.store.RUN_TABLET, id.raw, tx.txn.begin)? else { continue }
+        if blod.store.text_of(old, "state") == "failed" { continue }
+        let new = old.clone()
+        new.set("state", .Some(.Str("failed")))
+        new.set("table", .Some(.Str(m.table.clone())))
+        new.set("error", .Some(.Str("New document in table \"${m.table}\" does not match the schema: ${m.why}")))
+        tx.txn.writes.push(blod.DocWrite { tablet: blod.store.RUN_TABLET, id, old: .Some(old), new: .Some(new) })
+    }
 }
 
 /// Completes `tx.txn` for the commit and returns the index entries that go with it.

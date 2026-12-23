@@ -12,6 +12,8 @@ enum Format {
     Export
 }
 
+priv fn Format.number(f: Format) -> u64 { match f { .Clean => 0, .Encoded => 1, .Export => 2 } }
+
 /// `otherwise` is for requests that name none.
 priv fn format_of(name: Option<str>, otherwise: Format) -> Format fails { blod.ApiError } {
     let .Some(n) = name else { return otherwise }
@@ -88,11 +90,13 @@ priv fn push_outcome(mut out: std.bytes.Bytes, o: blod.Outcome, f: Format) {
     out.push_byte('}')
 }
 
-priv fn outcome_answer(o: blod.Outcome, f: Format) -> Answer {
+priv fn outcome_text(o: blod.Outcome, f: Format) -> str {
     let out = std.bytes.Bytes.new()
     push_outcome(mut out, o, f)
-    json_text(out.into_str_lossy())
+    out.into_str_lossy()
 }
+
+priv fn outcome_answer(o: blod.Outcome, f: Format) -> Answer { json_text(outcome_text(o, f)) }
 
 priv fn new_request_id() -> str needs { std.sys.Random } { std.enc.hex_str(std.sys.Random.bytes(8) ?? [0u8, 0, 0, 0, 0, 0, 0, 0]) }
 
@@ -108,6 +112,7 @@ struct Wish {
     component: str
     kind: blod.UdfKind
     internal: bool
+    from: blod.Origin
 }
 
 priv fn run(mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, caller: blod.Caller, w: Wish, at: Option<u64>) -> blod.Outcome needs { blod.exec.Env } fails { blod.StoreError } {
@@ -120,11 +125,11 @@ priv fn wished(mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Depl
     let args = try { read_args(w.args)? } catch { blod.BadValue { why } => {
         // The function comes first: if there is none, its arguments do not matter.
         let meta = blod.exec.current_meta(mut k, mut c, d.id)?
-        if kind_of(meta, w.component, w.path, w.internal) is .None { return .Err(refused(request_id, missing(w.path, w.internal))) }
+        if kind_of(meta, w.component, w.path, w.internal) is .None { return .Err(refused(request_id, missing(w.path, w.component, w.internal))) }
         let (module, name) = blod.exec.split_path(w.path)
         return .Err(refused(request_id, "Invalid arguments for $module${if name == "default" { "" } else { ":$name" }}: $why"))
     } }
-    .Ok(blod.Call { dep: d.id, component: w.component.clone(), path: w.path.clone(), kind: w.kind, args, caller: caller.clone(), request_id, allow_internal: w.internal, journal: .None })
+    .Ok(blod.Call { dep: d.id, component: w.component.clone(), path: w.path.clone(), kind: w.kind, args, caller: caller.clone(), request_id, allow_internal: w.internal, journal: .None, from: w.from.clone() })
 }
 
 priv fn wish_fields() -> Vec<Slot> { [need("path", .Text), need("args", .Any), may("format", .Text)] }
@@ -147,7 +152,11 @@ priv fn call_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
     let at: Option<u64> = if timed { .Some(readable_ts(mut c, d, text_at(got, 2))?) } else { .None }
     let internal = who is .Admin(_)
     let format = format_of(opt_text_at(got, fields.len() - 1), default_format(cl))?
-    let w = Wish { path, args: text_at(got, 1), component: "", kind, internal }
+    if kind is .Action && path.starts_with("_system/") {
+        if internal { fail internal_error("there are no system actions, so none is called $path") }
+        fail blod.ApiError { status: 403, code: "SystemIdentityRequired", message: "You don't have permission to perform this operation." }
+    }
+    let w = Wish { path: path.clone(), args: text_at(got, 1), component: "", kind, internal, from: origin_of(r) }
     if done is .Some(o) { return .Some(outcome_answer(o, format)) }
     if kind is .Action {
         match wished(mut k, mut c, d, who, w)? {
@@ -158,7 +167,26 @@ priv fn call_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
             .Err(o) => return .Some(outcome_answer(o, format))
         }
     }
-    .Some(outcome_answer(run(mut k, mut c, d, who, w, at)?, format))
+    // What `_system/` functions tell is not all in the log.
+    if kind is .Query && !timed && !path.starts_with("_system/") {
+        match wished(mut k, mut c, d, who, w)? {
+            .Ok(call) => {
+                match blod.sync.query(hub, mut k, mut c, call, r.at, format.number())? {
+                    .Written(text) => return .Some(json_text(text))
+                    .Fresh { outcome, kept } => {
+                        let text = outcome_text(outcome, format)
+                        if kept is .Some(x) { blod.sync.keep(hub, x, format.number(), text) }
+                        return .Some(json_text(text))
+                    }
+                }
+            }
+            .Err(o) => return .Some(outcome_answer(o, format))
+        }
+    }
+    let o = run(mut k, mut c, d, who, w, at)?
+    // What it read may have been deleted in the meantime.
+    if at is .Some(ts) { still_readable(mut c, d, ts)? }
+    .Some(outcome_answer(o, format))
 }
 
 /// The timestamp a client chose, if it can be read at.
@@ -169,8 +197,13 @@ priv fn readable_ts(mut c: blod.store.Db, d: blod.store.Deployment, text: str) -
     let (last, _) = blod.store.latest(mut c, d.id)?
     // What is newer than the newest commit may still change.
     if ts > last { fail internal() }
-    if ts == 0 { fail blod.ApiError { status: 503, code: "InternalServerError", message: internal().message } }
+    still_readable(mut c, d, ts)?
     ts
+}
+
+/// Fails if `ts` is so long ago that versions of then have been deleted.
+priv fn still_readable(mut c: blod.store.Db, d: blod.store.Deployment, ts: u64) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    if ts == 0 || ts < blod.store.floor(mut c, d.id)? { fail blod.ApiError { status: 503, code: "InternalServerError", message: internal().message } }
 }
 
 /// `POST /api/query_ts`: a timestamp for `/api/query_at_ts`.
@@ -198,16 +231,17 @@ priv fn query_batch(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
     out.push_str("{\"results\":[")
     for i in 0..items.len() {
         if i > 0 { out.push_byte(',') }
-        let o = run(mut k, mut c, d, who, Wish { path: paths[i].clone(), args: text_at(items[i], 1), component: "", kind: .Query, internal: who is .Admin(_) }, .Some(at))?
+        let o = run(mut k, mut c, d, who, Wish { path: paths[i].clone(), args: text_at(items[i], 1), component: "", kind: .Query, internal: who is .Admin(_), from: origin_of(r) }, .Some(at))?
         push_outcome(mut out, o, formats[i])
     }
     out.push_str("]}")
     json_text(out.into_str_lossy())
 }
 
-priv fn missing(path: str, any: bool) -> str {
+priv fn missing(path: str, component: str, any: bool) -> str {
+    let inside = if component == "" { "" } else { " in '$component'" }
     let shown = path.replace(".js", "")
-    if any { "Could not find function for '$shown'. Did you forget to run `npx convex dev`?" } else { "Could not find public function for '$shown'." }
+    if any { "Could not find function for '$shown'$inside. Did you forget to run `npx convex dev`?" } else { "Could not find public function for '$shown'$inside." }
 }
 
 /// The kind of a function, for callers that do not have to know it. Private ones only for `internal`.
@@ -220,14 +254,14 @@ priv fn kind_of(meta: blod.store.Meta, component: str, path: str, internal: bool
 }
 
 /// Runs a function of any kind.
-priv fn call_any(mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, who: blod.Caller, path: str, args: str, component: str, internal: bool) -> blod.Outcome needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn call_any(mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, who: blod.Caller, path: str, args: str, component: str, internal: bool, from: blod.Origin) -> blod.Outcome needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let meta = blod.exec.current_meta(mut k, mut c, d.id)?
     // The root exists even before the first push.
     if component != "" && meta.raw_component(component) is .None { fail internal_error("no component '$component'") }
     let .Some(kind) = kind_of(meta, component, path, internal) else {
-        return refused(new_request_id(), missing(path, true))
+        return refused(new_request_id(), missing(path, component, true))
     }
-    run(mut k, mut c, d, who, Wish { path: path.clone(), args: args.clone(), component: component.clone(), kind, internal }, .None)?
+    run(mut k, mut c, d, who, Wish { path: path.clone(), args: args.clone(), component: component.clone(), kind, internal, from: from.clone() }, .None)?
 }
 
 /// Tells the operator what the client must not know.
@@ -245,7 +279,7 @@ priv fn call_as_admin(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
     let component = text_at(got, 0)
     if component != "" { for part in component.split("/") { if bad_identifier(part) is .Some(why) { fail bad("InvalidComponentPath", why) } } }
     let path = check_path(text_at(got, 1))?
-    let o = call_any(mut k, mut c, d, who, path, text_at(got, 2), component, true)?
+    let o = call_any(mut k, mut c, d, who, path, text_at(got, 2), component, true, origin_of(r))?
     outcome_answer(o, format_of(opt_text_at(got, 3), default_format(cl))?)
 }
 
@@ -259,7 +293,7 @@ priv fn call_by_path(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.D
     let slash = id.rfind("/") ?? fail bad("MissingIdentifier", "Path or function name not provided in path, e.g. /api/run/messages/list")
     let path = check_path("${id[0..slash]}:${id[slash + 1..]}")?
     let internal = who is .Admin(_)
-    let o = call_any(mut k, mut c, d, who, path, text_at(got, 0), "", internal)?
+    let o = call_any(mut k, mut c, d, who, path, text_at(got, 0), "", internal, origin_of(r))?
     outcome_answer(o, format_of(opt_text_at(got, 1), .Clean)?)
 }
 
@@ -309,14 +343,5 @@ priv fn shapes(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut
     let d = f.find(hub, mut c, r, token_of(r)?.key())?
     check_admin(d, r)?
     let component = (parameters(r.query(), ["component"])?.get_cloned(0) ?? .None) ?? ""
-    let meta = blod.exec.current_meta(mut k, mut c, d.id)?
-    let out = blod.Val.empty_obj()
-    let .Some(found) = meta.component(component) else {
-        if component != "" { fail internal_error("no component '$component'") }
-        return json(out)
-    }
-    // Shapes are inferred from documents, which needs statistics that nobody keeps yet. `Unknown`
-    // is what the reference says of values it cannot describe, and its users cope with it.
-    for t in found.tables { if !t.name.starts_with("_") { out.set(t.name, .Some(.Obj([blod.Field { key: "type", val: .Str("Unknown") }]))) } }
-    json(out)
+    json(blod.deploy.shapes(mut k, mut c, d.id, component)?)
 }

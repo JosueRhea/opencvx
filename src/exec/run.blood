@@ -112,16 +112,6 @@ priv fn resolve(m: blod.store.Meta, call: blod.Call) -> Target fails { Fault } {
     Target { path, name, bundle: blod.store.text_of(component, "bundle"), env: environment(m, call.component), pushed: pushed.to_f64(), about }
 }
 
-priv fn exists(m: blod.store.Meta, component: str, path: str) -> bool {
-    let (module, name) = split_path(path)
-    let .Some(c) = m.raw_component(component) else { return false }
-    let .Some(fs) = c.field("functions") else { return false }
-    fs.field("$module:$name") is .Some(_)
-}
-
-/// A function as an app writes it: `api.dir.module.name`.
-priv fn spelled(c: blod.Call) -> str { "api.${c.path.replace("/", ".").replace(":", ".")}" }
-
 /// Puts a component's modules into V8's shared cache, and gives the name they have there.
 priv fn load_bundle(mut c: blod.store.Db, dep: u64, bundle: str) -> str needs { Env } fails { blod.StoreError } {
     let id = "$dep/$bundle"
@@ -270,6 +260,7 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
     let ran = Ran { result: .Err(refused("")) }
     let result: Option<Result<str, Fault>> = .None
     let healthy = true
+    let noted = false
     let st = Jsx.begin(h, bundle, init_text(if f.call.kind is .Query { "query" } else { "mutation" }, f.call.args.json(), t, f.call.request_id, more.into_str_lossy()), QUERY_CPU_MS, 0)
     while result is .None {
         if st == OK { st = Jsx.pump(h) }
@@ -284,6 +275,13 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
         for m in ms {
             let what = blod.store.text_of(m, "t")
             if m.field("time") is .Some(v) && v is .Bool(true) { ran.saw_time = true }
+            // The books are only needed once somebody asks for them or adds to them.
+            if !noted && (what == "sys" || what == "stream" || f.depth > 0) {
+                noted = true
+                Jsx.loaded(h)
+                note_modules(mut tx, f.call.component, take_out(h))
+            }
+            note_variables(mut tx, f.call.component, m)
             if what == "log" { push_log(mut ran.logs, log_line(m), MAX_LOG_LINES) }
             // What a function started and did not wait for does not happen.
             if result is .Some(_) || st != OK { continue }
@@ -364,6 +362,7 @@ priv fn nested(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut 
         in_tx(mut pool, meta, mut c, mut apart, inner)?
     } else {
         let m = mark(mut tx, kind)
+        note_component(mut tx, inner.call.component)
         let home = std.mem.replace(mut tx.component, inner.call.component.clone())
         let r = in_tx(mut pool, meta, mut c, mut tx, inner)?
         tx.component = home
@@ -381,27 +380,13 @@ priv fn read_call(args: str, what: str) -> blod.Val fails { blod.UdfError } {
     let a = try { raw_of(args)? } catch { blod.BadValue { why } => fail refusal("Invalid arguments for `$what`: $why") }
     if what == "runUdf" && a.field("udfType") is .None { fail refusal("Invalid arguments for `$what`: missing field `udfType`") }
     if a.field("args") is .None { fail refusal("Invalid arguments for `$what`: missing field `args`") }
-    for key in ["name", "functionHandle", "reference"] {
-        if a.field(key) is .Some(v) && !(v is .Str(_) | .Null) { fail refusal("Invalid arguments for `$what`: invalid type: ${described(v)}, expected a string") }
-    }
-    if a.field("name") is .None && a.field("functionHandle") is .None && a.field("reference") is .None { fail refusal("Invalid arguments for `$what`: Missing required argument 'name'") }
+    check_address(a, what)?
     a
-}
-
-/// A value as the official backend's JSON reader names one of the wrong type.
-priv fn described(v: blod.Val) -> str {
-    match v {
-        .Num(n) => if n == n.floor() { "integer `${n.to_i64()}`" } else { "floating point `$n`" }
-        .Bool(b) => "boolean `$b`"
-        .List(_) => "sequence"
-        _ => "map"
-    }
 }
 
 /// The call that `ctx.runQuery`, `ctx.runMutation` or `ctx.runAction` describes.
 priv fn inner_call(meta: blod.store.Meta, outer: blod.Call, kind: blod.UdfKind, a: blod.Val, what: str) -> blod.Call fails { blod.UdfError } {
-    let (component, path) = try { target_of(meta, outer.component, a)? } catch { e => fail refusal("Invalid arguments for `$what`: ${e.message}") }
-    if bad_path(path) is .Some(why) { fail refusal("Invalid arguments for `$what`: $why") }
+    let (component, path) = target_of(meta, outer, a, what)?
     let args: blod.Val = match a.field("args") {
         .Some(v) => match v {
             .Obj(_) => .List([v.to_owned()])
@@ -411,7 +396,7 @@ priv fn inner_call(meta: blod.store.Meta, outer: blod.Call, kind: blod.UdfKind, 
         .None => .List([])
     }
     let args = try { value_of(args)? } catch { blod.BadValue { why } => fail refusal("Invalid argument `args` for `$what`: $why") }
-    blod.Call { dep: outer.dep, component, path, kind, args, caller: outer.caller.clone(), request_id: outer.request_id.clone(), allow_internal: true, journal: .None }
+    blod.Call { dep: outer.dep, component, path, kind, args, caller: outer.caller.clone(), request_id: outer.request_id.clone(), allow_internal: true, journal: .None, from: outer.from.clone() }
 }
 
 /// What `ctx.auth.getUserIdentity()` sees.
@@ -430,9 +415,11 @@ priv fn identity_json(caller: blod.Caller) -> str {
     }
 }
 
+priv fn quoted_or_null(text: Option<str>) -> str { match text { .Some(s) => blod.sync.quote(s), .None => "null" } }
+
 priv fn request_json(call: blod.Call) -> str {
     let out = std.bytes.Bytes.new()
-    out.push_str("{\"ip\":null,\"userAgent\":null")
+    out.push_str("{\"ip\":${quoted_or_null(call.from.ip)},\"userAgent\":${quoted_or_null(call.from.user_agent)}")
     push_field(mut out, "requestId", call.request_id)
     out.push_str(",\"scheduledFunctionId\":null,\"authToken\":null}")
     out.into_str_lossy()
@@ -471,21 +458,33 @@ priv fn with_request_id(asked: blod.Call) -> blod.Call needs { std.sys.Random } 
 
 pub fn run(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, at: Option<u64>) -> blod.Outcome needs { Env } fails { blod.StoreError } {
     let call = with_request_id(asked)?
-    let s = if call.kind is .Action { Settled { ran: action(mut k, mut c, call, 0)?, ts: blod.store.latest(mut c, call.dep)?.0 } } else { settle(mut k, mut c, call, at)? }
+    let s = if call.kind is .Action { Settled { ran: action(mut k, mut c, call, 0)?, ts: blod.store.latest(mut c, call.dep)?.0 } } else { settle(mut k, mut c, call, at, .None)? }
     s.outcome(call)
 }
 
-priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<u64>) -> Settled needs { Env } fails { blod.StoreError } {
+/// Runs a query at `at` for a caller that knows when the metadata changed last, as of `at` or later.
+pub fn run_at(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, at: u64, meta_ts: u64) -> blod.Outcome needs { Env } fails { blod.StoreError } {
+    let call = with_request_id(asked)?
+    settle(mut k, mut c, call, .Some(at), .Some(meta_ts))?.outcome(call)
+}
+
+priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<u64>, known: Option<u64>) -> Settled needs { Env } fails { blod.StoreError } {
     let tries = 0u64
     loop {
-        let (last, meta_ts) = blod.store.latest(mut c, call.dep)?
-        let begin = at ?? last
+        let (begin, meta_ts) = match (at, known) {
+            (.Some(ts), .Some(changed)) => (ts, changed)
+            _ => {
+                let (last, changed) = blod.store.latest(mut c, call.dep)?
+                (at ?? last, changed)
+            }
+        }
         load_meta(mut k, mut c, call.dep, begin, meta_ts)?
         let .Some(meta) = k.metas.get_view(call.dep) else { fail vanished() }
         let now = wall_ms()
         let tx = new_tx(call, begin, now)
         if recalled(mut c, mut tx, call)? is .Some(s) { return s }
         let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0 })?
+        if ran.result is .Ok(_) { tx.fail_trials(mut c)? }
         let entries = close_tx(mut tx, meta)
         if ran.result is .Ok(v) { remember(mut tx, call, v, ran.logs) }
         if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {

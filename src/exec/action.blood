@@ -392,7 +392,7 @@ priv fn answer(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Ca
                 begin(hub, mut k, mut c, inner, .Act { act, call: ask.id }, depth + 1, "", [])?
                 return .None
             }
-            let ran = settle(mut k, mut c, inner, .None)?.ran
+            let ran = settle(mut k, mut c, inner, .None, .None)?.ran
             for l in ran.logs { logs.push(l.clone()) }
             .Some(match ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(true)) })
         }
@@ -418,13 +418,7 @@ priv fn action_call(mut k: Caches, mut c: blod.store.Db, call: blod.Call, ask: A
         _ => return .Now(try { about_call(meta, call, ask.op, ask.args)?.ok_or(refusal("Unknown async operation ${ask.op}")) } catch { e => .Err(e) })
     }
     if depth >= MAX_DEPTH { return .Now(.Err(refusal("Cross component call depth limit exceeded. Do you have an infinite loop in your app?"))) }
-    try { .Run(action_target(meta, call, kind, ask.args, what)?) } catch { e => .Now(.Err(e)) }
-}
-
-priv fn action_target(meta: blod.store.Meta, call: blod.Call, kind: blod.UdfKind, args: str, what: str) -> blod.Call fails { blod.UdfError } {
-    let inner = inner_call(meta, call, kind, read_call(args, what)?, what)?
-    if !exists(meta, inner.component, inner.path) { fail refusal("Couldn't resolve ${spelled(inner)}") }
-    inner
+    try { .Run(inner_call(meta, call, kind, read_call(ask.args, what)?, what)?) } catch { e => .Now(.Err(e)) }
 }
 
 /// Notices what happens outside, and gives the actions concerned a thread. One thread of the node
@@ -471,7 +465,7 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64)
             let r: Result<str, blod.UdfError> = match action_call(mut k, mut c, call, ask, depth)? {
                 .Now(r) => r
                 .Run(inner) => {
-                    let ran = if inner.kind is .Action { action(mut k, mut c, inner, depth + 1)? } else { settle(mut k, mut c, inner, .None)?.ran }
+                    let ran = if inner.kind is .Action { action(mut k, mut c, inner, depth + 1)? } else { settle(mut k, mut c, inner, .None, .None)?.ran }
                     logs = ran.logs.clone()
                     match ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(true)) }
                 }

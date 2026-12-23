@@ -53,6 +53,13 @@ pub enum Caller {
     Admin { acting_as: Option<str> }
 }
 
+/// The client behind a call, as far as its request says.
+@derive(Eq)
+pub struct Origin {
+    pub ip: Option<str> = .None
+    pub user_agent: Option<str> = .None
+}
+
 pub struct Call {
     pub dep: u64
     pub component: str
@@ -66,6 +73,7 @@ pub struct Call {
     pub journal: Option<str>
     /// Names a mutation that must happen once however often it is sent, or is empty.
     pub once: str = ""
+    pub from: Origin = Origin {}
 }
 
 /// The function itself failed. `data` is set for a ConvexError.

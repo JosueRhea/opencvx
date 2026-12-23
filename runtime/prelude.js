@@ -239,7 +239,25 @@
   // ---- Environment and time ----------------------------------------------------------------------
   let vars = {};
   // What an app assigns to a variable is kept, but never read back.
-  const env = new Proxy({}, { get: (own, k) => (typeof k !== "string" ? own[k] : hasOwn(vars, k) ? vars[k] : undefined) });
+  // The server counts the variables a query has asked for, so its next message names the new ones.
+  const known = new Set();
+  let asked = [];
+  const env = new Proxy({}, {
+    get: (own, k) => {
+      if (typeof k !== "string") return own[k];
+      if (!known.has(k) && known.size < 5000) {
+        known.add(k);
+        asked.push(k);
+      }
+      return hasOwn(vars, k) ? vars[k] : undefined;
+    },
+  });
+  const askedFor = () => {
+    if (!asked.length) return undefined;
+    const vars = asked;
+    asked = [];
+    return vars;
+  };
   const process = { env };
   const now = Date.now;
   let began = 0;
@@ -3716,6 +3734,19 @@
     return { AsyncLocalStorage, AsyncResource };
   });
 
+  // ---- Temporal ----------------------------------------------------------------------------------
+  // Not every build of V8 has it. The substitute is big, so it waits for somebody to ask.
+  if (!hasOwn(G, "Temporal")) {
+    provide(["Temporal"], () => {
+      delete Date.prototype.toTemporalInstant;
+      // It looks for a real one first, which must not lead back here.
+      define(G, "Temporal", undefined);
+      N.temporal();
+      return { Temporal: G.Temporal };
+    });
+    defineProperty(Date.prototype, "toTemporalInstant", { get: () => (void L.Temporal, Date.prototype.toTemporalInstant), set: (v) => define(Date.prototype, "toTemporalInstant", v), configurable: true });
+  }
+
   const structuredClone = {
     structuredClone(value, options) {
       if (options?.transfer?.length) throw new L.DOMException("structuredClone with transfer not supported", "DataCloneError");
@@ -3732,7 +3763,7 @@
     new Promise((resolve, reject) => {
       const id = ++callId;
       calls.set(id, { op, resolve, reject });
-      post({ t: "sys", id, op, args });
+      post({ t: "sys", id, op, args, vars: askedFor() });
     });
   const answered = (id, text) => {
     if (id === 0) {
@@ -3813,7 +3844,7 @@
     "1.0/queryStream": (a, text) => {
       const queryId = ++callId;
       open.set(queryId, new Error());
-      post({ t: "stream", id: queryId, args: text });
+      post({ t: "stream", id: queryId, args: text, vars: askedFor() });
       return { queryId };
     },
     "1.0/queryCleanup": (a) => {
@@ -3957,7 +3988,6 @@
     defineProperty(G, k, { ...d, configurable: true, enumerable });
   }
   delete G.Atomics;
-  for (const k of ["SuspendError", "Suspending", "promising"]) delete WebAssembly[k];
   for (const k of ["input", "$_", "lastMatch", "$&", "lastParen", "$+", "leftContext", "$`", "rightContext", "$'", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9"]) delete RegExp[k];
   Object.setPrototypeOf(G, Window.prototype);
 
@@ -3970,7 +4000,7 @@
       if (names.length)
         log("WARN", `${names.length} unawaited operation${names.length > 1 ? "s" : ""}: [${[...new Set(names)].sort().join(", ")}]. Async operations should be awaited or they might not run. See https://docs.convex.dev/functions/actions#dangling-promises for more information.`);
     }
-    post({ t: "done", time: N.looked(), ...result });
+    post({ t: "done", time: N.looked(), vars: askedFor(), ...result });
   };
   const failed = (e) => settle({ err: describe(e) });
   const invoke = {
@@ -3984,7 +4014,13 @@
     // Ours: looks at code that is being pushed, before there is a database.
     analyze: (m) => m[init.name].invokeAction("", init.args),
   };
+  // V8 adds this one only when a context comes to life, after all the others and so in its place.
+  const tidyWebAssembly = () => {
+    defineProperty(G, "WebAssembly", { enumerable: false });
+    for (const k of ["SuspendError", "Suspending", "promising"]) delete WebAssembly[k];
+  };
   const start = (kind, id, text) => {
+    tidyWebAssembly();
     init = parse(text);
     vars = init.env ?? {};
     N.setContext(undefined);
@@ -3993,6 +4029,7 @@
       if (init.kind === "analyze") {
         N.mayImport(true);
         define(G, "__position", N.position);
+        define(G, "__frames", framesOf);
       } else {
         N.clock(init.pushed);
         N.seed(init.bundle);

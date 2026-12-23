@@ -1,0 +1,257 @@
+/// What the documents of a table look like, taken together: for the dashboard, which shows columns by
+/// it, and for pushes, which need not read documents again whose shape already fits a validator.
+namespace blod.deploy
+
+/// More documents than this are not looked at. The answer for their table is "Unknown".
+const SHAPED_DOCS: u64 = 5000
+/// So many different things in one place are told apart. Beyond, they become one kind of thing.
+const MAX_KINDS: u64 = 16
+const MAX_NAMED_FIELDS: u64 = 64
+
+/// Everything seen in one place.
+struct Shape {
+    /// The simple types seen: `null`, `bigint`, `boolean` and `bytes`.
+    simple: Vec<str> = []
+    normal_float: bool = false
+    /// An infinity, a NaN or a negative zero.
+    special_float: bool = false
+    /// Different strings that could be names in a program. One more than `MAX_KINDS` means many.
+    words: Vec<str> = []
+    /// Tables whose IDs were seen.
+    ids: Vec<u32> = []
+    /// Any other string.
+    prose: bool = false
+    arrays: bool = false
+    objects: u64 = 0
+    fields: Vec<ShapeField> = []
+    /// Objects used as dictionaries: their keys as strings.
+    record: bool = false
+    /// What is in arrays, and in dictionaries under their keys.
+    items: Vec<Shape> = []
+    keys: Vec<Shape> = []
+    values: Vec<Shape> = []
+}
+
+struct ShapeField { name: str, seen: u64, shape: Shape }
+
+fn Shape.simple_type(mut s: Shape, kind: str) { if !has_str(s.simple, kind) { s.simple.push(kind.clone()) } }
+
+/// The shape in `list`, which has none before something was put there.
+priv fn put_into(mut list: Vec<Shape>, v: blod.Val) {
+    if list.len() == 0 { list.push(Shape {}) }
+    list[0].add(v)
+}
+
+/// Adds a value.
+fn Shape.add(mut s: Shape, v: blod.Val) {
+    match v {
+        .Null => s.simple_type("null")
+        .Bool(_) => s.simple_type("boolean")
+        .Int(_) => s.simple_type("bigint")
+        .Bin(_) => s.simple_type("bytes")
+        .Num(n) => if n.is_nan() || n.is_infinite() || (n == 0.0 && 1.0 / n < 0.0) { s.special_float = true } else { s.normal_float = true }
+        .Str(text) => s.add_text(text)
+        .List(xs) => {
+            s.arrays = true
+            for x in xs { put_into(mut s.items, x) }
+        }
+        .Obj(fs) => {
+            if s.record || fs.len() > MAX_NAMED_FIELDS || fs.any({ f => !is_identifier(f.key) }) {
+                s.make_record()
+                for f in fs { s.add_entry(f.key, f.val) }
+                return
+            }
+            s.objects += 1
+            for f in fs {
+                let at = s.fields.find_index({ x => x.name == f.key }) ?? s.fields.len()
+                if at == s.fields.len() { s.fields.push(ShapeField { name: f.key.clone(), seen: 0, shape: Shape {} }) }
+                s.fields[at].seen += 1
+                s.fields[at].shape.add(f.val)
+            }
+            if s.fields.len() > MAX_NAMED_FIELDS { s.make_record() }
+        }
+    }
+}
+
+fn Shape.add_text(mut s: Shape, text: str) {
+    let id = blod.DocId.decode(text)
+    if id is .Some(id) { if !s.ids.contains(id.table) && s.ids.len() <= MAX_KINDS { s.ids.push(id.table) } }
+    else if is_identifier(text) { if s.words.len() <= MAX_KINDS && !has_str(s.words, text) { s.words.push(text.clone()) } }
+    else { s.prose = true }
+}
+
+fn Shape.add_entry(mut s: Shape, key: str, v: blod.Val) {
+    put_into(mut s.keys, .Str(key.clone()))
+    put_into(mut s.values, v)
+}
+
+/// From now on objects here are dictionaries, and so are those that were seen before.
+fn Shape.make_record(mut s: Shape) {
+    if s.record { return }
+    s.record = true
+    for f in s.fields {
+        put_into(mut s.keys, .Str(f.name.clone()))
+        if s.values.len() == 0 { s.values.push(Shape {}) }
+        s.values[0].merge(f.shape)
+    }
+    s.fields = []
+    s.objects = 0
+}
+
+priv fn merge_into(mut list: Vec<Shape>, more: [Shape]) {
+    for m in more {
+        if list.len() == 0 { list.push(Shape {}) }
+        list[0].merge(m)
+    }
+}
+
+fn Shape.merge(mut s: Shape, o: Shape) {
+    for x in o.simple { s.simple_type(x) }
+    if o.normal_float { s.normal_float = true }
+    if o.special_float { s.special_float = true }
+    for w in o.words { if s.words.len() <= MAX_KINDS && !has_str(s.words, w) { s.words.push(w.clone()) } }
+    for t in o.ids { if !s.ids.contains(t) { s.ids.push(t) } }
+    if o.prose { s.prose = true }
+    if o.arrays { s.arrays = true }
+    merge_into(mut s.items, o.items)
+    if o.record { s.make_record() }
+    if s.record {
+        for f in o.fields {
+            put_into(mut s.keys, .Str(f.name.clone()))
+            merge_into(mut s.values, [f.shape.clone()])
+        }
+    } else {
+        s.objects += o.objects
+        for f in o.fields {
+            let at = s.fields.find_index({ x => x.name == f.name }) ?? s.fields.len()
+            if at == s.fields.len() { s.fields.push(ShapeField { name: f.name.clone(), seen: 0, shape: Shape {} }) }
+            s.fields[at].seen += f.seen
+            s.fields[at].shape.merge(f.shape)
+        }
+        if s.fields.len() > MAX_NAMED_FIELDS { s.make_record() }
+    }
+    merge_into(mut s.keys, o.keys)
+    merge_into(mut s.values, o.values)
+}
+
+/// Whether the strings here are too different to be told apart.
+fn Shape.any_text(s: Shape) -> bool {
+    let others = s.simple.len() + (if s.normal_float { 1u64 } else { 0 }) + (if s.special_float { 1 } else { 0 }) + (if s.arrays { 1 } else { 0 }) + (if s.record || s.objects > 0 { 1 } else { 0 })
+    s.prose || s.words.len() + s.ids.len() + others > MAX_KINDS
+}
+
+priv fn typed(kind: str) -> blod.Val { jo([("type", js(kind))]) }
+
+/// The shape as the dashboard reads it.
+fn Shape.show(s: Shape, component: blod.store.Component) -> blod.Val {
+    let kinds: Vec<blod.Val> = []
+    let text = s.words.len() > 0 || s.any_text()
+    if !s.any_text() {
+        let known: Vec<u32> = []
+        for t in s.ids { if component.table_of(t) is .Some(_) { known.push(t) } else { text = true } }
+        known.sort()
+        for t in known { if component.table_of(t) is .Some(x) { kinds.push(jo([("type", js("Id")), ("tableName", js(x.name))])) } }
+    }
+    if has_str(s.simple, "null") { kinds.push(typed("Null")) }
+    if has_str(s.simple, "bigint") { kinds.push(typed("Int64")) }
+    if s.normal_float || s.special_float { kinds.push(jo([("type", js("Float64")), ("float64Range", jo([("hasSpecialValues", .Bool(s.special_float))]))])) }
+    if has_str(s.simple, "boolean") { kinds.push(typed("Boolean")) }
+    if text { kinds.push(typed("String")) }
+    if has_str(s.simple, "bytes") { kinds.push(typed("Bytes")) }
+    if s.objects > 0 {
+        let fs = s.fields.clone()
+        fs.sort_by({ a, b => a.name.cmp(b.name) })
+        let out: Vec<blod.Val> = []
+        for f in fs { out.push(jo([("fieldName", js(f.name)), ("optional", .Bool(f.seen < s.objects)), ("shape", f.shape.show(component))])) }
+        kinds.push(jo([("type", js("Object")), ("fields", .List(out))]))
+    }
+    if s.arrays { kinds.push(jo([("type", js("Array")), ("shape", shown(s.items, component))])) }
+    if s.record {
+        let literal = match s.keys.get_view(0) { .Some(k) => k.words.len() > 0 && !k.any_text(), .None => false }
+        kinds.push(jo([("type", js("Record")), ("keyShape", shown(s.keys, component)), ("valueShape", jo([("optional", .Bool(literal)), ("shape", shown(s.values, component))]))]))
+    }
+    if kinds.len() == 0 { typed("Never") } else if kinds.len() == 1 { kinds[0].clone() } else { jo([("type", js("Union")), ("shapes", .List(kinds))]) }
+}
+
+priv fn shown(list: [Shape], component: blod.store.Component) -> blod.Val { if list.len() == 0 { jo([("type", js("Never"))]) } else { list[0].show(component) } }
+
+/// The narrowest validator that accepts everything seen here.
+fn Shape.validator(s: Shape, component: blod.store.Component) -> blod.Val {
+    let all: Vec<blod.Val> = []
+    for x in s.simple { all.push(typed(x)) }
+    if s.normal_float || s.special_float { all.push(typed("number")) }
+    if s.any_text() { all.push(typed("string")) } else {
+        for w in s.words { all.push(jo([("type", js("literal")), ("value", js(w))])) }
+        for t in s.ids { all.push(match component.table_of(t) { .Some(x) => jo([("type", js("id")), ("tableName", js(x.name))]), .None => typed("string") }) }
+    }
+    if s.objects > 0 {
+        let fs = blod.Val.empty_obj()
+        for f in s.fields { fs.set(f.name, .Some(jo([("fieldType", f.shape.validator(component)), ("optional", .Bool(f.seen < s.objects))]))) }
+        all.push(jo([("type", js("object")), ("value", fs)]))
+    }
+    if s.arrays { all.push(jo([("type", js("array")), ("value", inside(s.items, component))])) }
+    if s.record { all.push(jo([("type", js("record")), ("keys", inside(s.keys, component)), ("values", jo([("fieldType", inside(s.values, component)), ("optional", .Bool(false))]))])) }
+    if all.len() == 1 { all[0].clone() } else { jo([("type", js("union")), ("value", .List(all))]) }
+}
+
+priv fn inside(list: [Shape], component: blod.store.Component) -> blod.Val { if list.len() == 0 { jo([("type", js("union")), ("value", .List([]))]) } else { list[0].validator(component) } }
+
+/// The documents of a table as of `begin`, or `None` when there are too many.
+priv fn few_documents(mut c: blod.store.Db, dep: u64, tablet: u32, begin: u64) -> Option<Vec<blod.Val>> needs { blod.store.Io } fails { blod.StoreError } {
+    let out: Vec<blod.Val> = []
+    let range = table_range(tablet)
+    loop {
+        let rows = blod.store.scan(mut c, dep, range, begin, false, 1000)?
+        for r in rows { out.push(r.doc.clone()) }
+        if rows.len() < 1000 { return .Some(out) }
+        if out.len() >= SHAPED_DOCS { return .None }
+        range.lo = rows[rows.len() - 1].key.clone()
+        range.lo.push(0)
+    }
+}
+
+/// Whether what is known about a table's documents shows that `document` accepts them all.
+priv fn shape_fits(mut c: blod.store.Db, dep: u64, component: blod.store.Component, tablet: u32, begin: u64, document: blod.Val) -> bool needs { blod.store.Io } fails { blod.StoreError } {
+    let .Some(docs) = few_documents(mut c, dep, tablet, begin)? else { return false }
+    let whole = Shape {}
+    let different: Vec<blod.Val> = []
+    for d in docs {
+        let own = d.clone()
+        own.set("_id", .None)
+        own.set("_creationTime", .None)
+        whole.add(own)
+        if different.len() <= MAX_KINDS {
+            let alone = Shape {}
+            alone.add(own)
+            let v = alone.validator(component)
+            if !different.contains(v) { different.push(v) }
+        }
+    }
+    // A few different kinds of documents are remembered one by one.
+    if different.len() <= MAX_KINDS { return different.all({ v => accepts_no_more(v, document) }) }
+    accepts_no_more(whole.validator(component), document)
+}
+
+/// `GET /api/shapes2`: `{table: shape}` for the component whose public ID is `id`.
+pub fn shapes(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: str) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let (begin, meta) = snapshot(mut k, mut c, dep)?
+    let out = blod.Val.empty_obj()
+    let path = ""
+    if id != "" {
+        let all = fields(meta.raw, "components")
+        let i = all.find_index({ x => text(x.val, "id") == id }) ?? fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL }
+        path = all[i].key.clone()
+    }
+    let .Some(component) = meta.component(path) else { return out }
+    for t in component.tables {
+        if t.name.starts_with("_") { continue }
+        let shape = Shape {}
+        let known = false
+        if few_documents(mut c, dep, t.tablet, begin)? is .Some(docs) {
+            known = true
+            for d in docs { shape.add(d) }
+        }
+        out.set(t.name, .Some(if known { shape.show(component) } else { jo([("type", js("Unknown"))]) }))
+    }
+    out
+}
