@@ -115,7 +115,7 @@ pub fn Acts.len(a: Acts) -> u64 { a.seats.len() }
 priv fn reserve(a: std.sync.Mutex<Acts>, dep: u64, end: u64) -> Option<u64> {
     a.with({ mut h => {
         let own = 0u64
-        h.seats.for_each({ id, s => if s.dep == dep { own += 1 } })
+        h.seats.for_each({ _, s => if s.dep == dep { own += 1 } })
         if h.seats.len() >= MAX_ACTS || own >= MAX_ACTS_OF_ONE { .None } else {
             let id = h.next
             h.next += 1
@@ -133,7 +133,7 @@ priv fn nudge(a: std.sync.Mutex<Acts>, id: u64, move p: Option<Poke>) -> bool {
     a.with({ mut h => {
         let start = false
         let _ = h.seats.modify(id, { mut s => {
-            if std.mem.replace(mut given, .None) is .Some(p) { s.inbox.push(p) }
+            if std.mem.replace(mut given, .None) is .Some(x) { s.inbox.push(x) }
             start = !s.busy
             if s.busy { s.again = true } else { s.busy = true }
         } })
@@ -271,7 +271,7 @@ priv fn open_act(mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then
         try { check_args(tx, meta, t.about, call.args)? } catch { e => return .Err(refused_by(e)) }
     }
     let h = pool_take(mut k.pool)
-    let begun = Jsx.begin(h, bundle, init_text(t, if call.kind is .Action { "action" } else { "http" }, call.args.json(), call.request_id, more), ACTION_CPU_MS, tag)
+    let begun = Jsx.begin(h, bundle, init_text(if call.kind is .Action { "action" } else { "http" }, call.args.json(), t, call.request_id, more), ACTION_CPU_MS, tag)
     .Ok(Act { call: call.clone(), t, h, depth, then, begun: .Some(begun), sending: Sending { parts: std.VecDeque.new() } })
 }
 
@@ -435,7 +435,7 @@ pub fn watch(hub: blod.Hub) needs { Jsx, std.sys.Poll, std.sys.Clock } fails { s
     let ready: Vec<std.sys.PollEvent> = []
     let looked = 0u64
     while !hub.actions.is_closed() {
-        let slow = hub.acts.with({ mut h => { let any = false; h.seats.for_each({ id, s => any = any || s.slow }); any } })
+        let slow = hub.acts.with({ mut h => { let any = false; h.seats.for_each({ _, s => any = any || s.slow }); any } })
         let _ = std.sys.Poll.wait(mut p, mut ready, .Some(if slow { SLOW_CLIENT_NS } else { 200_000_000 }))?
         let ids = [0u8; 4096]
         let n = Jsx.ready(mut ids)

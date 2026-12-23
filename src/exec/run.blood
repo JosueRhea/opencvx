@@ -141,7 +141,7 @@ priv fn push_field(mut out: std.bytes.Bytes, name: str, s: str) {
 }
 
 /// What the prelude's `start` reads. `more` is JSON fields for this kind of run.
-priv fn init_text(t: Target, kind: str, args: str, request_id: str, more: str) -> str {
+priv fn init_text(kind: str, args: str, t: Target, request_id: str, more: str) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"kind\":\"$kind\"")
     push_field(mut out, "path", t.path)
@@ -270,7 +270,7 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
     let ran = Ran { result: .Err(refused("")) }
     let result: Option<Result<str, Fault>> = .None
     let healthy = true
-    let st = Jsx.begin(h, bundle, init_text(t, if f.call.kind is .Query { "query" } else { "mutation" }, f.call.args.json(), f.call.request_id, more.into_str_lossy()), QUERY_CPU_MS, 0)
+    let st = Jsx.begin(h, bundle, init_text(if f.call.kind is .Query { "query" } else { "mutation" }, f.call.args.json(), t, f.call.request_id, more.into_str_lossy()), QUERY_CPU_MS, 0)
     while result is .None {
         if st == OK { st = Jsx.pump(h) }
         if st != MESSAGES {

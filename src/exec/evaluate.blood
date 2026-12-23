@@ -13,7 +13,7 @@ priv fn evaluated(mut k: Caches, pack: [u8], path: str, args: str, env: str, cpu
     if Jsx.bundle_has(bundle) == 0 && Jsx.bundle_put(bundle, pack) != 0 { return .Err(refused("The modules cannot be read")) }
     let h = pool_take(mut k.pool)
     let target = Target { path: path.clone(), name: "run", bundle, env: env.clone(), pushed: 0.0, about: .Null }
-    let st = Jsx.begin(h, target.bundle, init_text(target, "analyze", args, "", ""), cpu_ms, 0)
+    let st = Jsx.begin(h, target.bundle, init_text("analyze", args, target, "", ""), cpu_ms, 0)
     let result: Option<Result<str, Fault>> = .None
     let healthy = true
     let end = std.sys.Clock.now() + 2 * cpu_ms * 1_000_000

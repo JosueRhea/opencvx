@@ -3715,7 +3715,7 @@
   // What waits for an answer: { op, resolve, reject }
   const calls = new Map();
   let callId = 0;
-  const opName = (op) => op.replace("1.0/", "").replace("actions/", "").replace("shallowMerge", "patch").replace("queryPage", "paginate");
+  const opName = (op) => String(op).replace("1.0/", "").replace("actions/", "").replace("shallowMerge", "patch").replace("queryPage", "paginate");
   const sys = (op, args) =>
     new Promise((resolve, reject) => {
       const id = ++callId;

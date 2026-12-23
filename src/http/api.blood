@@ -52,10 +52,10 @@ pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
         refused.head.add("allow", route.methods)
         a = .Some(refused)
     }
-    if a is .Some(done) {
-        if route.cors { add_cors(mut done.head, r) }
-        tell_age(mut done.head, age)
-        send(hub, r.conn, done)
+    if a is .Some(ready) {
+        if route.cors { add_cors(mut ready.head, r) }
+        tell_age(mut ready.head, age)
+        send(hub, r.conn, ready)
     }
 }
 
