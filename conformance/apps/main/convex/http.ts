@@ -1,6 +1,7 @@
 import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { api } from "./_generated/api";
+import { httpRoutes } from "./httpx";
 
 const http = httpRouter();
 http.route({ path: "/hello", method: "GET", handler: httpAction(async (_, req) => new Response("hi " + new URL(req.url).searchParams.get("who"))) });
@@ -25,4 +26,5 @@ http.route({
   method: "GET",
   handler: httpAction(async () => new Response(new ReadableStream({ start(c) { for (const x of ["a", "b", "c"]) c.enqueue(new TextEncoder().encode(x)); c.close(); } }))),
 });
+httpRoutes(http);
 export default http;
