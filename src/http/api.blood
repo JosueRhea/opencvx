@@ -44,7 +44,10 @@ pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
     let a: Option<Answer> = .None
     if lists_word(route.methods, r.method) {
         a = try { answer_for(hub, mut k, mut c, mut f, r, route, cl, done)? } catch {
-            blod.ApiError { status, code, message } => .Some(failure(blod.ApiError { status, code, message }))
+            blod.ApiError { status, code, message } => {
+                if status == ASIDE { return }
+                .Some(failure(blod.ApiError { status, code, message }))
+            }
             blod.StoreError { why, .. } => .Some(failure(internal_error("store: $why")))
         }
     } else if r.method == "OPTIONS" && route.cors { a = .Some(preflight(r, route.methods)) } else {
@@ -95,6 +98,17 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
         "/api/function" => .Some(call_as_admin(hub, mut k, mut c, mut f, r, cl)?)
         "/api/run/*" => .Some(call_by_path(hub, mut k, mut c, mut f, r)?)
         "/api/run_test_function" => .Some(run_test_function(hub, mut k, mut c, mut f, r)?)
+        "/api/check_admin_key" => {
+            let t = token_of(r)?
+            let (_, who) = visitor(mut f, hub, mut k, mut c, r, t)?
+            if !(who is .Admin(_)) { fail not_admin() }
+            .Some(json_text("{\"success\":true,\"allowedOps\":[],\"isReadOnly\":false}"))
+        }
+        "/.well-known/jwks.json" => {
+            let a = json_text(blod.auth.public_keys(f.find(hub, mut c, r, .None)?.secret)?)
+            a.head.add("cache-control", "public, max-age=300")
+            .Some(a)
+        }
         "/api/shapes2" => .Some(shapes(hub, mut k, mut c, mut f, r)?)
         "/api/delete_tables" => {
             let d = administered(hub, mut c, mut f, r)?
@@ -211,7 +225,7 @@ priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.
     let told: Option<str> = match r.header("convex-client") { .Some(h) => .Some(h.to_owned()), .None => .None }
     let client = blod.sync.client_of(told, blod.sync.sync_path(r.path()) ?? .None)?
     let id = std.Uuid.v4() ?? fail internal()
-    let session: Option<blod.sync.Session> = .Some(blod.sync.Session.new(conn, dep, admin_key(d), std.Uuid.text(id), client.joins_chunks()))
+    let session: Option<blod.sync.Session> = .Some(blod.sync.Session.new(conn, dep, std.Uuid.text(id), client.joins_chunks()))
     hub.slots.with({ mut slots => slots.insert(conn, blod.Slot { inbox: [], busy: false, dep, session: std.mem.replace(mut session, .None) }) })
     hub.send(.Upgrade { conn, head, deflate })
 }

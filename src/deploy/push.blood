@@ -399,7 +399,7 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, hub: blod.Hub
         let auth_diff = auth_diff_of(at(raw, ["auth"]), auth)
         if dry { return jo([("authDiff", auth_diff), ("definitionDiffs", blod.Val.empty_obj()), ("componentDiffs", blod.Val.empty_obj())]) }
         raw.set("components", .Some(components))
-        raw.set("auth", .Some(auth))
+        blod.auth.set_providers(mut raw, auth, (std.time.wall_ns() / 1_000_000).to_f64())
         raw.set("authConfig", .Some(.Bool(has_str(blod.store.strings(contents, ""), "auth.config.js"))))
         raw.set("origin", .Some(origin_of(hub)))
         if put_meta(mut c, meta, begin, raw, reads, more)? is .Some(_) {

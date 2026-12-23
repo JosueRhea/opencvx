@@ -1,0 +1,300 @@
+/// Whom a token speaks for, by the providers of `auth.config.ts`.
+namespace blod.auth
+
+/// A genuine token. `claims` is what `ctx.auth.getUserIdentity()` returns; the token is over at
+/// `until`, in seconds since 1970.
+@derive(Eq)
+pub struct Verified {
+    pub claims: str
+    pub until: u64
+}
+
+/// Keys that a token cannot be judged without, and that are not here.
+struct Missing {
+    url: str
+    kind: Kind
+    /// The URL is not one that the configuration alone leads to: whoever wrote the token chose it.
+    odd: bool
+    /// How often it had been fetched when it was missing.
+    round: u64
+}
+
+@derive(Copy, Eq, Hash)
+enum Kind {
+    /// The keys of a custom issuer.
+    Custom
+    /// The document with which an OpenID Connect provider introduces itself, and its keys.
+    Document
+    Keys
+}
+
+priv fn refused(code: str, message: str) -> blod.ApiError { blod.ApiError { status: 401, code: code.clone(), message: message.clone() } }
+priv fn bad_header(message: str) -> blod.ApiError { refused("InvalidAuthHeader", message) }
+
+/// Whether `jwt` looks like a token at all, and the answer if it does not.
+pub fn is_token(jwt: str) -> bool { (try payload_of(jwt)).is_ok() }
+pub fn unreadable() -> blod.ApiError { bad_header(NO_PAYLOAD) }
+
+const NO_PAYLOAD: str = "Could not parse JWT payload. Check that the token is a valid JWT format with three base64-encoded parts separated by dots."
+const NO_ISSUER: str = "Missing issuer claim ('iss') in JWT payload. The JWT must include an 'iss' claim that matches one of your configured auth providers."
+const NOT_OIDC: str = "Could not parse as OIDC ID token. Token might not be an OIDC-compliant JWT."
+const NOT_VERIFIED: str = "Could not verify OIDC token claim. Check that the token signature is valid and the token hasn't expired."
+const BAD_CLAIMS: str = "Could not verify token claim. Check that the JWT contains valid claims and matches your auth provider configuration."
+
+/// How much a custom token may be over, or not begun, in seconds.
+const LEEWAY: f64 = 5.0
+
+/// Finds out whom `jwt` speaks for. `None` when keys are missing: `waiter` goes on by itself once
+/// they are here, or cannot be had, and then has to ask again.
+pub fn judge(hub: blod.Hub, dep: u64, providers: blod.Val, jwt: str, waiter: Waiter) -> Option<Verified> needs { blod.exec.Jsx, std.sys.Clock } fails { blod.ApiError } {
+    loop {
+        try { return .Some(verify(hub.keys, dep, providers, jwt, wall())?) } catch {
+            blod.ApiError { status, code, message } => fail blod.ApiError { status, code, message }
+            Missing { url, kind, odd, round } => {
+                let now = std.sys.Clock.now()
+                let m = Missing { url, kind, odd, round }
+                match hub.keys.with({ mut k => k.park(dep, m, waiter.clone(), now) }) {
+                    .Yes => return .None
+                    .Full => fail blod.ApiError { status: 503, code: "TooManyKeyRequests", message: "Too many requests wait for the keys of auth providers. Try again later." }
+                    .No => ()
+                }
+            }
+        }
+    }
+}
+
+/// The time in whole seconds since 1970.
+pub fn wall() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1_000_000_000).to_u64() }
+
+/// Judges `jwt` at the time `now` with the keys that `keys` has.
+priv fn verify(keys: std.sync.Mutex<Keys>, dep: u64, providers: blod.Val, jwt: str, now: u64) -> Verified needs { blod.exec.Jsx, std.sys.Clock } fails { blod.ApiError, Missing } {
+    let p = payload_of(jwt) ?? fail bad_header(NO_PAYLOAD)
+    let iss = p.iss.clone() ?? fail bad_header(NO_ISSUER)
+    let list = items_of(providers)
+    let i = list.find_index({ x => fits(x, iss, p.aud) }) ?? fail refused("NoAuthProvider", no_provider(list))
+    if blod.store.text_of(list[i], "type") == "customJwt" { verify_custom(keys, dep, list[i], jwt, p, now)? } else { verify_oidc(keys, dep, list[i], jwt, p, iss, now)? }
+}
+
+priv fn items_of(v: blod.Val) -> Vec<blod.Val> { match v { .List(xs) => xs.clone(), _ => [] } }
+
+/// An issuer without what does not matter when two are compared.
+priv fn bare(iss: str) -> str {
+    let full = if iss.starts_with("https://") || iss.starts_with("http://") { iss.clone() } else { "https://$iss" }
+    let n = full.len()
+    while n > 0 && full.byte(n - 1) == '/' { n -= 1 }
+    full[0..n].clone()
+}
+
+priv fn fits(provider: blod.Val, iss: str, aud: [str]) -> bool {
+    let custom = blod.store.text_of(provider, "type") == "customJwt"
+    if bare(blod.store.text_of(provider, if custom { "issuer" } else { "domain" })) != bare(iss) { return false }
+    let app = blod.store.text_of(provider, "applicationID")
+    if provider.field("applicationID") is .Some(.Str(_)) { holds(aud, app) } else { custom }
+}
+
+priv fn no_provider(list: [blod.Val]) -> str {
+    if list.len() == 0 { return "No auth provider found matching the given token (no providers configured). Check convex/auth.config.ts." }
+    let names: Vec<str> = []
+    for p in list {
+        let app = match p.field("applicationID") { .Some(.Str(s)) => s.clone(), _ => "none" }
+        names.push(if blod.store.text_of(p, "type") == "customJwt" { "CustomJWT(issuer=${blod.store.text_of(p, "issuer")}, app_id=$app)" } else { "OIDC(domain=${blod.store.text_of(p, "domain")}, app_id=$app)" })
+    }
+    "No auth provider found matching the given token. Check that your JWT's issuer and audience match one of your configured providers: [${std.text.join(names, ", ")}]"
+}
+
+// ---- Custom issuers ---------------------------------------------------------------------------
+
+priv fn verify_custom(keys: std.sync.Mutex<Keys>, dep: u64, provider: blod.Val, jwt: str, p: Payload, now: u64) -> Verified needs { blod.exec.Jsx, std.sys.Clock } fails { blod.ApiError, Missing } {
+    let h: Option<Header> = try { .Some(header_of(jwt, false)?) } catch { Unreadable {} => .None }
+    let kid: Option<str> = match h { .Some(x) => x.kid.clone(), .None => .None }
+    let url = blod.store.text_of(provider, "jwks")
+    // The keys come first: if there is something wrong with them, that is what the caller hears.
+    let found: Vec<Key> = if url.starts_with("data:") {
+        named(keys_in(url) ?? fail bad_header("Invalid JWKS data URL. Check that the data URL is properly formatted and contains valid base64-encoded JSON."), kid)
+    } else {
+        check_url(url)?
+        let tick = std.sys.Clock.now()
+        match keys.with({ mut k => k.keys(dep, url, Kind.Custom, kid, false, tick) }) {
+            .Ok(found) => found
+            .Err(.Missing(m)) => fail m.clone()
+            .Err(.Failed { status, why }) => fail blod.ApiError { status, code: "InvalidAuthHeader", message: why.clone() }
+        }
+    }
+    let .Some(name) = kid else { fail bad_header("Could not decode token. JWT may be missing a 'kid' (key ID) header.") }
+    let alg = blod.store.text_of(provider, "algorithm")
+    let good = match h { .Some(x) => x.alg == alg, .None => false } && found.len() > 0 && (found[0].alg ?? alg) == alg && signed(found[0], jwt, alg)
+    if !good { fail bad_header("Could not decode token. The JWT's 'kid' (key ID) header is '$name', does this key match any key in the provider's JWKS?") }
+    let t = now.to_f64()
+    if p.exp is .Some(e) && t - e > LEEWAY { fail bad_header("Could not validate token: Token expired ${(t - e).to_u64()} seconds ago") }
+    for start in [p.nbf, p.iat] {
+        if start is .Some(s) && s - t > LEEWAY { fail bad_header("Could not validate token: Token will be valid in ${(s - t).to_u64()} seconds") }
+    }
+    let .Some(end) = p.exp else { fail bad_header(BAD_CLAIMS) }
+    let .Some(sub) = p.sub else { fail bad_header(BAD_CLAIMS) }
+    let who = identity(p.iss ?? "", sub)
+    if p.all is .Obj(fields) { for f in fields { if !holds(REGISTERED, f.key) && f.key != "fva" { put_flat(mut who, f.key, f.val) } } }
+    Verified { claims: fields_json(who), until: end.to_u64() }
+}
+
+/// The keys with this ID, or all of them if there is none.
+priv fn named(keys: [Key], kid: Option<str>) -> Vec<Key> {
+    let out: Vec<Key> = []
+    for k in keys { if kid is .None || k.kid == kid { out.push(k.clone()) } }
+    out
+}
+
+/// Refuses what is no URL at all. What it does lead to shows when it is fetched.
+priv fn check_url(url: str) fails { blod.ApiError } {
+    let good = url != "" && !url.contains(":///")
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c <= ' ' || c > '~' || c == '"' || c == '<' || c == '>' || c == '\\' || c == '^' || c == '`' { good = false }
+    }
+    if !good { fail blod.ApiError { status: 400, code: "InvalidAuthConfig", message: "Invalid JWKS URL '$url'. Check that the URL in your auth config is properly formatted." } }
+}
+
+/// The key set that a `data:` URL holds.
+priv fn keys_in(url: str) -> Vec<Key> fails { Unreadable } {
+    let comma = url.find(",") ?? fail Unreadable {}
+    let kind = url[0..comma].clone().ascii_lower_str()
+    let end = url.find_from("#", comma) ?? url.len()
+    let body: Vec<u8> = std.enc.percent_decode_bytes(std.bytes.of_str(url[comma + 1..end].clone())) ?? std.bytes.of_str(url[comma + 1..end].clone())
+    if kind.ends_with(";base64") { body = std.enc.base64_decode_vec_with(body, .Standard, .Lenient) ?? fail Unreadable {} }
+    keys_of(body, true)?
+}
+
+// ---- What a function sees ---------------------------------------------------------------------
+
+priv fn identity(iss: str, sub: str) -> Vec<blod.Field> {
+    [blod.Field { key: "tokenIdentifier", val: .Str("$iss|$sub") }, blod.Field { key: "issuer", val: .Str(iss.clone()) }, blod.Field { key: "subject", val: .Str(sub.clone()) }]
+}
+
+/// Sets a field. A claim that has the name of an earlier field takes its place.
+priv fn put(mut who: Vec<blod.Field>, key: str, val: blod.Val) {
+    for i in 0..who.len() {
+        if who[i].key == key {
+            who[i].val = val.clone()
+            return
+        }
+    }
+    who.push(blod.Field { key: key.clone(), val: val.clone() })
+}
+
+priv fn put_flat(mut who: Vec<blod.Field>, key: str, val: blod.Val) {
+    if val is .Obj(fields) { for f in fields { put_flat(mut who, "$key.${f.key}", f.val) } } else { put(mut who, key, val) }
+}
+
+// ---- OpenID Connect ---------------------------------------------------------------------------
+
+priv fn verify_oidc(keys: std.sync.Mutex<Keys>, dep: u64, provider: blod.Val, jwt: str, p: Payload, iss: str, now: u64) -> Verified needs { blod.exec.Jsx, std.sys.Clock } fails { blod.ApiError, Missing } {
+    if (try std.url.parse(iss)) is .Err(_) { fail blod.http.internal() }
+    let domain = blod.store.text_of(provider, "domain")
+    let odd = iss != domain && "$iss/" != domain && iss != "$domain/"
+    let h: Option<Header> = try { .Some(header_of(jwt, true)?) } catch { Unreadable {} => .None }
+    let kid: Option<str> = match h { .Some(x) => x.kid.clone(), .None => .None }
+    let url = "${if iss.ends_with("/") { iss[0..iss.len() - 1].clone() } else { iss.clone() }}/.well-known/openid-configuration"
+    let at = std.sys.Clock.now()
+    let (issuer, jwks) = match keys.with({ mut k => k.document(dep, url, odd, at) }) { .Ok(d) => d.clone(), .Err(.Missing(m)) => fail m.clone(), .Err(.Failed { status, why }) => fail undiscovered(iss, status, why) }
+    if issuer != iss { fail undiscovered(iss, 400, "") }
+    let found: Vec<Key> = match keys.with({ mut k => k.keys(dep, jwks, Kind.Keys, kid, odd, at) }) { .Ok(all) => all.clone(), .Err(.Missing(m)) => fail m.clone(), .Err(.Failed { status, why }) => fail undiscovered(iss, status, why) }
+    let .Some(h) = h else { fail bad_header(NOT_OIDC) }
+    let (who, end) = claims_of(p.all, p) ?? fail bad_header(NOT_OIDC)
+    if parts_of(jwt) != 3 { fail bad_header(NOT_OIDC) }
+    let kind = if h.alg == "RS256" { "RSA" } else { "Ed25519" }
+    found.retain({ k => k.kind == kind && k.signs && (k.alg ?? h.alg) == h.alg })
+    let good = (h.alg == "RS256" || h.alg == "EdDSA") && !h.more && (h.typ ?? "JWT").eq_ignore_ascii_case("jwt")
+        // Of two keys that would do, neither does.
+        && found.len() == 1 && signed(found[0], jwt, h.alg)
+        && p.aud.len() == 1 && now.to_f64() < end
+    if !good { fail refused("Unauthenticated", NOT_VERIFIED) }
+    Verified { claims: fields_json(who), until: end.to_u64() }
+}
+
+priv fn undiscovered(iss: str, status: u16, why: str) -> blod.ApiError { blod.ApiError { status, code: "AuthProviderDiscoveryFailed", message: "Auth provider discovery of $iss failed$why" } }
+
+/// The claims that OpenID Connect knows and functions see, in the order in which they see them.
+const PROFILE: [(str, str); 14] = [
+    ("name", "name"), ("given_name", "givenName"), ("family_name", "familyName"), ("nickname", "nickname"), ("preferred_username", "preferredUsername")
+    ("profile", "profileUrl"), ("picture", "pictureUrl"), ("website", "websiteUrl"), ("email", "email"), ("email_verified", "emailVerified"), ("gender", "gender")
+    ("birthdate", "birthday"), ("zoneinfo", "timezone"), ("locale", "language")
+]
+const PHONE: [(str, str); 2] = [("phone_number", "phoneNumber"), ("phone_number_verified", "phoneNumberVerified")]
+/// Those that it knows and functions do not see.
+const HIDDEN: [str; 11] = ["middle_name", "address", "updated_at", "auth_time", "nonce", "acr", "amr", "azp", "at_hash", "c_hash", "fva"]
+/// Those that may come in several languages, as in `name#fr`.
+const LOCALIZED: [str; 8] = ["name", "given_name", "family_name", "middle_name", "nickname", "profile", "picture", "website"]
+const ADDRESS: [str; 6] = ["formatted", "street_address", "locality", "region", "postal_code", "country"]
+
+/// The identity that the claims of an ID token describe, and when it ends.
+priv fn claims_of(v: blod.Val, p: Payload) -> (Vec<blod.Field>, f64) fails { Unreadable } {
+    let who = identity(p.iss ?? "", p.sub.clone() ?? fail Unreadable {})
+    let end = p.exp ?? fail Unreadable {}
+    if p.iat is .None { fail Unreadable {} }
+    for c in PROFILE { put_claim(mut who, v, c)? }
+    for c in PHONE { put_claim(mut who, v, c)? }
+    if given(v, "address") is .Some(a) {
+        if !(a is .Obj(_)) { fail Unreadable {} }
+        for key in ADDRESS { let _ = given_text(a, key)? }
+        if given_text(a, "formatted")? is .Some(s) { put(mut who, "address", .Str(s)) }
+    }
+    if given(v, "updated_at") is .Some(t) { put(mut who, "updatedAt", .Str(moment(t)?)) }
+    if given(v, "auth_time") is .Some(t) { let _ = moment(t)? }
+    for key in ["middle_name", "nonce", "acr", "azp", "at_hash", "c_hash"] { let _ = given_text(v, key)? }
+    if given(v, "amr") is .Some(a) {
+        let .List(items) = a else { fail Unreadable {} }
+        for i in items { if !(i is .Str(_)) { fail Unreadable {} } }
+    }
+    let .Obj(fields) = v else { fail Unreadable {} }
+    for f in fields {
+        let k = f.key.clone()
+        if holds(REGISTERED, k) || holds(HIDDEN, k) || PROFILE.any({ c => c.0 == k }) || PHONE.any({ c => c.0 == k }) { continue }
+        if (try k.find("#")).ok() is .Some(hash) {
+            let stem = k[0..hash].clone()
+            if holds(LOCALIZED, stem) {
+                if !(f.val is .Str(_) | .Null) { fail Unreadable {} }
+                continue
+            }
+            // The others come in one language only.
+            if PROFILE.any({ c => c.0 == stem }) || PHONE.any({ c => c.0 == stem }) { fail Unreadable {} }
+        }
+        put(mut who, k, f.val)
+    }
+    (who, end)
+}
+
+priv fn put_claim(mut who: Vec<blod.Field>, v: blod.Val, claim: (str, str)) fails { Unreadable } {
+    let .Some(x) = given(v, claim.0) else { return }
+    let good = if claim.0.ends_with("_verified") { x is .Bool(_) } else { x is .Str(_) }
+    if !good { fail Unreadable {} }
+    put(mut who, claim.1, x)
+}
+
+/// A time given in seconds or as text, the way the official backend writes it.
+priv fn moment(v: blod.Val) -> str fails { Unreadable } {
+    let (seconds, nanos): (i64, u64) = match v {
+        .Num(n) => {
+            if n.abs() > LAST_DATE { fail Unreadable {} }
+            let whole = n.floor()
+            (whole.to_i64(), ((n - whole) * 1e9).to_u64())
+        }
+        .Str(s) => {
+            let t = std.time.parse_rfc3339(s) ?? fail Unreadable {}
+            let whole = floor_div(t.ns, 1_000_000_000)
+            (whole, (t.ns - whole * 1_000_000_000).to_u64())
+        }
+        _ => fail Unreadable {}
+    }
+    let day = floor_div(seconds, 86_400)
+    let rest = seconds - day * 86_400
+    let d = std.time.format_date(std.time.civil_from_days(day))
+    let fraction = if nanos == 0 { "" } else if nanos % 1_000_000 == 0 { ".${digits(nanos / 1_000_000, 3)}" } else if nanos % 1000 == 0 { ".${digits(nanos / 1000, 6)}" } else { ".${digits(nanos, 9)}" }
+    "${d}T${digits((rest / 3600).to_u64(), 2)}:${digits((rest / 60 % 60).to_u64(), 2)}:${digits((rest % 60).to_u64(), 2)}$fraction+00:00"
+}
+
+priv fn floor_div(a: i64, b: i64) -> i64 { if a % b < 0 { a / b - 1 } else { a / b } }
+
+priv fn digits(n: u64, width: u64) -> str {
+    let s = "$n"
+    while s.len() < width { s = "0$s" }
+    s
+}

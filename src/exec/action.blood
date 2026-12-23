@@ -413,7 +413,11 @@ priv fn action_call(mut k: Caches, mut c: blod.store.Db, call: blod.Call, ask: A
         "1.0/actions/query" => (.Query, "runQuery")
         "1.0/actions/mutation" => (.Mutation, "runMutation")
         "1.0/actions/action" => (.Action, "runAction")
-        "1.0/getUserIdentity" => return .Now(.Ok(identity_json(call.caller)))
+        "1.0/getUserIdentity" => return .Now(if call.caller is .Unknown(why) { .Err(refusal(why)) } else { .Ok(identity_json(call.caller)) })
+        "1.0/signJwt" | "1.0/getDeploymentJwks" | "1.0/createServiceToken" | "1.0/getServiceUrl" => return .Now(try { .Ok(blod.auth.syscall(mut c, meta, call, ask.op, ask.args)? ?? "") } catch {
+            blod.UdfError { message, data } => .Err(blod.UdfError { message, data })
+            _ => ?
+        })
         "1.0/getRequestMetadata" => return .Now(.Ok(request_json(call)))
         _ => return .Now(try { about_call(meta, call, ask.op, ask.args)?.ok_or(refusal("Unknown async operation ${ask.op}")) } catch { e => .Err(e) })
     }
@@ -424,6 +428,7 @@ priv fn action_call(mut k: Caches, mut c: blod.store.Db, call: blod.Call, ask: A
 priv fn action_target(meta: blod.store.Meta, call: blod.Call, kind: blod.UdfKind, args: str, what: str) -> blod.Call fails { blod.UdfError } {
     let inner = inner_call(meta, call, kind, read_call(args, what)?, what)?
     if !exists(meta, inner.component, inner.path) { fail refusal("Couldn't resolve ${spelled(inner)}") }
+    inner.caller = blod.auth.across(call.caller, call.component, inner.component)
     inner
 }
 

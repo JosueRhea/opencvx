@@ -19,6 +19,7 @@ pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
             "_system/frontend/convexSiteUrl.js:default" => { expect(args, "")?; .Some(js(address(meta.raw, "site"))) }
             "_system/frontend/convexCloudUrl.js:default" => { expect(args, "")?; .Some(js(address(meta.raw, "cloud"))) }
             "_system/frontend/getVersion.js:default" => { expect(args, "")?; .Some(at(component_named(meta, .Null)?.val, ["serverVersion"])) }
+            "_system/frontend/listAuthProviders.js:default" => { expect(args, "")?; .Some(blod.auth.list_providers(meta.raw)) }
             "_system/frontend/backendState.js:backendState" => {
                 expect(args, "")?
                 .Some(jo([("system", js("none")), ("usage_limit", js("none")), ("user", js(if is_paused(meta) { "paused" } else { "none" }))]))

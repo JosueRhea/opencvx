@@ -51,6 +51,8 @@ pub enum Caller {
     Anonymous
     User { claims: str }
     Admin { acting_as: Option<str> }
+    /// An HTTP action was called with a claim that is not good. It fails only if the action looks.
+    Unknown { why: str }
 }
 
 pub struct Call {

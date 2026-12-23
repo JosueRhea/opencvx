@@ -27,7 +27,7 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: bl
         }
         if shape is .Some(shape) {
             let b = read_body(body, shape)?
-            if !std.crypto.ct_eq(text(b, "adminKey"), blod.http.admin_key(d)) { fail bad_admin_key() }
+            blod.http.check_key(d, text(b, "adminKey"))?
             let answer: blod.Val = match path {
                 "/api/get_config" => get_config(mut k, mut c, dep)?
                 "/api/get_config_hashes" => get_config_hashes(mut k, mut c, dep)?
@@ -66,7 +66,7 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: bl
         _ => .None
     }
     let b: blod.Val = match shape { .Some(s) => read_body(body, s)?, .None => .Null }
-    check_header_key(d, r)?
+    blod.http.check_admin(d, r)?
     match "${r.method} $plain" {
         "GET /api/list_environment_variables" => return .Some(list_variables(snapshot(mut k, mut c, dep)?.1).json())
         "GET /api/environment_variables" => return .Some(list_variables_v1(snapshot(mut k, mut c, dep)?.1).json())
@@ -86,14 +86,4 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: bl
         _ => return .Some(schema_state(mut k, mut c, dep, path["/api/schema_state/".len()..].clone())?.json())
     }
     .Some("")
-}
-
-priv fn bad_admin_key() -> blod.ApiError { blod.ApiError { status: 401, code: "BadAdminKey", message: "The provided admin key was invalid for this instance" } }
-
-/// The key of the `Authorization` header. Behind a colon it may say whom the administrator acts as.
-priv fn check_header_key(d: blod.store.Deployment, r: blod.net.Request) fails { blod.ApiError } {
-    let given: str = match r.header("authorization") { .Some(a) => if a.starts_with("Convex ") { a["Convex ".len()..].clone() } else { "" }, .None => "" }
-    if given == "" { fail blod.ApiError { status: 403, code: "BadDeployKey", message: "The provided deploy key was invalid for this deployment. Double check that the environment this key was generated for matches the desired deployment." } }
-    if (try given.find(":")).ok() is .Some(end) { given = given[0..end].clone() }
-    if !std.crypto.ct_eq(given, blod.http.admin_key(d)) { fail bad_admin_key() }
 }

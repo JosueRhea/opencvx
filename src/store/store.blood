@@ -73,6 +73,18 @@ pub fn deployment(mut c: Db, name: str) -> Option<Deployment> needs { Io } fails
     .Some(Deployment { id: num(r, 0, 0), name: cell(r, 0, 1), secret: bytes_of(r, 0, 2) })
 }
 
+/// A deployment as it is now, by its number.
+pub fn deployment_at(mut c: Db, dep: u64) -> Deployment needs { Io } fails { blod.StoreError } {
+    let r = query(mut c, "SELECT id, name, secret FROM deployments WHERE id = $$1", [int(dep)])?
+    if r.rows.len() == 0 { fail blod.StoreError { why: "no such deployment", unknown: false } }
+    Deployment { id: num(r, 0, 0), name: cell(r, 0, 1), secret: bytes_of(r, 0, 2) }
+}
+
+/// Gives a deployment another secret. False if there is no such deployment.
+pub fn set_secret(mut c: Db, name: str, secret: [u8]) -> bool needs { Io } fails { blod.StoreError } {
+    query(mut c, "UPDATE deployments SET secret = $$2 WHERE name = $$1 RETURNING id", [pg.Param.text(name), bytea(secret)])?.rows.len() > 0
+}
+
 /// The newest commit timestamp, and the timestamp of the newest metadata document.
 pub fn latest(mut c: Db, dep: u64) -> (u64, u64) needs { Io } fails { blod.StoreError } {
     let r = query(mut c, "SELECT last_ts, (SELECT max(ts) FROM docs WHERE dep = $$1 AND tbl = 1 AND id = $$2) FROM deployments WHERE id = $$1", [int(dep), bytea([0u8; 16])])?

@@ -1,0 +1,500 @@
+/// The keys of auth providers. Whoever needs keys that are not here leaves a note and goes away; one
+/// thread of the node fetches them and sends everyone who waits back to work.
+///
+/// All of it is a cache, and all of it is bounded: a stranger decides what a token says, so tokens
+/// must not make a node send many requests or remember much, and one deployment with a slow or
+/// broken provider must not be felt by the others.
+namespace blod.auth
+
+/// Keys are good for as long as their provider says, but not for longer than this.
+const MAX_AGE: u64 = 600_000_000_000
+const MIN_AGE: u64 = 1_000_000_000
+/// They can still be used this much later, while new ones are on their way. So whoever waited for the
+/// second of two answers finds the first one still there.
+const GRACE: u64 = 10_000_000_000
+/// How long keys outlive a provider that no longer answers, and how often it is asked then.
+const KEEP: u64 = 600_000_000_000
+const RETRY: u64 = 5_000_000_000
+/// How long a failure is an answer too.
+const FAILURE: u64 = 2_000_000_000
+/// A token with an unknown key ID has the keys fetched again, if they are older than this.
+const UNKNOWN: u64 = 30_000_000_000
+/// How long a fetch may take, with all its redirects.
+const TIMEOUT: u64 = 10_000_000_000
+const MAX_BODY: u64 = 1_048_576
+/// How much of an answer an error shows.
+const MAX_SHOWN: u64 = 10_000
+const MAX_HOPS: u64 = 10
+
+const MAX_ENTRIES: u64 = 20_000
+const MAX_ENTRIES_OF_ONE: u64 = 500
+const MAX_BYTES: u64 = 268_435_456
+const MAX_BYTES_OF_ONE: u64 = 16_777_216
+const MAX_WAITERS: u64 = 10_000
+const MAX_WAITERS_OF_ONE: u64 = 2000
+const MAX_RUNNING: u64 = 256
+const MAX_RUNNING_OF_ONE: u64 = 16
+/// Fetches a deployment may start at once, and how long it takes to earn another.
+const BURST: u64 = 500
+const EARN: u64 = 500_000_000
+/// The same for URLs that whoever wrote the token has chosen.
+const ODD_BURST: u64 = 20
+const ODD_EARN: u64 = 5_000_000_000
+
+enum Page {
+    None
+    Keys { keys: Vec<Key> }
+    Document { issuer: str, jwks: str }
+    /// For OpenID Connect, `why` is only the end of the message.
+    Failed { status: u16, why: str }
+}
+
+/// Who goes on when a fetch has ended.
+pub enum Waiter {
+    Http { request: blod.net.Request }
+    Session { conn: u64 }
+}
+
+struct Entry {
+    dep: u64
+    url: str
+    kind: Kind
+    odd: bool
+    page: Page = .None
+    size: u64 = 0
+    fresh: u64 = 0
+    got: u64 = 0
+    used: u64
+    /// How often it has been fetched.
+    round: u64 = 0
+    tried: u64 = 0
+    going: bool = false
+    waiters: Vec<Waiter> = []
+}
+
+/// What one deployment has here.
+@derive(Copy)
+struct Share {
+    entries: u64 = 0
+    bytes: u64 = 0
+    waiters: u64 = 0
+    running: u64 = 0
+    allowed: Allowance
+    odd: Allowance
+}
+
+/// Fetches that may still be started, as of `at`.
+@derive(Copy)
+struct Allowance { left: u64, at: u64 }
+
+fn Allowance.take(mut a: Allowance, now: u64, most: u64, earn: u64) -> bool {
+    let earned = (now - std.num.min(a.at, now)) / earn
+    if earned > 0 { a = Allowance { left: std.num.min(a.left + earned, most), at: now } }
+    if a.left == 0 { return false }
+    a.left -= 1
+    true
+}
+
+pub struct Keys {
+    entries: Map<str, Entry>
+    shares: Map<u64, Share>
+    /// Names of entries that wait to be fetched.
+    queue: Vec<str>
+    bytes: u64
+    waiters: u64
+    running: u64
+}
+
+pub fn Keys.new() -> Keys { Keys { entries: Map.new(), shares: Map.new(), queue: [], bytes: 0, waiters: 0, running: 0 } }
+
+/// What is long and chosen by strangers becomes short, and nobody can choose it to collide.
+priv fn name_of(dep: u64, kind: Kind, url: str) -> str {
+    let word = match kind { .Custom => "custom", .Document => "document", .Keys => "keys" }
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("$dep $word $url")))
+}
+
+// ---- Asking -----------------------------------------------------------------------------------
+
+/// What is at `url`, or how the last attempt to find out failed.
+fn Keys.page(mut k: Keys, dep: u64, m: Missing, now: u64) -> Result<Page, Missing> {
+    let name = name_of(dep, m.kind, m.url)
+    let out: Option<Page> = .None
+    let round = 0u64
+    let stale = false
+    let _ = k.entries.modify(name, { mut e => {
+        e.used = now
+        round = e.round
+        stale = now >= e.fresh
+        let good = e.page is .Keys(_) | .Document { .. }
+        if e.round > 0 && (!stale || (good && now < e.fresh + GRACE)) { out = .Some(e.page.clone()) }
+    } })
+    let .Some(page) = move out else { return .Err(Missing { url: m.url.clone(), kind: m.kind, odd: m.odd, round }) }
+    if stale { k.want(name) }
+    .Ok(page)
+}
+
+priv fn missing(url: str, kind: Kind, odd: bool) -> Missing { Missing { url: url.clone(), kind, odd, round: 0 } }
+
+/// The keys at `url` with the ID `kid`, or all of them.
+fn Keys.keys(mut k: Keys, dep: u64, url: str, kind: Kind, kid: Option<str>, odd: bool, now: u64) -> Result<Vec<Key>, Lack> {
+    match k.page(dep, missing(url, kind, odd), now) {
+        .Err(m) => .Err(.Missing(m))
+        .Ok(page) => match page {
+            .Keys(all) => {
+                let found = named(all, kid)
+                if found.len() > 0 || kid is .None { return .Ok(found) }
+                // The provider may have a new key.
+                let name = name_of(dep, kind, url)
+                let (round, tried) = match k.entries.get_view(name) { .Some(e) => (e.round, e.tried), .None => (0u64, now) }
+                if tried + UNKNOWN > now { .Ok(found) } else { .Err(.Missing(Missing { url: url.clone(), kind, odd, round })) }
+            }
+            .Failed { status, why } => .Err(.Failed { status, why: why.clone() })
+            _ => .Ok([])
+        }
+    }
+}
+
+/// The issuer that the document at `url` names, and where its keys are.
+fn Keys.document(mut k: Keys, dep: u64, url: str, odd: bool, now: u64) -> Result<(str, str), Lack> {
+    match k.page(dep, missing(url, .Document, odd), now) {
+        .Err(m) => .Err(.Missing(m))
+        .Ok(page) => match page {
+            .Document { issuer, jwks } => .Ok((issuer.clone(), jwks.clone()))
+            .Failed { status, why } => .Err(.Failed { status, why: why.clone() })
+            _ => .Err(.Failed { status: 400, why: "" })
+        }
+    }
+}
+
+/// Why there are no keys.
+enum Lack {
+    Missing { m: Missing }
+    Failed { status: u16, why: str }
+}
+
+fn Keys.want(mut k: Keys, name: str) {
+    let start = false
+    let _ = k.entries.modify(name, { mut e => {
+        start = !e.going
+        e.going = true
+    } })
+    if start { k.queue.push(name.clone()) }
+}
+
+@derive(Copy)
+enum Parked {
+    /// `waiter` goes on by itself later.
+    Yes
+    /// The keys have come in the meantime.
+    No
+    Full
+}
+
+/// Has the keys fetched that `m` names, and `waiter` go on when they are here.
+fn Keys.park(mut k: Keys, dep: u64, m: Missing, move waiter: Waiter, now: u64) -> Parked {
+    let name = name_of(dep, m.kind, m.url)
+    if k.entries.get_view(name) is .Some(e) { if e.round != m.round && !e.going { return .No } } else {
+        if !k.make_room(dep, now) { return .Full }
+        k.entries.insert(name.clone(), Entry { dep, url: m.url.clone(), kind: m.kind, odd: m.odd, used: now })
+        let _ = k.shares.modify(dep, { mut s => s.entries += 1 })
+    }
+    let full = k.waiters >= MAX_WAITERS
+    let _ = k.shares.modify(dep, { mut s => {
+        full = full || s.waiters >= MAX_WAITERS_OF_ONE
+        if !full { s.waiters += 1 }
+    } })
+    if full { return .Full }
+    k.waiters += 1
+    let given: Option<Waiter> = .Some(waiter)
+    let _ = k.entries.modify(name, { mut e => if std.mem.replace(mut given, .None) is .Some(w) { e.waiters.push(w) } })
+    k.want(name)
+    .Yes
+}
+
+/// Makes sure that `dep` has a share, and that one more entry fits.
+fn Keys.make_room(mut k: Keys, dep: u64, now: u64) -> bool {
+    let own = match k.shares.get_view(dep) { .Some(s) => s.entries, .None => 0 }
+    if own >= MAX_ENTRIES_OF_ONE && !k.evict(.Some(dep)) { return false }
+    if k.entries.len() >= MAX_ENTRIES && !k.evict(.None) { return false }
+    if !k.shares.contains(dep) { k.shares.insert(dep, Share { allowed: Allowance { left: BURST, at: now }, odd: Allowance { left: ODD_BURST, at: now } }) }
+    true
+}
+
+/// Forgets the entry that was used longest ago. False if all are in use.
+fn Keys.evict(mut k: Keys, of: Option<u64>) -> bool {
+    let oldest: Option<(str, u64)> = .None
+    k.entries.for_each({ name, e =>
+        if !e.going && (of ?? e.dep) == e.dep && (match oldest { .Some(o) => e.used < o.1, .None => true }) { oldest = .Some((name.clone(), e.used)) }
+    })
+    let .Some(o) = oldest else { return false }
+    let held = k.entries.remove(o.0)
+    let .Some(e) = move held else { return false }
+    k.bytes -= e.size
+    let idle = false
+    let _ = k.shares.modify(e.dep, { mut s => {
+        s.entries -= 1
+        s.bytes -= e.size
+        idle = s.entries == 0
+    } })
+    // What a deployment may still fetch is forgotten only along with everything it had here.
+    if idle { let _ = k.shares.remove(e.dep) }
+    true
+}
+
+// ---- Fetching ---------------------------------------------------------------------------------
+
+/// A fetch that is on its way.
+struct Fetching {
+    name: str
+    dep: u64
+    kind: Kind
+    /// As the configuration has it.
+    url: str
+    /// Where it is now.
+    at: str
+    id: i64
+    hops: u64
+    end: u64
+}
+
+/// How a fetch ended.
+struct Ended {
+    page: Page
+    age: u64
+    size: u64
+}
+
+/// The next entry to fetch, or `None` if there is none that may be fetched now.
+fn Keys.next(mut k: Keys, now: u64) -> Option<(Fetching, bool)> {
+    if k.running >= MAX_RUNNING { return .None }
+    for i in 0..k.queue.len() {
+        let name = k.queue[i].clone()
+        let (dep, url, kind, odd) = match k.entries.get_view(name) { .Some(e) => (e.dep, e.url.clone(), e.kind, e.odd), .None => (0u64, "", Kind.Custom, false) }
+        let busy = false
+        let allowed = false
+        let _ = k.shares.modify(dep, { mut s => {
+            busy = s.running >= MAX_RUNNING_OF_ONE
+            if !busy {
+                allowed = if odd { s.odd.take(now, ODD_BURST, ODD_EARN) } else { s.allowed.take(now, BURST, EARN) }
+                s.running += 1
+            }
+        } })
+        if busy { continue }
+        k.running += 1
+        if (try k.queue.remove(i)) is .Err(_) { return .None }
+        let _ = k.entries.modify(name, { mut e => e.tried = now })
+        return .Some((Fetching { name, dep, kind, at: url.clone(), url, id: 0, hops: 0, end: now + TIMEOUT }, allowed))
+    }
+    .None
+}
+
+/// Takes in how a fetch ended. Returns those who waited for it.
+fn Keys.conclude(mut k: Keys, name: str, move end: Ended, now: u64) -> Vec<Waiter> {
+    let out: Vec<Waiter> = []
+    let grown = (0u64, 0u64)
+    let dep = 0u64
+    let given: Option<Ended> = .Some(end)
+    let _ = k.entries.modify(name, { mut e => {
+        dep = e.dep
+        e.going = false
+        e.round += 1
+        out = std.mem.replace(mut e.waiters, [])
+        if std.mem.replace(mut given, .None) is .Some(n) {
+            let had = e.page is .Keys(_) | .Document { .. }
+            if n.page is .Failed { .. } && had && now < e.got + KEEP { e.fresh = now + RETRY } else {
+                grown = (n.size, e.size)
+                if !(n.page is .Failed { .. }) { e.got = now }
+                e.fresh = now + n.age
+                e.size = n.size
+                e.page = n.page
+            }
+        }
+    } })
+    let n = out.len()
+    k.waiters -= n
+    k.running -= 1
+    k.bytes = k.bytes + grown.0 - grown.1
+    let bytes = 0u64
+    let _ = k.shares.modify(dep, { mut s => {
+        s.waiters -= n
+        s.running -= 1
+        s.bytes = s.bytes + grown.0 - grown.1
+        bytes = s.bytes
+    } })
+    // What has just come is the newest, so it stays.
+    if bytes > MAX_BYTES_OF_ONE { let _ = k.evict(.Some(dep)) }
+    if k.bytes > MAX_BYTES { let _ = k.evict(.None) }
+    out
+}
+
+/// Fetches what is wanted until the node stops. One thread does nothing else.
+pub fn keep(hub: blod.Hub) needs { blod.exec.Jsx, std.sys.Clock } {
+    let going: Vec<Fetching> = []
+    while !hub.jobs.is_closed() {
+        loop {
+            let now = std.sys.Clock.now()
+            let next = hub.keys.with({ mut k => k.next(now) })
+            let .Some((f, allowed)) = move next else { break }
+            let f = f
+            if !allowed { conclude(hub, f, unavailable(f, "too many requests")) } else {
+                if f.open() is .Some(end) { conclude(hub, f, end) } else { going.push(f) }
+            }
+        }
+        let i = 0u64
+        while i < going.len() {
+            if going[i].look() is .Some(end) {
+                let f = going.swap_remove(i) ?? break
+                conclude(hub, f, end)
+            } else { i += 1 }
+        }
+        std.sys.Clock.sleep(std.time.millis(if going.len() > 0 { 1 } else { 5 }))
+    }
+    for f in going { blod.exec.Jsx.get_close(f.id) }
+}
+
+priv fn conclude(hub: blod.Hub, f: Fetching, move end: Ended) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let given: Option<Ended> = .Some(end)
+    let waiters = hub.keys.with({ mut k => match std.mem.replace(mut given, .None) { .Some(e) => k.conclude(f.name, e, now), .None => [] } })
+    for w in move waiters {
+        match move w {
+            .Session(conn) => hub.deliver(conn, .Vouched)
+            .Http(request) => { let _ = if blod.http.is_slow(request) { hub.actions.send(.Http(request)) } else { hub.jobs.send(.Http(request)) } }
+        }
+    }
+}
+
+/// The answer when a provider was not reached. `why` is only for custom issuers.
+priv fn unreachable(f: Fetching, why: str) -> Ended {
+    failed(if f.kind == Kind.Custom { 401 } else { 400 }, if f.kind == Kind.Custom { "Could not fetch JWKS from URL '${f.url}': $why. Check that the URL is correct and accessible." } else { "" })
+}
+/// It is nobody's fault but might be better soon.
+priv fn unavailable(f: Fetching, why: str) -> Ended {
+    failed(503, if f.kind == Kind.Custom { "Could not fetch JWKS from URL '${f.url}': $why. Check that the URL is correct and accessible." } else { ": $why" })
+}
+priv fn failed(status: u16, why: str) -> Ended { Ended { page: .Failed { status, why: why.clone() }, age: FAILURE, size: why.len() } }
+
+/// Sends the request, or says why there is nothing to send.
+fn Fetching.open(mut f: Fetching) -> Option<Ended> needs { blod.exec.Jsx } {
+    let u = std.url.parse(f.at) ?? return .Some(unreachable(f, "builder error"))
+    f.at = u.href()
+    if (u.scheme != "http" && u.scheme != "https") || u.host == "" { return .Some(unreachable(f, "Cache error: builder error for url (${f.at})")) }
+    f.id = blod.exec.Jsx.get_open(f.at, MAX_BODY)
+    .None
+}
+
+/// What became of the request, once there is something to say.
+fn Fetching.look(mut f: Fetching) -> Option<Ended> needs { blod.exec.Jsx, std.sys.Clock } {
+    let state = blod.exec.Jsx.get_poll(f.id)
+    let late = std.sys.Clock.now() > f.end
+    if state == 0 && !late { return .None }
+    let head = if state == 1 { std.text.from_utf8_lossy(taken(f.id, 0)) } else { "" }
+    let body = if state == 1 { taken(f.id, 1) } else { [] }
+    blod.exec.Jsx.get_close(f.id)
+    if state == 3 { return .Some(unreachable(f, "Cache error: error decoding response body for url (${f.at})")) }
+    if state != 1 { return .Some(unreachable(f, "Cache error: error sending request for url (${f.at})")) }
+    let lines = head.split("\n")
+    let status = std.num.parse_u64(lines.get_cloned(0) ?? "") ?? 0
+    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) && header(lines, "location") is .Some(to) {
+        if resolved(f.at, to) is .Some(next) {
+            f.hops += 1
+            if f.hops > MAX_HOPS { return .Some(unreachable(f, "Cache error: error following redirect for url (${f.at})")) }
+            f.at = next
+            return f.open()
+        }
+    }
+    .Some(read_page(f, status, lines, body))
+}
+
+priv fn taken(id: i64, what: i32) -> Vec<u8> needs { blod.exec.Jsx } {
+    let v: Vec<u8> = Vec.filled(blod.exec.Jsx.get_len(id, what), 0u8)
+    blod.exec.Jsx.get_copy(id, what, mut v)
+    v
+}
+
+/// Where a redirect from `from` leads.
+priv fn resolved(from: str, to: str) -> Option<str> {
+    if (try std.url.parse(to)).ok() is .Some(u) { return .Some(u.href()) }
+    let base = std.url.parse(from) ?? return .None
+    let scheme = "${base.scheme}:"
+    let host = if base.port is .Some(p) { "${base.host}:$p" } else { base.host.clone() }
+    let folder = base.path[0..(base.path.rfind("/") ?? 0)].clone()
+    let text = if to.starts_with("//") { "$scheme$to" } else if to.starts_with("/") { "$scheme//$host$to" } else if to.starts_with("?") { "$scheme//$host${base.path}$to" } else { "$scheme//$host$folder/$to" }
+    .Some((std.url.parse(text) ?? return .None).href())
+}
+
+/// A header among `lines`, which are a status and then names and values in turn.
+priv fn header(lines: [str], name: str) -> Option<str> {
+    let i = 1u64
+    while i + 1 < lines.len() {
+        if lines[i] == name { return .Some(lines[i + 1].clone()) }
+        i += 2
+    }
+    .None
+}
+
+/// How long an answer may be kept.
+priv fn age_of(lines: [str]) -> u64 {
+    let age = MAX_AGE
+    for d in (header(lines, "cache-control") ?? "").ascii_lower_str().split(",") {
+        let word: str = d.trim_view().to_owned()
+        if word == "no-store" || word == "no-cache" { return MIN_AGE }
+        if word.starts_with("max-age=") { age = std.num.min(std.num.parse_u64(word["max-age=".len()..].clone()) ?? 0, 600) * 1_000_000_000 }
+    }
+    std.num.max(age, MIN_AGE)
+}
+
+/// The type and the character set of a `content-type`, in lower case.
+priv fn type_of(text: str) -> (str, str) {
+    let parts = text.ascii_lower_str().split(";")
+    let charset = ""
+    for i in 1..parts.len() { if parts[i].trim_view().starts_with("charset=") { charset = parts[i].trim_view()["charset=".len()..].clone().replace("\"", "") } }
+    (parts[0].trim_view().to_owned(), charset)
+}
+
+/// Makes keys, or a document, or a failure of an answer.
+priv fn read_page(f: Fetching, status: u64, lines: [str], body: [u8]) -> Ended {
+    let kind = header(lines, "content-type")
+    let (essence, charset) = type_of(kind ?? "")
+    let json = essence == "application/json" || (essence == "application/jwk-set+json" && f.kind != Kind.Document)
+    let line = "$status ${reason_of(status)}"
+    let good = Ended { page: .None, age: age_of(lines), size: body.len() }
+    if f.kind == Kind.Custom {
+        if status != 200 { return unreachable(f, "HTTP $line") }
+        if !json || (charset != "" && charset != "utf-8") {
+            return failed(401, "Invalid Content-Type '${kind ?? "unknown"}' when fetching JWKS from '${f.url}'. Expected 'application/json' or 'application/jwk-set+json'.")
+        }
+        good.page = .Keys(keys_of(body, true) ?? return failed(401, "Invalid JWKS response body from '${f.url}'. The response is not valid JSON or doesn't match the expected JWKS format."))
+        return good
+    }
+    if status != 200 || (kind is .Some(_) && !json) {
+        let shown = std.text.from_utf8_lossy(body[0..std.num.min(body.len(), MAX_SHOWN)])
+        let code: u16 = match status { 401 | 403 | 404 | 429 => status.to_u16(), _ => if status >= 500 && status < 600 { 503 } else { 400 } }
+        return failed(code, ": $line $shown")
+    }
+    let page: Option<Page> = try { .Some(if f.kind == Kind.Keys { .Keys(keys_of(body, false)?) } else { document_of(body)? }) } catch { Unreadable {} => .None }
+    let .Some(p) = move page else { return failed(400, "") }
+    good.page = p
+    good
+}
+
+priv fn document_of(body: [u8]) -> Page fails { Unreadable } {
+    let v = plain_json(body, ["issuer", "jwks_uri"])?
+    let jwks = given_text(v, "jwks_uri")? ?? fail Unreadable {}
+    if (try std.url.parse(jwks)) is .Err(_) { fail Unreadable {} }
+    .Document { issuer: given_text(v, "issuer")? ?? fail Unreadable {}, jwks }
+}
+
+/// What a status is called.
+priv fn reason_of(status: u64) -> str {
+    match status {
+        200 => "OK", 201 => "Created", 202 => "Accepted", 203 => "Non Authoritative Information", 204 => "No Content", 205 => "Reset Content", 206 => "Partial Content"
+        300 => "Multiple Choices", 301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified", 307 => "Temporary Redirect", 308 => "Permanent Redirect"
+        400 => "Bad Request", 401 => "Unauthorized", 402 => "Payment Required", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 406 => "Not Acceptable", 407 => "Proxy Authentication Required"
+        408 => "Request Timeout", 409 => "Conflict", 410 => "Gone", 411 => "Length Required", 412 => "Precondition Failed", 413 => "Payload Too Large", 414 => "URI Too Long", 415 => "Unsupported Media Type"
+        416 => "Range Not Satisfiable", 417 => "Expectation Failed", 418 => "I'm a teapot", 421 => "Misdirected Request", 422 => "Unprocessable Entity", 423 => "Locked", 424 => "Failed Dependency", 425 => "Too Early", 426 => "Upgrade Required"
+        428 => "Precondition Required", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large", 451 => "Unavailable For Legal Reasons"
+        500 => "Internal Server Error", 501 => "Not Implemented", 502 => "Bad Gateway", 503 => "Service Unavailable", 504 => "Gateway Timeout", 505 => "HTTP Version Not Supported", 507 => "Insufficient Storage", 508 => "Loop Detected", 511 => "Network Authentication Required"
+        _ => "Unknown"
+    }
+}

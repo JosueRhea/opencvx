@@ -131,9 +131,9 @@ priv fn wish_fields() -> Vec<Slot> { [need("path", .Text), need("args", .Any), m
 
 /// The claim of a request, the deployment it is for, and what that deployment makes of the claim.
 /// Bodies are read in between, because the reference complains about them first.
-priv fn visitor(mut f: Finder, hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request, t: Token) -> (blod.store.Deployment, blod.Caller) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn visitor(mut f: Finder, hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request, t: Token) -> (blod.store.Deployment, blod.Caller) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let d = f.find(hub, mut c, r, t.key())?
-    let who = caller_of(d, t)?
+    let who = caller_of(hub, mut k, mut c, d, r, t)?
     (d, who)
 }
 
@@ -142,13 +142,14 @@ priv fn call_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
     let t = token_of(r)?
     let fields: Vec<Slot> = if timed { [need("path", .Text), need("args", .Any), need("ts", .Text), may("format", .Text)] } else { wish_fields() }
     let got = read_body(r, if timed { "UdfPostWithTsRequest" } else { "UdfPostRequest" }, fields)?
-    let (d, who) = visitor(mut f, hub, mut c, r, t)?
+    // The action has run: who called it is settled, even if the token is over by now.
+    if done is .Some(o) { return .Some(outcome_answer(o, format_of(opt_text_at(got, fields.len() - 1), default_format(cl))?)) }
+    let (d, who) = visitor(mut f, hub, mut k, mut c, r, t)?
     let path = check_path(text_at(got, 0))?
     let at: Option<u64> = if timed { .Some(readable_ts(mut c, d, text_at(got, 2))?) } else { .None }
     let internal = who is .Admin(_)
     let format = format_of(opt_text_at(got, fields.len() - 1), default_format(cl))?
     let w = Wish { path, args: text_at(got, 1), component: "", kind, internal }
-    if done is .Some(o) { return .Some(outcome_answer(o, format)) }
     if kind is .Action {
         match wished(mut k, mut c, d, who, w)? {
             .Ok(call) => {
@@ -185,7 +186,7 @@ priv fn query_ts(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net
 priv fn query_batch(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, cl: Client) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let t = token_of(r)?
     let got = read_body(r, "QueryBatchArgs", [need("queries", .Each { name: "UdfPostRequest", fields: wish_fields() })])?
-    let (d, who) = visitor(mut f, hub, mut c, r, t)?
+    let (d, who) = visitor(mut f, hub, mut k, mut c, r, t)?
     let items: Vec<Vec<Got>> = match got.get_cloned(0) { .Some(g) => match g { .Each(items) => items, _ => [] }, .None => [] }
     let paths: Vec<str> = []
     let formats: Vec<Format> = []
@@ -240,7 +241,7 @@ priv fn internal_error(why: str) -> blod.ApiError needs { std.sys.Stdio } {
 priv fn call_as_admin(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, cl: Client) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let t = token_of(r)?
     let got = read_body(r, "UdfPostRequestWithComponent", [may("componentPath", .Text), need("path", .Text), need("args", .Any), may("format", .Text)])?
-    let (d, who) = visitor(mut f, hub, mut c, r, t)?
+    let (d, who) = visitor(mut f, hub, mut k, mut c, r, t)?
     if !(who is .Admin(_)) { fail not_admin() }
     let component = text_at(got, 0)
     if component != "" { for part in component.split("/") { if bad_identifier(part) is .Some(why) { fail bad("InvalidComponentPath", why) } } }
@@ -255,7 +256,7 @@ priv fn call_by_path(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.D
     let id = std.bytes.to_str(raw) ?? fail bad("BadPathArgs", "Invalid UTF-8 in `functionIdentifier`")
     let t = token_of(r)?
     let got = read_body(r, "UdfPostRequestArgsOnly", [need("args", .Any), may("format", .Text)])?
-    let (d, who) = visitor(mut f, hub, mut c, r, t)?
+    let (d, who) = visitor(mut f, hub, mut k, mut c, r, t)?
     let slash = id.rfind("/") ?? fail bad("MissingIdentifier", "Path or function name not provided in path, e.g. /api/run/messages/list")
     let path = check_path("${id[0..slash]}:${id[slash + 1..]}")?
     let internal = who is .Admin(_)

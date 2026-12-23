@@ -106,6 +106,7 @@ pub fn who_is(c: blod.Caller) -> str {
         .Anonymous => ""
         .User(claims) => "user $claims"
         .Admin(acting_as) => match acting_as { .Some(a) => "admin as $a", .None => "admin" }
+        .Unknown(why) => "unknown $why"
     }
 }
 

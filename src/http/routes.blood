@@ -41,7 +41,7 @@ priv fn bare(move path: str, move methods: str) -> Route { Route { path, methods
 priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", size: .Site, slow: true, cors: false } }
 
 /// The first that fits counts.
-const ROUTES: [Route; 45] = [
+const ROUTES: [Route; 47] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -85,6 +85,8 @@ const ROUTES: [Route; 45] = [
     api("/api/delete_tables", "POST", .Large, false)
     // Everything that is not below /api.
     api("/", "GET,HEAD", .None, false)
+    api("/api/check_admin_key", "GET,HEAD", .None, false)
+    bare("/.well-known/jwks.json", "GET,HEAD")
     api("/instance_name", "GET,HEAD", .None, false)
     api("/instance_version", "GET,HEAD", .None, false)
     api("/echo", "POST", .Stream, true)

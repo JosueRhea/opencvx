@@ -35,6 +35,8 @@ pub enum Event {
     /// A mutation has ended. `text` is the message about it, `ts` when it committed.
     Mutated { text: str, ts: Option<u64> }
     Acted { text: str }
+    /// The keys that the session waits for are here, or will not come.
+    Vouched
 }
 
 pub struct Slot {
@@ -69,6 +71,7 @@ pub struct Hub {
     pub live: std.sync.Mutex<blod.sync.Live>
     /// Sessions that wait until the sockets have caught up.
     pub late: std.sync.Mutex<Vec<u64>>
+    pub keys: std.sync.Mutex<blod.auth.Keys>
 }
 
 pub struct Config {
@@ -219,7 +222,7 @@ pub fn Slot.push(mut s: Slot, move given: Option<Event>) -> Pushed {
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { jobs, actions, outs, slots, flows, waker, node, live, late, acts, .. } = move h
+    let Hub { jobs, actions, outs, slots, flows, waker, node, live, late, acts, keys, .. } = move h
     jobs.release()
     actions.release()
     outs.release()
@@ -227,6 +230,7 @@ pub fn Hub.close(move h: Hub) {
     let _ = std.sync.Mutex.into_inner(move flows)
     let _ = std.sync.Mutex.into_inner(move live)
     let _ = std.sync.Mutex.into_inner(move late)
+    let _ = std.sync.Mutex.into_inner(move keys)
     waker.release()
     let _ = std.sync.Mutex.into_inner(move acts)
     node.release()

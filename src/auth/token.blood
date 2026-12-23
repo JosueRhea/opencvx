@@ -1,0 +1,256 @@
+/// JSON Web Tokens and key sets as they are written. Nothing here says that a token is genuine.
+namespace blod.auth
+
+/// The text is not what it should be.
+@derive(Copy)
+struct Unreadable {}
+
+priv fn holds(list: [str], s: str) -> bool { list.any({ x => x == s }) }
+
+/// A field, unless it is null.
+priv fn given(v: blod.Val, key: str) -> Option<view blod.Val> {
+    match v.field(key) { .Some(x) => if x is .Null { .None } else { .Some(x) }, .None => .None }
+}
+
+priv fn given_text(v: blod.Val, key: str) -> Option<str> fails { Unreadable } {
+    let .Some(x) = given(v, key) else { return .None }
+    let .Str(s) = x else { fail Unreadable {} }
+    .Some(s.clone())
+}
+
+const MAX_DEPTH: u64 = 100
+
+/// JSON without any special meaning. Of a field given twice the last one counts, but one of `single`
+/// may come only once in the outermost object.
+priv fn plain_json(text: [u8], single: [str]) -> blod.Val fails { Unreadable } {
+    let clean = std.text.from_utf8_slice(text) ?? fail Unreadable {}
+    let p = std.json.Pull.with_surrogates(clean, .Reject)
+    try {
+        let v = plain_value(mut p, single, 0)?
+        if !p.at_end() { fail Unreadable {} }
+        v
+    } catch {
+        std.json.Bad { .. } => fail Unreadable {}
+        Unreadable {} => fail Unreadable {}
+    }
+}
+
+priv fn plain_value(mut p: std.json.Pull, single: [str], depth: u64) -> blod.Val fails { Unreadable, std.json.Bad } {
+    if depth > MAX_DEPTH { fail Unreadable {} }
+    match p.peek_kind()? {
+        .Null => { p.read_null()?; .Null }
+        .Bool => .Bool(p.read_bool()?)
+        .Number => {
+            let n = p.read_f64()?
+            if n - n != 0.0 { fail Unreadable {} }
+            .Num(n)
+        }
+        .Str => .Str(p.read_str()?)
+        .Array => {
+            let items: Vec<blod.Val> = []
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { items.push(plain_value(mut p, single, depth + 1)?) }
+            .List(items)
+        }
+        .Object => {
+            // A client chooses the names, so finding doubles must not take a pass for each of them.
+            let all: Vec<blod.Field> = []
+            p.enter_object()?
+            while p.next_field_key()? is .Some(raw) {
+                let key = std.json.key_str(raw)?
+                if depth == 0 && holds(single, key) && all.any({ f => f.key == key }) { fail Unreadable {} }
+                all.push(blod.Field { key, val: plain_value(mut p, single, depth + 1)? })
+            }
+            all.sort_by({ a, b => a.key.cmp(b.key) })
+            let fields: Vec<blod.Field> = []
+            for f in move all {
+                let n = fields.len()
+                if n > 0 && fields[n - 1].key == f.key { fields[n - 1] = f } else { fields.push(f) }
+            }
+            .Obj(fields)
+        }
+    }
+}
+
+/// Like `Val.json`, but what looks special stays what it is.
+priv fn push_plain(mut out: std.bytes.Bytes, v: blod.Val) {
+    match v {
+        .Num(x) => if x == 0.0 && x.to_bits() != 0 { out.push_str("-0.0") } else { blod.push_num(mut out, x) }
+        .List(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                push_plain(mut out, items[i])
+            }
+            out.push_byte(']')
+        }
+        .Obj(fields) => push_fields(mut out, fields)
+        _ => v.push_json(mut out)
+    }
+}
+
+/// An object with its fields in this order.
+priv fn push_fields(mut out: std.bytes.Bytes, fields: [blod.Field]) {
+    out.push_byte('{')
+    for i in 0..fields.len() {
+        if i > 0 { out.push_byte(',') }
+        std.json.push_str(mut out, fields[i].key)
+        out.push_byte(':')
+        push_plain(mut out, fields[i].val)
+    }
+    out.push_byte('}')
+}
+
+priv fn fields_json(fields: [blod.Field]) -> str {
+    let out = std.bytes.Bytes.new()
+    push_fields(mut out, fields)
+    out.into_str_lossy()
+}
+
+/// What a token says about itself.
+struct Payload {
+    iss: Option<str>
+    sub: Option<str>
+    aud: Vec<str>
+    exp: Option<f64>
+    nbf: Option<f64>
+    iat: Option<f64>
+    all: blod.Val
+}
+
+struct Header {
+    alg: str
+    kid: Option<str>
+    typ: Option<str>
+    /// It asks for something beyond a plain signature.
+    more: bool
+}
+
+const REGISTERED: [str; 7] = ["iss", "sub", "aud", "exp", "nbf", "iat", "jti"]
+/// The year 262142. No calendar here goes further, and the official backend dies of such a date.
+const LAST_DATE: f64 = 8210266876799.0
+
+priv fn part(jwt: str, i: u64) -> Vec<u8> fails { Unreadable } {
+    let from = 0u64
+    for _ in 0..i { from = (jwt.find_from(".", from) ?? fail Unreadable {}) + 1 }
+    let to = jwt.find_from(".", from) ?? jwt.len()
+    std.enc.base64_decode_vec(std.bytes.of_str(jwt[from..to].clone()), .UrlNoPad) ?? fail Unreadable {}
+}
+
+/// How many parts `jwt` has.
+priv fn parts_of(jwt: str) -> u64 {
+    let n = 1u64
+    for i in 0..jwt.len() { if jwt.byte(i) == '.' { n += 1 } }
+    n
+}
+
+priv fn date_at(v: blod.Val, key: str) -> Option<f64> fails { Unreadable } {
+    let .Some(x) = given(v, key) else { return .None }
+    let .Num(n) = x else { fail Unreadable {} }
+    if n < 0.0 || n > LAST_DATE { fail Unreadable {} }
+    .Some(std.f64.trunc(n))
+}
+
+priv fn payload_of(jwt: str) -> Payload fails { Unreadable } {
+    let v = plain_json(part(jwt, 1)?, REGISTERED)?
+    if !(v is .Obj(_)) { fail Unreadable {} }
+    let aud: Vec<str> = []
+    if given(v, "aud") is .Some(x) {
+        match x {
+            .Str(s) => aud.push(s.clone())
+            .List(xs) => for a in xs {
+                let .Str(s) = a else { fail Unreadable {} }
+                aud.push(s.clone())
+            }
+            _ => fail Unreadable {}
+        }
+    }
+    let _ = given_text(v, "jti")?
+    Payload { iss: given_text(v, "iss")?, sub: given_text(v, "sub")?, aud, exp: date_at(v, "exp")?, nbf: date_at(v, "nbf")?, iat: date_at(v, "iat")?, all: v }
+}
+
+const ALGORITHMS: [str; 14] = ["none", "HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256", "PS384", "PS512", "EdDSA"]
+const HEADER_TEXTS: [str; 6] = ["typ", "cty", "kid", "jku", "x5u", "x5t"]
+
+/// `eddsa` says whether that is an algorithm: the two kinds of providers disagree.
+priv fn header_of(jwt: str, eddsa: bool) -> Header fails { Unreadable } {
+    let v = plain_json(part(jwt, 0)?, ["alg", "typ", "cty", "kid", "jku", "x5u", "x5t", "x5c", "crit"])?
+    let alg = given_text(v, "alg")? ?? fail Unreadable {}
+    if !holds(ALGORITHMS, alg) || (alg == "EdDSA" && !eddsa) { fail Unreadable {} }
+    for key in HEADER_TEXTS { let _ = given_text(v, key)? }
+    for key in ["crit", "x5c"] {
+        if given(v, key) is .Some(x) {
+            let .List(items) = x else { fail Unreadable {} }
+            for i in items { if !(i is .Str(_)) { fail Unreadable {} } }
+        }
+    }
+    Header { alg, kid: given_text(v, "kid")?, typ: given_text(v, "typ")?, more: given(v, "crit") is .Some(_) || given(v, "cty") is .Some(_) }
+}
+
+/// A public key. `a` and `b` are the modulus and the exponent, or the coordinates.
+pub struct Key {
+    kid: Option<str>
+    /// `RSA`, `P-256`, `P-384`, `Ed25519`, or what else there is.
+    kind: str
+    alg: Option<str>
+    signs: bool
+    a: Vec<u8> = []
+    b: Vec<u8> = []
+}
+
+/// More keys than this in one set are not looked at.
+const MAX_KEYS: u64 = 1000
+
+/// A key set. With `strict` one bad key spoils it, otherwise such a key is left out.
+priv fn keys_of(body: [u8], strict: bool) -> Vec<Key> fails { Unreadable } {
+    let v = plain_json(body, [])?
+    let .Some(.List(items)) = v.field("keys") else { fail Unreadable {} }
+    let out: Vec<Key> = []
+    for i in items {
+        if out.len() >= MAX_KEYS { break }
+        let k: Option<Key> = try { .Some(key_of(i)?) } catch { Unreadable {} => .None }
+        if k is .Some(k) { out.push(k.clone()) } else if strict { fail Unreadable {} }
+    }
+    out
+}
+
+priv fn key_of(v: blod.Val) -> Key fails { Unreadable } {
+    let kty = given_text(v, "kty")? ?? fail Unreadable {}
+    let alg = given_text(v, "alg")?
+    if alg is .Some(a) && !holds(ALGORITHMS, a) { fail Unreadable {} }
+    let k = Key { kid: given_text(v, "kid")?, kind: kty.clone(), alg, signs: (given_text(v, "use")? ?? "sig") == "sig" }
+    match kty {
+        "RSA" => {
+            k.a = number_at(v, "n")?
+            k.b = number_at(v, "e")?
+        }
+        "EC" => {
+            k.kind = given_text(v, "crv")? ?? fail Unreadable {}
+            if k.kind != "P-256" && k.kind != "P-384" && k.kind != "P-521" { fail Unreadable {} }
+            k.a = number_at(v, "x")?
+            k.b = number_at(v, "y")?
+        }
+        "OKP" => {
+            k.kind = given_text(v, "crv")? ?? fail Unreadable {}
+            if k.kind != "Ed25519" { fail Unreadable {} }
+            k.a = number_at(v, "x")?
+        }
+        "oct" => { let _ = number_at(v, "k")? }
+        _ => fail Unreadable {}
+    }
+    k
+}
+
+priv fn number_at(v: blod.Val, key: str) -> Vec<u8> fails { Unreadable } {
+    std.enc.base64_decode_vec(std.bytes.of_str(given_text(v, key)? ?? fail Unreadable {}), .UrlNoPad) ?? fail Unreadable {}
+}
+
+/// Whether `k` made the signature of `jwt` with `alg`.
+priv fn signed(k: Key, jwt: str, alg: str) -> bool needs { blod.exec.Jsx } {
+    let (n, kind) = match alg { "RS256" => (1i32, "RSA"), "ES256" => (2i32, "P-256"), "ES384" => (3i32, "P-384"), "EdDSA" => (4i32, "Ed25519"), _ => return false }
+    if k.kind != kind || parts_of(jwt) != 3 { return false }
+    let dot = jwt.rfind(".") ?? return false
+    let signature: Vec<u8> = part(jwt, 2) ?? return false
+    let data = std.bytes.of_str(jwt[0..dot].clone())
+    blod.exec.Jsx.auth_verify(n, k.a, k.b, signature, data) != 0
+}

@@ -447,11 +447,7 @@ priv fn evaluate_auth(mut k: blod.exec.Caches, m: Module, env: blod.Val) -> blod
     if !(v is .Obj(_)) { fail bad("InvalidAuthConfig", "$invalid${list}invalid type: ${described(v)}, expected struct SerializedAuthConfig ") }
     if !is_set(v, "providers") { fail bad("InvalidAuthConfig", "$invalid${list}missing field `providers` ") }
     let .List(providers) = at(v, ["providers"]) else { fail bad("InvalidAuthConfig", "$invalid${list}invalid type: ${described(at(v, ["providers"]))}, expected a sequence ") }
-    let out: Vec<blod.Val> = []
-    for p in providers {
-        out.push(read_provider(p) ?? fail bad("InvalidAuthConfig", "$invalid${list}data did not match any variant of untagged enum SerializedAuthInfo "))
-    }
-    .List(out)
+    blod.auth.read_providers(providers)?
 }
 
 priv fn missing_variable(error: str) -> Option<str> {
@@ -460,26 +456,6 @@ priv fn missing_variable(error: str) -> Option<str> {
     let tail: str = error[from + mark.len()..].clone()
     let end = tail.find("\n") ?? tail.len()
     .Some(tail[0..end].clone())
-}
-
-/// A provider without what the server does not know, or `None` when it is not one.
-priv fn read_provider(p: blod.Val) -> Option<blod.Val> {
-    if text(p, "type") == "customJwt" {
-        let out = jo([("type", js("customJwt"))])
-        for key in ["issuer", "jwks", "algorithm"] {
-            let v = at(p, [key.clone()])
-            if !(v is .Str(_)) { return .None }
-            out.set(key, .Some(v))
-        }
-        if text(p, "algorithm") != "RS256" && text(p, "algorithm") != "ES256" && text(p, "algorithm") != "ES384" { return .None }
-        if is_set(p, "applicationID") {
-            if !(at(p, ["applicationID"]) is .Str(_)) { return .None }
-            out.set("applicationID", .Some(at(p, ["applicationID"])))
-        }
-        return .Some(out)
-    }
-    if !(at(p, ["domain"]) is .Str(_)) || !(at(p, ["applicationID"]) is .Str(_)) { return .None }
-    .Some(jo([("applicationID", at(p, ["applicationID"])), ("domain", at(p, ["domain"]))]))
 }
 
 /// A value the way a type error names it.

@@ -85,7 +85,7 @@ priv fn standstill(meta: blod.store.Meta) -> Option<str> { if blod.deploy.is_pau
 
 /// Runs a function that comes with the server.
 priv fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> Result<str, blod.UdfError> needs { Env } fails { blod.StoreError } {
-    if !(call.caller is .Admin(_)) { return .Err(refusal("You don't have permission to perform this operation.")) }
+    if call.caller != .Admin(.None) { return .Err(refusal("You don't have permission to perform this operation.")) }
     let (module, name) = split_path(call.path)
     try {
         if blod.data.system(mut tx, meta, mut c, "${module["_system/".len()..]}:$name", call.args)? is .Some(json) { return .Ok(json) }
@@ -110,7 +110,7 @@ pub fn http_action(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, dep: u64,
             return
         }
         let body: Vec<u8> = match r.body { .Some(b) => b.clone(), .None => [] }
-        let call = blod.Call { dep, component, path: "http.js:default", kind: .HttpAction, args: .Null, caller: r.caller.clone(), request_id: r.request_id.clone(), allow_internal: true, journal: .None }
+        let call = blod.Call { dep, component, path: "http.js:default", kind: .HttpAction, args: .Null, caller: blod.auth.across(r.caller, component, component), request_id: r.request_id.clone(), allow_internal: true, journal: .None }
         begin(hub, mut k, mut c, call, .Site(r.conn), 0, request_fields(r, route), body)?
     } else {
         site_text(hub, r.conn, 404, standstill(meta) ?? "This Convex deployment does not have HTTP actions enabled.")

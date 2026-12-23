@@ -1,0 +1,147 @@
+/// The tokens a function can ask for: `signJwt`, and those for services of the Convex cloud.
+namespace blod.auth
+
+priv fn refusal(text: str) -> blod.UdfError { blod.UdfError { message: text.clone(), data: .None } }
+
+/// The key with which a deployment signs. It follows from the secret, so every node has it.
+struct Signer {
+    secret: [u8; 32]
+    x: str
+    y: str
+    kid: str
+}
+
+priv fn signer(secret: [u8]) -> Signer needs { blod.exec.Jsx } fails { blod.StoreError } {
+    // Hardly any number is not a key, but then the next one is.
+    for i in 0..8u64 {
+        let s = std.crypto.hmac_sha256(secret, "signing key $i")
+        let point = [0u8; 64]
+        if blod.exec.Jsx.auth_public(s, mut point) == 0 { continue }
+        let x = std.enc.base64_str(point[0..32], .UrlNoPad)
+        let y = std.enc.base64_str(point[32..64], .UrlNoPad)
+        // RFC 7638.
+        let kid = std.enc.base64_str(std.crypto.sha256(std.bytes.of_str("{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"$x\",\"y\":\"$y\"}")), .UrlNoPad)
+        return Signer { secret: s, x, y, kid }
+    }
+    fail blod.StoreError { why: "no signing key", unknown: false }
+}
+
+/// The public keys of a deployment, as `/.well-known/jwks.json` shows them.
+pub fn public_keys(secret: [u8]) -> str needs { blod.exec.Jsx } fails { blod.StoreError } {
+    let s = signer(secret)?
+    "{\"keys\":[{\"use\":\"sig\",\"alg\":\"ES256\",\"kid\":\"${s.kid}\",\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"${s.x}\",\"y\":\"${s.y}\"}]}"
+}
+
+/// Answers the system calls about tokens as JSON. `None` when `op` is none of them.
+pub fn syscall(mut c: blod.store.Db, meta: blod.store.Meta, call: blod.Call, op: str, args: str) -> Option<str> needs { blod.exec.Jsx, blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let outside = call.kind is .Action | .HttpAction
+    match op {
+        "1.0/signJwt" => {
+            if call.kind is .Query { fail refusal("signJwt() can't be called from a query. Call it from a mutation or action.") }
+            .Some(sign(mut c, meta, call, args)?)
+        }
+        "1.0/getDeploymentJwks" => .Some(public_keys(blod.store.deployment_at(mut c, call.dep)?.secret)?)
+        "1.0/createServiceToken" if outside => {
+            let what = "Invalid arguments for `createServiceToken`:"
+            fail refusal(match service_in(args) {
+                .None => "$what missing field `service`"
+                .Some(.Str(s)) => if s == "ai-gateway" { "`getServiceToken(\"ai-gateway\")` requires an authenticated local deployment. Run `npx convex login`, then restart `npx convex dev`." } else {
+                    "Tokens for the \"$s\" integration aren't available on this deployment because integrations are a Convex Cloud service."
+                }
+                _ => "$what data did not match any variant of untagged enum TokenService"
+            })
+        }
+        "1.0/getServiceUrl" if outside => {
+            let what = "Invalid arguments for `getServiceUrl`:"
+            match service_in(args) {
+                .None => fail refusal("$what missing field `service`")
+                .Some(.Str(s)) => {
+                    if s != "ai-gateway" { fail refusal("$what unknown variant `$s`, expected `ai-gateway`") }
+                    .Some("\"https://ai-gateway.convex.dev\"")
+                }
+                .Some(v) => fail refusal("$what invalid type: ${described(v)}, expected string or map")
+            }
+        }
+        _ => .None
+    }
+}
+
+priv fn service_in(args: str) -> Option<blod.Val> {
+    let v = plain_json(std.bytes.of_str(args), []) ?? return .None
+    match v.field("service") { .Some(s) => .Some(s.to_owned()), .None => .None }
+}
+
+/// A value as a type error names it.
+priv fn described(v: blod.Val) -> str {
+    match v {
+        .Null => "null"
+        .Bool(b) => "boolean `$b`"
+        .Num(n) => {
+            let shown = std.bytes.Bytes.new()
+            blod.push_num(mut shown, n)
+            "${if n == n.floor() { "integer" } else { "floating point" }} `${shown.into_str_lossy()}`"
+        }
+        .Str(s) => "string ${blod.sync.quote(s)}"
+        .List(_) => "sequence"
+        _ => "map"
+    }
+}
+
+const MAX_LIFE: f64 = 3600.0
+const MAX_TOKEN: u64 = 8000
+
+priv fn sign(mut c: blod.store.Db, meta: blod.store.Meta, call: blod.Call, args: str) -> str needs { blod.exec.Jsx, blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let what = "Invalid arguments for signJwt:"
+    let v = plain_json(std.bytes.of_str(args), []) ?? fail refusal("$what malformed JSON")
+    let claims: Vec<blod.Field> = match v.field("claims") {
+        .None => []
+        .Some(.Obj(fields)) => fields.clone()
+        .Some(x) => fail refusal("$what invalid type: ${described(x)}, expected a map")
+    }
+    let life = match v.field("expiresInSeconds") {
+        .None => fail refusal("$what missing field `expiresInSeconds`")
+        .Some(.Num(n)) => n
+        .Some(x) => fail refusal("$what invalid type: ${described(x)}, expected f64")
+    }
+    if !(life >= 1.0) { fail refusal("$what expiresInSeconds must be a number of seconds, at least 1") }
+    check_claims(claims)?
+    if life > MAX_LIFE { fail refusal("expiresInSeconds must be between 1 second and 3600 seconds") }
+    if !claims.any({ f => f.key == "jti" }) {
+        let salt = std.sys.Random.bytes(16) ?? fail blod.StoreError { why: "no entropy", unknown: false }
+        claims.push(blod.Field { key: "jti", val: .Str(std.enc.base64_str(salt, .UrlNoPad)) })
+    }
+    let now = (std.time.wall_ns() / 1_000_000_000).to_f64()
+    let url = blod.deploy.cloud_url(meta)
+    claims.push(blod.Field { key: "iss", val: .Str(if call.component == "" { url } else { "$url/components/${call.component}" }) })
+    claims.push(blod.Field { key: "iat", val: .Num(now) })
+    claims.push(blod.Field { key: "exp", val: .Num(now + life.floor()) })
+    let key = signer(blod.store.deployment_at(mut c, call.dep)?.secret)?
+    let head = "{\"alg\":\"ES256\",\"typ\":\"JWT\",\"kid\":\"${key.kid}\"}"
+    let data = "${std.enc.base64_str(std.bytes.of_str(head), .UrlNoPad)}.${std.enc.base64_str(std.bytes.of_str(fields_json(claims)), .UrlNoPad)}"
+    let signature = [0u8; 64]
+    if blod.exec.Jsx.auth_sign(key.secret, std.bytes.of_str(data), mut signature) == 0 { fail blod.StoreError { why: "cannot sign", unknown: false } }
+    let token = "$data.${std.enc.base64_str(signature, .UrlNoPad)}"
+    if token.len() > MAX_TOKEN { fail refusal("The token is ${token.len()} bytes, over the $MAX_TOKEN byte limit") }
+    "\"$token\""
+}
+
+priv fn claim(claims: [blod.Field], key: str) -> Option<blod.Val> {
+    let i = claims.find_index({ f => f.key == key }) ?? return .None
+    .Some(claims[i].val.clone())
+}
+
+priv fn is_word(v: blod.Val) -> bool { match v { .Str(s) => s != "", _ => false } }
+
+/// Refuses claims that are not the function's to make, or that say nothing.
+priv fn check_claims(claims: [blod.Field]) fails { blod.UdfError } {
+    for key in ["iss", "iat", "exp"] { if claim(claims, key) is .Some(_) { fail refusal("The '$key' claim is set by Convex and can't be provided") } }
+    for f in claims {
+        let low = f.key.ascii_lower_str()
+        if low.starts_with("convex") || low.starts_with("cvx") { fail refusal("The '${f.key}' claim can't be provided: claim names starting with 'convex' or 'cvx' are reserved") }
+    }
+    for key in ["sub", "jti"] { if claim(claims, key) is .Some(v) && !is_word(v) { fail refusal("The '$key' claim must be a non-empty string") } }
+    if claim(claims, "nbf") is .Some(_) { fail refusal("The 'nbf' claim is reserved by Convex and can't be provided") }
+    let .Some(aud) = claim(claims, "aud") else { fail refusal("The 'aud' claim is required. Set it to the audience that verifies the token.") }
+    let good = match aud { .List(xs) => xs.len() > 0 && xs.all({ x => is_word(x) }), _ => is_word(aud) }
+    if !good { fail refusal("The 'aud' claim must be a non-empty string or a non-empty array of non-empty strings") }
+}

@@ -90,12 +90,12 @@ test "a key works for its own deployment only" {
     let a = blod.store.Deployment { id: 1, name: "a", secret: [1] }
     let b = blod.store.Deployment { id: 2, name: "b", secret: [2] }
     let key = admin_key(a)
-    assert caller_of(a, .Admin { key: key.clone(), acting_as: .None })? == .Admin(.None)
+    check_key(a, key)?
+    check_key(a, key.ascii_upper_str().replace("A|", "a|"))?
     for d in [b, blod.store.Deployment { id: 3, name: "a", secret: [2] }] {
-        assert why(try { let _ = caller_of(d, .Admin { key: key.clone(), acting_as: .None })?; .Ok("in") } catch { e => .Err(e) }).starts_with("401 BadAdminKey")
+        assert why(try { check_key(d, key)?; .Ok("in") } catch { e => .Err(e) }).starts_with("401 BadAdminKey")
     }
-    assert why(try { let _ = caller_of(a, .User("e30.e30.AA"))?; .Ok("in") } catch { e => .Err(e) }).starts_with("401 NoAuthProvider")
-    assert why(try { let _ = caller_of(a, .User("a.b.c"))?; .Ok("in") } catch { e => .Err(e) }).starts_with("401 InvalidAuthHeader")
+    for bad in ["", "|", "a", "A|${key[2..]}", "$key ", key[0..key.len() - 1].clone()] { assert why(try { check_key(a, bad)?; .Ok("in") } catch { e => .Err(e) }).starts_with("401 BadAdminKey") }
 }
 
 test "the host names the deployment" {

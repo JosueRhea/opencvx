@@ -2225,3 +2225,5 @@ uint64_t jsx_schema_len() { return sizeof kSchemaText; }
 void jsx_schema_copy(uint8_t* dst, size_t n) { memcpy(dst, kSchemaText, std::min(n, sizeof kSchemaText)); }
 
 }  // extern "C"
+
+#include "auth.cpp"
