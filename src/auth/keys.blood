@@ -79,7 +79,6 @@ struct Entry {
 }
 
 /// What one deployment has here.
-@derive(Copy)
 struct Share {
     entries: u64 = 0
     bytes: u64 = 0
