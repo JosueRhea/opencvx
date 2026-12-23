@@ -37,6 +37,7 @@ pub struct Tx {
 }
 
 /// Documents that were read of one table. `gets` are those asked for by their ID.
+@derive(Copy)
 priv struct Seen { tablet: u32, docs: u64 = 0, bytes: u64 = 0, gets: u64 = 0 }
 
 /// A document that a validator on trial refuses.

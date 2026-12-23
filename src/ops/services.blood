@@ -158,7 +158,7 @@ priv fn posthog_errors_post(config: blod.Val, s: Sender, events: [Told]) -> Post
         push_raw(mut p, "convex_deployment_type", "null")
         push_text(mut p, "convex_request_id", c.request)
         p.push_byte('}')
-        all.push("{\"event\":\"$$exception\",\"distinct_id\":${blod.sync.quote(if c.user == "" { s.name.clone() } else { c.user.clone() })},\"timestamp\":\"${iso(e.ms)}\",\"properties\":${p.into_str_lossy()}}")
+        all.push("{\"event\":\"$$exception\",\"distinct_id\":${if c.user == "" { blod.sync.quote(s.name) } else { blod.sync.quote(c.user) }},\"timestamp\":\"${iso(e.ms)}\",\"properties\":${p.into_str_lossy()}}")
     } }
     Post { url: "${host_of(config)}/i/v0/e/", headers: [JSON, AGENT], body: "{\"api_key\":${blod.sync.quote(blod.store.text_of(config, "apiKey"))},\"batch\":[${std.text.join(all, ",")}]}" }
 }

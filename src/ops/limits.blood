@@ -190,23 +190,23 @@ priv fn list_limits(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
 }
 
 /// The limit of a request that names one: its ID, and what it is now.
-priv fn named_limit(mut t: Turn, mut c: blod.store.Db, id: str) -> (blod.DocId, blod.Val) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn named_limit(mut t: Turn, mut c: blod.store.Db, name: str) -> (blod.DocId, blod.Val) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
     let unknown = blod.http.bad("InvalidId", "Invalid ID for table $LIMITS")
-    let .Some(id) = blod.DocId.decode(id) else { fail unknown }
+    let .Some(id) = blod.DocId.decode(name) else { fail unknown }
     if blod.data.system_table(id.table) != .Some(LIMITS) { fail unknown }
     let doc = t.read(mut c, id)?
     (id, doc ?? fail blod.ApiError { status: 404, code: "UsageLimitNotFound", message: "The usage limit couldn't be found." })
 }
 
 /// `/api/v1/create_usage_limit`, or `update_usage_limit` if there is an `id`.
-priv fn put_limit(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, id: Option<str>) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn put_limit(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, asked: Option<str>) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let config = read_limit(r)?
     let d = blod.http.administered(hub, mut c, mut f, r)?
     let w = usage_here(hub, mut c, d.id)?
     watch_limits(mut c, d.id)?
     for tries in 0..MAX_TURNS {
         let t = Turn.begin(mut k, mut c, d.id)?
-        let old: Option<(blod.DocId, blod.Val)> = match id { .Some(id) => .Some(named_limit(mut t, mut c, id)?), .None => .None }
+        let old: Option<(blod.DocId, blod.Val)> = match asked { .Some(id) => .Some(named_limit(mut t, mut c, id)?), .None => .None }
         check_limit(config, w)?
         for x in t.all(mut c, LIMITS)? {
             if old is .Some(o) && blod.store.text_of(x, "_id") == o.0.encode() { continue }
@@ -234,12 +234,12 @@ priv fn put_limit(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, 
 }
 
 /// `/api/v1/delete_usage_limit`
-priv fn delete_limit(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, id: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn delete_limit(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, name: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let d = blod.http.administered(hub, mut c, mut f, r)?
     watch_limits(mut c, d.id)?
     for tries in 0..MAX_TURNS {
         let t = Turn.begin(mut k, mut c, d.id)?
-        let (id, old) = named_limit(mut t, mut c, id)?
+        let (id, old) = named_limit(mut t, mut c, name)?
         t.write(mut c, id, .None)?
         t.tell(Event.new(k.by, "delete_usage_limit", [("id", .Str(id.encode())), ("config", bare(old))]))?
         if !t.commit(mut c, tries)? { continue }

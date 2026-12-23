@@ -416,7 +416,7 @@ priv fn create_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
         if !t.commit(mut c, tries)? { continue }
         announce(mut c, d.id, id, 0)?
         let more = ""
-        for f in ["hmacSecret", "roleExternalId"] { if config.field(f) is .Some(.Str(s)) { more = ",\"$f\":${blod.sync.quote(s)}" } }
+        for part in ["hmacSecret", "roleExternalId"] { if config.field(part) is .Some(.Str(s)) { more = ",\"$part\":${blod.sync.quote(s)}" } }
         return blod.http.json_text("{\"logStreamType\":${blod.sync.quote(sort)},\"id\":${blod.sync.quote(id)}$more}")
     }
     fail too_busy()
@@ -437,13 +437,13 @@ priv fn replace_sink(mut k: blod.exec.Caches, mut c: blod.store.Db, mut t: Turn,
     true
 }
 
-priv fn update_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, id: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn update_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, name: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let (sort, fields) = read_body_of(r)?
     let given = read_parts(sort, fields, true)?
     let d = blod.http.administered(hub, mut c, mut f, r)?
     for tries in 0..MAX_TURNS {
         let t = Turn.begin(mut k, mut c, d.id)?
-        let (id, old) = named_sink(mut t, mut c, id)?
+        let (id, old) = named_sink(mut t, mut c, name)?
         let is = blod.store.text_of(config_of(old), "type")
         if is != sort {
             let title: str = if place_of(TYPES, is) is .Some(i) { TITLES[i].clone() } else { "a" }
@@ -455,12 +455,12 @@ priv fn update_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
     fail too_busy()
 }
 
-priv fn rotate_secret(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, id: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn rotate_secret(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, name: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let d = blod.http.administered(hub, mut c, mut f, r)?
     let secret = random_secret()?
     for tries in 0..MAX_TURNS {
         let t = Turn.begin(mut k, mut c, d.id)?
-        let (id, old) = named_sink(mut t, mut c, id)?
+        let (id, old) = named_sink(mut t, mut c, name)?
         let config = config_of(old)
         if blod.store.text_of(config, "type") != "webhook" { fail blod.http.bad("NoSecretToRotate", "This log stream does not have a secret to rotate.") }
         config.set("hmacSecret", .Some(.Str(secret.clone())))
@@ -470,11 +470,11 @@ priv fn rotate_secret(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
     fail too_busy()
 }
 
-priv fn delete_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, id: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn delete_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, name: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let d = blod.http.administered(hub, mut c, mut f, r)?
     for tries in 0..MAX_TURNS {
         let t = Turn.begin(mut k, mut c, d.id)?
-        let (id, old) = named_sink(mut t, mut c, id)?
+        let (id, old) = named_sink(mut t, mut c, name)?
         let config = config_of(old)
         t.write(mut c, id, .None)?
         t.tell(Event.new(k.by, "delete_integration", [("id", .Str(id.encode())), ("type", part(config, "type")), ("config", audited(config))]))?

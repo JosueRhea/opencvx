@@ -128,7 +128,7 @@ priv fn push_name(mut out: std.bytes.Bytes, name: str) {
     out.push_str("\":")
 }
 priv fn push_text(mut out: std.bytes.Bytes, name: str, s: str) { push_name(mut out, name); std.json.push_str(mut out, s) }
-priv fn push_texts(mut out: std.bytes.Bytes, name: str, s: Option<str>) { push_name(mut out, name); if s is .Some(s) { std.json.push_str(mut out, s) } else { out.push_str("null") } }
+priv fn push_texts(mut out: std.bytes.Bytes, name: str, text: Option<str>) { push_name(mut out, name); if text is .Some(s) { std.json.push_str(mut out, s) } else { out.push_str("null") } }
 priv fn push_raw(mut out: std.bytes.Bytes, name: str, json: str) { push_name(mut out, name); out.push_str(json) }
 priv fn push_count(mut out: std.bytes.Bytes, name: str, n: u64) { push_name(mut out, name); out.push_str("$n") }
 priv fn push_seconds(mut out: std.bytes.Bytes, name: str, ns: f64) { push_name(mut out, name); blod.push_num(mut out, ns / 1_000_000_000.0) }

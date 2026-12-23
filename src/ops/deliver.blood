@@ -106,7 +106,7 @@ pub fn attend(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
     }
     for f in flights { blod.exec.Jsx.get_close(f.request) }
     // Others need not wait for the leases of a node that stops in peace.
-    let _ = try blod.store.query(mut c, "UPDATE sinks SET lease_until = 0 WHERE holder = $$1", [pg.Param.text(node)])
+    if (try blod.store.query(mut c, "UPDATE sinks SET lease_until = 0 WHERE holder = $$1", [pg.Param.text(node)])) is .Err(e) { std.sys.Stdio.eprintln("blod: log streams: ${e.why}") }
 }
 
 priv fn complain(x: Claim, e: blod.StoreError) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("blod: a log stream of deployment ${x.dep}: ${e.why}") }
@@ -185,7 +185,7 @@ priv fn begin(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, taken: C
                 return .None
             }
             let post = check_post(config, from, ms)
-            .Some(send(x, config, post, CHECK_NS - spent, true, x.place.clone(), false))
+            .Some(send(x, config, post, CHECK_NS - spent, true, x.place, false))
         }
         "active" if sort != "s3Export" => {
             let b = collect(mut c, t.meta, x, config, t.tx.txn.begin)?
@@ -279,8 +279,8 @@ priv fn pause_after(m: Manner, tries: u64) -> u64 needs { std.sys.Random } {
 }
 
 /// Notes whether a service listens, unless its configuration is another one by now.
-priv fn settle(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, x: Claim, config: blod.Val, why: Option<str>) needs { blod.exec.Env } fails { blod.StoreError } {
-    let x = x.clone()
+priv fn settle(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, taken: Claim, config: blod.Val, trouble: Option<str>) needs { blod.exec.Env } fails { blod.StoreError } {
+    let x = taken.clone()
     x.tries = 0
     x.began = 0
     for tries in 0..MAX_TURNS {
@@ -290,8 +290,8 @@ priv fn settle(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, x: Clai
         // Whoever has changed it has made it due again.
         if config_of(doc) != config || blod.store.text_of(part(doc, "status"), "type") != "pending" { return x.put_back(mut c, node, 0)? }
         let doc = bare(doc)
-        doc.set("status", .Some(match why { .Some(why) => map_of([("type", .Str("failed")), ("reason", .Str(why.clone()))]), .None => map_of([("type", .Str("active"))]) }))
-        if why is .None && x.place.seq == 0 {
+        doc.set("status", .Some(match trouble { .Some(why) => map_of([("type", .Str("failed")), ("reason", .Str(why.clone()))]), .None => map_of([("type", .Str("active"))]) }))
+        if trouble is .None && x.place.seq == 0 {
             // What happens from now on is sent. This is written down first: once the stream is active, people rely on it.
             let last = blod.store.query(mut c, "SELECT coalesce((SELECT last FROM log_heads WHERE dep = $$1), clock_ns() / 1000)", [blod.store.int(x.dep)])?
             x.place = Place { seq: blod.store.num(last, 0, 0), skip: 0, ts: t.tx.txn.begin, key: [] }
@@ -303,7 +303,7 @@ priv fn settle(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, x: Clai
         }
         t.write(mut c, id, .Some(doc))?
         if !t.commit(mut c, tries)? { continue }
-        return if why is .Some(_) { x.drop_it(mut c, node)? } else { x.put_back(mut c, node, 0)? }
+        return if trouble is .Some(_) { x.drop_it(mut c, node)? } else { x.put_back(mut c, node, 0)? }
     }
     fail too_busy()
 }
@@ -332,7 +332,7 @@ priv fn collect(mut c: blod.store.Db, meta: blod.store.Meta, x: Claim, config: b
         let r = blod.store.query(mut c, ROWS_AFTER, [blod.store.int(x.dep), blod.store.int(b.next.seq)])?
         if r.rows.len() == 0 { break }
         for i in 0..r.rows.len() {
-            let events = events_of(blod.store.cell(r, i, 1), blod.store.cell(r, i, 2), blod.store.cell(r, i, 3), blod.store.cell(r, i, 4), wish)
+            let events = events_of(LogRow { kind: blod.store.cell(r, i, 1), head: blod.store.cell(r, i, 2), lines: blod.store.cell(r, i, 3), more: blod.store.cell(r, i, 4) }, wish)
             for j in b.next.skip..events.len() {
                 let e = events[j].clone()
                 if b.events.len() >= manner.most || (b.events.len() > 0 && size + e.weight() > manner.size) {

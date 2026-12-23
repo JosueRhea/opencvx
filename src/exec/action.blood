@@ -666,9 +666,9 @@ pub fn watch(hub: blod.Hub) needs { Jsx, std.sys.Poll, std.sys.Clock } fails { s
 
 /// Runs an action to its end on this thread, one of its calls at a time. For callers that cannot
 /// wait for `Then`.
-priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64) -> Ran needs { Env } fails { blod.StoreError } {
+priv fn action(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, depth: u64) -> Ran needs { Env } fails { blod.StoreError } {
     let end = std.sys.Clock.now() + MAX_ACTION_S * 1_000_000_000
-    let call = named(call)?
+    let call = named(asked)?
     let opened = open_act(mut k, mut c, call, .Act { act: 0, call: 0 }, depth, 0, "")?
     let a = match move opened { .Ok(a) => a, .Err(e) => { tell_of(mut k.notes, refused_note(call, e)); return Ran { result: .Err(e) } } }
     let pokes: Vec<Poke> = []

@@ -57,14 +57,14 @@ priv fn note_of(call: blod.Call, ran: Ran, tx: blod.data.Tx, meta: blod.store.Me
     .Some(n)
 }
 
-priv fn tell_of(mut notes: Vec<blod.ops.Note>, move n: Option<blod.ops.Note>) { if move n is .Some(n) && notes.len() < MAX_NOTES { notes.push(n) } }
+priv fn tell_of(mut notes: Vec<blod.ops.Note>, move note: Option<blod.ops.Note>) { if move note is .Some(n) && notes.len() < MAX_NOTES { notes.push(n) } }
 
 /// The note of the run that has just ended on this thread.
 pub fn Caches.last_note(k: Caches) -> Option<blod.ops.Note> { if k.notes.len() == 0 { .None } else { .Some(k.notes[k.notes.len() - 1].clone()) } }
 
 /// The note of an attempt whose commit met another one.
-priv fn beaten(n: Option<blod.ops.Note>, meta: blod.store.Meta, met: blod.Conflict, again: bool) -> Option<blod.ops.Note> {
-    match n { .Some(n) => .Some(blod.ops.beaten(n, blod.Conflict { table: meta.clash(met) ?? "", ..met.clone() }, again)), .None => .None }
+priv fn beaten(note: Option<blod.ops.Note>, meta: blod.store.Meta, met: blod.Conflict, again: bool) -> Option<blod.ops.Note> {
+    match note { .Some(n) => .Some(blod.ops.beaten(n, blod.Conflict { table: meta.clash(met) ?? "", ..met.clone() }, again)), .None => .None }
 }
 
 // ---- Queries of actions --------------------------------------------------------------------------

@@ -89,7 +89,7 @@ fn Book.write(mut b: Book, n: Note) {
 }
 
 /// Lets a request wait for the log of `dep` to go on after `after`. False if too many wait already.
-priv fn wait_for_more(hub: blod.Hub, dep: u64, after: u64, r: blod.net.Request) -> bool needs { std.sys.Clock } {
+priv fn wait_for_more(hub: blod.Hub, dep: u64, after: u64, r: blod.net.Request) -> bool {
     hub.book.with({ mut b => {
         let own = 0u64
         for w in b.waits { if w.dep == dep { own += 1 } }

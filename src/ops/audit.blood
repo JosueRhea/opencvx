@@ -38,7 +38,7 @@ pub fn record(mut tx: blod.data.Tx, meta: blod.store.Meta, e: Event) needs { blo
     tx.step_back(move outside)
 }
 
-priv fn text_or_null(s: Option<str>) -> blod.Val { match s { .Some(s) => .Str(s.clone()), .None => .Null } }
+priv fn text_or_null(text: Option<str>) -> blod.Val { match text { .Some(s) => .Str(s.clone()), .None => .Null } }
 
 /// `GET /api/v1/list_audit_log_events`. The reference keeps what the dashboard shows for those who pay for
 /// it, and without Convex's cloud nobody does. The system functions answer all the same.

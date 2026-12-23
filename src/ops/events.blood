@@ -73,35 +73,38 @@ priv fn function_json(head: blod.Val, more: blod.Val, path: str, component: str,
     out.into_str_lossy()
 }
 
-/// The events of one row of `fnlogs`, in their order.
-priv fn events_of(kind: str, head: str, lines: str, more: str, wish: Wish) -> Vec<Told> {
+/// A row of `fnlogs`.
+priv struct LogRow { kind: str, head: str, lines: str, more: str }
+
+/// The events of a row, in their order.
+priv fn events_of(r: LogRow, wish: Wish) -> Vec<Told> {
     let out: Vec<Told> = []
-    let h: blod.Val = blod.Val.parse("$head}") ?? return out
-    let m: blod.Val = blod.Val.parse(more) ?? .Null
-    if kind == "-1" {
+    let h: blod.Val = blod.Val.parse("${r.head}}") ?? return out
+    let m: blod.Val = blod.Val.parse(r.more) ?? .Null
+    if r.kind == "-1" {
         if wish.has("storage_api_bandwidth") { out.push(bandwidth_event(h)) }
         return out
     }
     let path = blod.store.text_of(h, "identifier")
     let component = blod.store.text_of(h, "componentPath")
     let udf = blod.store.text_of(h, "udfType")
-    let ended = kind == "1"
+    let ended = r.kind == "1"
     // What an action says is told while it runs.
     if wish.has("console") && !(ended && (udf == "Action" || udf == "HttpAction")) {
-        let said: blod.Val = blod.Val.parse(lines) ?? .Null
+        let said: blod.Val = blod.Val.parse(r.lines) ?? .Null
         if said is .List(all) { for l in all { out.push(line_event(h, m, path, component, udf, l)) } }
     }
     if !ended { return out }
     if wish.has("function_execution") { out.push(run_event(h, m, path, component, udf)) }
-    if wish.has("exception") && part(h, "error") is .Str(error) { out.push(crash_event(h, m, path, component, udf, error)) }
+    if wish.has("exception") && part(h, "error") is .Str(error) { out.push(crash_event(h, m, udf, error)) }
     out
 }
 
-priv fn line_event(h: blod.Val, m: blod.Val, path: str, component: str, udf: str, l: blod.Val) -> Told {
+priv fn line_event(h: blod.Val, m: blod.Val, outer: str, home: str, udf: str, l: blod.Val) -> Told {
     // A function that was called by this one is the one that counts.
     let inner = l.field("udfPath") is .Some(.Str(_))
-    let path: str = if inner { blod.store.text_of(l, "udfPath") } else { path.clone() }
-    let component: str = if inner { blod.store.text_of(l, "componentPath") } else { component.clone() }
+    let path: str = if inner { blod.store.text_of(l, "udfPath") } else { outer.clone() }
+    let component: str = if inner { blod.store.text_of(l, "componentPath") } else { home.clone() }
     let word = blod.store.text_of(l, "level")
     let ms = number_of(l, "timestamp")
     let out = std.bytes.Bytes.new()
@@ -168,17 +171,17 @@ priv fn run_event(h: blod.Val, m: blod.Val, path: str, component: str, udf: str)
     Told { topic: "function_execution", ms, body: out.into_str_lossy(), path: path.clone(), udf: udf_name(udf), level: if failed { .Error } else { .Info } }
 }
 
-priv fn crash_event(h: blod.Val, m: blod.Val, path: str, component: str, udf: str, error: str) -> Told {
+priv fn crash_event(h: blod.Val, m: blod.Val, udf: str, error: str) -> Told {
     let size = std.num.min(number_of(m, "stack"), error.len())
     let cut = error.len() - size
     let whole = std.text.from_utf8_lossy(std.bytes.of_str(error)[0..cut])
     let stack = std.text.from_utf8_lossy(std.bytes.of_str(error)[cut..])
     let message: str = if whole.ends_with("\n") { whole[0..whole.len() - 1].clone() } else { whole }
     let crash = Crash {
-        message, frames: frames_of(stack), component: component.clone(), request: blod.store.text_of(h, "requestId"), cached: if udf == "Query" { .Some(blod.store.flag_of(h, "cachedResult")) } else { .None }
+        message, frames: frames_of(stack), component: blod.store.text_of(h, "componentPath"), request: blod.store.text_of(h, "requestId"), cached: if udf == "Query" { .Some(blod.store.flag_of(h, "cachedResult")) } else { .None }
         user: blod.store.text_of(m, "user"), ip: blod.store.text_of(m, "ip"), data: match m.field("data") { .Some(v) => .Some(v.json()), .None => .None }
     }
-    Told { topic: "exception", ms: ms_of(h, "timestamp"), body: "", path: path.clone(), udf: udf_name(udf), level: .Error, crash: .Some(crash) }
+    Told { topic: "exception", ms: ms_of(h, "timestamp"), body: "", path: blod.store.text_of(h, "identifier"), udf: udf_name(udf), level: .Error, crash: .Some(crash) }
 }
 
 /// The lines of a stack, `at NAME (FILE:LINE:COLUMN)` or `at FILE:LINE:COLUMN`.

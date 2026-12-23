@@ -61,8 +61,8 @@ fn Counts.gauge(mut c: Counts, name: str, n: u64, last: bool) {
     c.fresh.insert(key, true)
 }
 
-fn Counts.time(mut c: Counts, name: str, took: u64, n: u64) {
-    let name = if !c.took.contains(name) && c.took.len() >= MAX_NAMES / 4 { "_other" } else { name.clone() }
+fn Counts.time(mut c: Counts, asked: str, took: u64, n: u64) {
+    let name = if !c.took.contains(asked) && c.took.len() >= MAX_NAMES / 4 { "_other" } else { asked.clone() }
     let steps = c.took.remove(name) ?? Map.new()
     let at = step_of(took / 1000)
     steps.insert(at, (steps.get_cloned(at) ?? 0) + n)

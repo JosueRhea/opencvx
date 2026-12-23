@@ -349,9 +349,10 @@ export const scenarios = {
     const convex = (g) => g.events.map(({ convex, ...e }) => ({ ...e, convex: { ...convex, deployment_name: typeof convex.deployment_name } }));
     t.rec("test message", { method: first.method, url: first.url, type: first.headers["content-type"], agent: first.headers["user-agent"], body: plain(convex(first), n) });
     t.rec("signed", hook.got.every((g) => g.headers["x-webhook-signature"] === "sha256=" + crypto.createHmac("sha256", s.hmacSecret).update(g.text).digest("hex")));
-    // Functions that run at the same time may end in any order, but each tells its own in order.
+    // Functions that run at the same time may end in any order, but each tells its own in order. Whether the
+    // page's query is still in memory depends on what other scenarios did.
     const groups = {};
-    for (const e of seen().filter((e) => /^ops:|\/ops/.test(of(e)))) { if (/@@syscall/.test(e.message)) continue; const { convex, ...x } = e; if (x.message?.length > 200) x.message = x.message.length; (groups[`${e.topic} ${of(e)}`] ??= []).push(plain(x, namer())); }
+    for (const e of seen().filter((e) => /^ops:|\/ops/.test(of(e)))) { if (/@@syscall/.test(e.message)) continue; const { convex, ...x } = e; if (x.message?.length > 200) x.message = x.message.length; if (x.run_reason === "action" && of(e) === "ops:quiet") x.function.cached = typeof x.function.cached; (groups[`${e.topic} ${of(e)}`] ??= []).push(plain(x, namer())); }
     for (const k of Object.keys(groups).sort()) groups[k].forEach((e, i) => t.rec(`${k} ${i}`, e));
     // A failure on the way is tried again, and nothing is lost.
     hook.fail = 1; hook.got.length = 0;
