@@ -65,7 +65,7 @@ merged, change them only with their callers' agreement.
 - **Paging queries put `LIMIT` inside, before the join** (see `conformance/lib/schema-check.mjs`).
   Otherwise a page of 100 reads the whole range.
 - No `NOTIFY` inside a commit. No network call while holding the deployment lock.
-- Crypto and outgoing TLS go through `native/`. Never log secrets, tokens or document contents.
+- Public keys and outgoing TLS go through `native/` (OpenSSL). Hashes, HMAC and AES-GCM are `std.crypto`, which runs in constant time. Never log secrets, tokens or document contents.
 
 ## Code
 
