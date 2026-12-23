@@ -29,7 +29,7 @@ pub fn Finder.named(mut f: Finder, mut c: blod.store.Db, name: str) -> Option<bl
 }
 
 /// What stands for `{}` of `url`, such as `https://{}.example.com`, in the host of a request.
-priv fn name_in_host(host: str, url: str) -> Option<str> {
+fn name_in_host(host: str, url: str) -> Option<str> {
     let pattern = host_of(authority(url))
     let hole = pattern.find("{}") ?? return .None
     let name = host_of(host)
@@ -65,7 +65,9 @@ priv fn name_of(hub: blod.Hub, r: blod.net.Request, key: Option<str>) -> str {
 /// chooses the line in which the request waits.
 pub fn line_of(hub: blod.Hub, r: blod.net.Request) -> u64 {
     let key = try { token_of(r)?.key() } catch { blod.ApiError { .. } => .None }
-    let name = name_of(hub, r, key)
+    // An action that calls back says in its token which deployment it is of.
+    let told: Option<str> = match r.header("convex-action-callback-token") { .Some(t) => blod.node.name_in(t), .None => .None }
+    let name = told ?? name_of(hub, r, key)
     hub.names.with({ mut all => all.get_cloned(name) }) ?? 0
 }
 

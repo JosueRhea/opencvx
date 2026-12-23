@@ -90,7 +90,7 @@ priv fn push_outcome(mut out: std.bytes.Bytes, o: blod.Outcome, f: Format) {
     out.push_byte('}')
 }
 
-priv fn outcome_text(o: blod.Outcome, f: Format) -> str {
+fn outcome_text(o: blod.Outcome, f: Format) -> str {
     let out = std.bytes.Bytes.new()
     push_outcome(mut out, o, f)
     out.into_str_lossy()
@@ -254,15 +254,22 @@ priv fn kind_of(meta: blod.store.Meta, component: str, path: str, internal: bool
     match blod.store.text_of(found, "kind") { "Query" => .Some(.Query), "Mutation" => .Some(.Mutation), "Action" => .Some(.Action), _ => .None }
 }
 
-/// Runs a function of any kind.
-priv fn call_any(mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, who: blod.Caller, path: str, args: str, component: str, internal: bool, from: blod.Origin) -> blod.Outcome needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+/// Runs a function of any kind. `None` if it is an action, which answers `r` when it is done.
+priv fn call_any(hub: blod.Hub, r: blod.net.Request, mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, who: blod.Caller, path: str, args: str, component: str, internal: bool) -> Option<blod.Outcome> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let meta = blod.exec.current_meta(mut k, mut c, d.id)?
     // The root exists even before the first push.
     if component != "" && meta.raw_component(component) is .None { fail internal_error("no component '$component'") }
     let .Some(kind) = kind_of(meta, component, path, internal) else {
-        return refused(new_request_id(), missing(path, component, true))
+        return .Some(refused(new_request_id(), missing(path, component, true)))
     }
-    run(mut k, mut c, d, who, Wish { path: path.clone(), args: args.clone(), component: component.clone(), kind, internal, from: from.clone() }, .None)?
+    match wished(mut k, mut c, d, who, Wish { path: path.clone(), args: args.clone(), component: component.clone(), kind, internal, from: origin_of(r) })? {
+        .Ok(call) => {
+            if !(kind is .Action) { return .Some(blod.exec.run(mut k, mut c, call, .None)?) }
+            blod.exec.act(hub, mut k, mut c, call, .Http(r.clone()))?
+            .None
+        }
+        .Err(o) => .Some(o)
+    }
 }
 
 /// Tells the operator what the client must not know.
@@ -272,30 +279,32 @@ priv fn internal_error(why: str) -> blod.ApiError needs { std.sys.Stdio } {
 }
 
 /// `POST /api/function`: any function, also in components, for administrators.
-priv fn call_as_admin(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, cl: Client) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn call_as_admin(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, cl: Client, done: Option<blod.Outcome>) -> Option<Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let t = token_of(r)?
     let got = read_body(r, "UdfPostRequestWithComponent", [may("componentPath", .Text), need("path", .Text), need("args", .Any), may("format", .Text)])?
+    if done is .Some(o) { return .Some(outcome_answer(o, format_of(opt_text_at(got, 3), default_format(cl))?)) }
     let (d, who) = visitor(mut f, hub, mut k, mut c, r, t)?
     if !(who is .Admin(_)) { fail not_admin() }
     let component = text_at(got, 0)
     if component != "" { for part in component.split("/") { if bad_identifier(part) is .Some(why) { fail bad("InvalidComponentPath", why) } } }
     let path = check_path(text_at(got, 1))?
-    let o = call_any(mut k, mut c, d, who, path, text_at(got, 2), component, true, origin_of(r))?
-    outcome_answer(o, format_of(opt_text_at(got, 3), default_format(cl))?)
+    let o = call_any(hub, r, mut k, mut c, d, who, path, text_at(got, 2), component, true)? ?? return .None
+    .Some(outcome_answer(o, format_of(opt_text_at(got, 3), default_format(cl))?))
 }
 
 /// `POST /api/run/MODULE/FUNCTION`
-priv fn call_by_path(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn call_by_path(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, done: Option<blod.Outcome>) -> Option<Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let raw = std.enc.percent_decode_bytes(std.bytes.of_str(r.path()["/api/run/".len()..].clone())) ?? std.bytes.of_str(r.path()["/api/run/".len()..].clone())
     let id = std.bytes.to_str(raw) ?? fail bad("BadPathArgs", "Invalid UTF-8 in `functionIdentifier`")
     let t = token_of(r)?
     let got = read_body(r, "UdfPostRequestArgsOnly", [need("args", .Any), may("format", .Text)])?
+    if done is .Some(o) { return .Some(outcome_answer(o, format_of(opt_text_at(got, 1), .Clean)?)) }
     let (d, who) = visitor(mut f, hub, mut k, mut c, r, t)?
     let slash = id.rfind("/") ?? fail bad("MissingIdentifier", "Path or function name not provided in path, e.g. /api/run/messages/list")
     let path = check_path("${id[0..slash]}:${id[slash + 1..]}")?
     let internal = who is .Admin(_)
-    let o = call_any(mut k, mut c, d, who, path, text_at(got, 0), "", internal, origin_of(r))?
-    outcome_answer(o, format_of(opt_text_at(got, 1), .Clean)?)
+    let o = call_any(hub, r, mut k, mut c, d, who, path, text_at(got, 0), "", internal)? ?? return .None
+    .Some(outcome_answer(o, format_of(opt_text_at(got, 1), .Clean)?))
 }
 
 /// `GET /api/query`. The reference takes no value for `args` that anybody could send, so this
