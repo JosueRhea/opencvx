@@ -206,7 +206,8 @@ priv fn kind_of(meta: blod.store.Meta, component: str, path: str, internal: bool
 /// Runs a function of any kind.
 priv fn call_any(mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, who: blod.Caller, path: str, args: str, component: str, internal: bool) -> blod.Outcome needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let meta = blod.exec.current_meta(mut k, mut c, d.id)?
-    if meta.raw_component(component) is .None { fail internal_error("no component '$component'") }
+    // The root exists even before the first push.
+    if component != "" && meta.raw_component(component) is .None { fail internal_error("no component '$component'") }
     let .Some(kind) = kind_of(meta, component, path, internal) else {
         return refused(new_request_id(), missing(path, true))
     }
@@ -291,10 +292,13 @@ pub fn parameters(query: str, names: [str]) -> Vec<Option<str>> fails { blod.Api
 priv fn shapes(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let d = f.find(hub, mut c, r, token_of(r)?.key())?
     check_admin(d, r)?
-    let component = parameters(r.query(), ["component"])?.get_cloned(0) ?? .None
+    let component = (parameters(r.query(), ["component"])?.get_cloned(0) ?? .None) ?? ""
     let meta = blod.exec.current_meta(mut k, mut c, d.id)?
-    let .Some(found) = meta.component(component ?? "") else { fail internal_error("no component '${component ?? ""}'") }
     let out = blod.Val.empty_obj()
+    let .Some(found) = meta.component(component) else {
+        if component != "" { fail internal_error("no component '$component'") }
+        return json(out)
+    }
     // Shapes are inferred from documents, which needs statistics that nobody keeps yet. `Unknown`
     // is what the reference says of values it cannot describe, and its users cope with it.
     for t in found.tables { if !t.name.starts_with("_") { out.set(t.name, .Some(.Obj([blod.Field { key: "type", val: .Str("Unknown") }]))) } }
