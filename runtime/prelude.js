@@ -3734,6 +3734,19 @@
     return { AsyncLocalStorage, AsyncResource };
   });
 
+  // ---- Temporal ----------------------------------------------------------------------------------
+  // Not every build of V8 has it. The substitute is big, so it waits for somebody to ask.
+  if (!hasOwn(G, "Temporal")) {
+    provide(["Temporal"], () => {
+      delete Date.prototype.toTemporalInstant;
+      // It looks for a real one first, which must not lead back here.
+      define(G, "Temporal", undefined);
+      N.temporal();
+      return { Temporal: G.Temporal };
+    });
+    defineProperty(Date.prototype, "toTemporalInstant", { get: () => (void L.Temporal, Date.prototype.toTemporalInstant), set: (v) => define(Date.prototype, "toTemporalInstant", v), configurable: true });
+  }
+
   const structuredClone = {
     structuredClone(value, options) {
       if (options?.transfer?.length) throw new L.DOMException("structuredClone with transfer not supported", "DataCloneError");

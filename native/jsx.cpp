@@ -113,6 +113,11 @@ constexpr size_t kMaxBundleBytes = 512u << 20;
 constexpr char kPreludeText[] = {
 #embed "../runtime/prelude.js"
 };
+constexpr char kTemporalText[] = {
+#embed "../runtime/temporal.js"
+    , '\n',
+#embed "../runtime/temporal-words.js"
+};
 constexpr char kWrappersText[] = {
 #embed "../runtime/wrappers.js"
 };
@@ -120,9 +125,13 @@ constexpr char kSchemaText[] = {
 #embed "../sql/schema.sql"
 };
 
-std::string g_prelude;
-std::shared_ptr<std::vector<uint8_t>> g_prelude_cache;
-std::mutex g_prelude_mu;
+// One of those texts that is JavaScript, with V8's code for it once it has run.
+struct Program {
+  std::string_view text;
+  std::mutex mu;
+  std::shared_ptr<std::vector<uint8_t>> cache;
+};
+Program g_prelude{{kPreludeText, sizeof kPreludeText}}, g_temporal{{kTemporalText, sizeof kTemporalText}};
 
 // ---- Isolates --------------------------------------------------------------------------------
 
@@ -435,6 +444,29 @@ void keep_code(Runner* r) {
     std::unique_ptr<ScriptCompiler::CachedData> data(ScriptCompiler::CreateCodeCache(m->GetUnboundModuleScript()));
     if (data) mod->cache = std::make_shared<std::vector<uint8_t>>(data->data, data->data + data->length);
   }
+}
+
+// Runs a script of ours. `finish` does what may compile more of it, before the code is kept.
+template <typename F>
+bool run_program(Local<Context> ctx, Program& p, F finish) {
+  Isolate* iso = Isolate::GetCurrent();
+  std::shared_ptr<std::vector<uint8_t>> cache;
+  {
+    std::lock_guard<std::mutex> l(p.mu);
+    cache = p.cache;
+  }
+  Local<String> text;
+  if (!String::NewFromUtf8(iso, p.text.data(), NewStringType::kNormal, static_cast<int>(p.text.size())).ToLocal(&text)) return false;
+  ScriptCompiler::Source src(text, ScriptOrigin(v8s(iso, "blod:runtime")), cache ? new ScriptCompiler::CachedData(cache->data(), static_cast<int>(cache->size())) : nullptr);
+  Local<Script> script;
+  Local<Value> v;
+  if (!ScriptCompiler::Compile(ctx, &src, cache ? ScriptCompiler::kConsumeCodeCache : ScriptCompiler::kNoCompileOptions).ToLocal(&script)) return false;
+  if (!script->Run(ctx).ToLocal(&v) || !finish(v)) return false;
+  if (cache) return true;
+  std::unique_ptr<ScriptCompiler::CachedData> data(ScriptCompiler::CreateCodeCache(script->GetUnboundScript()));
+  std::lock_guard<std::mutex> l(p.mu);
+  if (data && !p.cache) p.cache = std::make_shared<std::vector<uint8_t>>(data->data, data->data + data->length);
+  return true;
 }
 
 // Loads, links and runs a module. Empty with an exception pending if that fails.
@@ -853,6 +885,9 @@ void n_load(const Args& a) {
   Local<Value> ns;
   if (evaluate(iso->GetCurrentContext(), str_of(iso, a[0])).ToLocal(&ns)) a.GetReturnValue().Set(ns);
 }
+
+// temporal(): makes `Temporal` a global.
+void n_temporal(const Args& a) { run_program(a.GetIsolate()->GetCurrentContext(), g_temporal, [](Local<Value>) { return true; }); }
 
 void n_may_import(const Args& a) { runner_of(a.GetIsolate())->may_import = a[0]->BooleanValue(a.GetIsolate()); }
 
@@ -1940,7 +1975,7 @@ bool boot(Runner* r, Local<Context> ctx, std::string& why) {
   auto native = Object::New(iso);
   const std::pair<const char*, FunctionCallback> natives[] = {
       {"post", n_post}, {"fatal", n_fatal}, {"utf8Encode", n_utf8_encode}, {"utf8Decode", n_utf8_decode}, {"utf8Valid", n_utf8_valid},
-      {"legacyDecode", n_legacy_decode}, {"base64", n_base64}, {"clone", n_clone}, {"random", n_random}, {"seed", n_seed}, {"load", n_load}, {"clock", n_clock}, {"looked", n_looked},
+      {"legacyDecode", n_legacy_decode}, {"base64", n_base64}, {"clone", n_clone}, {"random", n_random}, {"seed", n_seed}, {"load", n_load}, {"clock", n_clock}, {"looked", n_looked}, {"temporal", n_temporal},
       {"mayImport", n_may_import}, {"map", n_map}, {"position", n_position}, {"thrown", n_thrown}, {"getContext", n_get_context},
       {"setContext", n_set_context}, {"state", n_state}, {"fetch", n_fetch}, {"fetchRead", n_fetch_read}, {"fetchWrite", n_fetch_write},
       {"fetchDrop", n_fetch_drop}, {"timer", n_timer}, {"clearTimer", n_clear_timer}, {"digest", n_digest}, {"hmac", n_hmac}, {"aes", n_aes},
@@ -1949,37 +1984,14 @@ bool boot(Runner* r, Local<Context> ctx, std::string& why) {
   };
   for (auto& [name, f] : natives) native->Set(ctx, v8s(iso, name), Function::New(ctx, f, {}, 0, ConstructorBehavior::kThrow).ToLocalChecked()).Check();
   TryCatch tc(iso);
-  ScriptOrigin origin(v8s(iso, "blod:runtime"));
-  std::shared_ptr<std::vector<uint8_t>> cache;
-  {
-    std::lock_guard<std::mutex> l(g_prelude_mu);
-    cache = g_prelude_cache;
-  }
-  Local<Script> script;
-  Local<Value> v, api;
-  Local<String> text;
-  if (!String::NewFromUtf8(iso, g_prelude.data(), NewStringType::kNormal, static_cast<int>(g_prelude.size())).ToLocal(&text)) return false;
-  bool ok;
-  if (cache) {
-    ScriptCompiler::Source src(text, origin, new ScriptCompiler::CachedData(cache->data(), static_cast<int>(cache->size())));
-    ok = ScriptCompiler::Compile(ctx, &src, ScriptCompiler::kConsumeCodeCache).ToLocal(&script);
-  } else {
-    ScriptCompiler::Source src(text, origin);
-    ok = ScriptCompiler::Compile(ctx, &src).ToLocal(&script);
-  }
-  Local<Value> argv[1] = {native};
-  if (!ok || !script->Run(ctx).ToLocal(&v) || !v->IsFunction() || !v.As<Function>()->Call(ctx, Undefined(iso), 1, argv).ToLocal(&api) || !api->IsObject()) {
+  Local<Value> api, argv[1] = {native};
+  bool ok = run_program(ctx, g_prelude, [&](Local<Value> v) { return v->IsFunction() && v.As<Function>()->Call(ctx, Undefined(iso), 1, argv).ToLocal(&api) && api->IsObject(); });
+  if (!ok) {
     auto msg = tc.Message();
     why = "runtime prelude: " + str_of(iso, tc.Exception()) + (msg.IsEmpty() ? "" : " at line " + std::to_string(msg->GetLineNumber(ctx).FromMaybe(0)));
     return false;
   }
   r->api.Reset(iso, api.As<Object>());
-  if (!cache) {
-    // Taken after running, so lazily compiled functions are in it too.
-    std::unique_ptr<ScriptCompiler::CachedData> data(ScriptCompiler::CreateCodeCache(script->GetUnboundScript()));
-    std::lock_guard<std::mutex> l(g_prelude_mu);
-    if (data && !g_prelude_cache) g_prelude_cache = std::make_shared<std::vector<uint8_t>>(data->data, data->data + data->length);
-  }
   return true;
 }
 
@@ -2006,7 +2018,6 @@ void jsx_init(int32_t allow_private) {
     setenv("TZ", "UTC", 1);
     setenv("LC_ALL", "en_US.UTF-8", 1);
     tzset();
-    g_prelude.assign(kPreludeText, sizeof kPreludeText);
     curl_global_init(CURL_GLOBAL_DEFAULT);
     g_multi = curl_multi_init();
     (void)!pipe(g_ready_pipe);

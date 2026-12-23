@@ -34,6 +34,10 @@ export const scenarios = {
           await t.try(`${kind} ${path} ${key ? "admin" : "nobody"}`, () => go(kind, path, path === "_system/cli/tables" ? { paginationOpts: { cursor: null, numItems: 0 } } : { componentId: "nope" }, key).then((r) => (r.body.value ? r.status : r)));
     for (const path of ["finish:nope", "_system/cli/tables"]) await t.try(`unknown component ${path}`, () => go("function", path, {}, undefined, { componentPath: "nope" }));
   },
+  async finishTemporal(t) {
+    const go = call(t);
+    for (const f of ["uses", "mistakes", "texts"]) for (const [k, v] of Object.entries((await go("query", `finishTemporal:${f}`)).body.value)) t.rec(`${f} ${k}`, v);
+  },
   // What counts as a query of the database: the reference reads modules, components and variables.
   async finishBooks(t) {
     const go = call(t);
