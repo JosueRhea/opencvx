@@ -4,7 +4,7 @@ namespace blod.files
 const SERVER: str = "postgres://blod@127.0.0.1:54329/"
 
 @derive(Copy)
-priv enum Case { Zips }
+priv enum Case { Zips, Imports }
 
 /// Runs a check with a fresh database and deployment, which it drops afterwards.
 priv fn in_rig(what: Case) needs { blod.exec.Env, std.sys.Fs, std.test.Asserts } fails { blod.StoreError } {
@@ -29,6 +29,7 @@ priv fn check_in(name: str, what: Case) needs { blod.exec.Env, std.sys.Fs, std.t
         let d = blod.store.create_deployment(mut c, "d", [1], blod.store.first_meta())?
         .Ok(match what {
             .Zips => check_zips(mut c, d.id)?
+            .Imports => check_imports(mut c, d.id)?
         })
     } catch { e => .Err(e) }
     c.close()

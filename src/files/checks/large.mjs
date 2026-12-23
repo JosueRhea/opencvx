@@ -24,7 +24,7 @@ const memory = () => Number(execFileSync("ps", ["-o", "rss=", "-p", pid]).toStri
 let peak = 0, longest = 0;
 const timer = setInterval(async () => {
   peak = Math.max(peak, memory());
-  const r = await c.query("SELECT coalesce(max(extract(epoch FROM clock_timestamp() - xact_start)), 0)::float AS s FROM pg_stat_activity WHERE datname LIKE $1", [`%_${process.pid}_${port}`]).catch(() => null);
+  const r = await c.query("SELECT coalesce(max(extract(epoch FROM clock_timestamp() - xact_start)), 0)::float AS s FROM pg_stat_activity WHERE backend_type = 'client backend' AND datname LIKE $1", [`%_${process.pid}_${port}`]).catch(() => null);
   if (r) longest = Math.max(longest, r.rows[0].s);
 }, 100);
 const base = memory();
