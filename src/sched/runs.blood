@@ -20,7 +20,7 @@ const CANCELED_AT_ONCE: u64 = 1000
 const BYTES_AT_ONCE: u64 = 8_000_000
 
 /// Jobs of one deployment that this node may work on. Only results to forget come more than one at a time.
-pub struct Claim { dep: u64, pool: u8, keys: Vec<Vec<u8>> }
+pub struct Claim { dep: u64, pool: u8, keys: Vec<Vec<u8>>, at: i64 }
 
 /// One run of a function or a cron.
 pub struct Run {
@@ -31,6 +31,8 @@ pub struct Run {
     raw: [u8; 16]
     request_id: str
     execution: str
+    /// The `nextTs` it is for. Once that has changed, somebody else has done the work.
+    due: i64
     /// Its beginning was written down.
     started: bool
     began: u64
@@ -99,8 +101,8 @@ priv fn claim(hub: blod.Hub, mut c: blod.store.Db) -> u64 needs { blod.store.Io 
         hub.held.with({ mut h => h.all.insert(held_key(dep, pool, key), HeldJob { dep, pool, key: key.clone(), waits: true }) })
         if pool == OLD_POOL {
             let last = old.len()
-            if last > 0 && old[last - 1].dep == dep { old[last - 1].keys.push(key) } else { old.push(Claim { dep, pool, keys: [key] }) }
-        } else { let _ = hub.actions.send(.Due(Claim { dep, pool, keys: [key] })) }
+            if last > 0 && old[last - 1].dep == dep { old[last - 1].keys.push(key) } else { old.push(Claim { dep, pool, keys: [key], at: 0 }) }
+        } else { let _ = hub.actions.send(.Due(Claim { dep, pool, keys: [key], at: blod.store.num(r, i, 3).to_i64() })) }
     }
     for x in move old { let _ = hub.actions.send(.Due(x)) }
     pause
@@ -214,7 +216,7 @@ priv fn apply(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
         .End { run, ending } => { end_run(mut tx, meta, mut c, run, ending)?; "" }
         .Delay { run, conflict } => {
             let outside = tx.step_aside(run.component)
-            if load(mut tx, meta, mut c, run.raw)? is .Some(j) && j.is_active() && !j.is_running() {
+            if load(mut tx, meta, mut c, run.raw)? is .Some(j) && j.is_for(run) && !j.is_running() {
                 let j = j
                 let key = if conflict { "occErrors" } else { "systemErrors" }
                 let n = whole_of(j.details, key) ?? 0
@@ -261,6 +263,8 @@ priv fn raw_at(key: [u8]) -> [u8; 16] {
     raw
 }
 
+fn Job.is_for(j: Job, run: Run) -> bool { whole_of(j.details, "nextTs") == .Some(run.due) }
+fn Timer.is_for(t: Timer, run: Run) -> bool { whole_of(t.next, "nextTs") == .Some(run.due) }
 fn Job.is_running(j: Job) -> bool { blod.store.text_of(part(j.shown, "state"), "kind") == "inProgress" }
 
 /// The run that is written down as going on.
@@ -271,13 +275,13 @@ priv fn begin_run(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store
     let outside = tx.step_aside(run.component)
     let good = false
     if run.pool == CRONS_POOL {
-        if load_timer(mut tx, meta, mut c, run.raw)? is .Some(t) && !t.is_running() {
+        if load_timer(mut tx, meta, mut c, run.raw)? is .Some(t) && t.is_for(run) && !t.is_running() {
             let t = t
             t.next.set("state", .Some(going("type", run)))
             save_next(mut tx, meta, mut c, t)?
             good = true
         }
-    } else if load(mut tx, meta, mut c, run.raw)? is .Some(j) && j.is_active() && !j.is_running() {
+    } else if load(mut tx, meta, mut c, run.raw)? is .Some(j) && j.is_for(run) && !j.is_running() {
         let j = j
         j.shown.set("state", .Some(going("kind", run)))
         save(mut tx, meta, mut c, j)?
@@ -293,8 +297,8 @@ priv fn going(key: str, run: Run) -> blod.Val { record([(key.clone(), text("inPr
 priv fn end_run(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, run: Run, e: Ending) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let outside = tx.step_aside(run.component)
     if run.pool == CRONS_POOL {
-        if load_timer(mut tx, meta, mut c, run.raw)? is .Some(t) && t.is_running() == run.started && (!run.started || execution_of(part(t.next, "state")) == run.execution) { conclude_run(mut tx, meta, mut c, t, e)? }
-    } else if load(mut tx, meta, mut c, run.raw)? is .Some(j) && j.is_active() && j.is_running() == run.started && (!run.started || execution_of(part(j.shown, "state")) == run.execution) {
+        if load_timer(mut tx, meta, mut c, run.raw)? is .Some(t) && t.is_for(run) && t.is_running() == run.started && (!run.started || execution_of(part(t.next, "state")) == run.execution) { conclude_run(mut tx, meta, mut c, t, e)? }
+    } else if load(mut tx, meta, mut c, run.raw)? is .Some(j) && j.is_for(run) && j.is_running() == run.started && (!run.started || execution_of(part(j.shown, "state")) == run.execution) {
         conclude(mut tx, meta, mut c, j, match e.result { .Ok(_) => state_of("success"), .Err(why) => record([("kind", text("failed")), ("error", text(why))]) })?
     }
     tx.step_back(move outside)
@@ -304,7 +308,7 @@ priv fn end_run(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.D
 
 priv fn run_in(call: blod.Call, j: blod.JobRef) -> Option<Run> {
     let raw = blod.DocId.decode(j.id)?.raw
-    .Some(Run { dep: call.dep, pool: if j.cron { CRONS_POOL } else { FUNCTIONS_POOL }, key: [], component: j.component.clone(), raw, request_id: call.request_id.clone(), execution: j.execution.clone(), started: true, began: 0 })
+    .Some(Run { dep: call.dep, pool: if j.cron { CRONS_POOL } else { FUNCTIONS_POOL }, key: [], component: j.component.clone(), raw, request_id: call.request_id.clone(), execution: j.execution.clone(), due: j.due, started: true, began: 0 })
 }
 
 /// Before the function of a job runs in `tx`: whether it still should.
@@ -352,12 +356,15 @@ priv fn attend(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, cla
     let (begin, meta) = blod.deploy.snapshot(mut k, mut c, claim.dep)?
     if blod.deploy.is_paused(meta) { park(mut c, claim.dep, claim.pool, key, PAUSED_NS)?; return false }
     let .Some(at) = place(meta, key) else { drop_job(mut c, claim.dep, claim.pool, key)?; return false }
-    let run = Run { dep: claim.dep, pool: claim.pool, key: key.clone(), component: at.0.clone(), raw: raw_at(key), request_id: hex_of(8)?, execution: hex_of(16)?, started: false, began: std.sys.Clock.now() }
+    let run = Run { dep: claim.dep, pool: claim.pool, key: key.clone(), component: at.0.clone(), raw: raw_at(key), request_id: hex_of(8)?, execution: hex_of(16)?, due: 0, started: false, began: std.sys.Clock.now() }
     let tx = blod.data.Tx.new(claim.dep, begin, "", 0.0, .Query, .None)
     let .Some(d) = try { read_duty(mut tx, meta, mut c, run)? } catch { blod.UdfError { message, data } => fail trouble(blod.UdfError { message, data }), _ => ? } else {
         drop_job(mut c, claim.dep, claim.pool, key)?
         return false
     }
+    // Whoever had it before was slow but not dead, and has set the time of the next run since.
+    if run.pool == CRONS_POOL && d.due > claim.at { return false }
+    run.due = d.due
     if d.running != "" {
         // Whoever began this action is gone, and nobody knows how far it came. It is not begun again.
         run.execution = d.running.clone()
@@ -374,7 +381,7 @@ priv fn attend(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, cla
             return false
         }
     }
-    let ref = blod.JobRef { component: run.component.clone(), id: d.id.clone(), cron: run.pool == CRONS_POOL, whole: true, within: kind is .Mutation, execution: run.execution.clone() }
+    let ref = blod.JobRef { component: run.component.clone(), id: d.id.clone(), cron: run.pool == CRONS_POOL, whole: true, within: kind is .Mutation, execution: run.execution.clone(), due: run.due }
     let call = blod.Call { dep: run.dep, component: d.component.clone(), path: d.path.clone(), kind, args: d.args.clone(), caller: .Anonymous, request_id: run.request_id.clone(), allow_internal: true, journal: .None, job: .Some(ref) }
     if kind is .Action {
         if !blod.exec.has_room(hub, run.dep) { park(mut c, run.dep, run.pool, key, FULL_NS)?; return false }
@@ -409,7 +416,13 @@ priv fn delay(mut k: blod.exec.Caches, mut c: blod.store.Db, run: Run, conflict:
 /// An action that `work` began has ended.
 pub fn ended(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, run: Run, result: Result<blod.Val, str>, logs: [str]) needs { blod.exec.Env, std.sys.Stdio } {
     let ending = Ending { result: result.clone(), lines: logs.to_vec(), seconds: seconds_since(run.began) }
-    try { let _ = must(mut k, mut c, run.dep, .End { run: run.clone(), ending })? } catch { blod.StoreError { why, .. } => std.sys.Stdio.eprintln("blod: a scheduled action: $why") }
+    // The database may be away for a moment. What nobody writes down counts as a run that was lost.
+    for _try in 0..5 {
+        let failed: Option<blod.StoreError> = try { let _ = must(mut k, mut c, run.dep, .End { run: run.clone(), ending: ending.clone() })?; .None } catch { e => .Some(e) }
+        let .Some(e) = failed else { break }
+        std.sys.Stdio.eprintln("blod: a scheduled action: ${e.why}")
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
     release(hub, run.dep, run.pool, [run.key.clone()])
 }
 
@@ -418,17 +431,17 @@ priv fn hex_of(n: u64) -> str needs { std.sys.Random } fails { blod.StoreError }
 priv fn failure(why: str) -> Ending { Ending { result: .Err(why.clone()), lines: [], seconds: 0.0 } }
 
 /// What a job is about.
-struct Duty { id: str, component: str, path: str, args: blod.Val, running: str }
+struct Duty { id: str, component: str, path: str, args: blod.Val, running: str, due: i64 }
 
 priv fn read_duty(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, run: Run) -> Option<Duty> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let outside = tx.step_aside(run.component)
     let found: Option<Duty> = .None
     if run.pool == CRONS_POOL {
         if load_timer(mut tx, meta, mut c, run.raw)? is .Some(t) {
-            found = .Some(Duty { id: blod.store.text_of(t.cron, "_id"), component: run.component.clone(), path: t.path(), args: t.args(), running: execution_of(part(t.next, "state")) })
+            found = .Some(Duty { id: blod.store.text_of(t.cron, "_id"), component: run.component.clone(), path: t.path(), args: t.args(), running: execution_of(part(t.next, "state")), due: whole_of(t.next, "nextTs") ?? 0 })
         }
     } else if load(mut tx, meta, mut c, run.raw)? is .Some(j) && j.is_active() {
-        found = .Some(Duty { id: blod.store.text_of(j.shown, "_id"), component: blod.store.text_of(j.details, "component"), path: blod.store.text_of(j.details, "path"), args: part(j.shown, "args"), running: execution_of(part(j.shown, "state")) })
+        found = .Some(Duty { id: blod.store.text_of(j.shown, "_id"), component: blod.store.text_of(j.details, "component"), path: blod.store.text_of(j.details, "path"), args: part(j.shown, "args"), running: execution_of(part(j.shown, "state")), due: whole_of(j.details, "nextTs") ?? 0 })
     }
     tx.step_back(move outside)
     found

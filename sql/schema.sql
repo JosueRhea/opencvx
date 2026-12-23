@@ -84,7 +84,8 @@ BEGIN
 END $$;
 
 -- Leases up to `most` jobs that are due, those longest due first, but no more of a deployment than may
--- run at once. The last row has no job, and says how long nothing else will be due.
+-- run at once, each with the time by this server's clock. The last row has no job, and says how long
+-- nothing else will be due.
 CREATE FUNCTION claim_jobs(most integer, lease bigint) RETURNS TABLE (o_dep bigint, o_pool smallint, o_id bytea, o_wait bigint) LANGUAGE plpgsql AS $$
 DECLARE
   w record;
@@ -109,7 +110,7 @@ BEGIN
         SELECT j.id FROM jobs j WHERE j.dep = w.dep AND j.pool = w.pool AND j.lease_until = 0 AND j.due <= t ORDER BY j.due LIMIT width - busy
       ), chosen AS (SELECT id FROM (SELECT id, 0 AS k FROM late UNION ALL SELECT id, 1 FROM next) c ORDER BY k LIMIT CASE WHEN w.pool = 2 THEN width ELSE least(width - busy, room) END)
       UPDATE jobs j SET lease_until = t + lease FROM chosen c WHERE j.dep = w.dep AND j.pool = w.pool AND j.id = c.id
-        RETURNING j.dep, j.pool, j.id, 0::bigint;
+        RETURNING j.dep, j.pool, j.id, t;
       GET DIAGNOSTICS got = ROW_COUNT;
       room := room - CASE WHEN w.pool = 2 THEN least(got, 1) ELSE got END;
     END IF;

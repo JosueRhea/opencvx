@@ -78,6 +78,8 @@ pub struct JobRef {
     pub within: bool = false
     /// Names this run of it.
     pub execution: str = ""
+    /// The `nextTs` that this run is for. The job has moved on when it has another.
+    pub due: i64 = 0
 }
 
 pub struct Call {
