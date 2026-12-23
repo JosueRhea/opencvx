@@ -185,8 +185,8 @@ export const scenarios = {
     const at = c.got.length;
     await c.mutate("sync:add", { box: "shape", item: "one" });
     await c.wait(() => c.state[0].length === 1 && c.got.length >= at + 2);
-    // Usually in this order. A busy reference sometimes sends the change first.
-    const m = c.got.slice(at).find((x) => x.type === "MutationResponse"), tr = c.got.slice(at).find((x) => x.type === "Transition");
+    // Usually in this order. Under load both send a transition without changes now and then.
+    const m = c.got.slice(at).find((x) => x.type === "MutationResponse"), tr = c.got.slice(at).find((x) => x.modifications?.length);
     t.rec("mutation, then the change", [m, tr].map(plain));
     t.rec("the transition reaches the mutation", num(tr.endVersion.ts) >= num(m.ts));
     await sleep(100);
