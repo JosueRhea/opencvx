@@ -448,8 +448,6 @@ pub fn debug(s: str) -> str {
 
 /// A double as the reference writes it: always recognisable as one.
 pub fn number_text(x: f64) -> str {
-    // JSON has no word for these.
-    if !x.is_finite() { return "null" }
     let s = ""
     s.push_f64_shortest(x)
     let at = s.find("e") ?? return s

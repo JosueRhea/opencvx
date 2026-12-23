@@ -232,7 +232,9 @@ CREATE UNLOGGED TABLE fnerrors (
   PRIMARY KEY (dep, key)
 );
 
-CREATE FUNCTION put_logs(d bigint[], k smallint[], r text[], h text[], l text[], m text[]) RETURNS void LANGUAGE plpgsql AS $$
+-- Nodes forbid hash joins (see `PLANS` in src/store/db.blood), but here every row would be compared with every
+-- deployment without them.
+CREATE FUNCTION put_logs(d bigint[], k smallint[], r text[], h text[], l text[], m text[]) RETURNS void LANGUAGE plpgsql SET enable_hashjoin = on SET enable_nestloop = off AS $$
 DECLARE
   g record;
   cut bigint;

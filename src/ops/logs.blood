@@ -82,7 +82,7 @@ priv fn stream(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: 
     .Some(page(out, if to == a.after { a.cursor } else { to.to_f64() / 1000.0 }))
 }
 
-priv fn page(entries: Vec<str>, cursor: f64) -> blod.http.Answer { blod.http.json_text("{\"entries\":[${std.text.join(entries, ",")}],\"newCursor\":${blod.http.number_text(cursor)}}") }
+priv fn page(entries: Vec<str>, cursor: f64) -> blod.http.Answer { blod.http.json_text("{\"entries\":[${std.text.join(entries, ",")}],\"newCursor\":${if cursor.is_finite() { blod.http.number_text(cursor) } else { "null" }}}") }
 
 priv fn shown_lines(lines: str, structured: bool) -> str {
     if structured || lines == "[]" { return lines.clone() }

@@ -284,18 +284,27 @@ priv fn announced_meanwhile(mut c: blod.store.Db, dep: u64) needs { blod.store.I
 }
 test "a change that comes while a node is busy is heard" { provide { std.sys.Host } { in_rig(.Told)? } }
 
-/// A statement with the logs of many deployments takes as long as one with those of few.
-priv fn crowd(mut c: blod.store.Db) needs { blod.store.Io, std.sys.Stdio, std.test.Asserts } fails { blod.StoreError } {
+/// The best of three times, in microseconds, for 4000 rows of so many deployments.
+priv fn time_to_write(mut c: blod.store.Db, first: u64, many: u64) -> u64 needs { blod.store.Io } fails { blod.StoreError } {
     let some: Vec<Note> = []
-    for i in 0..4000i64 { some.push(a_note(100 + (i % 1000).to_u64(), i, "m:f")) }
-    write_logs(mut c, some)?
-    let began = std.sys.Clock.now()
-    write_logs(mut c, some)?
-    let ms = (std.sys.Clock.now() - began) / 1_000_000
-    std.sys.Stdio.eprintln("4000 rows of 1000 deployments: $ms ms")
-    let r = blod.store.query(mut c, "SELECT count(*), count(DISTINCT dep), (SELECT count(*) FROM log_heads h WHERE last = (SELECT max(seq) FROM fnlogs f WHERE f.dep = h.dep) AND rows = 8) FROM fnlogs", [])?
-    assert blod.store.num(r, 0, 0) == 8000 && blod.store.num(r, 0, 1) == 1000 && blod.store.num(r, 0, 2) == 1000
-    assert ms < 700
+    for i in 0..4000u64 { some.push(a_note(first + i % many, i.to_i64(), "m:f")) }
+    let best = std.i64.MAX.to_u64()
+    for _i in 0..3 {
+        let began = std.sys.Clock.now()
+        write_logs(mut c, some)?
+        best = std.num.min(best, (std.sys.Clock.now() - began) / 1000)
+    }
+    best
+}
+
+/// A statement with the logs of many deployments takes about as long as one with those of few.
+priv fn crowd(mut c: blod.store.Db) needs { blod.store.Io, std.sys.Stdio, std.test.Asserts } fails { blod.StoreError } {
+    let few = time_to_write(mut c, 10_000, 20)?
+    let many = time_to_write(mut c, 100, 1000)?
+    std.sys.Stdio.eprintln("4000 rows: of 20 deployments $few us, of 1000 $many us")
+    let r = blod.store.query(mut c, "SELECT count(*), count(DISTINCT dep), (SELECT count(*) FROM log_heads h WHERE last = (SELECT max(seq) FROM fnlogs f WHERE f.dep = h.dep) AND rows = 12) FROM fnlogs WHERE dep < 10000", [])?
+    assert blod.store.num(r, 0, 0) == 12_000 && blod.store.num(r, 0, 1) == 1000 && blod.store.num(r, 0, 2) == 1000
+    assert many < few * 5
 }
 test "the logs of many deployments are written at once" { provide { std.sys.Host } { in_rig(.Crowd)? } }
 

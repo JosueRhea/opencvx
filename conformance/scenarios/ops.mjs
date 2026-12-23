@@ -402,7 +402,7 @@ export const scenarios = {
     for (const [l, p] of Object.entries(names)) t.rec(`call ${l}`, await run("query", p, {}).then(({ requestId, ...r }) => r));
     for (const x of ["\u0000", "\u2028", '"\\'] ) await run("mutation", "ops:write", { k: "edge" + x });
     await run("mutation", "ops:fails", { how: "same" }); await run("mutation", "ops:fails", { how: "same" });
-    await run("query", "ops:many", { n: 1 });
+    await run("query", "ops:many", { n: 5 });
     const { entries } = await follow(t, "/api/stream_function_logs?", from, ends("ops:many"), CLI, (e) => /^ops/.test(e.identifier));
     const n = namer();
     entries.forEach((e, i) => t.rec(`entry ${i}`, plain(e, n)));
