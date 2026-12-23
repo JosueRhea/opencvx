@@ -228,14 +228,13 @@ priv fn apply(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
         }
         .Forget(keys) => {
             let outside = tx.step_aside("")
-            let more = false
-            for key in keys {
-                if tx.usage.bytes_read > BYTES_AT_ONCE { more = true; break }
+            let more = for key in keys {
+                if tx.usage.bytes_read > BYTES_AT_ONCE { break true }
                 let .Some(at) = place(meta, key) else { continue }
                 tx.component = at.0.clone()
                 remove(mut tx, meta, mut c, JOBS, raw_at(key))?
                 remove(mut tx, meta, mut c, DETAILS, raw_at(key))?
-            }
+            } else { false }
             tx.step_back(move outside)
             if more { "more" } else { "" }
         }

@@ -403,7 +403,7 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, hub: blod.Hub
         raw.set("authConfig", .Some(.Bool(has_str(blod.store.strings(contents, ""), "auth.config.js"))))
         raw.set("origin", .Some(origin_of(hub)))
         // The documents of the crons follow, in tables that may have to be made for them.
-        let pushed = blod.store.Meta.read(dep, raw.clone(), meta.ts)
+        let pushed = blod.store.Meta.read(dep, raw, meta.ts)
         let tx = blod.data.Tx.new(dep, begin, "", 0.0, .Mutation, .None)
         for x in fields(raw, "components") { if !blod.sched.apply_crons(mut tx, pushed, mut c, x.key, items(x.val, "crons"))? { fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } } }
         let _ = tx.finish(pushed)

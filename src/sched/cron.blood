@@ -26,7 +26,6 @@ enum WeekDays {
     Nth { day: u64, n: u64 }
 }
 
-@derive(Copy)
 pub struct Cron {
     minutes: u64
     hours: u64

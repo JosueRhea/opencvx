@@ -143,7 +143,7 @@ priv fn read_plan(meta: blod.store.Meta, call: blod.Call, args: str, now: i64) -
         fail refusal(if call.kind is .Action && message.starts_with("Child component") { "Couldn't resolve ${std.text.join(steps[2..].to_vec(), ".")}" } else { message })
     } }
     let given: blod.Val = match part(a, "args") { .List(xs) => .List(xs), x => .List([x]) }
-    let args = try { blod.data.to_value(given)? } catch { blod.BadValue { why } => fail refusal("Invalid argument `args` for `scheduler`: $why") }
+    let values = try { blod.data.to_value(given)? } catch { blod.BadValue { why } => fail refusal("Invalid argument `args` for `scheduler`: $why") }
     let at = nanos_of(ts, now)?
     let (module, name) = blod.exec.split_path(path)
     let full = "$module:$name"
@@ -160,7 +160,7 @@ priv fn read_plan(meta: blod.store.Meta, call: blod.Call, args: str, now: i64) -
         if !modules.contains(module) { fail refusal("Attempted to schedule function at nonexistent path: ${if component == "" { "" } else { "$component " }}$module") }
         fail refusal("Attempted to schedule function, but no exported function $name found in the file: $module${if component == "" { "" } else { " in '$component'" }}. Did you forget to export it?")
     }
-    Plan { component, path: full, args, at }
+    Plan { component, path: full, args: values, at }
 }
 
 /// The function that `a` names, which may be in another component.
