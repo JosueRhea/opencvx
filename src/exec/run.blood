@@ -18,6 +18,7 @@ const MAX_ATTEMPTS: u64 = 40
 struct Ran {
     result: Result<str, blod.UdfError>
     logs: Vec<str>
+    saw_identity: bool
 }
 
 /// A function that was found and may be called.
@@ -65,7 +66,7 @@ priv fn resolve(m: blod.store.Meta, call: blod.Call) -> Target fails { blod.UdfE
     let (path, name) = split_path(call.path)
     let shown = "${path[0..path.len() - 3]}:$name"
     let missing = "Could not find ${if call.allow_internal { "" } else { "public " }}function for '$shown'. Did you forget to run `npx convex dev` or `npx convex deploy`?"
-    let .Some(component) = m.raw_component(call.component) else { fail failed(missing) }
+    let .Some(component) = m.raw_component(call.component) else { fail failed(if call.component == "" { missing } else { "Component path '${call.component}' not found" }) }
     let .Some(fs) = component.field("functions") else { fail failed(missing) }
     let .Some(f) = fs.field("$path:$name") else { fail failed(missing) }
     if !call.allow_internal && !blod.store.flag_of(f, "public") { fail failed(missing) }
@@ -188,6 +189,7 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
     let word = if call.kind is .Query { "query" } else { "mutation" }
     let h = pool_take(mut pool)
     let logs: Vec<str> = []
+    let saw_identity = false
     let result: Option<Result<str, blod.UdfError>> = .None
     let healthy = true
     let st = Jsx.begin(h, t.bundle, init_text(t, word, args, now, seed, tx.table_numbers(meta)), QUERY_CPU_MS)
@@ -224,6 +226,9 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
                                 ran.result
                             }
                         }
+                    } else if op == "1.0/getUserIdentity" {
+                        saw_identity = true
+                        .Ok(identity_json(call.caller))
                     } else {
                         try {
                             match blod.data.call(mut tx, meta, mut c, op, a)? {

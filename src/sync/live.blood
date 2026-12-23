@@ -1,0 +1,647 @@
+/// The queries that somebody on this node is watching, each run once however many are watching, and
+/// the results that are still right. The log says when they stop being right. Everything here is a
+/// cache: without it sessions run their queries again.
+namespace blod.sync
+
+/// What a query answered. `body` is the part of a message that does not depend on who gets it.
+pub struct Answer {
+    pub ok: bool
+    pub body: str
+    /// Equal for answers that a client need not be told apart.
+    pub digest: str
+    pub journal: Option<str>
+    /// Set when the function asked who is calling: nobody else may see this.
+    pub only_for: Option<str>
+}
+
+/// One run of a query, waiting for a thread or going on.
+struct Run {
+    id: u64
+    at: u64
+    started: bool
+    /// Sessions that need the answer as of `at` exactly.
+    waiters: Vec<u64>
+    /// Started because a commit made the result wrong. Until it starts, it may move to a later commit.
+    refresh: bool
+}
+
+struct Entry {
+    call: blod.Call
+    who: str
+    /// Where `names` points here. A name in `once_only` holds until the result changes: it stands for
+    /// the query without its journal, and a journal belongs to those who have seen its page.
+    names: Vec<str>
+    once_only: Vec<str>
+    /// How many queries of which connection watch this.
+    watchers: Map<u64, u64>
+    answer: Option<Answer>
+    /// `answer` is right for snapshots from `at` until before `until`, or until further notice.
+    at: u64
+    until: Option<u64>
+    ranges: Vec<blod.KeyRange>
+    /// When it ran, by this machine's clock, if it asked for the time.
+    timed: Option<u64>
+    runs: Vec<Run>
+    /// Tells apart the times it was put in the queue of the unwatched.
+    idle: u64
+}
+
+struct Commit { ts: u64, keys: Vec<u8> }
+
+struct Dep {
+    /// All commits after `from` and up to `through` are in `log`.
+    from: u64
+    through: u64
+    log: std.VecDeque<Commit>
+    log_bytes: u64
+    /// When mutations with a `Call.once` committed, as far as `log` reaches.
+    once: Map<str, u64>
+    entries: Map<u64, Entry>
+    names: Map<str, u64>
+    index: Index
+    used: u64
+}
+
+@derive(Copy)
+struct Idle { dep: u64, entry: u64, stamp: u64, bytes: u64 }
+
+pub struct Live {
+    deps: Map<u64, Dep>
+    next: u64
+    /// Results that nobody watches, oldest first.
+    idle: std.VecDeque<Idle>
+    idle_bytes: u64
+}
+
+pub fn Live.new() -> Live { Live { deps: Map.new(), next: 1, idle: std.VecDeque.new(), idle_bytes: 0 } }
+
+const MAX_LOG: u64 = 10_000
+const MAX_LOG_BYTES: u64 = 16_000_000
+const MAX_IDLE: u64 = 10_000
+const MAX_IDLE_BYTES: u64 = 64_000_000
+/// A result that depends on the time may be handed to newcomers for this long.
+const MAX_AGE: u64 = 5_000_000_000
+/// A deployment that nobody has asked about for this long is no longer followed.
+const MAX_REST: u64 = 60_000_000_000
+
+/// What must happen once the lock is released.
+pub struct Todo {
+    pub runs: Vec<Job>
+    /// Connections that should look again.
+    pub wake: Vec<u64>
+    pub answers: Vec<Reply>
+}
+
+@derive(Copy)
+pub struct Job { pub dep: u64, pub entry: u64, pub run: u64 }
+
+/// The answer of `entry` as of `at`, for the session on `conn`.
+pub struct Reply { pub conn: u64, pub entry: u64, pub at: u64, pub answer: Answer }
+
+priv fn nothing() -> Todo { Todo { runs: [], wake: [], answers: [] } }
+
+/// A caller as text, equal for equal callers.
+pub fn who_is(c: blod.Caller) -> str {
+    match c {
+        .Anonymous => ""
+        .User(claims) => "user $claims"
+        .Admin(acting_as) => match acting_as { .Some(a) => "admin as $a", .None => "admin" }
+    }
+}
+
+/// The name of a query: equal for two calls exactly when one run can serve both. Without `who` it is
+/// the name of a query whose function does not ask who is calling. It is a hash, because what goes in
+/// is long and chosen by clients.
+priv fn name_of(call: blod.Call, args: str, who: Option<str>) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(call.dep)
+    push_part(mut b, call.component)
+    push_part(mut b, call.path)
+    push_part(mut b, args)
+    if call.journal is .Some(j) { push_part(mut b, j) } else { b.push_byte(0) }
+    if who is .Some(w) { push_part(mut b, w) } else { b.push_byte(0) }
+    b.push_byte(if call.allow_internal { 1 } else { 0 })
+    hex(std.crypto.sha256(b.view_of()))
+}
+
+priv fn push_part(mut b: std.bytes.Bytes, s: str) {
+    b.push_byte(1)
+    b.push_u64_le(s.len())
+    b.push_str(s)
+}
+
+/// Turns a finished run into what clients are told. Request IDs differ from run to run and are no
+/// reason to tell a client anything.
+pub fn answer_of(o: blod.Outcome, who: str) -> Answer {
+    let logs = quote_all(o.logs)
+    let body = match o.result {
+        .Ok(v) => "\"value\":${v.json()},\"logLines\":$logs"
+        .Err(e) => {
+            let data = match e.data { .Some(d) => ",\"errorData\":${d.json()}", .None => "" }
+            "\"errorMessage\":${quote(e.message)}$data,\"logLines\":$logs"
+        }
+    }
+    let digest = hex(std.crypto.sha256(if o.result is .Err(_) { without_ids(body) } else { body }))
+    Answer { ok: o.result is .Ok(_), body, digest, journal: o.journal.clone(), only_for: if o.saw_identity { .Some(who.clone()) } else { .None } }
+}
+
+priv fn without_ids(body: str) -> str {
+    let mark = "[Request ID: "
+    let out = ""
+    let at = 0u64
+    loop {
+        let found = std.text.find_from(body, mark, at) ?? break
+        let end = std.text.find_from(body, "]", found) ?? break
+        std.text.push(mut out, body[at..found])
+        at = end
+    }
+    std.text.push(mut out, body[at..])
+    out
+}
+
+priv fn hex(bytes: [u8]) -> str { std.text.to_hex(bytes.to_vec()) }
+
+// ---- Following the log ------------------------------------------------------------------------
+
+pub fn Live.through(l: Live, dep: u64) -> Option<u64> {
+    match l.deps.get_view(dep) { .Some(d) => .Some(d.through), .None => .None }
+}
+
+/// Starts to follow a deployment whose newest commit is `last`. When the log could not be read up to
+/// there, this is also how to go on: every result may then be wrong.
+pub fn Live.skip_to(mut l: Live, dep: u64, last: u64, now: u64) -> Todo {
+    let todo = nothing()
+    let held = l.deps.remove(dep)
+    let d = held ?? Dep { from: last, through: last, log: std.VecDeque.new(), log_bytes: 0, once: Map.new(), entries: Map.new(), names: Map.new(), index: Index.new(), used: now }
+    if last > d.through {
+        let gap = d.through + 1
+        d.from = last
+        d.through = last
+        d.log.clear()
+        d.log_bytes = 0
+        d.once.clear()
+        for id in d.entries.keys() { d.spoil(id, gap) }
+        d.refresh_all(d.entries.keys(), mut l.next, dep, mut todo)
+    }
+    l.deps.insert(dep, move d)
+    todo
+}
+
+/// Takes in commits `(timestamp, keys)`, in order. Those already known are skipped, so it does not
+/// matter who reads the log or how often.
+pub fn Live.absorb(mut l: Live, dep: u64, commits: [(u64, Vec<u8>)]) -> Todo {
+    let todo = nothing()
+    let held = l.deps.remove(dep)
+    let .Some(d) = held else { return todo }
+    let spoiled: Map<u64, bool> = Map.new()
+    for c in commits {
+        let (ts, keys) = c
+        if ts <= d.through { continue }
+        d.through = ts
+        let hit = d.index.touched(keys) ?? d.entries.keys()
+        for id in hit {
+            d.spoil(id, ts)
+            spoiled.insert(id, true)
+        }
+        d.note_once(keys, ts)
+        d.log_bytes += keys.len() + 64
+        d.log.push_back(Commit { ts, keys: keys.clone() })
+    }
+    while d.log.len() > MAX_LOG || d.log_bytes > MAX_LOG_BYTES {
+        let .Some(old) = d.log.pop_front() else { break }
+        d.from = old.ts
+        d.log_bytes -= old.keys.len() + 64
+        d.forget_once(old.keys, old.ts)
+    }
+    d.refresh_all(spoiled.keys(), mut l.next, dep, mut todo)
+    l.deps.insert(dep, move d)
+    todo
+}
+
+priv fn Dep.note_once(mut d: Dep, keys: [u8], ts: u64) {
+    let _ = each_key(keys, { ix, key => if ix == blod.store.IX_ONCE { d.once.insert(hex(key), ts) } })
+}
+
+priv fn Dep.forget_once(mut d: Dep, keys: [u8], ts: u64) {
+    let _ = each_key(keys, { ix, key => if ix == blod.store.IX_ONCE {
+        let name = hex(key)
+        if d.once.get_cloned(name) == .Some(ts) { let _ = d.once.remove(name) }
+    } })
+}
+
+/// The result of `id` is wrong from `ts` on.
+priv fn Dep.spoil(mut d: Dep, id: u64, ts: u64) {
+    let held = d.entries.remove(id)
+    let .Some(e) = held else { return }
+    if e.until is .None { e.until = .Some(ts) }
+    d.drop_names(e.once_only, id)
+    e.once_only.clear()
+    d.entries.insert(id, move e)
+}
+
+priv fn Dep.drop_names(mut d: Dep, names: [str], id: u64) {
+    for n in names { if d.names.get_cloned(n) == .Some(id) { let _ = d.names.remove(n) } }
+}
+
+/// Runs what is watched again, and forgets what is not.
+priv fn Dep.refresh_all(mut d: Dep, ids: [u64], mut next: u64, dep: u64, mut todo: Todo) {
+    for id in ids {
+        let held = d.entries.remove(id)
+        let .Some(e) = held else { continue }
+        if e.watchers.len() == 0 && e.runs.len() == 0 {
+            d.dismiss(e, id)
+            continue
+        }
+        if e.watchers.len() > 0 { e.refresh(d.through, id, mut next, dep, mut todo) }
+        d.entries.insert(id, move e)
+    }
+}
+
+/// Makes everything point away from an entry that has just been taken out.
+priv fn Dep.dismiss(mut d: Dep, e: Entry, id: u64) {
+    d.drop_names(e.names, id)
+    d.drop_names(e.once_only, id)
+    d.index.remove(id, e.ranges)
+}
+
+/// Sees to it that a run at `through` or later will happen.
+priv fn Entry.refresh(mut e: Entry, through: u64, id: u64, mut next: u64, dep: u64, mut todo: Todo) {
+    for r in mut e.runs {
+        if !r.refresh { continue }
+        // One that has started finds out by itself that it is too old.
+        if !r.started && r.waiters.len() == 0 { r.at = through }
+        return
+    }
+    e.runs.push(Run { id: next, at: through, started: false, waiters: [], refresh: true })
+    todo.runs.push(Job { dep, entry: id, run: next })
+    next += 1
+}
+
+/// Whether the mutation called `once` has committed at or before `to`. `None` when that is too long
+/// ago to tell, given that it had not committed by `since`.
+pub fn Live.once_by(l: Live, dep: u64, once: blod.DocId, since: u64, to: u64) -> Option<bool> {
+    let .Some(d) = l.deps.get_view(dep) else { return .None }
+    if d.once.get_cloned(hex(once.raw)) is .Some(ts) { return .Some(ts <= to) }
+    if since < d.from { .None } else { .Some(false) }
+}
+
+/// The deployments to follow. Those that nobody asks about any more are dropped first.
+pub fn Live.followed(mut l: Live, now: u64) -> Vec<u64> {
+    for dep in l.deps.keys() {
+        let rests = match l.deps.get_view(dep) { .Some(d) => d.used + MAX_REST < now && !d.watched(), .None => false }
+        if rests { let _ = l.deps.remove(dep) }
+    }
+    l.deps.keys()
+}
+
+priv fn Dep.watched(d: Dep) -> bool {
+    for e in d.entries.values_view() { if e.watchers.len() > 0 || e.runs.len() > 0 { return true } }
+    false
+}
+
+// ---- Watching ---------------------------------------------------------------------------------
+
+/// Makes `conn` watch a query, and returns its entry. The deployment must be followed.
+pub fn Live.watch(mut l: Live, conn: u64, call: blod.Call, who: str, now: u64) -> u64 {
+    let held = l.deps.remove(call.dep)
+    let .Some(d) = held else { return 0 }
+    d.used = now
+    let id = d.entry_for(call, who, now, mut l.next)
+    let _ = d.entries.modify(id, { mut e => e.watchers.insert(conn, (e.watchers.get_cloned(conn) ?? 0) + 1) })
+    l.deps.insert(call.dep, move d)
+    id
+}
+
+/// The entry that serves `call`, made if need be.
+priv fn Dep.entry_for(mut d: Dep, call: blod.Call, who: str, now: u64, mut next: u64) -> u64 {
+    let args = call.args.json()
+    let own = name_of(call, args, .Some(who.clone()))
+    let shared = name_of(call, args, .None)
+    for n in [own.clone(), shared] {
+        let .Some(id) = d.names.get_cloned(n) else { continue }
+        let old = match d.entries.get_view(id) { .Some(e) => match e.timed { .Some(t) => t + MAX_AGE < now, .None => false }, .None => true }
+        if !old { return id }
+        // Who watches it keeps it, but newcomers get the present time.
+        let held = d.entries.remove(id)
+        if held is .Some(e) {
+            d.drop_names(e.names, id)
+            d.drop_names(e.once_only, id)
+            if e.watchers.len() == 0 && e.runs.len() == 0 { d.index.remove(id, e.ranges) } else { d.entries.insert(id, move e) }
+        }
+        let _ = d.names.remove(n)
+    }
+    let id = next
+    next += 1
+    d.names.insert(own.clone(), id)
+    d.entries.insert(id, Entry {
+        call: call.clone(), who: who.clone(), names: [own], once_only: [], watchers: Map.new(), answer: .None, at: 0, until: .None, ranges: [], timed: .None, runs: [], idle: 0
+    })
+    id
+}
+
+/// Undoes one `watch`.
+pub fn Live.unwatch(mut l: Live, dep: u64, conn: u64, id: u64) {
+    let held = l.deps.remove(dep)
+    let .Some(d) = held else { return }
+    let _ = d.entries.modify(id, { mut e => {
+        let n = e.watchers.get_cloned(conn) ?? 0
+        if n > 1 { e.watchers.insert(conn, n - 1) } else { let _ = e.watchers.remove(conn) }
+    } })
+    l.settle(mut d, dep, id)
+    l.deps.insert(dep, move d)
+}
+
+/// Decides what becomes of an entry that may have lost its last watcher.
+priv fn Live.settle(mut l: Live, mut d: Dep, dep: u64, id: u64) {
+    let held = d.entries.remove(id)
+    let .Some(e) = held else { return }
+    if e.watchers.len() > 0 || e.runs.len() > 0 {
+        d.entries.insert(id, move e)
+        return
+    }
+    if e.until is .Some(_) || e.answer is .None {
+        d.dismiss(e, id)
+        return
+    }
+    e.idle = l.next
+    l.next += 1
+    let bytes = match e.answer { .Some(a) => a.body.len() + 1024, .None => 0 }
+    l.idle.push_back(Idle { dep, entry: id, stamp: e.idle, bytes })
+    l.idle_bytes += bytes
+    d.entries.insert(id, move e)
+    while l.idle.len() > MAX_IDLE || l.idle_bytes > MAX_IDLE_BYTES {
+        let .Some(old) = l.idle.pop_front() else { break }
+        l.idle_bytes -= old.bytes
+        if old.dep == dep { d.evict(old) } else { let _ = l.deps.modify(old.dep, { mut o => o.evict(old) }) }
+    }
+}
+
+priv fn Dep.evict(mut d: Dep, old: Idle) {
+    let gone = match d.entries.get_view(old.entry) { .Some(e) => e.idle == old.stamp && e.watchers.len() == 0 && e.runs.len() == 0, .None => false }
+    if !gone { return }
+    if d.entries.remove(old.entry) is .Some(e) { d.dismiss(e, old.entry) }
+}
+
+/// A query of a session, and what the client was last told about it.
+pub struct Watched {
+    pub call: blod.Call
+    pub entry: u64
+    pub told: str
+}
+
+/// A snapshot for a session to move to, with what is already known about it.
+pub struct Move {
+    pub to: u64
+    /// Answers that the client has not been told.
+    pub news: Map<u64, Answer>
+    /// Query to entry: these answers will be delivered.
+    pub missing: Map<u64, u64>
+    pub todo: Todo
+}
+
+/// Picks the snapshot that the session on `conn` should move to next. If one past `least` is known
+/// for all its queries, that is the one: nothing has to run. With `newest`, or when the results of its
+/// queries are never right at the same time, it is the newest one, and what is missing is run there.
+pub fn Live.plan(mut l: Live, dep: u64, conn: u64, who: str, mut queries: Map<u64, Watched>, least: u64, newest: bool, now: u64) -> Option<Move> {
+    for q in queries.keys() {
+        let strange = match queries.get_view(q) { .Some(w) => !l.may_serve(dep, w.entry, who), .None => false }
+        if !strange { continue }
+        // The function has begun to ask who is calling, so its result is no longer everybody's.
+        let _ = queries.modify(q, { mut w => {
+            let old = w.entry
+            w.entry = l.watch(conn, w.call, who, now)
+            l.unwatch(dep, conn, old)
+        } })
+    }
+    let held = l.deps.remove(dep)
+    let .Some(d) = held else { return .None }
+    d.used = now
+    let from = 0u64
+    let to = d.through
+    let known = true
+    for w in queries.values_view() {
+        match d.entries.get_view(w.entry) {
+            .Some(e) => {
+                if e.answer is .None { known = false }
+                from = std.num.max(from, e.at)
+                if e.until is .Some(u) { to = std.num.min(to, u - 1) }
+            }
+            .None => known = false
+        }
+    }
+    if newest || !known || to < from || to < least { to = d.through }
+    let out = Move { to, news: Map.new(), missing: Map.new(), todo: nothing() }
+    for q in queries.keys() {
+        let .Some(w) = queries.get_view(q) else { continue }
+        let held = d.entries.remove(w.entry)
+        let .Some(e) = held else { continue }
+        if e.right_at(to) {
+            if e.answer is .Some(a) && a.digest != w.told { out.news.insert(q, a.clone()) }
+        } else {
+            e.demand(to, conn, w.entry, mut l.next, dep, mut out.todo)
+            out.missing.insert(q, w.entry)
+        }
+        d.entries.insert(w.entry, move e)
+    }
+    l.deps.insert(dep, move d)
+    .Some(out)
+}
+
+priv fn Live.may_serve(l: Live, dep: u64, id: u64, who: str) -> bool {
+    let .Some(d) = l.deps.get_view(dep) else { return true }
+    // An entry can only be missing if the deployment was dropped and followed again.
+    let .Some(e) = d.entries.get_view(id) else { return false }
+    if e.who == who { return true }
+    match e.answer { .Some(a) => a.only_for is .None, .None => false }
+}
+
+priv fn Entry.right_at(e: Entry, to: u64) -> bool {
+    if e.answer is .None || e.at > to { return false }
+    match e.until { .None => true, .Some(u) => to < u }
+}
+
+/// Has the query run at exactly `to`, and `conn` told.
+priv fn Entry.demand(mut e: Entry, to: u64, conn: u64, id: u64, mut next: u64, dep: u64, mut todo: Todo) {
+    for r in mut e.runs {
+        let movable = r.refresh && !r.started && r.waiters.len() == 0
+        if r.at == to || (movable && r.at < to) {
+            r.at = to
+            if !r.waiters.contains(conn) { r.waiters.push(conn) }
+            return
+        }
+    }
+    e.runs.push(Run { id: next, at: to, started: false, waiters: [conn], refresh: false })
+    todo.runs.push(Job { dep, entry: id, run: next })
+    next += 1
+}
+
+/// Has the query that `w` stands for run at exactly `to` for the session on `conn`, in an entry of its
+/// caller's own.
+pub fn Live.insist(mut l: Live, dep: u64, conn: u64, who: str, mut w: Watched, to: u64, now: u64) -> Todo {
+    let todo = nothing()
+    let old = w.entry
+    w.entry = l.watch(conn, w.call, who, now)
+    l.unwatch(dep, conn, old)
+    let held = l.deps.remove(dep)
+    if move held is .Some(d) {
+        let _ = d.entries.modify(w.entry, { mut e => e.demand(to, conn, w.entry, mut l.next, dep, mut todo) })
+        l.deps.insert(dep, move d)
+    }
+    todo
+}
+
+// ---- Running ----------------------------------------------------------------------------------
+
+pub struct Started { pub call: blod.Call, pub at: u64, pub who: str }
+
+/// A thread takes up a run. `None` if nobody wants it any more.
+pub fn Live.start(mut l: Live, j: Job) -> Option<Started> {
+    let held = l.deps.remove(j.dep)
+    let .Some(d) = held else { return .None }
+    let out: Option<Started> = .None
+    let _ = d.entries.modify(j.entry, { mut e => out = e.start(j.run) })
+    if out is .None { l.settle(mut d, j.dep, j.entry) }
+    l.deps.insert(j.dep, move d)
+    out
+}
+
+priv fn Entry.start(mut e: Entry, run: u64) -> Option<Started> {
+    if e.watchers.len() == 0 { e.runs.retain({ r => r.id != run }) }
+    for r in mut e.runs {
+        if r.id != run { continue }
+        r.started = true
+        return .Some(Started { call: e.call.clone(), at: r.at, who: e.who.clone() })
+    }
+    .None
+}
+
+/// The end of a run. `ranges` is what it read, merged.
+pub struct Finished {
+    pub at: u64
+    pub answer: Answer
+    pub ranges: Vec<blod.KeyRange>
+    /// When it ran, by this machine's clock, if it asked for the time.
+    pub timed: Option<u64>
+}
+
+/// Takes in the result of a run and says who must hear of it.
+pub fn Live.finish(mut l: Live, j: Job, f: Finished) -> Todo {
+    let todo = nothing()
+    let held = l.deps.remove(j.dep)
+    let .Some(d) = held else { return todo }
+    let held = d.entries.remove(j.entry)
+    if move held is .Some(e) {
+        let waiters: Vec<u64> = []
+        for r in e.runs { if r.id == j.run { waiters = r.waiters.clone() } }
+        e.runs.retain({ r => r.id != j.run })
+        for conn in waiters { todo.answers.push(Reply { conn, entry: j.entry, at: f.at, answer: f.answer.clone() }) }
+        if e.answer is .None || f.at >= e.at {
+            d.install(mut e, j.entry, f)
+            for conn in e.watchers.keys_view() { if !waiters.contains(conn) { todo.wake.push(conn) } }
+        }
+        if e.until is .Some(_) && e.watchers.len() > 0 { e.refresh(d.through, j.entry, mut l.next, j.dep, mut todo) }
+        d.entries.insert(j.entry, move e)
+        l.settle(mut d, j.dep, j.entry)
+    }
+    l.deps.insert(j.dep, move d)
+    todo
+}
+
+priv fn Dep.install(mut d: Dep, mut e: Entry, id: u64, f: Finished) {
+    if e.ranges != f.ranges || e.answer is .None {
+        d.index.remove(id, e.ranges)
+        d.index.add(id, f.ranges)
+        e.ranges = f.ranges.clone()
+    }
+    e.at = f.at
+    e.until = d.first_touch(f.ranges, f.at)
+    e.timed = f.timed
+    let args = e.call.args.json()
+    if f.answer.journal != e.call.journal {
+        // Who asks again without a journal gets this page as long as it stays the same.
+        for n in e.names { e.once_only.push(n.clone()) }
+        e.names.clear()
+        e.call.journal = f.answer.journal.clone()
+        let own = name_of(e.call, args, .Some(e.who.clone()))
+        d.give_name(mut e, id, own)
+    }
+    let shared = name_of(e.call, args, .None)
+    if f.answer.only_for is .None { d.give_name(mut e, id, shared) } else {
+        d.drop_names([shared.clone()], id)
+        e.names.retain({ n => n != shared })
+    }
+    if e.until is .Some(_) {
+        d.drop_names(e.once_only, id)
+        e.once_only.clear()
+    }
+    e.answer = .Some(f.answer.clone())
+}
+
+/// Lets `name` lead to the entry, unless another one has it.
+priv fn Dep.give_name(mut d: Dep, mut e: Entry, id: u64, name: str) {
+    if d.names.contains(name) { return }
+    d.names.insert(name.clone(), id)
+    e.names.push(name.clone())
+}
+
+/// The first commit after `at` that touches `ranges`.
+priv fn Dep.first_touch(d: Dep, ranges: [blod.KeyRange], at: u64) -> Option<u64> {
+    if at < d.from { return .Some(at + 1) }
+    // Runs are short, so what matters is at the end.
+    let i = d.log.len()
+    let found: Option<u64> = .None
+    while i > 0 {
+        i -= 1
+        let .Some(c) = d.log.get(i) else { break }
+        if c.ts <= at { break }
+        if touches(ranges, c.keys) { found = .Some(c.ts) }
+    }
+    found
+}
+
+/// A run ended without a result. Returns the connections that were counting on it.
+pub fn Live.give_up(mut l: Live, j: Job) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let held = l.deps.remove(j.dep)
+    let .Some(d) = held else { return out }
+    let _ = d.entries.modify(j.entry, { mut e => out = e.give_up(j.run) })
+    l.settle(mut d, j.dep, j.entry)
+    l.deps.insert(j.dep, move d)
+    out
+}
+
+priv fn Entry.give_up(mut e: Entry, run: u64) -> Vec<u64> {
+    e.runs.retain({ r => r.id != run })
+    e.watchers.keys()
+}
+
+/// What is known about a query that is asked for once.
+pub enum Lookup {
+    Known { answer: Answer, at: u64 }
+    /// The caller must run it and then call `finish` or `give_up`.
+    Run { job: Job, at: u64 }
+    /// The deployment is not followed.
+    Strange
+}
+
+/// Looks for the present result of `call` without watching it.
+pub fn Live.look(mut l: Live, call: blod.Call, who: str, now: u64) -> Lookup {
+    let held = l.deps.remove(call.dep)
+    let .Some(d) = held else { return .Strange }
+    d.used = now
+    let id = d.entry_for(call, who, now, mut l.next)
+    let at = d.through
+    let out: Lookup = .Strange
+    let run = l.next
+    l.next += 1
+    let _ = d.entries.modify(id, { mut e => {
+        // A failure may have been bad luck, such as running out of time, so asking again tries again.
+        let good = match e.answer { .Some(a) => a.ok, .None => false }
+        if good && e.right_at(at) { if e.answer is .Some(a) { out = .Known { answer: a.clone(), at } } } else {
+            e.runs.push(Run { id: run, at, started: true, waiters: [], refresh: false })
+            out = .Run { job: Job { dep: call.dep, entry: id, run }, at }
+        }
+    } })
+    l.deps.insert(call.dep, move d)
+    out
+}

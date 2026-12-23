@@ -1,0 +1,191 @@
+/// Which queries does a commit touch? Asked once per commit, for every query on the node, so the
+/// answer must not cost a look at every query.
+namespace blod.sync
+
+/// The same keys as `reads`, as disjoint ranges in order.
+pub fn merge(reads: [blod.KeyRange]) -> Vec<blod.KeyRange> {
+    let all: Vec<blod.KeyRange> = reads.to_vec()
+    std.slice.sort_unstable_by(mut all, { a, b => by_start(a.ix, a.lo, b.ix, b.lo) })
+    let out: Vec<blod.KeyRange> = []
+    for r in all {
+        let n = out.len()
+        let joined = false
+        if n > 0 && out[n - 1].ix == r.ix {
+            if out[n - 1].hi is .None { joined = true } else if out[n - 1].hi is .Some(hi) && !(blod.cmp_bytes(r.lo, hi) is .Greater) {
+                joined = true
+                if ends_later(r.hi, out[n - 1].hi) { out[n - 1].hi = r.hi.clone() }
+            }
+        }
+        if !joined { out.push(r.clone()) }
+    }
+    out
+}
+
+priv fn by_start(ix: u32, lo: [u8], other_ix: u32, other_lo: [u8]) -> std.Ordering {
+    if ix < other_ix { return .Less }
+    if ix > other_ix { return .Greater }
+    blod.cmp_bytes(lo, other_lo)
+}
+
+priv fn ends_later(a: Option<Vec<u8>>, b: Option<Vec<u8>>) -> bool {
+    let .Some(y) = b else { return false }
+    let .Some(x) = a else { return true }
+    blod.cmp_bytes(x, y) is .Greater
+}
+
+/// Whether `key` lies in one of `merged`, which `merge` made.
+pub fn covers(merged: [blod.KeyRange], ix: u32, key: [u8]) -> bool {
+    let after = std.slice.partition_point(merged, { r => !(by_start(r.ix, r.lo, ix, key) is .Greater) })
+    after > 0 && merged[after - 1].ix == ix && blod.store.within(key, merged[after - 1])
+}
+
+/// Calls `f` with every key of a commit (see `blod.store.pack_keys`). False if the bytes are broken.
+priv fn each_key(keys: [u8], f: |u32, [u8]| -> ()) -> bool {
+    let at = 0u64
+    while at + 8 <= keys.len() {
+        let ix = std.bytes.load_u32_le(keys, at)
+        let n = std.bytes.load_u32_le(keys, at + 4).to_u64()
+        if at + 8 + n > keys.len() { return false }
+        f(ix, keys[at + 8..at + 8 + n])
+        at += 8 + n
+    }
+    at == keys.len()
+}
+
+/// Whether a commit touches any of `merged`.
+pub fn touches(merged: [blod.KeyRange], keys: [u8]) -> bool {
+    let hit = false
+    let fine = each_key(keys, { ix, key => if !hit && covers(merged, ix, key) { hit = true } })
+    hit || !fine
+}
+
+struct Item {
+    lo: Vec<u8>
+    hi: Option<Vec<u8>>
+    /// Zero once the item is gone. Its place stays until the next rebuild.
+    who: u64
+}
+
+/// The ranges that queries watch in one database index.
+struct Shelf {
+    /// Those that watch all of it. Every query watches the metadata this way.
+    whole: Map<u64, bool>
+    /// By `lo`, then `who`.
+    sorted: Vec<Item>
+    /// `sorted` read as a balanced tree, the middle of each stretch being its root: `last[i]` is the
+    /// item that ends last in the stretch with root `i`.
+    last: Vec<u64>
+    dead: u64
+    /// Newcomers, few enough to look at one by one.
+    fresh: Vec<Item>
+}
+
+pub struct Index { shelves: Map<u32, Shelf> }
+
+pub fn Index.new() -> Index { Index { shelves: Map.new() } }
+
+priv fn compare(a: Item, lo: [u8], who: u64) -> std.Ordering {
+    let c = blod.cmp_bytes(a.lo, lo)
+    if !(c is .Equal) { return c }
+    if a.who < who { .Less } else if a.who > who { .Greater } else { .Equal }
+}
+
+/// Makes `who` watch `ranges`, which `merge` made.
+pub fn Index.add(mut x: Index, who: u64, ranges: [blod.KeyRange]) {
+    for r in ranges {
+        let _ = x.shelves.ensure(r.ix, Shelf { whole: Map.new(), sorted: [], last: [], dead: 0, fresh: [] })
+        let _ = x.shelves.modify(r.ix, { mut s => s.add(who, r) })
+    }
+}
+
+/// Undoes `add` with the same arguments.
+pub fn Index.remove(mut x: Index, who: u64, ranges: [blod.KeyRange]) {
+    for r in ranges {
+        let _ = x.shelves.modify(r.ix, { mut s => s.remove(who, r) })
+        let empty = match x.shelves.get_view(r.ix) { .Some(s) => s.whole.len() == 0 && s.fresh.len() == 0 && s.sorted.len() == s.dead, .None => false }
+        if empty { let _ = x.shelves.remove(r.ix) }
+    }
+}
+
+priv fn Shelf.add(mut s: Shelf, who: u64, r: blod.KeyRange) {
+    if r.lo.len() == 0 && r.hi is .None {
+        s.whole.insert(who, true)
+        return
+    }
+    s.fresh.push(Item { lo: r.lo.clone(), hi: r.hi.clone(), who })
+    if s.fresh.len() > 64 + s.sorted.len() / 16 { s.rebuild() }
+}
+
+priv fn Shelf.remove(mut s: Shelf, who: u64, r: blod.KeyRange) {
+    if r.lo.len() == 0 && r.hi is .None {
+        let _ = s.whole.remove(who)
+        return
+    }
+    let i = std.slice.find_index(s.fresh, { f => f.who == who && f.lo == r.lo })
+    if i is .Some(i) {
+        let _ = s.fresh.try_remove(i)
+        return
+    }
+    // Dead items keep their place by `lo` alone, so this looks at the whole run of equal ones.
+    let j = std.slice.partition_point(s.sorted, { a => blod.cmp_bytes(a.lo, r.lo) is .Less })
+    while j < s.sorted.len() && s.sorted[j].lo == r.lo {
+        if s.sorted[j].who == who {
+            s.sorted[j].who = 0
+            s.dead += 1
+            break
+        }
+        j += 1
+    }
+    if s.dead > 64 + s.sorted.len() / 2 { s.rebuild() }
+}
+
+priv fn Shelf.rebuild(mut s: Shelf) {
+    let all = std.mem.replace(mut s.sorted, [])
+    all.retain({ a => a.who != 0 })
+    let fresh = std.mem.replace(mut s.fresh, [])
+    all.append_move(move fresh)
+    std.slice.sort_unstable_by(mut all, { a, b => compare(a, b.lo, b.who) })
+    s.sorted = move all
+    s.last = Vec.filled(s.sorted.len(), 0u64)
+    s.dead = 0
+    let _ = plant(s.sorted, mut s.last, 0, s.sorted.len())
+}
+
+/// Fills in `last` for the stretch `from..to` and returns the item that ends last in it.
+priv fn plant(items: [Item], mut last: Vec<u64>, from: u64, to: u64) -> Option<u64> {
+    if from >= to { return .None }
+    let mid = from + (to - from) / 2
+    let best = mid
+    if plant(items, mut last, from, mid) is .Some(i) && ends_later(items[i].hi, items[best].hi) { best = i }
+    if plant(items, mut last, mid + 1, to) is .Some(i) && ends_later(items[i].hi, items[best].hi) { best = i }
+    last[mid] = best
+    .Some(best)
+}
+
+priv fn before_end(key: [u8], hi: Option<Vec<u8>>) -> bool {
+    match hi { .None => true, .Some(h) => blod.cmp_bytes(key, h) is .Less }
+}
+
+priv fn stab(items: [Item], last: [u64], from: u64, to: u64, key: [u8], mut out: Map<u64, bool>) {
+    if from >= to { return }
+    let mid = from + (to - from) / 2
+    if !before_end(key, items[last[mid]].hi) { return }
+    stab(items, last, from, mid, key, mut out)
+    if blod.cmp_bytes(items[mid].lo, key) is .Greater { return }
+    if items[mid].who != 0 && before_end(key, items[mid].hi) { out.insert(items[mid].who, true) }
+    stab(items, last, mid + 1, to, key, mut out)
+}
+
+priv fn Index.find(x: Index, ix: u32, key: [u8], mut out: Map<u64, bool>) {
+    let .Some(s) = x.shelves.get_view(ix) else { return }
+    for who in s.whole.keys_view() { out.insert(who, true) }
+    stab(s.sorted, s.last, 0, s.sorted.len(), key, mut out)
+    for f in s.fresh { if !(blod.cmp_bytes(f.lo, key) is .Greater) && before_end(key, f.hi) { out.insert(f.who, true) } }
+}
+
+/// Everyone whose ranges a commit touches. `None` means everyone, because the bytes are broken.
+pub fn Index.touched(x: Index, keys: [u8]) -> Option<Vec<u64>> {
+    let out: Map<u64, bool> = Map.new()
+    let fine = each_key(keys, { ix, key => x.find(ix, key, mut out) })
+    if fine { .Some(out.keys()) } else { .None }
+}

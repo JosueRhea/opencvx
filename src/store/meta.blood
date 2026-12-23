@@ -9,6 +9,9 @@ namespace blod.store
 /// The table that holds the metadata document, and the index whose single key stands for it.
 pub const META_TABLET: u32 = 1
 pub const IX_META: u32 = 1
+/// What mutations with a `Call.once` answered, and the index of their IDs.
+pub const ONCE_TABLET: u32 = 2
+pub const IX_ONCE: u32 = 2
 /// The first numbers handed out. Lower ones are reserved.
 const FIRST_IX: u64 = 16
 const FIRST_TABLET: u64 = 16
@@ -191,6 +194,10 @@ pub fn entries_of(m: Meta, writes: [blod.DocWrite]) -> Vec<Entry> {
     for w in writes {
         if w.tablet == META_TABLET {
             out.push(Entry { ix: IX_META, key: [0], tablet: w.tablet, id: w.id, present: true })
+            continue
+        }
+        if w.tablet == ONCE_TABLET {
+            out.push(Entry { ix: IX_ONCE, key: w.id.raw.to_vec(), tablet: w.tablet, id: w.id, present: w.new is .Some(_) })
             continue
         }
         let .Some(t) = m.table_by_tablet(w.tablet) else { continue }
