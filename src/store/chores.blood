@@ -175,7 +175,7 @@ priv fn locked(mut c: Db, dep: u64, sql: str, params: [pg.Param]) -> pg.QueryRes
 
 // ---- Table sizes ------------------------------------------------------------------------------
 
-@derive(Copy)
+@derive(Copy, Eq, Show)
 pub struct TableSize { pub tablet: u32, pub docs: u64, pub bytes: u64 }
 
 /// Document counts and sizes of a deployment's tables, as of the last commit. A table that never

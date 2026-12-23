@@ -1,0 +1,217 @@
+namespace blod.store
+
+/// Metadata whose table `t` has the given indexes, as `name: {..}` JSON.
+priv fn meta_text(indexes: str) -> str {
+    "{\"next\":{\"ix\":30,\"tablet\":30,\"number\":10030},\"env\":{},\"components\":{\"\":{\"bundle\":\"\",\"tables\":{\"t\":{\"tablet\":16,\"number\":10001,\"indexes\":{$indexes}}}}}}"
+}
+
+const PLAIN: str = "\"by_g\":{\"type\":\"database\",\"fields\":[\"g\"],\"ix\":17}"
+const WITH_N: str = "\"by_g\":{\"type\":\"database\",\"fields\":[\"g\"],\"ix\":17},\"by_n\":{\"type\":\"database\",\"fields\":[\"n\"],\"ix\":18,\"state\":\"backfilling\"}"
+
+priv fn current(mut c: Db, dep: u64) -> Meta needs { Io } fails { blod.StoreError } {
+    let (last, meta_ts) = latest(mut c, dep)?
+    Meta.read(dep, get(mut c, dep, META_TABLET, meta_id().raw, last)? ?? .Null, meta_ts)
+}
+
+/// Replaces the metadata, as a push does.
+priv fn push_meta(mut c: Db, dep: u64, text: str) -> u64 needs { Io } fails { blod.StoreError } {
+    let begin = latest(mut c, dep)?.0
+    let write = blod.DocWrite { tablet: META_TABLET, id: meta_id(), old: .None, new: .Some(parse_doc(text)?) }
+    try { put_all(mut c, Meta.read(dep, .Null, begin), begin, [meta_range()], [write])? } catch { blod.Conflict { .. } => push_meta(mut c, dep, text)?, _ => ? }
+}
+
+/// Writes documents `from..to` with `n` = `k + add`, retrying conflicts.
+priv fn write_docs(mut c: Db, dep: u64, from: u64, to: u64, add: u64) needs { Io } fails { blod.StoreError } {
+    let k = from
+    while k < to {
+        let begin = latest(mut c, dep)?.0
+        let meta = current(mut c, dep)?
+        let writes: Vec<blod.DocWrite> = []
+        let reads: Vec<blod.KeyRange> = [meta_range()]
+        for i in k..std.num.min(k + 50, to) {
+            reads.push(point(i))
+            let old = get(mut c, dep, T, doc_id(i).raw, begin)?
+            writes.push(put_doc(i, old, .Some(a_doc(i, i % 7, i + add))))
+        }
+        let ok = try { let _ = put_all(mut c, meta, begin, reads, writes)?; true } catch { blod.Conflict { .. } => false, _ => ? }
+        if ok { k += 50 }
+    }
+}
+
+priv fn count(mut c: Db, sql: str) -> u64 needs { Io } fails { blod.StoreError } { num(query(mut c, "SELECT count(*) FROM $sql", [])?, 0, 0) }
+
+priv enum Case { Drops, Floor, Sizes, Bundles }
+
+/// Runs a check with a fresh database and a deployment in it, and cleans up when it succeeds.
+priv fn in_rig(what: Case) needs { Io, std.sys.Fs, std.test.Asserts } fails { blod.StoreError } {
+    let url = rig()?
+    let c = connect(url)?
+    let r: Result<(), blod.StoreError> = try {
+        let d = create_deployment(mut c, "d", [1], first_meta())?
+        .Ok(match what {
+            .Drops => check_drops(mut c, d.id)?
+            .Floor => check_floor(mut c, d.id, url)?
+            .Sizes => check_sizes(mut c, d.id)?
+            .Bundles => check_bundles(mut c, d.id)?
+        })
+    } catch { e => .Err(e) }
+    c.close()
+    drop_rig(url)?
+    r?
+}
+
+priv fn everything(dep_ix: u32) -> blod.KeyRange { blod.KeyRange { ix: dep_ix, lo: [], hi: .None } }
+
+priv fn keep_house(url: str, dep: u64, stop: std.sync.WaitFlag) -> bool needs { Io } { janitor(url, dep, WINDOW_NS, stop) }
+
+priv fn keep_writing(url: str, dep: u64) -> bool needs { Io } {
+    let opened: Option<Db> = try { .Some(connect(url)?) } catch { blod.StoreError { .. } => .None }
+    let .Some(c) = move opened else { return false }
+    let ok = try { for round in 1..6 { write_docs(mut c, dep, 0, 3000, round * 10_000)? }; true } catch { blod.StoreError { .. } => false }
+    c.close()
+    ok
+}
+
+test "an index is filled while others write, by two nodes whose connections are cut" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let url = rig()?
+        let c = connect(url)?
+        let good = try {
+            let d = create_deployment(mut c, "d", [1], meta_text(PLAIN))?
+            let dep = d.id
+            write_docs(mut c, dep, 0, 6000, 0)?
+            let _ = push_meta(mut c, dep, meta_text(WITH_N))?
+            let t = current(mut c, dep)?
+            assert t.components[0].tables[0].indexes.len() == 1
+            assert t.components[0].tables[0].building.len() == 1
+            let stop = std.sync.WaitFlag.new()
+            let enemies = std.sync.WaitFlag.new()
+            let fine = true
+            scope {
+                let one = fork { keep_house(url, dep, stop) }
+                let two = fork { keep_house(url, dep, stop) }
+                let writer = fork { keep_writing(url, dep) }
+                let enemy = fork { saboteur(url, enemies) }
+                let wrote = std.tasks.Task.join_ok(move writer)
+                stop.notify_all()
+                let a = std.tasks.Task.join_ok(move one)
+                let b = std.tasks.Task.join_ok(move two)
+                enemies.notify_all()
+                let cut = std.tasks.Task.join_ok(move enemy)
+                fine = wrote && a && b && cut > 0
+            }
+            assert fine
+            assert housekeep(mut c, dep, WINDOW_NS, std.u64.MAX)?  || housekeep(mut c, dep, WINDOW_NS, std.u64.MAX)?
+            let after = current(mut c, dep)?
+            assert after.components[0].tables[0].indexes.len() == 2
+            // The index now says what the documents say.
+            let last = latest(mut c, dep)?.0
+            let rows = scan(mut c, dep, everything(18), last, false, 10_000)?
+            assert rows.len() == 6000
+            let wrong = 0u64
+            for i in 0..rows.len() {
+                if rows[i].key != index_key(["n"], rows[i].doc) { wrong += 1 }
+                if i > 0 && !(blod.cmp_bytes(rows[i - 1].key, rows[i].key) is .Less) { wrong += 1 }
+            }
+            assert wrong == 0
+            true
+        } catch { e => {
+            dbg(e.why)
+            false
+        } }
+        c.close()
+        assert good
+        drop_rig(url)?
+    }
+}
+
+priv fn check_drops(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+    let _ = push_meta(mut c, dep, meta_text(PLAIN))?
+    write_docs(mut c, dep, 0, 5000, 0)?
+    let before = latest(mut c, dep)?.0
+    assert pin(mut c, dep, "export", before, 60)?
+    let _ = push_meta(mut c, dep, meta_text(""))?
+    let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
+    // The pinned snapshot still has its index.
+    assert floor(mut c, dep)? == before
+    assert scan(mut c, dep, everything(17), before, false, 10_000)?.len() == 5000
+    unpin(mut c, dep, "export")?
+    let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
+    let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
+    assert count(mut c, "idx WHERE ix = 17")? == 0
+    assert count(mut c, "docs WHERE tbl = 16")? == 5000
+    assert !pin(mut c, dep, "late", before, 60)?
+    let _ = push_meta(mut c, dep, "{\"components\":{}}")?
+    for _i in 0..3 { let _ = housekeep(mut c, dep, 0, std.u64.MAX)? }
+    assert count(mut c, "docs WHERE tbl = 16")? == 0
+    assert count(mut c, "idx WHERE tbl = 16")? == 0
+    assert table_sizes(mut c, dep)?.len() == 0
+    assert count(mut c, "docs WHERE tbl = 3")? == 0
+}
+
+test "what a push drops is deleted once nobody can read it" {
+    provide { std.sys.Host } { in_rig(.Drops)? }
+}
+
+priv fn check_floor(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+    write_docs(mut c, dep, 0, 100, 0)?
+    let old = latest(mut c, dep)?.0
+    write_docs(mut c, dep, 0, 50, 1)?
+    let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
+    // It read a key that nobody touched, so only its age speaks against it.
+    let meta = current(mut c, dep)?
+    let refused = try { let _ = put_all(mut c, meta, old, [point(70)], [put_doc(70, .None, .Some(a_doc(70, 1, 1)))])?; false } catch { blod.Conflict { .. } => true, _ => ? }
+    assert refused
+    let last = latest(mut c, dep)?.0
+    let fresh = connect(url)?
+    let far = try { log_since(mut fresh, dep, old)?.len() } catch { blod.StoreError { .. } => 999 }
+    let all = changed(mut fresh, dep, old, last, [[point(99)]]) ?? []
+    fresh.close()
+    assert far == 999
+    assert all == [true]
+}
+
+test "a transaction or a log reader from before the floor is turned away" {
+    provide { std.sys.Host } { in_rig(.Floor)? }
+}
+
+priv fn check_sizes(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+    let _ = push_meta(mut c, dep, meta_text(PLAIN))?
+    write_docs(mut c, dep, 0, 300, 0)?
+    write_docs(mut c, dep, 0, 300, 1_000_000)?
+    let begin = latest(mut c, dep)?.0
+    let gone = get(mut c, dep, T, doc_id(5).raw, begin)?
+    let _ = try { put_all(mut c, current(mut c, dep)?, begin, [point(5)], [put_doc(5, gone, .None)])? } catch { blod.Conflict { .. } => 0, _ => ? }
+    let bytes = 0u64
+    let last = latest(mut c, dep)?.0
+    for r in scan(mut c, dep, everything(17), last, false, 1000)? { bytes += r.doc.size() }
+    assert table_sizes(mut c, dep)? == [TableSize { tablet: 16, docs: 299, bytes }]
+}
+
+test "table sizes follow every write" {
+    provide { std.sys.Host } { in_rig(.Sizes)? }
+}
+
+priv fn check_bundles(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+    let hash = std.crypto.sha256("pack")
+    let hex = std.enc.hex_str(hash)
+    let with_bundle = "{\"components\":{\"\":{\"bundle\":\"$hex\",\"tables\":{}}}}"
+    let early = try { let _ = push_meta(mut c, dep, with_bundle)?; false } catch { blod.StoreError { unknown, .. } => !unknown }
+    assert early
+    put_bundle(mut c, dep, hash, [1, 2, 3])?
+    let _ = push_meta(mut c, dep, with_bundle)?
+    let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
+    assert get_bundle(mut c, dep, hash)? == .Some([1, 2, 3])
+    let _ = push_meta(mut c, dep, "{\"components\":{}}")?
+    // The upload's day is not over.
+    let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
+    assert get_bundle(mut c, dep, hash)? is .Some(_)
+    let _ = query(mut c, "UPDATE docs SET body = regexp_replace(body, '\"until\":[0-9]+', '\"until\":1') WHERE tbl = 3", [])?
+    let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
+    assert get_bundle(mut c, dep, hash)? is .None
+    assert count(mut c, "docs WHERE tbl = 3")? == 0
+}
+
+test "bundles live as long as metadata mentions them" {
+    provide { std.sys.Host } { in_rig(.Bundles)? }
+}
