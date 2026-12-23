@@ -1,0 +1,80 @@
+/// Actions: functions that talk to the outside world. They have no transaction; each query or
+/// mutation they call gets its own.
+namespace blod.exec
+
+/// Time inside V8, and time altogether.
+const ACTION_CPU_MS: u64 = 600_000
+const MAX_ACTION_S: u64 = 600
+
+priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64) -> Ran needs { Env } fails { blod.StoreError } {
+    let (last, meta_ts) = blod.store.latest(mut c, call.dep)?
+    load_meta(mut k, mut c, call.dep, last, meta_ts)?
+    let .Some(meta) = k.metas.get_view(call.dep) else { fail vanished() }
+    let t = try { resolve(meta, call)? } catch { e => return Ran { result: .Err(e) } }
+    let bundle = load_bundle(mut c, call.dep, t.bundle)?
+    let tx = new_tx(call, last, wall_ms())
+    try { check_args(mut tx, meta, t.about, call.args)? } catch { e => return Ran { result: .Err(refused_by(e)) } }
+    let h = pool_take(mut k.pool)
+    let ran = Ran { result: .Err(refused("")) }
+    let result: Option<Result<str, Fault>> = .None
+    let healthy = true
+    let end = std.sys.Clock.now() + MAX_ACTION_S * 1_000_000_000
+    let st = Jsx.begin(h, bundle, init_text(t, "action", call.args.json(), call.request_id, ""), ACTION_CPU_MS, 0)
+    while result is .None {
+        if st == OK { st = Jsx.pump(h) }
+        if st == WAITING && std.sys.Clock.now() < end {
+            st = OK
+            std.sys.Clock.sleep(std.time.millis(1))
+            continue
+        }
+        if st != MESSAGES {
+            result = .Some(.Err(death(if st == WAITING { TIMEOUT } else { st }, h, MAX_ACTION_S)))
+            healthy = false
+            break
+        }
+        st = OK
+        let ms = messages(h)
+        result = ending(ms)
+        for m in ms {
+            let what = blod.store.text_of(m, "t")
+            if what == "log" { ran.logs.push(log_line(m)) }
+            if result is .Some(_) || what != "sys" || st != OK { continue }
+            let r: Result<str, blod.UdfError> = action_call(mut k, mut c, call, mut ran.logs, blod.store.text_of(m, "op"), blod.store.text_of(m, "args"), depth)?
+            st = reply(h, blod.store.num_of(m, "id"), r)
+        }
+    }
+    pool_give(mut k.pool, h, healthy)
+    ran.take(t, result ?? .Err(refused("no result")))
+    if ran.result is .Ok(v) && k.metas.get_view(call.dep) is .Some(meta) {
+        let wrong: Option<Fault> = try { check_return(mut tx, meta, t.about, v)?; .None } catch { e => .Some(refused_by(e)) }
+        if wrong is .Some(e) { ran.result = .Err(e) }
+    }
+    ran
+}
+
+/// Answers a system call of an action.
+priv fn action_call(mut k: Caches, mut c: blod.store.Db, call: blod.Call, mut logs: Vec<str>, op: str, args: str, depth: u64) -> Result<str, blod.UdfError> needs { Env } fails { blod.StoreError } {
+    let (kind, what): (blod.UdfKind, str) = match op {
+        "1.0/actions/query" => (.Query, "runQuery")
+        "1.0/actions/mutation" => (.Mutation, "runMutation")
+        "1.0/actions/action" => (.Action, "runAction")
+        "1.0/getUserIdentity" => return .Ok(identity_json(call.caller))
+        "1.0/getRequestMetadata" => return .Ok(request_json(call))
+        _ => {
+            let .Some(meta) = k.metas.get_view(call.dep) else { fail vanished() }
+            return try { about_call(meta, call, op, args)?.ok_or(refusal("Unknown async operation $op")) } catch { e => .Err(e) }
+        }
+    }
+    let inner: Result<blod.Call, blod.UdfError> = try { .Ok(action_target(k, call, kind, args, what)?) } catch { e => .Err(e) }
+    let inner = match inner { .Ok(i) => i, .Err(e) => return .Err(e) }
+    if depth >= MAX_DEPTH { return .Err(refusal("Cross component call depth limit exceeded. Do you have an infinite loop in your app?")) }
+    let r = if kind is .Action { action(mut k, mut c, inner, depth + 1)? } else { settle(mut k, mut c, inner, .None)?.ran }
+    for line in r.logs { logs.push(line.clone()) }
+    match r.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(true)) }
+}
+
+priv fn action_target(k: Caches, call: blod.Call, kind: blod.UdfKind, args: str, what: str) -> blod.Call fails { blod.UdfError } {
+    let a = read_call(args, what)?
+    let .Some(meta) = k.metas.get_view(call.dep) else { fail refusal("metadata vanished") }
+    inner_call(meta, call, kind, a, what)?
+}
