@@ -209,6 +209,9 @@ priv fn echo(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock } {
     }
 }
 
+/// How many clients of one deployment may be connected to this node. Each costs some 100 KB.
+const MAX_SESSIONS_OF_ONE: u64 = 10_000
+
 /// Starts a sync session.
 priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
     if !r.lists("connection", "upgrade") { fail bad("InvalidConnectionHeader", "Connection header did not include upgrade") }
@@ -217,6 +220,12 @@ priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.
     let key: str = match r.header("sec-websocket-key") { .Some(x) => x.to_owned(), .None => fail bad("WebSocketKeyHeaderMissing", "Sec-WebSocket-Key header missing") }
     let d = f.find(hub, mut c, r, .None)?
     let dep = d.id
+    let open = hub.slots.with({ mut slots => {
+        let n = 0u64
+        slots.for_each({ _, x => if x.dep == dep { n += 1 } })
+        n
+    } })
+    if open >= MAX_SESSIONS_OF_ONE { fail blod.ApiError { status: 429, code: "TooManyConcurrentRequests", message: "Too many concurrent connections. This server is limited to $MAX_SESSIONS_OF_ONE for each deployment." } }
     let conn = r.conn
     let head = blod.net.Head.new(101)
     add_cors(mut head, r)
