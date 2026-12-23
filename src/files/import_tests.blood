@@ -118,3 +118,44 @@ priv fn check_imports(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std
 test "imports are whole or nothing" {
     provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Imports)? }
 }
+
+/// Two nodes work on one import, because the first was so slow that the second took it over.
+priv fn check_takeover(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std.test.Asserts } fails { blod.StoreError } {
+    let k = blod.exec.Caches.new()
+    let text = std.bytes.Bytes.new()
+    for n in 0..1700 { text.push_str("{\"n\":$n}\n") }
+    let content = put(mut c, dep, text)?
+    let id = add_import(mut k, mut c, dep, Options { format: "jsonl", mode: "Append", table: "notes", component: "" }, [Piece { number: 1, key: content.key, size: content.size }], true)?
+    let _ = work_once(mut k, mut c)?
+    try { move_on(mut k, mut c, dep, id, true)? } catch { blod.ApiError { message, .. } => fail trouble(message), _ => ? }
+    let j = take(mut c)? ?? fail trouble("no job")
+    let over = 0u64
+    try {
+        let doc = look_at(mut k, mut c, dep, id)? ?? .Null
+        let first = begin_import_run(mut k, mut c, dep, id, doc)?
+        assert first.plan(mut k, mut c)?
+        doc = look_at(mut k, mut c, dep, id)? ?? .Null
+        let second = begin_import_run(mut k, mut c, dep, id, doc)?
+        let batch: Vec<blod.Val> = []
+        for n in 0..1700u64 { batch.push(fields_of([("n", .Num(n.to_f64()))])) }
+        // The second is ahead, and the first goes on with what it has read already.
+        second.write_batch(mut k, mut c, mut j, 0, batch[0..600], 0)?
+        try { first.write_batch(mut k, mut c, mut j, 0, batch[0..500], 0)? } catch { Over {} => over += 1, _ => ? }
+        assert blod.store.num_of(field(look_at(mut k, mut c, dep, id)? ?? .Null, "$$at"), "row") == 600
+    } catch { Refused { why } => fail trouble(why), Over {} => fail trouble("over"), _ => ? }
+    assert over == 1
+    // Whoever takes it next finishes it.
+    j.settle(mut c, .After(0))?
+    let _ = work_once(mut k, mut c)?
+    assert stage_of(look_at(mut k, mut c, dep, id)? ?? .Null) == "completed"
+    let after = Step.begin(mut k, mut c, dep, "")?
+    let seen: Set<u64> = Set.new()
+    let all = after.list(mut c, "notes", "by_creation_time", .None, 3000)?
+    for d in all { let _ = seen.insert(blod.store.num_of(d, "n")) }
+    assert all.len() == 1700
+    assert seen.len() == 1700
+}
+
+test "an import that two nodes work on has every row once" {
+    provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Takeover)? }
+}

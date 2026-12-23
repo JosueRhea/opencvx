@@ -700,7 +700,7 @@ priv fn items_in(v: blod.Val, key: str) -> Vec<blod.Val> { match v.field(key) { 
 
 // ---- Writing ----------------------------------------------------------------------------------
 
-/// The import was canceled or somebody else has finished it.
+/// The import was canceled, or somebody else works on it or has finished it.
 @derive(Copy)
 struct Over {}
 
@@ -756,8 +756,7 @@ fn Importer.write_rows(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.sto
     let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
     let exported = x.exported.any({ e => e.0 == component && e.1 == table })
     if rows.csv.len() > 0 { rows.csv[0].optional = x.may_be_missing(mut k, mut c, component, table)? }
-    let at = field(x.doc, "$$at")
-    let before = if blod.store.num_of(at, "sheet") == i { blod.store.num_of(at, "row") } else { 0 }
+    let before = written_of(x.doc, i) ?? fail Over {}
     while rows.count < before {
         j.renew(mut c)?
         if rows.next(mut c, true)? is .None { break }
@@ -822,7 +821,7 @@ fn Importer.write_batch(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.st
         let done = from + to
         // What the reference says after as many rows.
         let text = if to == batch.len() && batch.len() > MAX_ROWS { "Importing \"$table\" (${with_commas(done)} documents)" } else { "" }
-        x.insert(mut k, mut c, component, table, batch[at..to], { d => {
+        x.insert(mut k, mut c, i, from + at, batch[at..to], { d => {
             let out = if text == "" { d.clone() } else { said(d, text, false) }
             counted(mut out, component, table, done)
             let was = field(out, "$$at")
@@ -846,12 +845,21 @@ fn Importer.wait_turn(x: Importer, mut c: blod.store.Db, mut j: Job) needs { blo
     }
 }
 
-/// Inserts documents and changes the import's own in one commit.
-fn Importer.insert(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, component: str, table: str, docs: [blod.Val], edit: blod.Val -> blod.Val) needs { blod.exec.Env } fails { blod.StoreError, Refused, Over } {
+/// How many rows of the sheet `i` are written, or `None` if it is done.
+priv fn written_of(doc: blod.Val, i: u64) -> Option<u64> {
+    let at = field(doc, "$$at")
+    let sheet = blod.store.num_of(at, "sheet")
+    if sheet > i { .None } else if sheet == i { .Some(blod.store.num_of(at, "row")) } else { .Some(0) }
+}
+
+/// Inserts the rows of the sheet `i` after its first `from`, and changes the import's own document in the same
+/// commit. If the import is somewhere else, another node has it now, and this one must not write.
+fn Importer.insert(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, i: u64, from: u64, docs: [blod.Val], edit: blod.Val -> blod.Val) needs { blod.exec.Env } fails { blod.StoreError, Refused, Over } {
+    let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, x.dep, "")?
         let doc = s.doc(mut c, x.id)? ?? fail Over {}
-        if stage_of(doc) != "in_progress" { fail Over {} }
+        if stage_of(doc) != "in_progress" || written_of(doc, i) != .Some(from) { fail Over {} }
         let plan = plan_of(doc)
         let new = edit(doc)
         s.put(mut c, x.id, .Some(new.clone()))?
@@ -903,8 +911,7 @@ fn Importer.write_files(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.st
     }
     // Only the first list of a component gets the files.
     for h in x.sheets[0..i] { if h.table == "_storage" && h.component == component { files = [] } }
-    let at = field(x.doc, "$$at")
-    let before = if blod.store.num_of(at, "sheet") == i { blod.store.num_of(at, "row") } else { 0 }
+    let before = written_of(x.doc, i) ?? fail Over {}
     for n in before..files.len() {
         let known = list.get_cloned(files[n].1) ?? Known { size: .None, mime: .None, sum: .None, uuid: "", time: .Null }
         let content = x.store_file(mut c, mut j, files[n].0, known)?
@@ -913,7 +920,7 @@ fn Importer.write_files(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.st
         doc.set("_id", .Some(.Str(files[n].1.clone())))
         if known.time is .Num(_) { doc.set("_creationTime", .Some(known.time)) }
         let text = "Importing \"_storage\" (${with_commas(n + 1)}/${with_commas(total)} files)"
-        x.insert(mut k, mut c, component, "_storage", [doc], { d => {
+        x.insert(mut k, mut c, i, n, [doc], { d => {
             let out = said(d, text, false)
             counted(mut out, component, "_storage", n + 1)
             let was = field(out, "$$at")
