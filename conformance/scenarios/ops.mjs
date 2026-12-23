@@ -77,6 +77,8 @@ const receiver = async () => {
     let events = [];
     if (/^\/(in|a|b|x)/.test(req.url)) try { events = text.startsWith("[") ? JSON.parse(text) : text.split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch {}
     o.got.push({ method: req.method, url: req.url, headers: req.headers, text, events, ok: status < 400 });
+    const to = new URL(req.url, "http://x").searchParams.get("to");
+    if (to && status >= 300 && status < 400) res.setHeader("location", to);
     res.statusCode = status; res.end("{}");
   });
   await new Promise((r) => s.listen(0, "127.0.0.1", r));
@@ -388,6 +390,32 @@ export const scenarios = {
     t.rec("only the audit log", told().map(({ convex, ...e }) => plain({ ...e, audit_log_metadata: JSON.parse(e.audit_log_metadata.replaceAll(hook.url, "<receiver>")) }, n)));
     t.rec("lines, new secret", hook.got.every((g) => g.headers["x-webhook-signature"] === "sha256=" + crypto.createHmac("sha256", hmacSecret).update(g.text).digest("hex") && g.text.split("\n").every((l) => JSON.parse(l))));
     await drop(s.id);
+    hook.stop();
+  },
+
+  // What people rarely do: odd cursors, odd names, the same failure again, and receivers that send elsewhere.
+  async opsEdges(t) {
+    const req = admin(t), run = call(t), V1 = "/api/v1/integrations", from = await now(t);
+    const own = "&sessionId=3f0f4b0e-0000-4000-8000-000000000001&clientRequestCounter=7";
+    for (const c of ["nan", "inf", "-inf", "-1", "-0", "1e300", "+5", ".5", "0x10", "%201", ""]) await t.try(`cursor ${c}`, async () => { const r = await req("GET", `/api/stream_function_logs?cursor=${c}${own}`); return r.status === 200 ? { entries: r.body.entries, cursor: r.body.newCursor > 1e11 && r.body.newCursor < 1e14 ? "<now>" : r.body.newCursor } : r; });
+    const deep = "ops/" + "deep/".repeat(800) + "x", names = { "a long path": deep + ":y", "a long name": "ops:" + "n".repeat(70), "no name": "ops:", "another alphabet": "ops:é", "a zero": "ops:a\u0000b", "a line break": "ops:a\nb", "a quote": 'ops:"' };
+    for (const [l, p] of Object.entries(names)) t.rec(`call ${l}`, await run("query", p, {}).then(({ requestId, ...r }) => r));
+    for (const x of ["\u0000", "\u2028", '"\\'] ) await run("mutation", "ops:write", { k: "edge" + x });
+    await run("mutation", "ops:fails", { how: "same" }); await run("mutation", "ops:fails", { how: "same" });
+    await run("query", "ops:many", { n: 1 });
+    const { entries } = await follow(t, "/api/stream_function_logs?", from, ends("ops:many"), CLI, (e) => /^ops/.test(e.identifier));
+    const n = namer();
+    entries.forEach((e, i) => t.rec(`entry ${i}`, plain(e, n)));
+    await t.try("failures", async () => { let r; await until(async () => { r = (await req("GET", "/api/recent_errors")).body.entries.filter((e) => /same/.test(e.error)); return r.length; }); return r.length; });
+    const hook = await receiver(), seen = () => hook.got.map((g) => `${g.method} ${g.url}`);
+    for (const s of [204, 302, 304, 307, 308, 404, 429]) {
+      hook.got.length = 0;
+      const { id } = (await req("POST", V1, { logStreamType: "webhook", url: `${hook.url}/x?s=${s}&to=/in`, format: "json", topics: ["console"] })).body;
+      let r;
+      await until(async () => { r = (await req("GET", `${V1}/${id}`)).body; return r.status?.type !== "pending"; }, 30000);
+      t.rec(`answer ${s}`, { status: r.status, asked: seen() });
+      await req("DELETE", `${V1}/${id}`); await until(async () => !(await req("GET", V1)).body.length, 30000);
+    }
     hook.stop();
   },
 

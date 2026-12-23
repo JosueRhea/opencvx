@@ -19,7 +19,7 @@ priv fn bad_query(why: str) -> blod.ApiError { blod.http.bad("BadQueryArgs", "Fa
 priv fn asked(r: blod.net.Request) -> Asked fails { blod.ApiError } {
     let got = blod.http.parameters(r.query(), ["cursor", "sessionId", "clientRequestCounter"])?
     let cursor: Option<f64> = match got.get_cloned(0) ?? .None {
-        .Some(s) => .Some(std.num.parse_f64(s) ?? fail bad_query("cursor: invalid float literal"))
+        .Some(s) => .Some(std.num.parse_f64(s) ?? fail bad_query(if s == "" { "cursor: cannot parse float from empty string" } else { "cursor: invalid float literal" }))
         .None => .None
     }
     let counter = whole(got.get_cloned(2) ?? .None, "clientRequestCounter")?
