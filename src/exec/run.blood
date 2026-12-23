@@ -502,9 +502,9 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         if ran.result is .Ok(_) { tx.fail_trials(mut c)? }
         warn(mut ran.logs, tx)
         if ran.result is .Ok(v) { leave_job(mut tx, meta, mut c, call, v, ran.logs, began)? }
-        let entries = close_tx(mut tx, meta)
         // Written down with the commit's timestamp still missing: the commit fills it in here too.
         if ran.result is .Ok(v) { remember(mut tx, call, if ran.text == "" { v.clone() } else { value_of(raw_of(ran.text) ?? .Null) ?? v.clone() }, ran.logs) }
+        let entries = close_tx(mut tx, meta)
         if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {
             return Settled { ran, ts: begin, reads: tx.txn.reads.clone(), journal: journal_of(tx) }
         }

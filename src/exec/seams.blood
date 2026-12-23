@@ -28,7 +28,7 @@ priv fn undo(mut tx: blod.data.Tx, move m: blod.data.Mark) { tx.rollback(m) }
 /// What a mutation answered when it was sent before, and what it answers now for the next time.
 priv fn recalled(mut c: blod.store.Db, mut tx: blod.data.Tx, call: blod.Call) -> Option<Settled> needs { Env } fails { blod.StoreError } {
     if call.once == "" { return .None }
-    let .Some(o) = blod.sync.recall(mut c, mut tx.txn, call.once)? else { return .None }
+    let .Some(o) = blod.sync.recall(mut c, mut tx, call.once)? else { return .None }
     let .Ok(v) = o.result else { return .None }
     .Some(Settled { ran: Ran { result: .Ok(v.clone()), logs: o.logs.clone() }, ts: o.ts })
 }
