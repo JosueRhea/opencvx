@@ -14,10 +14,10 @@ const MAX_ACTION_LOG_LINES: u64 = 1024
 /// Each holds an isolate, so a node keeps some room, and one deployment cannot take it all.
 const MAX_ACTS: u64 = 1024
 const MAX_ACTS_OF_ONE: u64 = 512
-/// And it cannot take more than half of the memory for all of them.
-const MAX_HELD_BY_ONE: u64 = 536_870_912
+/// And it cannot take all of the memory for them, which is 1280 MB or a quarter of the machine.
+const MAX_HELD_BY_ONE: u64 = 1_073_741_824
 /// The rest waits this long before it is refused, as in the reference.
-const PATIENCE: u64 = 5_000_000_000
+const PATIENCE: u64 = 10_000_000_000
 const MAX_PARKED: u64 = 10_000
 /// How often `watch` looks at actions whose client does not take their answer.
 const SLOW_CLIENT_NS: u64 = 5_000_000
@@ -180,7 +180,8 @@ priv fn reserve(a: std.sync.Mutex<Acts>, dep: u64, end: u64, full: bool) -> Opti
         if h.seats.len() >= MAX_ACTS || own >= MAX_ACTS_OF_ONE || held >= MAX_HELD_BY_ONE || full && own > 0 { .None } else {
             let id = h.next
             h.next += 1
-            h.seats.insert(id, Seat { dep, end })
+            // Until it is known what this one holds, it counts like the others.
+            h.seats.insert(id, Seat { dep, end, held: if own == 0 { 0 } else { held / own } })
             .Some(id)
         }
     } })
@@ -611,7 +612,7 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
             let said = a.go(pokes, late)
             let held = Jsx.held(a.h)
             hub.acts.with({ mut all => { let _ = all.seats.modify(id, { mut s => s.held = held }) } })
-            if Jsx.held(0) != 0 && hub.acts.with({ mut all => largest(all) }) is .Some(who) {
+            if Jsx.held(0) > 1 && hub.acts.with({ mut all => largest(all) }) is .Some(who) {
                 poke(hub, who, .Some(Poke { kind: BROKEN, id: 0, text: "JavaScript execution ran out of memory (maximum memory usage: 64 MB)" }))
             }
             tell_of(mut k.notes, a.progress())

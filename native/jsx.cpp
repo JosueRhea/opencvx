@@ -213,6 +213,8 @@ struct Runner {
   // `g_memory`.
   size_t code = 0, memory = 0;
   bool warm = false;
+  // What it held after the last full collection.
+  size_t live = 0;
   // Tells isolates apart, also those that are gone.
   uint64_t number = 0;
   // Bytes of messages that Blood has not taken yet.
@@ -2003,21 +2005,6 @@ int32_t call(Runner* r, const char* name, int argc, Local<Value>* argv) {
   return 0;
 }
 
-// All isolates share 128 MB for native code and 4 GB for their heaps, and V8 ends the process when
-// either is full. A thread inside V8 can add its isolate's limit at most, so what the many isolates
-// hold that only wait has to stay well below. From `kMaxMemory` on, no more of those begin and
-// action.blood ends one of whoever holds the most. An isolate dies here only when that did not help.
-constexpr size_t kMaxCode = 80 << 20, kMuchCode = 32 << 20, kMaxCodeOfOne = 32 << 20, kMaxMemory = size_t{1} << 30, kTooMuchMemory = kMaxMemory * 3 / 2, kSmall = 8 << 20;
-std::atomic<size_t> g_code{0}, g_memory{0};
-
-// The thread inside V8 has room of its own, so the one isolate that it uses again and again for what
-// never waits does not count with those that do. If it did, a dozen busy threads with a large app would
-// fill `kMaxMemory`, and each run would end with a collection that forgets all compiled code. There are
-// limits to this too: many threads, or a small machine.
-constexpr size_t kMaxWarm = size_t{3} << 29;
-std::atomic<size_t> g_warm{0};
-thread_local uint64_t t_warm = 0;
-
 // What this process may use: the limit of its container, if it has one.
 size_t machine_memory() {
   size_t all = static_cast<size_t>(sysconf(_SC_PHYS_PAGES)) * static_cast<size_t>(sysconf(_SC_PAGESIZE));
@@ -2031,6 +2018,27 @@ size_t machine_memory() {
   return all;
 }
 
+// All isolates share 128 MB for native code and 4 GB for their heaps, and V8 ends the process when
+// either is full. A thread inside V8 can add its isolate's limit at most, so what the many isolates
+// hold that only wait has to stay well below, and on a small machine it may be a quarter of the memory.
+// From `max_memory` on, no more of those begin. A tenth more, and action.blood ends one of whoever holds
+// the most. An isolate dies here only when that did not help.
+constexpr size_t kMaxCode = 80 << 20, kMuchCode = 32 << 20, kMaxCodeOfOne = 32 << 20, kSmall = 8 << 20;
+
+size_t max_memory() {
+  static const size_t n = std::min(size_t{1280} << 20, machine_memory() / 4);
+  return n;
+}
+std::atomic<size_t> g_code{0}, g_memory{0};
+
+// The thread inside V8 has room of its own, so the one isolate that it uses again and again for what
+// never waits does not count with those that do. If it did, a dozen busy threads with a large app would
+// fill `max_memory`, and each run would end with a collection that forgets all compiled code. There are
+// limits to this too: many threads, or a small machine.
+constexpr size_t kMaxWarm = size_t{3} << 29;
+std::atomic<size_t> g_warm{0};
+thread_local uint64_t t_warm = 0;
+
 void count(Runner* r, size_t code, size_t memory) {
   g_code += code - r->code;
   (r->warm ? g_warm : g_memory) += memory - r->memory;
@@ -2040,7 +2048,7 @@ void count(Runner* r, size_t code, size_t memory) {
 
 // Makes `r` the warm isolate of this thread if it has none, or lets it count with the others.
 void set_warm(Runner* r, bool warm) {
-  static const size_t most = std::min(kMaxWarm, machine_memory() / 8 * 3);
+  static const size_t most = std::min(kMaxWarm, machine_memory() / 4);
   if (warm && t_warm != r->number && (t_warm || g_warm + r->memory > most)) warm = false;
   if (warm) t_warm = r->number; else if (t_warm == r->number) t_warm = 0;
   if (warm == r->warm) return;
@@ -2067,13 +2075,16 @@ bool affordable(Runner* r) {
     r->iso->LowMemoryNotification();
     code = stock();
   }
-  // Most of what a busy node holds is garbage that nobody has collected. Only what is in use counts
-  // against a function.
-  if (!r->warm && g_memory > kMaxMemory && r->memory > kSmall) {
+  // Most of what a busy node holds is garbage that nobody has collected: with a large app two thirds of
+  // it, right after its modules have loaded. An action may now wait for minutes, and nobody comes by
+  // later. So it is collected before there are too many, but not again where there is little new.
+  bool much = g_memory > max_memory() / 4 && r->memory > 4 * kSmall && r->memory > r->live / 2 * 3;
+  if (!r->warm && (much || (g_memory > max_memory() && r->memory > r->live + kSmall))) {
     r->iso->LowMemoryNotification();
     code = stock();
+    r->live = r->memory;
   }
-  return code <= kMaxCodeOfOne && (r->warm || g_memory <= kTooMuchMemory || r->memory <= kSmall);
+  return code <= kMaxCodeOfOne && (r->warm || g_memory <= max_memory() / 5 * 6 || r->memory <= kSmall);
 }
 
 int32_t visit(Runner* r, const char* name, int64_t kind, int64_t id, const std::string& text, const std::string* bytes) {
@@ -2350,8 +2361,9 @@ int32_t jsx_room() { return g_code < kMaxCode; }
 // Whether it is the warm isolate of its thread, which keeps it.
 int32_t jsx_warm(int64_t h) { return reinterpret_cast<Runner*>(h)->warm; }
 
-// The bytes an isolate holds, or without one: whether those that count together hold too much.
-uint64_t jsx_held(int64_t h) { return h ? reinterpret_cast<Runner*>(h)->memory : g_memory >= kMaxMemory; }
+// The bytes an isolate holds. Without one: 1 if those that count together hold so much that no more may
+// begin, 2 if one has to go.
+uint64_t jsx_held(int64_t h) { return h ? reinterpret_cast<Runner*>(h)->memory : (g_memory >= max_memory()) + (g_memory >= max_memory() / 10 * 11); }
 
 // Starts a run in a fresh context. `cpu_ms` is the JavaScript CPU budget of the whole run. `tag`,
 // unless 0, is what jsx_ready reports when something arrives for it.

@@ -9,7 +9,8 @@ pub shareable extern service Jsx {
     fn new(heap_mb: u64) -> i64 = "jsx_new"
     /// 0 if the isolates of this process have taken all room for native code.
     fn room() -> i32 = "jsx_room"
-    /// The bytes that an isolate holds. For 0: whether all of them together hold too much.
+    /// The bytes that an isolate holds. For 0: 1 if those that may wait hold so much that no more should
+    /// begin, 2 if one has to go.
     fn held(h: i64) -> u64 = "jsx_held"
     /// Whether this thread keeps the isolate for its next run, whatever all of them hold.
     fn warm(h: i64) -> i32 = "jsx_warm"

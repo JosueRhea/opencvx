@@ -57,7 +57,7 @@ priv fn value(mut k: Caches, expression: str) -> str needs { Env } {
 }
 
 @derive(Copy)
-priv enum Check { Hostile, Values, Limits, Leaks, Garbage, Waiting, Warm, Positions }
+priv enum Check { Hostile, Values, Limits, Leaks, Garbage, Waiting, Warm, Litter, Positions }
 
 priv fn check(what: Check) needs { Env, std.test.Asserts } {
     Jsx.init(0)
@@ -157,6 +157,23 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             assert Jsx.warm(a) == 1
             Jsx.free(a)
         }
+        .Litter => {
+            // Each of these actions has made 40 MB of garbage when it begins to wait, as loading a large app does.
+            let pack = pack_of("export default { invokeAction: async () => { for (let i = 0; i < 40; i++) globalThis.last = Array.from({ length: 65536 }, (_, k) => ({ k, i })); globalThis.last = null; await new Promise((r) => setTimeout(r, 60000)); } };")
+            assert Jsx.bundle_put("garbage", pack) == 0
+            let t = Target { path: "f.js", name: "default", bundle: "garbage", env: "{}", pushed: 0.0, about: .Null }
+            let hs: Vec<i64> = []
+            for i in 0..60u64 {
+                let h = Jsx.new(HEAP_MB)
+                assert Jsx.begin(h, "garbage", init_text("action", "[]", t, "", ""), 10_000, i + 1) == OK
+                assert Jsx.pump(h) == WAITING
+                hs.push(h)
+            }
+            let all = 0u64
+            for h in hs { all += Jsx.held(h) }
+            for h in hs { Jsx.end(h); Jsx.free(h) }
+            assert all < 700_000_000
+        }
         .Positions => {
             let source = "export const run = { async invokeAction() { return JSON.stringify(globalThis.__position(run.invokeAction, 'f.js') ?? null); } };"
             assert evaluate(mut k, pack_of(source), "f.js", "", "{}", 1000) == .Ok("null")
@@ -180,6 +197,7 @@ test "a run leaves nothing behind" { provide { std.sys.Host, blod.exec.Jsx } { c
 test "the host takes any bytes" { provide { std.sys.Host, blod.exec.Jsx } { check(.Garbage) } }
 test "waiting costs no thread" { provide { std.sys.Host, blod.exec.Jsx } { check(.Waiting) } }
 test "a thread keeps one isolate warm" { provide { std.sys.Host, blod.exec.Jsx } { check(.Warm) } }
+test "actions that wait do not keep their garbage" { provide { std.sys.Host, blod.exec.Jsx } { check(.Litter) } }
 test "positions come from source maps" { provide { std.sys.Host, blod.exec.Jsx } { check(.Positions) } }
 
 test "paths of functions" {
