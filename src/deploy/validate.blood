@@ -200,28 +200,19 @@ priv fn accepts_no_more(a: blod.Val, b: blod.Val) -> bool {
     let ka = text(a, "type")
     let kb = text(b, "type")
     if ka == "union" {
-        for x in items(a, "value") { if !accepts_no_more(x, b) { return false } }
-        return true
+        match a.field("value") { .Some(all) => return all_fit(all, b), .None => return true }
     }
     if kb == "union" {
-        for x in items(b, "value") { if accepts_no_more(a, x) { return true } }
+        if b.field("value") is .Some(all) && fits_one(a, all) { return true }
         return ka == "boolean" && accepts_no_more(boolean(true), b) && accepts_no_more(boolean(false), b)
     }
     match ka {
-        "array" => kb == "array" && accepts_no_more(at(a, ["value"]), at(b, ["value"]))
+        "array" => kb == "array" && inner_fits(a, b, "value")
         "object" => {
             if kb != "object" { return false }
-            let old = at(a, ["value"])
-            let new = at(b, ["value"])
-            for f in fields(a, "value") { if new.field(f.key) is .None { return false } }
-            for f in fields(b, "value") {
-                let ok = match old.field(f.key) {
-                    .None => is_optional(f.val)
-                    .Some(o) => (is_optional(f.val) || !is_optional(o)) && accepts_no_more(at(o, ["fieldType"]), at(f.val, ["fieldType"]))
-                }
-                if !ok { return false }
-            }
-            true
+            let .Some(old) = a.field("value") else { return false }
+            let .Some(new) = b.field("value") else { return false }
+            fields_fit(old, new)
         }
         "literal" => match at(a, ["value"]) { .Str(_) => kb == "string", .Num(_) => kb == "number", .Int(_) => kb == "bigint" || kb == "commitTs", .Bool(_) => kb == "boolean", _ => false }
         "id" => kb == "string"
@@ -229,6 +220,52 @@ priv fn accepts_no_more(a: blod.Val, b: blod.Val) -> bool {
         "bigint" | "commitTs" => kb == "bigint" || kb == "commitTs"
         _ => false
     }
+}
+
+// Matching what a parameter is does not copy it. Matching what `field` found copies all of it, so each
+// of these takes a parameter.
+
+priv fn fields_fit(old: blod.Val, new: blod.Val) -> bool {
+    match old {
+        .Obj(all) => { for i in 0..all.len() { if new.field(all[i].key) is .None { return false } } }
+        _ => ()
+    }
+    match new {
+        .Obj(all) => {
+            for i in 0..all.len() {
+                let ok = match old.field(all[i].key) {
+                    .None => is_optional(all[i].val)
+                    .Some(o) => (is_optional(all[i].val) || !is_optional(o)) && inner_fits(o, all[i].val, "fieldType")
+                }
+                if !ok { return false }
+            }
+        }
+        _ => ()
+    }
+    true
+}
+
+priv fn all_fit(list: blod.Val, b: blod.Val) -> bool {
+    match list {
+        .List(all) => { for i in 0..all.len() { if !accepts_no_more(all[i], b) { return false } } }
+        _ => ()
+    }
+    true
+}
+
+priv fn fits_one(a: blod.Val, list: blod.Val) -> bool {
+    match list {
+        .List(all) => { for i in 0..all.len() { if accepts_no_more(a, all[i]) { return true } } }
+        _ => ()
+    }
+    false
+}
+
+/// The same for what `a` and `b` have at `key`.
+priv fn inner_fits(a: blod.Val, b: blod.Val, key: str) -> bool {
+    let .Some(x) = a.field(key) else { return false }
+    let .Some(y) = b.field(key) else { return false }
+    accepts_no_more(x, y)
 }
 
 priv fn boolean(b: bool) -> blod.Val { jo([("type", js("literal")), ("value", .Bool(b))]) }
