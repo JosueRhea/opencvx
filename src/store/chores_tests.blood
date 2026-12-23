@@ -40,6 +40,7 @@ priv fn write_docs(mut c: Db, dep: u64, from: u64, to: u64, add: u64) needs { Io
 
 priv fn count(mut c: Db, sql: str) -> u64 needs { Io } fails { blod.StoreError } { num(query(mut c, "SELECT count(*) FROM $sql", [])?, 0, 0) }
 
+@derive(Copy)
 priv enum Case { Drops, Floor, Sizes, Bundles, Reads, Stuck, Tick }
 
 /// Runs a check with a fresh database and a deployment in it, and cleans up when it succeeds.

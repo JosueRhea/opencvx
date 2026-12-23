@@ -6,6 +6,7 @@ namespace blod.store
 const COMMIT_PATIENCE_NS: u64 = 20_000_000_000
 /// A transaction that is further behind than this is told to start over instead of being checked.
 const MAX_LOG_ROWS: u64 = 4096
+const MAX_LOG_BYTES: u64 = 16_000_000
 const MAX_GROUP: u64 = 64
 const MAX_GROUP_BYTES: u64 = 4_000_000
 
@@ -163,7 +164,9 @@ priv fn all_failed(rs: [Request], why: str, unknown: bool) -> Vec<Fate> {
 }
 
 const LOCK: str = "SELECT last_ts FROM deployments WHERE id = $$1 FOR UPDATE"
-const LOG_AFTER: str = "SELECT ts, keys FROM commits WHERE dep = $$1 AND ts > $$2 ORDER BY ts LIMIT $$3"
+/// The log after a timestamp, as much of it as is reasonable at once. Whoever reads it can tell that
+/// it was cut short: every commit has its row, so the last one is `last_ts`.
+const LOG_AFTER: str = "SELECT ts, keys FROM (SELECT ts, keys, sum(octet_length(keys)) OVER (ORDER BY ts) - octet_length(keys) AS before FROM (SELECT ts, keys FROM commits WHERE dep = $$1 AND ts > $$2 ORDER BY ts LIMIT $$3) l) w WHERE before < $MAX_LOG_BYTES ORDER BY ts"
 const PUT_DOCS: str = "INSERT INTO docs SELECT $$1, t, i, s, b FROM unnest($$2::int[], $$3::bytea[], $$4::bigint[], $$5::text[]) AS u(t, i, s, b)"
 const PUT_IDX: str = "INSERT INTO idx SELECT $$1, x, k, s, t, i FROM unnest($$2::int[], $$3::bytea[], $$4::bigint[], $$5::int[], $$6::bytea[]) AS u(x, k, s, t, i)"
 const PUT_COMMITS: str = "INSERT INTO commits (dep, ts, token, keys) SELECT $$1, s, t, k FROM unnest($$2::bigint[], $$3::uuid[], $$4::bytea[]) AS u(s, t, k)"
@@ -183,7 +186,7 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
     add(mut first, BEGIN, [])
     add(mut first, LOCK, [int(dep)])
     let after = known_to(c.node, dep, oldest)
-    add(mut first, LOG_AFTER, [int(dep), int(after), int(MAX_LOG_ROWS + 1)])
+    add(mut first, LOG_AFTER, [int(dep), int(after), int(MAX_LOG_ROWS)])
     add(mut first, FLOOR, [int(dep), bytea([0u8; 16])])
     add(mut first, CURRENT_META, [int(dep), bytea([0u8; 16])])
     let seen = before_commit(mut c, move first)?
@@ -191,7 +194,8 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
     let last = num(seen[1], 0, 0)
     let low = num(seen[3], 0, 0)
     let log = log_rows(seen[2])
-    if log.len() <= MAX_LOG_ROWS { learn(c.node, dep, std.num.max(after, low), last, move log) }
+    let upto = if log.len() == 0 { last } else { log[log.len() - 1].ts }
+    learn(c.node, dep, std.num.max(after, low), upto, move log)
     let ts = last
     let group = Group.new()
     let accepted: Vec<u64> = []

@@ -127,7 +127,8 @@ priv fn check_end(mut c: Db, dep: u64, history: [Seen], state: [(u64, u64, u64)]
     for h in history { if h.ts is .Some(t) { commits.push(t) } }
     commits.sort()
     let logged: Vec<u64> = []
-    for e in log_since(mut c, dep, 1)? { logged.push(e.0) }
+    let log = query(mut c, "SELECT ts FROM commits WHERE dep = $$1 ORDER BY ts", [int(dep)])?
+    for i in 0..log.rows.len() { logged.push(num(log, i, 0)) }
     assert logged == commits
 }
 

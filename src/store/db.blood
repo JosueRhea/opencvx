@@ -7,7 +7,7 @@ pub bundle Io = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys
 /// How long a read keeps trying while the database restarts.
 const READ_PATIENCE_NS: u64 = 10_000_000_000
 
-/// Every statement here is meant to walk an index. Left to itself, Postgres would choose by statistics
+/// Every statement here is meant to walk an index. Left to itself, Postgres can choose by statistics
 /// that are wrong for a table that just grew, and a page would read the whole table.
 const PLANS: str = "SET enable_seqscan = off; SET enable_bitmapscan = off; SET enable_hashjoin = off; SET enable_mergejoin = off; SET jit = off; SET plan_cache_mode = force_generic_plan"
 

@@ -214,6 +214,7 @@ pub fn put_bundle(mut c: Db, dep: u64, hash: [u8], pack: [u8]) needs { Io } fail
 /// after a while, so it never has to finish.
 pub fn tick(mut c: Db) needs { Io } fails { blod.StoreError } {
     let stop = std.sys.Clock.now() + TICK_NS
+    let trouble: Option<blod.StoreError> = .None
     let r = query(mut c, "SELECT d.id, coalesce((SELECT min(ts) FROM commits WHERE dep = d.id), $$4::bigint) < (extract(epoch FROM clock_timestamp()) * 1000000000)::bigint - $$3::bigint OR EXISTS (SELECT 1 FROM docs WHERE dep = d.id AND tbl = 3) FROM (SELECT id FROM deployments WHERE id > $$1 ORDER BY id LIMIT $$2) d ORDER BY d.id", [int(c.round), int(TICK_DEPLOYMENTS), int(WINDOW_NS), int(NO_SNAPSHOT)])?
     c.round = if r.rows.len() < TICK_DEPLOYMENTS { 0 } else { num(r, r.rows.len() - 1, 0) }
     for i in 0..r.rows.len() {
@@ -223,25 +224,38 @@ pub fn tick(mut c: Db) needs { Io } fails { blod.StoreError } {
             c.round = num(r, i, 0) - 1
             break
         }
-        housekeep(mut c, num(r, i, 0), WINDOW_NS, stop)?
+        // One deployment's trouble must not keep the others waiting.
+        try { let _ = housekeep(mut c, num(r, i, 0), WINDOW_NS, stop)? } catch { e => trouble = .Some(e) }
     }
+    if trouble is .Some(e) { fail e }
 }
 
 /// Everything there is to do for one deployment, until `stop`. True when nothing was left.
 pub fn housekeep(mut c: Db, dep: u64, window_ns: u64, stop: u64) -> bool needs { Io } fails { blod.StoreError } {
     let low = raise_floor(mut c, dep, window_ns)?
     let done = true
+    let trouble: Option<blod.StoreError> = .None
     while sweep(mut c, dep, low)? { if std.sys.Clock.now() > stop { return false } }
     let r = query(mut c, "SELECT id, ts, body, (extract(epoch FROM clock_timestamp()) * 1000)::bigint FROM docs WHERE dep = $$1 AND tbl = 3 ORDER BY ts, id LIMIT 100", [int(dep)])?
     for i in 0..r.rows.len() {
         let text = cell(r, i, 2)
         let x = Chore { id: bytes_of(r, i, 0), at: num(r, i, 1), body: parse_doc(text)?, text }
         let now_ms = num(r, i, 3)
-        while !do_chore(mut c, dep, mut x, low, now_ms)? {
-            done = false
+        loop {
+            let finished: Result<bool, blod.StoreError> = try { .Ok(do_chore(mut c, dep, mut x, low, now_ms)?) } catch { e => .Err(e) }
+            match finished {
+                .Ok(true) => break
+                .Ok(false) => done = false
+                // The other chores are still worth doing.
+                .Err(e) => {
+                    trouble = .Some(blod.StoreError { why: e.why.clone(), unknown: e.unknown })
+                    break
+                }
+            }
             if std.sys.Clock.now() > stop { return false }
         }
     }
+    if trouble is .Some(e) { fail e }
     done
 }
 
@@ -263,9 +277,9 @@ const NEWEST_DOC: str = "LATERAL (SELECT ts, body IS NULL AS gone FROM docs WHER
 
 /// Deletes what the oldest commits below the floor made unreadable, then those commits. The log
 /// says exactly which keys can have old versions, so the cost follows the writes and not the data.
-/// True when there may be more.
+/// False when there was nothing to do.
 priv fn sweep(mut c: Db, dep: u64, low: u64) -> bool needs { Io } fails { blod.StoreError } {
-    let r = query(mut c, "SELECT ts, keys FROM commits WHERE dep = $$1 AND ts <= $$2 ORDER BY ts LIMIT $$3", [int(dep), int(low), int(SWEEP_COMMITS)])?
+    let r = query(mut c, "SELECT ts, keys FROM (SELECT ts, keys, sum(octet_length(keys)) OVER (ORDER BY ts) - octet_length(keys) AS before FROM (SELECT ts, keys FROM commits WHERE dep = $$1 AND ts <= $$2 ORDER BY ts LIMIT $$3) l) w WHERE before < 4000000 ORDER BY ts", [int(dep), int(low), int(SWEEP_COMMITS)])?
     if r.rows.len() == 0 { return false }
     let keys = Touched.new()
     let docs = Touched.new()
@@ -277,7 +291,7 @@ priv fn sweep(mut c: Db, dep: u64, low: u64) -> bool needs { Io } fails { blod.S
             if at + 8 + n > e.keys.len() { break }
             let key = e.keys.view_of()[at + 8..at + 8 + n]
             keys.add(ix, stored_key(key), e.ts)
-            if ix == IX_META { docs.add(META_TABLET, [0u8; 16], e.ts) }
+            if ix == IX_META { docs.add(META_TABLET, meta_id().raw[0..16].to_vec(), e.ts) }
             // `id_key`: the tablet, a tag, the ID as text, a zero.
             if ix == IX_BY_ID && n > 6 {
                 if blod.DocId.decode(std.text.from_utf8_lossy(key[5..n - 1])) is .Some(id) { docs.add(std.bytes.load_u32_be(key, 0), id.raw[0..16].to_vec(), e.ts) }
@@ -290,23 +304,17 @@ priv fn sweep(mut c: Db, dep: u64, low: u64) -> bool needs { Io } fails { blod.S
     let _ = query(mut c, "DELETE FROM idx i USING unnest($$2::int[], $$3::bytea[], $$4::bigint[]) AS u(x, k, s), $NEWEST_KEY WHERE i.dep = $$1 AND i.ix = u.x AND i.key = u.k AND i.ts <= n.ts AND (i.ts < n.ts OR n.gone)", keys.params(dep))?
     let _ = query(mut c, "DELETE FROM docs i USING unnest($$2::int[], $$3::bytea[], $$4::bigint[]) AS u(x, k, s), $NEWEST_DOC WHERE i.dep = $$1 AND i.tbl = u.x AND i.id = u.k AND i.ts <= n.ts AND (i.ts < n.ts OR n.gone)", docs.params(dep))?
     let _ = query(mut c, "DELETE FROM commits WHERE dep = $$1 AND ts <= $$2", [int(dep), int(through)])?
-    r.rows.len() == SWEEP_COMMITS
+    true
 }
 
-/// Keys with the last time each was touched.
-priv struct Touched { at: Map<Vec<u8>, u64>, xs: Vec<u64>, keys: Vec<Vec<u8>>, ts: Vec<u64> }
+/// Keys, and when each was touched. The same key may come more than once.
+priv struct Touched { xs: Vec<u64>, keys: Vec<Vec<u8>>, ts: Vec<u64> }
 
-priv fn Touched.new() -> Touched { Touched { at: Map.new(), xs: [], keys: [], ts: [] } }
+priv fn Touched.new() -> Touched { Touched { xs: [], keys: [], ts: [] } }
 
-priv fn Touched.add(mut t: Touched, x: u32, key: [u8], ts: u64) {
-    let name = std.bytes.Bytes.new()
-    name.push_u32_be(x)
-    name.push_bytes(key)
-    let whole = name.into_vec()
-    if t.at.get_cloned(whole) is .Some(i) { t.ts[i] = ts; return }
-    t.at.insert(whole, t.xs.len())
+priv fn Touched.add(mut t: Touched, x: u32, move key: Vec<u8>, ts: u64) {
     t.xs.push(x.to_u64())
-    t.keys.push(key.to_vec())
+    t.keys.push(key)
     t.ts.push(ts)
 }
 
