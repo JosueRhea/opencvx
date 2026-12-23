@@ -190,7 +190,7 @@ priv fn step(mut c: blod.store.Db, meta: blod.store.Meta, component: blod.store.
         if r.cursor != "" {
             // Another table may have taken the place of the one that the cursor is from.
             let key = pg.decode_bytea_hex("\\x${r.cursor}") ?? range.lo.clone()
-            if key.starts_with(range.lo) { range.lo = key }
+            if key.len() > range.lo.len() && key[0..range.lo.len()] == range.lo { range.lo = key }
         }
         rows = blod.store.scan(mut c, meta.dep, range, begin, false, PAGE_ROWS)?
         for x in t.trials {

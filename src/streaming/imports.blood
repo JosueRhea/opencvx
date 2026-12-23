@@ -135,7 +135,7 @@ priv fn no_key_index(table: str) -> blod.ApiError {
 
 /// The only row with these values, or `None`. That there are two is an error, as in the reference.
 priv fn blod.files.Step.one(mut s: blod.files.Step, mut c: blod.store.Db, table: str, index: str, equal: [(str, blod.Val)]) -> Option<blod.Val> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError, blod.UdfError } {
-    let found = s.tx.matching(s.meta, mut c, table, index, equal, .None, .None, 2)?
+    let found = s.tx.matching(s.meta, mut c, table, index, equal, .None, .None, false, 2)?
     if found.len() > 1 { fail blod.http.internal() }
     found.try_pop()
 }
@@ -524,7 +524,7 @@ priv fn cut_rows(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, table:
 priv fn cut_some(mut s: blod.files.Step, mut c: blod.store.Db, table: str, index: str, equal: [(str, blod.Val)], below: Option<(str, blod.Val)>, soft: bool, mut last: Option<blod.Val>) -> bool needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError, blod.UdfError } {
     let any = false
     loop {
-        let rows = try { s.tx.matching(s.meta, mut c, table, index, equal, below, last, 256)? } catch {
+        let rows = try { s.tx.matching(s.meta, mut c, table, index, equal, below, last, false, 256)? } catch {
             blod.UdfError { message, data } => { if any && is_over_limit(message) { return true }; fail blod.UdfError { message, data } }
             _ => ?
         }

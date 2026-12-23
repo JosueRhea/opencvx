@@ -54,6 +54,28 @@ pub fn answer(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
         "/api/streaming_import/apply_fivetran_operations" => { apply_fivetran(mut k, mut c, q, who)?; blod.http.empty(200) }
         "/api/streaming_import/fivetran_create_table" => { create_fivetran_table(mut k, mut c, q, who)?; blod.http.empty(200) }
         "/api/streaming_import/fivetran_truncate_table" => { cut_fivetran_table(mut k, mut c, q, who)?; blod.http.empty(200) }
+        "/api/data_sync_cursor_from_deltas" => cursor_from_deltas(mut k, mut c, q, who, cl.name)?
+        "/api/v1/data/sync" => {
+            let ask = sync_ask(q)?
+            data_sync(mut k, mut c, who?.id, ask, cl.name)?
+        }
+        "/api/v1/data/list_active_syncs" => {
+            let got = blod.http.parameters(q.query(), ["limit", "cursor"])?
+            let limit: u64 = match got.get_cloned(0) ?? .None { .Some(text) => list_limit(text)?, .None => 50 }
+            list_syncs(mut k, mut c, who?.id, limit, got.get_cloned(1) ?? .None)?
+        }
+        "/api/v1/data/sync/{}" => {
+            let name = ""
+            let whole = q.path()
+            std.enc.push_percent_decode_lossy(mut name, whole[(whole.rfind("/") ?? 0) + 1..])
+            one_sync(mut k, mut c, who?.id, name)?
+        }
         _ => fail blod.http.internal()
     }
+}
+
+/// The limit in a query, which cannot be negative.
+priv fn list_limit(text: str) -> u64 fails { blod.ApiError } {
+    if text.starts_with("-") { fail bad_query("limit", "invalid digit found in string") }
+    query_integer("limit", text, 9_223_372_036_854_775_807)?.to_u64()
 }

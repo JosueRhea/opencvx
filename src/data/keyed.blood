@@ -3,16 +3,16 @@
 namespace blod.data
 
 /// Up to `most` documents that have the values `equal` and, if given, less than `below`, in the order
-/// of an index. Those up to and including the document `after` are left out.
-pub fn Tx.matching(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str, index: str, equal: [(str, blod.Val)], below: Option<(str, blod.Val)>, after: Option<blod.Val>, most: u64) -> Vec<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+/// of an index or, with `desc`, the other way round. Those up to and including the document `after` are left out.
+pub fn Tx.matching(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str, index: str, equal: [(str, blod.Val)], below: Option<(str, blod.Val)>, after: Option<blod.Val>, desc: bool, most: u64) -> Vec<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let steps: Vec<Step> = []
     for e in equal { steps.push(Step { side: .Eq, field: e.0.clone(), value: .Some(e.1.clone()) }) }
     if below is .Some(b) { steps.push(Step { side: .Lt, field: b.0.clone(), value: .Some(b.1.clone()) }) }
-    let s = tx.stream(meta, 0, Query { table: table.clone(), index: .Some(index.clone()), steps, search: .None, prefixes: true, desc: false, nodes: [], text: "", ours: true })?
+    let s = tx.stream(meta, 0, Query { table: table.clone(), index: .Some(index.clone()), steps, search: .None, prefixes: true, desc, nodes: [], text: "", ours: true })?
     if after is .Some(d) {
         let key = blod.store.stored_key(blod.store.index_key(s.fields, d))
-        key.push(0)
-        if blod.cmp_bytes(s.from, key) is .Less { s.from = key }
+        if !desc { key.push(0) }
+        if desc && blod.cmp_bytes(key, s.to) is .Less { s.to = key } else if !desc && blod.cmp_bytes(s.from, key) is .Less { s.from = key }
     }
     let out: Vec<blod.Val> = []
     while out.len() < most {
