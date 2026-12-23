@@ -1,0 +1,32 @@
+namespace blod.deploy
+
+priv fn schema_refusal(tables: str) -> str {
+    let v = blod.Val.parse("{\"tables\":[$tables],\"schemaValidation\":true}") ?? .Null
+    try { let _ = read_schema(v)?; "" } catch { blod.ApiError { code, .. } => code }
+}
+
+priv fn table_json(name: str, indexes: str) -> str {
+    "{\"tableName\":\"$name\",\"indexes\":[$indexes],\"documentType\":{\"type\":\"object\",\"value\":{\"a\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}}"
+}
+
+test "bad schemas are refused with the official codes" {
+    assert schema_refusal(table_json("t", "{\"indexDescriptor\":\"i\",\"fields\":[\"a\"]}")) == ""
+    assert schema_refusal(table_json("t", "{\"indexDescriptor\":\"i\",\"fields\":[\"b\"]}")) == "SchemaDefinitionError"
+    assert schema_refusal(table_json("t", "{\"indexDescriptor\":\"by_id\",\"fields\":[\"a\"]}")) == "IndexNameReserved"
+    assert schema_refusal(table_json("t", "{\"indexDescriptor\":\"i\",\"fields\":[\"a\",\"_creationTime\"]}")) == "IndexFieldsContainCreationTime"
+    assert schema_refusal(table_json("t", "{\"indexDescriptor\":\"i\",\"fields\":[\"a\"]},{\"indexDescriptor\":\"i\",\"fields\":[\"a\",\"a\"]}")) == "FieldsNotUniqueWithinIndex"
+    assert schema_refusal(table_json("_t", "")) == "TableNameReserved"
+    assert schema_refusal(table_json("a-b", "")) == "InvalidTableName"
+}
+
+priv fn index(name: str, field: str, staged: bool, key: str) -> Ix {
+    Ix { table: "t", name: name.clone(), def: jo([("type", js("database")), ("fields", .List([js(field)]))]), staged, key: key.clone() }
+}
+
+test "index changes" {
+    let have = [index("a", "x", false, "a"), index("b", "x", true, "b#staged"), index("c", "x", false, "c"), index("d", "x", false, "d")]
+    let want = [index("a", "x", false, ""), index("b", "x", false, ""), index("c", "x", true, ""), index("d", "y", false, "")]
+    let fates: Vec<Fate> = []
+    for c in compare(want, have) { fates.push(c.fate) }
+    assert fates == [Fate.Same, Fate.Enabled, Fate.Disabled, Fate.Added, Fate.Dropped]
+}

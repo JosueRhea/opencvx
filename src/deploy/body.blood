@@ -1,0 +1,175 @@
+/// Checks request bodies and refuses them with the messages of the official server, which come
+/// from its JSON library and name the place in the text.
+///
+/// A shape is written as text: `s` string, `b` boolean, `n` number, `*` anything, `=a|b;` one of
+/// these strings, `[..]` list, `{key:shape,..}` object. A `?` behind a shape allows null and
+/// absence. An object that starts with `!` refuses unknown keys.
+namespace blod.deploy
+
+/// Reads `text` as a body of this shape.
+priv fn read_body(text: str, shape: str) -> blod.Val fails { blod.ApiError } {
+    try {
+        let p = std.json.Pull.new(text)
+        let _ = walk(mut p, text, shape, 0, "")?
+        if !p.at_end() { fail bad("BadJsonBody", "Failed to parse the request body as JSON: trailing characters at ${place(text, p.offset() + 1)}") }
+    } catch {
+        std.json.Bad { .. } => fail bad("BadJsonBody", "Failed to parse the request body as JSON: ${broken(text)}")
+        blod.ApiError { status, code, message } => fail blod.ApiError { status, code, message }
+    }
+    try { blod.Val.parse(text)? } catch { blod.BadValue { why } => fail bad("BadJsonBody", "Failed to deserialize the JSON body into the target type: $why") }
+}
+
+/// `line L column C` of what ends at `offset`.
+priv fn place(text: str, offset: u64) -> str {
+    let line = 1u64
+    let column = 0u64
+    for i in 0..std.num.min(offset, text.len()) {
+        if text.byte(i) == '\n' {
+            line += 1
+            column = 0
+        } else { column += 1 }
+    }
+    "line $line column $column"
+}
+
+/// What is wrong with a text that is not JSON. Almost always it is cut off.
+priv fn broken(text: str) -> str {
+    let open: Vec<u8> = []
+    let quoted = false
+    let i = 0u64
+    while i < text.len() {
+        let c = text.byte(i)
+        if quoted {
+            if c == '\\' { i += 1 } else if c == '"' { quoted = false }
+        } else {
+            match c {
+                '"' => quoted = true
+                '{' | '[' => open.push(c)
+                '}' | ']' => { let _ = open.try_pop() }
+                _ => ()
+            }
+        }
+        i += 1
+    }
+    let end = place(text, text.len())
+    if quoted { return "EOF while parsing a string at $end" }
+    if open.len() == 0 { return if text.trim() == "" { "EOF while parsing a value at $end" } else { "expected value at line 1 column 1" } }
+    "EOF while parsing ${if open[open.len() - 1] == '{' { "an object" } else { "a list" }} at $end"
+}
+
+priv fn wrong(text: str, offset: u64, path: str, why: str) -> blod.ApiError {
+    let shown = if path == "" { "" } else { "$path: " }
+    bad("BadJsonBody", "Failed to deserialize the JSON body into the target type: $shown$why at ${place(text, offset)}")
+}
+
+/// Where the shape that starts at `i` ends.
+priv fn shape_end(shape: str, i: u64) -> u64 {
+    let depth = 0u64
+    let j = i
+    while j < shape.len() {
+        match shape.byte(j) {
+            '{' | '[' => depth += 1
+            '}' | ']' => { if depth == 0 { return j }; depth -= 1 }
+            ',' => if depth == 0 { return j }
+            _ => ()
+        }
+        j += 1
+    }
+    j
+}
+
+/// Walks one value. Returns where its shape ends.
+priv fn walk(mut p: std.json.Pull, text: str, shape: str, i: u64, path: str) -> u64 fails { std.json.Bad, blod.ApiError } {
+    let end = shape_end(shape, i)
+    let kind = p.peek_kind()?
+    if kind is .Null && shape.byte(end - 1) == '?' {
+        p.read_null()?
+        return end
+    }
+    match shape.byte(i) {
+        '*' => p.skip_value()?
+        '{' => if kind is .Object { walk_object(mut p, text, shape, i + 1, path)? } else { fail mistaken(mut p, text, path, "a map")? }
+        '[' => {
+            if !(kind is .Array) { fail mistaken(mut p, text, path, "a sequence")? }
+            p.enter_array()?
+            let n = 0u64
+            while p.next_elem_kind()? is .Some(_) {
+                let inner = "$path[$n]"
+                let _ = walk(mut p, text, shape, i + 1, inner)?
+                n += 1
+            }
+        }
+        's' | '=' => {
+            if !(kind is .Str) { fail mistaken(mut p, text, path, "a string")? }
+            let found = p.read_str()?
+            if shape.byte(i) == '=' {
+                let stop = shape.find_from(";", i) ?? end
+                let listing: str = shape[i + 1..stop].clone()
+                let names = listing.split("|")
+                if !has_str(names, found) { fail wrong(text, p.offset(), path, "unknown variant `$found`, expected ${listed(names)}") }
+            }
+        }
+        'b' => if kind is .Bool { let _ = p.read_bool()? } else { fail mistaken(mut p, text, path, "a boolean")? }
+        _ => if kind is .Number { let _ = p.read_f64()? } else { fail mistaken(mut p, text, path, "a number")? }
+    }
+    end
+}
+
+/// `a`, `b` and so on, as the message about an unknown name lists them.
+priv fn listed(names: [str]) -> str {
+    let quoted: Vec<str> = []
+    for n in names { quoted.push("`$n`") }
+    if quoted.len() == 2 { join(quoted, " or ") } else if quoted.len() == 1 { quoted[0].clone() } else { "one of ${join(quoted, ", ")}" }
+}
+
+priv fn mistaken(mut p: std.json.Pull, text: str, path: str, expected: str) -> blod.ApiError fails { std.json.Bad } {
+    let found = match p.peek_kind()? {
+        .Null => { p.read_null()?; "null" }
+        .Bool => "boolean `${p.read_bool()?}`"
+        .Number => {
+            let raw = std.text.from_utf8_lossy(p.read_raw()?)
+            if raw.contains(".") || raw.contains("e") { "floating point `$raw`" } else { "integer `$raw`" }
+        }
+        .Str => "string ${blod.sync.quote(p.read_str()?)}"
+        .Array => { p.enter_array()?; "sequence" }
+        .Object => { p.enter_object()?; "map" }
+    }
+    wrong(text, p.offset(), path, "invalid type: $found, expected $expected")
+}
+
+/// Walks an object. `i` is where its first key stands in the shape.
+priv fn walk_object(mut p: std.json.Pull, text: str, shape: str, i: u64, path: str) fails { std.json.Bad, blod.ApiError } {
+    let strict = shape.byte(i) == '!'
+    let names: Vec<str> = []
+    let starts: Vec<u64> = []
+    let j = if strict { i + 1 } else { i }
+    while j < shape.len() && shape.byte(j) != '}' {
+        let colon = shape.find_from(":", j) ?? shape.len()
+        names.push(shape[j..colon].clone())
+        starts.push(colon + 1)
+        j = shape_end(shape, colon + 1)
+        if j < shape.len() && shape.byte(j) == ',' { j += 1 }
+    }
+    let seen: Vec<str> = []
+    p.enter_object()?
+    while p.next_field_key()? is .Some(raw) {
+        let key = std.json.key_str(raw)?
+        let inner = if path == "" { key.clone() } else { "$path.$key" }
+        match names.find_index({ n => n == key }) {
+            .Some(at) => { let _ = walk(mut p, text, shape, starts[at], inner)? }
+            .None => {
+                // The offset is already behind the colon; the official one is behind the name.
+                if strict { fail wrong(text, text.find_from(":", find_key(text, key)) ?? p.offset(), inner, "unknown field `$key`, expected ${listed(names)}") }
+                p.skip_value()?
+            }
+        }
+        seen.push(key)
+    }
+    for n in 0..names.len() {
+        if !has_str(seen, names[n]) && shape.byte(shape_end(shape, starts[n]) - 1) != '?' {
+            fail wrong(text, p.offset(), path, "missing field `${names[n]}`")
+        }
+    }
+}
+
+priv fn find_key(text: str, key: str) -> u64 { text.find("\"$key\"") ?? 0 }

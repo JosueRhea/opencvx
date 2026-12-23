@@ -19,6 +19,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns
     provide { blod.exec.Jsx } {
         try {
             if verb == "serve" {
+                // Functions reach this machine and its network only where that is wanted, as in tests.
+                blod.exec.Jsx.init(if std.sys.Env.var("BLOD_ALLOW_PRIVATE_FETCH") is .Some(_) { 1 } else { 0 })
                 let port = std.num.parse_u64(option("--port", "3210")) ?? 3210
                 let site = std.num.parse_u64(option("--site-port", "3211")) ?? 3211
                 let config = Config {
@@ -58,7 +60,6 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
     let ready = try { blod.store.prepare(mut c, blod.exec.schema_sql())?; Option<StoreError>.None } catch { e => .Some(e) }
     c.close()
     if ready is .Some(e) { fail e }
-    blod.exec.Jsx.init()
     let api = blod.net.listen(config.host, config.port)?
     let site = blod.net.listen(config.host, config.site_port)?
     let poll = blod.net.open()?

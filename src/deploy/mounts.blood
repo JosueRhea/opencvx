@@ -1,0 +1,50 @@
+/// Which component answers an HTTP request: an app mounts the routers of its components under
+/// prefixes, and those may mount others.
+namespace blod.deploy
+
+/// The component whose `http.js` gets a request for `path`, and the path as its router knows it.
+/// `None` when the deployment has no HTTP actions there. `method` is `GET` for a `HEAD` request.
+pub fn route_http(meta: blod.store.Meta, method: str, path: str) -> Option<(str, str)> {
+    let component = ""
+    let routed = path.clone()
+    // Mounts cannot form a circle, components being a tree.
+    loop {
+        let comp: blod.Val = match meta.raw_component(component) { .Some(c) => c.to_owned(), .None => return .None }
+        let mounts = fields(comp, "mounts")
+        let has_routes = at(comp, ["httpRoutes"]) is .List(_)
+        if !has_routes && mounts.len() == 0 { return .None }
+        // An app may put its own routes under a prefix; mounts are not affected by it.
+        let own: Option<str> = if component == "" && is_set(comp, "httpPrefix") { after(routed, text(comp, "httpPrefix")) } else { .Some(routed.clone()) }
+        let best: Option<u64> = .None
+        if has_routes && own is .Some(p) {
+            for r in items(comp, "httpRoutes") {
+                let route = text(at(r, ["route"]), "path")
+                if text(at(r, ["route"]), "method") != method { continue }
+                if route == p && !route.ends_with("*") { return .Some((component, p.clone())) }
+                if !route.ends_with("*") { continue }
+                let prefix: str = if route == "*" { "/" } else { route[0..route.len() - 1].clone() }
+                if after(p, prefix) is .Some(rest) { best = .Some(std.num.min(best ?? std.u64.MAX, rest.len())) }
+            }
+        }
+        // The longest prefix wins, that is the shortest rest.
+        let next: Option<(str, str)> = .None
+        for m in mounts {
+            let .Str(reference) = m.val else { continue }
+            let .Some(rest) = after(routed, m.key) else { continue }
+            if best is .Some(n) && n < rest.len() { continue }
+            best = .Some(rest.len())
+            next = .Some((reference.replace("_reference/childComponent/", ""), rest))
+        }
+        if next is .None { return if has_routes && own is .Some(p) { .Some((component, p.clone())) } else { .None } }
+        if next is .Some(n) {
+            component = if component == "" { n.0.clone() } else { "$component/${n.0}" }
+            routed = n.1.clone()
+        }
+    }
+}
+
+/// What follows `prefix` in `path`, as a path again.
+priv fn after(path: str, prefix: str) -> Option<str> {
+    if !path.starts_with(prefix) { return .None }
+    .Some("/${path[prefix.len()..]}")
+}

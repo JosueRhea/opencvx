@@ -1,0 +1,279 @@
+/// System functions: what the CLI and the dashboard ask through `/api/query` and sync as
+/// `_system/..`. They are written in Blood and run inside an ordinary transaction, so their
+/// answers can be subscribed to.
+namespace blod.deploy
+
+/// Arguments of a system function are written as names with types: `string`, `string?` for null
+/// or absent, `string|null`.
+const COMPONENT_ARG: str = "componentId:string?"
+
+/// Runs the system function `call` names. Another package adds its own with one line in the match.
+pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> Result<blod.Val, blod.UdfError> needs { blod.store.Io } fails { blod.StoreError } {
+    if !(call.caller is .Admin(_)) { return .Err(refusal("You don't have permission to perform this operation.")) }
+    if call.component != "" && meta.raw_component(call.component) is .None { return .Err(refusal("Component path '${call.component}' not found")) }
+    let (module, name) = blod.exec.split_path(call.path)
+    let args = match call.args { .List(xs) => if xs.len() > 0 { xs[0].clone() } else { blod.Val.empty_obj() }, _ => blod.Val.empty_obj() }
+    let answer: Option<blod.Val> = try {
+        match "$module:$name" {
+            "_system/cli/convexUrl.js:cloudUrl" => { expect(args, "")?; .Some(js(address(meta.raw, "cloud"))) }
+            "_system/frontend/convexSiteUrl.js:default" => { expect(args, "")?; .Some(js(address(meta.raw, "site"))) }
+            "_system/frontend/convexCloudUrl.js:default" => { expect(args, "")?; .Some(js(address(meta.raw, "cloud"))) }
+            "_system/frontend/getVersion.js:default" => { expect(args, "")?; .Some(at(component_named(meta, .Null)?.val, ["serverVersion"])) }
+            "_system/frontend/backendState.js:backendState" => {
+                expect(args, "")?
+                .Some(jo([("system", js("none")), ("usage_limit", js("none")), ("user", js(if is_paused(meta) { "paused" } else { "none" }))]))
+            }
+            "_system/frontend/deploymentState.js:deploymentState" => { expect(args, "")?; .Some(jo([("state", js(if is_paused(meta) { "paused" } else { "running" }))])) }
+            "_system/cli/queryEnvironmentVariables.js:default" => { expect(args, "")?; .Some(variable_documents(meta, true)) }
+            "_system/cli/queryEnvironmentVariables.js:get" => { expect(args, "name:string")?; .Some(one_variable(meta, text(args, "name"))?) }
+            "_system/frontend/listEnvironmentVariables.js:default" => { expect(args, "")?; .Some(variable_documents(meta, false)) }
+            "_system/cli/modules.js:apiSpec" => { expect(args, COMPONENT_ARG)?; .Some(api_spec(component_named(meta, at(args, ["componentId"]))?, true)) }
+            "_system/cli/modules.js:paginatedApiSpec" => .Some(api_spec_page(meta, args)?)
+            "_system/frontend/modules.js:list" => { expect(args, COMPONENT_ARG)?; .Some(module_list(component_named(meta, at(args, ["componentId"]))?.val)) }
+            "_system/frontend/modules.js:listForAllComponents" => {
+                expect(args, "")?
+                let out: Vec<blod.Val> = []
+                for x in fields(meta.raw, "components") { if text(x.val, "state") != "new" { out.push(.List([if x.key == "" { .Null } else { at(x.val, ["id"]) }, module_list(x.val)])) } }
+                .Some(.List(out))
+            }
+            "_system/frontend/modules.js:argsValidator" => {
+                expect(args, "$COMPONENT_ARG,function:string")?
+                let (m, f) = blod.exec.split_path(text(args, "function"))
+                .Some(at(component_named(meta, at(args, ["componentId"]))?.val, ["functions", "$m:$f", "args"]))
+            }
+            "_system/frontend/components.js:list" => { expect(args, "")?; .Some(component_list(meta)) }
+            "_system/frontend/getSchemas.js:default" => { expect(args, COMPONENT_ARG)?; .Some(schema_texts(component_named(meta, at(args, ["componentId"]))?.val)) }
+            "_system/frontend/getSchemas.js:schemaValidationProgress" => { expect(args, COMPONENT_ARG)?; .Some(check_progress(mut tx, mut c, component_named(meta, at(args, ["componentId"]))?.val, false)?) }
+            "_system/frontend/getSchemas.js:schemaValidationProgressByTable" => { expect(args, COMPONENT_ARG)?; .Some(check_progress(mut tx, mut c, component_named(meta, at(args, ["componentId"]))?.val, true)?) }
+            // `read_schema` refuses staged validators, so there never are any.
+            "_system/frontend/getSchemas.js:stagedSchemaValidationProgress" => { expect(args, COMPONENT_ARG)?; .Some(.List([])) }
+            "_system/frontend/indexes.js:default" => { expect(args, "tableName:string?,tableNamespace:string|null")?; .Some(table_indexes(meta, args)?) }
+            "_system/frontend/indexes.js:backfilling" => { expect(args, "")?; .Some(filling_indexes(component_named(meta, .Null)?.val)) }
+            _ => .None
+        }
+    } catch {
+        blod.UdfError { message, data } => return .Err(blod.UdfError { message, data })
+        _ => ?
+    }
+    match answer { .Some(v) => .Ok(v), .None => .Err(refusal(unknown_system(call.path, module, name))) }
+}
+
+priv fn refusal(message: str) -> blod.UdfError { blod.UdfError { message: message.clone(), data: .None } }
+
+priv fn unknown_system(_path: str, module: str, _name: str) -> str { "Couldn't find system module '\"${module["_system/".len()..]}\"'." }
+
+/// Checks the arguments of a system function.
+priv fn expect(args: blod.Val, shape: str) fails { blod.UdfError } {
+    let wanted = blod.Val.empty_obj()
+    if shape != "" {
+        for part in shape.split(",") {
+            let colon = (try part.find(":")).ok() ?? part.len()
+            let kind: str = part[std.num.min(colon + 1, part.len())..].clone()
+            let plain = match kind { "string?" | "string|null" => jo([("type", js("union")), ("value", .List([jo([("type", js("string"))]), jo([("type", js("null"))])]))]), _ => jo([("type", js(kind))]) }
+            wanted.set(part[0..colon].clone(), .Some(jo([("fieldType", plain), ("optional", .Bool(kind == "string?"))])))
+        }
+    }
+    let validator = jo([("type", js("object")), ("value", wanted)])
+    if mismatch(validator, args, "", .None) is .Some(why) { fail refusal("Uncaught Error: $why\n") }
+}
+
+/// The component whose ID the dashboard gave, the app for null.
+priv fn component_named(meta: blod.store.Meta, id: blod.Val) -> blod.Field fails { blod.UdfError } {
+    let wanted = match id { .Str(s) => s.clone(), _ => "" }
+    for x in fields(meta.raw, "components") { if (wanted == "" && x.key == "") || (wanted != "" && text(x.val, "id") == wanted) { return x.clone() } }
+    if wanted == "" { return blod.Field { key: "", val: blod.Val.empty_obj() } }
+    fail refusal("Component $wanted not found")
+}
+
+// ---- Variables --------------------------------------------------------------------------------
+
+priv fn variable_documents(meta: blod.store.Meta, cli: bool) -> blod.Val {
+    let out: Vec<blod.Val> = []
+    for v in fields(meta.raw, "env") {
+        let info = at(meta.raw, ["envInfo", v.key.clone()])
+        let secret = at(info, ["secret"])
+        let doc = jo([("_id", at(info, ["id"])), ("_creationTime", at(info, ["created"])), ("name", js(v.key)), ("value", if secret is .Bool(true) { .Null } else { v.val.clone() })])
+        if cli || !(secret is .Null) { doc.set("secret", .Some(secret)) }
+        out.push(doc)
+    }
+    .List(out)
+}
+
+priv fn one_variable(meta: blod.store.Meta, name: str) -> blod.Val fails { blod.UdfError } {
+    if is_secret(meta.raw, name) {
+        let why = "$name is a secret: its value can be overwritten but not read."
+        fail blod.UdfError { message: "Uncaught ConvexError: $why", data: .Some(jo([("code", js("EnvironmentVariableIsSecret")), ("message", js(why))])) }
+    }
+    let value = at(environment(meta, ""), [name.clone()])
+    if value is .Null { .Null } else { jo([("name", js(name)), ("value", value)]) }
+}
+
+// ---- Modules and functions --------------------------------------------------------------------
+
+priv fn line_of(x: blod.Val) -> blod.Val { at(x, ["pos", "start_lineno"]) }
+
+/// The functions of a component in the order of their places in the source.
+priv fn functions_of(comp: blod.Val) -> Vec<blod.Field> {
+    let all = fields(comp, "functions")
+    all.sort_by({ a, b =>
+        let (x, y) = (blod.store.num_of(at(a.val, ["pos"]), "start_lineno"), blod.store.num_of(at(b.val, ["pos"]), "start_lineno"))
+        if x == y { a.key.cmp(b.key) } else { x.cmp(y) }
+    })
+    all
+}
+
+/// Every function and route of the module `path`, or of all modules.
+priv fn api_entries(comp: blod.Val, path: str, parse: bool) -> Vec<blod.Val> {
+    let out: Vec<blod.Val> = []
+    for f in functions_of(comp) {
+        if !f.key.starts_with("$path:") { continue }
+        let args = or_any(at(f.val, ["args"]))
+        let returns = or_any(at(f.val, ["returns"]))
+        out.push(jo([
+            ("identifier", js(f.key)), ("functionType", at(f.val, ["kind"])), ("visibility", visibility(f.val))
+            ("args", if parse { parsed(args) } else { args }), ("returns", if parse { parsed(returns) } else { returns })
+        ]))
+    }
+    if path == "http.js" {
+        for r in items(comp, "httpRoutes") { out.push(jo([("functionType", js("HttpAction")), ("method", at(r, ["route", "method"])), ("path", at(r, ["route", "path"]))])) }
+    }
+    out
+}
+
+priv fn or_any(v: blod.Val) -> blod.Val { if v is .Str(_) { v.clone() } else { js("{ \"type\": \"any\" }") } }
+priv fn visibility(f: blod.Val) -> blod.Val { jo([("kind", js(if blod.store.flag_of(f, "public") { "public" } else { "internal" }))]) }
+
+/// The modules that were analysed, by path.
+priv fn listed_modules(comp: blod.Val) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in blod.store.strings(comp, "modules") { if !m.starts_with("_deps/") && m != "auth.config.js" { out.push(m.clone()) } }
+    out.sort()
+    out
+}
+
+priv fn api_spec(comp: blod.Field, parse: bool) -> blod.Val {
+    let out: Vec<blod.Val> = []
+    for m in listed_modules(comp.val) { out.append_move(api_entries(comp.val, m, parse)) }
+    .List(out)
+}
+
+/// Pages of `numItems` modules. The cursor is the last module's path.
+priv fn api_spec_page(meta: blod.store.Meta, args: blod.Val) -> blod.Val fails { blod.UdfError } {
+    let opts = at(args, ["paginationOpts"])
+    let .Num(want) = at(opts, ["numItems"]) else { fail refusal("Uncaught Error: paginationOpts.numItems must be a number\n") }
+    let comp = component_named(meta, at(args, ["componentId"]))?
+    let after = match at(opts, ["cursor"]) { .Str(s) => s.clone(), _ => "" }
+    let left: Vec<str> = []
+    for m in listed_modules(comp.val) { if m > after { left.push(m.clone()) } }
+    let n = std.num.min(std.num.max(want, 1.0).to_u64(), left.len())
+    let page: Vec<blod.Val> = []
+    for m in left[0..n] { page.append_move(api_entries(comp.val, m, false)) }
+    let done = n == left.len()
+    let bundle = text(comp.val, "bundle")
+    jo([
+        // Behind every path: a page that starts there is empty.
+        ("page", .List(page)), ("isDone", .Bool(done)), ("continueCursor", js(if done { "~" } else { left[n - 1].clone() }))
+        ("version", if bundle == "" { .Null } else { js(hex(std.crypto.sha256(bundle))) }), ("splitCursor", .Null), ("pageStatus", .Null)
+    ])
+}
+
+priv fn module_list(comp: blod.Val) -> blod.Val {
+    let out: Vec<blod.Val> = []
+    let package = package_id(text(comp, "bundle"))
+    for m in listed_modules(comp) {
+        let functions: Vec<blod.Val> = []
+        for f in functions_of(comp) {
+            if f.key.starts_with("$m:") { functions.push(jo([("name", js(f.key[m.len() + 1..].clone())), ("lineno", line_of(f.val)), ("udfType", at(f.val, ["kind"])), ("visibility", visibility(f.val))])) }
+        }
+        if m == "http.js" {
+            for r in items(comp, "httpRoutes") {
+                functions.push(jo([("name", js("${text(at(r, ["route"]), "method")} ${text(at(r, ["route"]), "path")}")), ("lineno", line_of(r)), ("udfType", js("HttpAction")), ("visibility", jo([("kind", js("public"))]))]))
+            }
+        }
+        let entry = jo([("functions", .List(functions)), ("sourcePackageId", js(package))])
+        if m == "crons.js" {
+            let specs: Vec<blod.Val> = []
+            for x in items(comp, "crons") { specs.push(.List([at(x, ["identifier"]), shown_cron(at(x, ["spec"]))])) }
+            entry.set("cronSpecs", .Some(.List(specs)))
+        }
+        out.push(.List([js(m), entry]))
+    }
+    .List(out)
+}
+
+/// The ID of the code package with this hash.
+priv fn package_id(bundle: str) -> str {
+    let digest = std.crypto.sha256("package:$bundle")
+    let raw = [0u8; 16]
+    for i in 0..16 { raw[i] = digest[i] }
+    blod.DocId { table: PACKAGES_NUMBER, raw }.encode()
+}
+
+/// A cron as the dashboard reads it: whole numbers are 64 bit integers, arguments are bytes.
+priv fn shown_cron(spec: blod.Val) -> blod.Val {
+    let bytes: Vec<u8> = []
+    for b in items(spec, "udfArgs") { if b is .Num(n) { bytes.push(n.to_u8()) } }
+    let schedule = blod.Val.empty_obj()
+    for f in fields(spec, "cronSchedule") { schedule.set(f.key, .Some(match f.val { .Num(n) => .Int(n.to_i64()), other => other.clone() })) }
+    jo([("udfPath", at(spec, ["udfPath"])), ("udfArgs", .Bin(bytes)), ("cronSchedule", schedule)])
+}
+
+priv fn component_list(meta: blod.store.Meta) -> blod.Val {
+    let out: Vec<blod.Val> = []
+    for x in fields(meta.raw, "components") {
+        let state = text(x.val, "state")
+        if state == "new" { continue }
+        out.push(jo([("id", at(x.val, ["id"])), ("name", at(x.val, ["name"])), ("path", js(x.key)), ("args", blod.Val.empty_obj()), ("state", js(state)), ("httpPrefix", at(x.val, ["httpPrefix"]))]))
+    }
+    .List(out)
+}
+
+// ---- Schemas and indexes ----------------------------------------------------------------------
+
+priv fn schema_texts(comp: blod.Val) -> blod.Val {
+    let out = blod.Val.empty_obj()
+    if is_set(comp, "schema") { out.set("active", .Some(schema_text(at(comp, ["schema"])))) }
+    if is_set(comp, "pending") { out.set("inProgress", .Some(schema_text(at(comp, ["pending", "schema"])))) }
+    out
+}
+
+/// How far the check of a pending schema is, null when none is being checked.
+priv fn check_progress(mut tx: blod.data.Tx, mut c: blod.store.Db, comp: blod.Val, by_table: bool) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
+    let id = text(at(comp, ["pending"]), "id")
+    if id == "" { return .Null }
+    tx.txn.reads.push(progress_key(id))
+    let p = progress_of(mut c, tx.txn.dep, id, tx.txn.begin)?
+    if p.state != "pending" { return .Null }
+    let sum = 0u64
+    let tables: Vec<blod.Val> = []
+    for name in p.tables {
+        let n = blod.store.num_of(p.checked, name)
+        sum += n
+        tables.push(jo([("tableName", js(name)), ("staged", .Bool(false)), ("state", js(if has_str(p.todo, name) { "pending" } else { "valid" })), ("numDocsValidated", jn(n)), ("totalDocs", .Null)]))
+    }
+    let out = jo([("numDocsValidated", jn(sum)), ("totalDocs", .Null)])
+    if by_table { out.set("tables", .Some(.List(tables))) }
+    out
+}
+
+/// The indexes of one table as the dashboard lists them, null when there is no such table.
+priv fn table_indexes(meta: blod.store.Meta, args: blod.Val) -> blod.Val fails { blod.UdfError } {
+    let name = text(args, "tableName")
+    let comp = component_named(meta, at(args, ["tableNamespace"]))?.val
+    if name == "" || at(comp, ["tables", name.clone()]) is .Null { return .Null }
+    let out: Vec<blod.Val> = []
+    for x in installed(comp) {
+        if x.table != name { continue }
+        let state = if x.filling { "backfilling" } else if x.key != x.name { "backfilled" } else { "done" }
+        out.push(jo([("name", js(x.name)), ("staged", .Bool(x.staged)), ("fields", index_fields(x)), ("backfill", jo([("state", js(state))]))]))
+    }
+    .List(out)
+}
+
+priv fn filling_indexes(comp: blod.Val) -> blod.Val {
+    let out: Vec<blod.Val> = []
+    for x in installed(comp) {
+        if x.filling { out.push(jo([("tableName", js(x.table)), ("name", js(x.name)), ("kind", at(x.def, ["type"])), ("staged", .Bool(x.staged)), ("stats", .Null)])) }
+    }
+    .List(out)
+}

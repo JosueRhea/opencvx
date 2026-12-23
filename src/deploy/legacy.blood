@@ -1,0 +1,112 @@
+/// The routes of a push without components, which older CLIs use: `prepare_schema`, `schema_state`,
+/// `push_config`, and `get_config` with its hashes. They are the newer push in other words.
+namespace blod.deploy
+
+const CONFIG_SHAPE: str = "{adminKey:s,config:*,modules:[$MODULE],udfServerVersion:s?,schemaId:s?}"
+const PREPARE_SHAPE: str = "{bundle:$MODULE,adminKey:s,dryRun:b?}"
+
+/// The code that is current, without the generated config of the CLI around it.
+priv fn current_config(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> (Vec<Module>, blod.Val) needs { blod.exec.Env } fails { blod.StoreError } {
+    let (_, meta) = snapshot(mut k, mut c, dep)?
+    let app: blod.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
+    (stored_modules(mut c, dep, text(app, "bundle"))?, at(app, ["serverVersion"]))
+}
+
+/// `POST /api/get_config`
+priv fn get_config(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError } {
+    let (modules, version) = current_config(mut k, mut c, dep)?
+    let out: Vec<blod.Val> = []
+    for m in modules { out.push(jo([("path", js(m.path)), ("source", js(m.source)), ("sourceMap", if m.map == "" { .Null } else { js(m.map) }), ("environment", js(m.environment))])) }
+    jo([("config", jo([("functions", js("convex/"))])), ("modules", .List(out)), ("udfServerVersion", version)])
+}
+
+/// `POST /api/get_config_hashes`: what the CLI need not send again.
+priv fn get_config_hashes(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError } {
+    let (modules, version) = current_config(mut k, mut c, dep)?
+    let out: Vec<blod.Val> = []
+    for m in modules { out.push(jo([("path", js(m.path)), ("hash", js(module_hash(m))), ("environment", js(m.environment))])) }
+    jo([
+        ("config", jo([("functions", js("convex/"))])), ("moduleHashes", .List(out)), ("udfServerVersion", version)
+        // These two would say how Node actions run.
+        ("nodeVersion", .Null), ("nodeDefaultMemoryMb", .Null)
+    ])
+}
+
+/// `POST /api/prepare_schema`
+priv fn prepare_schema(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, body: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let schema = evaluate_schema_module(mut k, read_module(at(body, ["bundle"]))?, true)?
+    let dry = !(at(body, ["dryRun"]) is .Bool(false))
+    let (_, meta) = snapshot(mut k, mut c, dep)?
+    let app: blod.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
+    let changes = compare(wanted(schema), installed(app))
+    // A dry run submits the schema too, so that the CLI can ask whether the documents fit.
+    let change = submit_schemas(mut k, mut c, dep, [Wanted { path: "", name: .None, schema: if dry { without_indexes(schema) } else { schema } }], false)?
+    let out = jo([("schemaId", at(change, ["schemaIds", ""]))])
+    let lists: [(str, Fate); 4] = [("added", .Added), ("dropped", .Dropped), ("enabled", .Enabled), ("disabled", .Disabled)]
+    for list in lists {
+        let xs: Vec<blod.Val> = []
+        for ch in changes { if ch.fate == list.1 { xs.push(table_index(ch.ix, if ch.fate == Fate.Added || ch.ix.filling { "in_progress" } else { "done" })) } }
+        out.set(list.0, .Some(.List(xs)))
+    }
+    out
+}
+
+/// The same tables, so that nothing gets built for a dry run.
+priv fn without_indexes(schema: blod.Val) -> blod.Val {
+    let tables: Vec<blod.Val> = []
+    for t in items(schema, "tables") {
+        let bare = t.clone()
+        for list in LISTS { bare.set(list.0, .Some(.List([]))) }
+        tables.push(bare)
+    }
+    let out = schema.clone()
+    out.set("tables", .Some(.List(tables)))
+    out
+}
+
+/// `GET /api/schema_state/ID`
+priv fn schema_state(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: str) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let .Some(parsed_id) = blod.DocId.decode(id) else { fail bad("InvalidSchemaId", "Invalid schema id: $id") }
+    if parsed_id.table != SCHEMAS_NUMBER { fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } }
+    // Whoever asks does a part of the work, like those who wait for a push.
+    let _ = advance(mut k, mut c, dep, "")?
+    let _ = fill_index(mut k, mut c, dep)?
+    let (begin, meta) = snapshot(mut k, mut c, dep)?
+    let app: blod.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
+    let state = jo([("state", js("overwritten"))])
+    if text(app, "schemaId") == id { state = jo([("state", js("active"))]) }
+    else if text(at(app, ["pending"]), "id") == id {
+        let p = progress_of(mut c, dep, id, begin)?
+        state = jo([("state", js(p.state))])
+        if p.state == "failed" {
+            state.set("error", .Some(js(p.error)))
+            state.set("tableName", .Some(js(p.table)))
+        }
+    }
+    jo([("indexes", component_indexes(app)), ("schemaState", state)])
+}
+
+/// `POST /api/push_config`: replaces the code. Without `schemaId` the deployment has no schema.
+priv fn push_config(mut k: blod.exec.Caches, mut c: blod.store.Db, hub: blod.Hub, dep: u64, body: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let (_, meta) = settled(mut k, mut c, hub, dep)?
+    let app: blod.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
+    let id = text(body, "schemaId")
+    let schema: blod.Val = .Null
+    if id != "" {
+        if text(app, "schemaId") == id { schema = at(app, ["schema"]) }
+        else if text(at(app, ["pending"]), "id") == id { schema = at(app, ["pending", "schema"]) }
+        else { fail while_pushing(bad("SchemaAlreadyOverwritten", "Schema has already been overwritten.")) }
+    }
+    let version = try { read_version(text(body, "udfServerVersion"))? } catch { _ => fail while_pushing(bad("InvalidVersion", "The function version is invalid")) }
+    let modules: Vec<Module> = []
+    for x in items(body, "modules") { modules.push(read_module(x)?) }
+    if modules.any({ m => m.environment == "node" }) { fail while_pushing(bad("NotImplemented", "Node.js actions are not implemented")) }
+    modules.sort_by({ a, b => a.path.cmp(b.path) })
+    let all: Vec<Definition> = [Definition { path: "", config: .None, modules, schema_module: .None, needs_first: [], version, schema }]
+    let start = start_definitions(mut k, mut c, meta, mut all, false, false, false)?
+    try { let _ = finish_push(mut k, mut c, hub, dep, start, false)? } catch {
+        blod.ApiError { status, code, message } => fail while_pushing(blod.ApiError { status, code, message })
+        _ => ?
+    }
+    blod.Val.empty_obj()
+}

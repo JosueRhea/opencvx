@@ -1,0 +1,500 @@
+/// Finding out what pushed code contains. The code runs once without a database, and a small
+/// program of ours, `DRIVER`, looks at what it exports.
+namespace blod.deploy
+
+const DRIVER_PATH: str = "__blod_driver.js"
+const ANALYSIS_CPU_MS: u64 = 4000
+const SCHEMA_DOCS: str = "To learn more, see the schema documentation at https://docs.convex.dev/database/schemas."
+const AUTH_DOCS: str = "To learn more, see the auth documentation at https://docs.convex.dev/auth."
+
+/// `run` takes `{kind, paths}`. It answers with JSON: what it found, or `{error, code?}`.
+const DRIVER: str = r#"
+const later = globalThis.setTimeout, C = globalThis.Convex;
+const logs = [], missing = new Set();
+const show = (v) => (typeof v === "string" ? `'${v}'` : typeof v === "object" && v !== null ? (() => { try { return JSON.stringify(v); } catch { return String(v); } })() : String(v));
+for (const k of ["log", "debug", "info", "warn", "error", "trace"]) globalThis.console[k] = (...a) => void logs.push(a.map(show).join(" "));
+C.syscall = (op) => { throw new Error(`Syscall ${op} unsupported at import time`); };
+class Refused extends Error {}
+const refuse = (error, code) => { const e = new Refused(error); e.answer = { error, code }; throw e; };
+const uncaught = (e) => { let s; try { s = String(e); } catch { s = "[object Object]"; } return `Uncaught ${s}\n${logs.length ? "\n" + logs.join("\n") + "\n" : ""}`; };
+const guarded = (f) => { try { return f(); } catch (e) { if (e instanceof Refused) throw e; refuse(uncaught(e), "Error"); } };
+// Microtasks run before any timer, so a module that is not done by then awaits something.
+const load = async (path) => {
+  let state = 0, value;
+  import("./" + path).then((m) => { state = 1; value = m; }, (e) => { state = 2; value = e; });
+  await new Promise((r) => later(r, 0));
+  return { state, value };
+};
+const isObject = (v) => (typeof v === "object" && v !== null) || typeof v === "function";
+const validator = (id, f, name) => {
+  const g = f[name];
+  if (g === undefined) return null;
+  if (typeof g !== "function") refuse(`${id}.${name} is not a function or \`undefined\`.\n`, "Error");
+  const r = guarded(() => g.call(f));
+  if (typeof r !== "string") refuse(`Invalid ${name} return value: ${id}.${name}() didn't return a string.\n`, "Error");
+  return r;
+};
+const functionsOf = (path, m) => {
+  const out = [];
+  for (const name of Object.keys(m)) {
+    const f = m[name], id = `${path}:${name}`;
+    if (!isObject(f)) continue;
+    const kinds = ["Query", "Mutation", "Action"].filter((k) => "is" + k in f);
+    const pub = "isPublic" in f, internal = "isInternal" in f;
+    if (kinds.length !== 1 || (pub && internal)) continue;
+    const args = validator(id, f, "exportArgs"), returns = validator(id, f, "exportReturns");
+    if (f._handler !== undefined && typeof f._handler !== "function") refuse(`${id}.handler is not a function.\n`);
+    if (f._handler === undefined && typeof f !== "function") refuse(`${id} is not a function.\n`);
+    out.push({ name, pos: null, udfType: kinds[0], visibility: pub ? { kind: "public" } : internal ? { kind: "internal" } : null, args, returns });
+  }
+  return out;
+};
+const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"];
+const routesOf = (m) => {
+  if (!("default" in m)) refuse("`convex/http.js` must have a default export of a Router.\n");
+  const r = m.default;
+  if (!isObject(r) || !("isRouter" in r)) refuse("The default export of `convex/http.js` is not a Router.\n");
+  if (r.getRoutes === undefined) refuse(".getRoutes property on Router not found\n");
+  if (typeof r.getRoutes !== "function") refuse(".getRoutes of Router is not a function\n");
+  const bad = (why) => refuse(`The \`getRoutes()\` method of Router did not return the expected type. \`getRoutes()\` should be a function returning an array of entries of the form [path: string, method: string, handler: HttpAction] (${why})\n`);
+  const rows = guarded(() => r.getRoutes());
+  if (!Array.isArray(rows)) bad("return value is not an array");
+  return rows.map((row, i) => {
+    if (!Array.isArray(row)) bad(`arr[${i}] is not an array`);
+    const [path, method, handler] = row;
+    if (typeof path !== "string") bad(`arr[${i}][0] is not a string`);
+    if (typeof method !== "string") bad(`arr[${i}][1] is not a string`);
+    const served = method === "HEAD" ? "GET" : method;
+    if (!METHODS.includes(served)) bad(`'${method}' is not not a routable method (one of ${METHODS.join(", ")})`);
+    if (!isObject(handler)) bad(`arr[${i}][2] not an HttpAction`);
+    return { route: { path, method: served }, pos: null };
+  });
+};
+const cronsOf = (m) => {
+  if (!("default" in m)) refuse("`convex/crons.js` must have a default export of a Crons object.\n");
+  const c = m.default;
+  if (!isObject(c) || !("isCrons" in c)) refuse("The default export of `convex/crons.js` is not a Crons object.\n");
+  if (c.export === undefined) refuse(".export property on Crons object not found\n");
+  if (typeof c.export !== "function") refuse(".export of Crons object is not a function\n");
+  return guarded(() => c.export());
+};
+const jobs = {
+  async modules(paths) {
+    const modules = {};
+    for (const path of paths) {
+      const { state, value } = await load(path);
+      if (state === 0) refuse(`Failed to analyze ${path}: Top-level awaits in source files are unsupported\n`);
+      if (state === 2) refuse(`Failed to analyze ${path}: ${uncaught(value)}`);
+      modules[path] = { functions: functionsOf(path, value), httpRoutes: path === "http.js" ? routesOf(value) : null, crons: path === "crons.js" ? cronsOf(value) : null };
+    }
+    return { modules };
+  },
+  // One module whose default export is wanted: a schema, an auth config or a component definition.
+  async value([path], how) {
+    const { state, value } = await load(path);
+    if (state === 0) refuse("Top-level awaits in source files are unsupported\n", "threw");
+    if (state === 2) refuse(uncaught(value), "threw");
+    if (!("default" in value)) return { missing: true };
+    const d = value.default;
+    if (how === "json") return { value: d === undefined ? null : JSON.parse(JSON.stringify(d) ?? "null"), kind: d === null ? "null" : typeof d };
+    if (!isObject(d) || !("export" in d)) return { shapeless: true, object: isObject(d) };
+    if (typeof d.export !== "function") return { shapeless: true, object: true, export: true };
+    let r;
+    try { r = d.export(); } catch (e) { refuse(uncaught(e), "threw"); }
+    return { value: typeof r === "string" ? r : isObject(r) ? JSON.stringify(r) : null, returned: typeof r };
+  },
+};
+export const run = {
+  isAction: true, isPublic: true,
+  invokeAction: async (_, text) => {
+    const { kind, paths, how } = JSON.parse(text);
+    // An auth config must not silently miss a variable. Schemas have none at all.
+    const env = globalThis.process.env, has = (k) => Object.prototype.hasOwnProperty.call(env, k);
+    const only = (why) => new Proxy({}, { get: (_, k) => { if (typeof k === "string") throw new Error(why); } });
+    if (how === "json") globalThis.process.env = new Proxy(env, { get: (_, k) => { if (typeof k === "string" && !has(k)) throw new Error(`blod: missing variable ${k}`); return env[k]; } });
+    if (how === "schema") globalThis.process.env = {};
+    if (how === "component") globalThis.process.env = only("blod: component variable");
+    try { return JSON.stringify(await jobs[kind](paths, how)); } catch (e) { return JSON.stringify(e instanceof Refused ? e.answer : { error: uncaught(e) }); }
+  },
+};
+"#
+
+/// A module as pushed.
+struct Module {
+    path: str
+    source: str
+    map: str
+    environment: str
+}
+
+/// Runs the driver over `modules`.
+priv fn drive(mut k: blod.exec.Caches, modules: [Module], kind: str, paths: [str], how: str, env: str) -> blod.Val needs { blod.exec.Env } {
+    let all = modules.to_vec()
+    all.push(Module { path: DRIVER_PATH, source: DRIVER, map: "", environment: "isolate" })
+    let args = jo([("kind", js(kind)), ("paths", strs(paths)), ("how", js(how))])
+    match blod.exec.evaluate(mut k, pack(all), DRIVER_PATH, args.json(), env, ANALYSIS_CPU_MS) {
+        .Ok(s) => blod.Val.parse(s) ?? jo([("error", js("The modules gave an invalid answer\n"))])
+        .Err(why) => jo([("error", js("$why\n")), ("code", js("died"))])
+    }
+}
+
+/// `Couldn't find JavaScript module 'x.js'` in an error, as `x.js` and the place that imports it.
+priv fn missing_module(error: str, modules: [Module]) -> Option<(str, str)> {
+    let mark = "Couldn't find JavaScript module '"
+    let from = error.find(mark) ?? return .None
+    let tail: str = error[from + mark.len()..].clone()
+    let end = tail.find("'") ?? return .None
+    let wanted: str = tail[0..end].clone()
+    for m in modules {
+        for spec in specifiers(m.source) {
+            let (name, line, column) = spec
+            let full = join_path(m.path, name)
+            if full == wanted || "$full.js" == wanted { return .Some((wanted, "convex:/${m.path}:$line:$column")) }
+        }
+    }
+    .Some((wanted, "convex:/$wanted:0:0"))
+}
+
+/// Every relative specifier in a source, with its line and column counted from 0.
+priv fn specifiers(source: str) -> Vec<(str, u64, u64)> {
+    let out: Vec<(str, u64, u64)> = []
+    let line = 0u64
+    let b = std.bytes.of_str(source)
+    let start = 0u64
+    let i = 0u64
+    while i < b.len() {
+        let c = b[i]
+        if c == '\n' {
+            line += 1
+            start = i + 1
+        }
+        if (c == '"' || c == '\'') && i + 1 < b.len() && b[i + 1] == '.' {
+            let end = i + 1
+            while end < b.len() && b[end] != c && b[end] != '\n' { end += 1 }
+            out.push((std.text.from_utf8_lossy(b.view_of()[i + 1..end]), line, i - start))
+            i = end
+        }
+        i += 1
+    }
+    out
+}
+
+/// `spec` as seen from the module `from`.
+priv fn join_path(from: str, spec: str) -> str {
+    let steps = from.split("/")
+    let _ = steps.try_pop()
+    for part in spec.split("/") {
+        if part == "." || part == "" { continue }
+        if part == ".." { let _ = steps.try_pop() } else { steps.push(part.clone()) }
+    }
+    join(steps, "/")
+}
+
+/// What the modules at `paths` export: `{path: {functions, httpRoutes, cronSpecs, sourceMapped}}`.
+priv fn analyze_modules(mut k: blod.exec.Caches, modules: [Module], paths: [str], env: str) -> blod.Val needs { blod.exec.Env } fails { blod.ApiError } {
+    let found = drive(mut k, modules, "modules", paths, "", env)
+    if is_set(found, "error") {
+        let error = text(found, "error")
+        if text(found, "code") == "Error" { fail bad("Error", error) }
+        if missing_module(error, modules) is .Some(m) { error = "${m.1}: Couldn't find JavaScript module '${m.0}'. Did you forget to run `npx convex dev`?\n" }
+        fail bad("InvalidModules", "Loading the pushed modules encountered the following\n    error:\n$error")
+    }
+    let out = blod.Val.empty_obj()
+    for m in fields(found, "modules") {
+        let functions = items(m.val, "functions")
+        for f in mut functions {
+            let name = text(f, "name")
+            check_function_name(m.key, name)?
+            f.set("args", .Some(read_exported(f, "args", "${m.key}:$name.exportArgs", true)?))
+            f.set("returns", .Some(read_exported(f, "returns", "${m.key}:$name.exportReturns", false)?))
+        }
+        let crons: blod.Val = if is_set(m.val, "crons") { read_crons(text(m.val, "crons"))? } else { .Null }
+        out.set(m.key, .Some(jo([("functions", .List(functions)), ("httpRoutes", at(m.val, ["httpRoutes"])), ("cronSpecs", crons), ("sourceMapped", .Null)])))
+    }
+    out
+}
+
+priv fn check_function_name(path: str, name: str) fails { blod.ApiError } {
+    for c in name.chars() {
+        if !(c == '_' || is_plain(c)) {
+            fail bad("InvalidFunctionName", "Invalid function name used in `$path`: Identifier $name has invalid character '${std.text.from_scalar(c)}': Identifiers can only contain alphanumeric characters or underscores")
+        }
+    }
+}
+
+priv fn is_plain(c: u32) -> bool { c < 128 && (is_letter(c.to_u8()) || is_digit(c.to_u8())) }
+
+/// The text of a function's exported validator in the official order. Null stays null.
+priv fn read_exported(f: blod.Val, key: str, id: str, object_only: bool) -> blod.Val fails { blod.ApiError } {
+    if !is_set(f, key) { return .Null }
+    let broken = bad("Error", "Invalid JSON returned from $id(): Invalid JSON\n")
+    let v = blod.Val.parse(text(f, key)) ?? fail broken
+    if v is .Null { return js("null") }
+    let read = try { read_validator(v)? } catch { blod.ApiError { message, .. } => fail bad("Error", "Invalid JSON returned from $id(): $message\n") }
+    if object_only && !is_type(read, "object") && !is_type(read, "any") { fail bad("Error", "Invalid JSON returned from $id(): Args validator must be an object or any\n") }
+    .Str(ordered(read))
+}
+
+/// The cron jobs of `crons.export()`, as `[{identifier, spec}]`.
+priv fn read_crons(exported: str) -> blod.Val fails { blod.ApiError } {
+    let v = blod.Val.parse(exported) ?? fail bad("InvalidCron", "Invalid JSON")
+    let .Obj(all) = v else { fail bad("InvalidCron", "Invalid JSON") }
+    let out: Vec<blod.Val> = []
+    for x in all {
+        for c in x.key.chars() {
+            if !(c == '_' || c == '-' || c == ' ' || c == '\'' || is_plain(c)) {
+                fail bad("InvalidCron", "CronIdentifier ${x.key} has invalid character '${std.text.from_scalar(c)}': CronIdentifiers can only contain ASCII letters, numbers, spaces, underscores, dashes and apostrophes")
+            }
+        }
+        out.push(jo([("identifier", js(x.key)), ("spec", read_cron(x.val)?)]))
+    }
+    .List(out)
+}
+
+/// A whole number at `key`, `None` when there is nothing there.
+priv fn whole(v: blod.Val, key: str) -> Option<i64> fails { blod.ApiError } {
+    match at(v, [key.clone()]) {
+        .Null => .None
+        .Num(n) => if n == n.floor() && n.abs() < 1e15 { .Some(n.to_i64()) } else { fail bad("InvalidCron", "Invalid JSON") }
+        _ => fail bad("InvalidCron", "Invalid JSON")
+    }
+}
+
+const DAYS: [str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
+
+priv fn read_cron(v: blod.Val) -> blod.Val fails { blod.ApiError } {
+    let invalid = bad("InvalidCron", "Invalid JSON")
+    let schedule = at(v, ["schedule"])
+    let kind = text(schedule, "type")
+    let args = at(v, ["args"])
+    if !(at(v, ["name"]) is .Str(_)) || args is .Null { fail invalid }
+    let minute = whole(schedule, "minuteUTC")?
+    let out = jo([("type", js(kind))])
+    match kind {
+        "interval" => {
+            let given = 0u64
+            let seconds = 0i64
+            let units: [(str, i64); 3] = [("seconds", 1), ("minutes", 60), ("hours", 3600)]
+            for unit in units {
+                if whole(schedule, unit.0)? is .Some(n) {
+                    if n <= 0 { fail bad("InvalidCron", "Interval must be an integer greater than 0") }
+                    given += 1
+                    seconds = n.saturating_mul(unit.1)
+                }
+            }
+            if given != 1 { fail bad("InvalidCron", "Exactly one of (seconds, minutes, hours) should be specified") }
+            out.set("seconds", .Some(.Num(seconds.to_f64())))
+        }
+        "hourly" | "daily" | "weekly" | "monthly" => {
+            let shown = pretty(v, "")
+            if minute is .Some(m) && (m < 0 || m > 59) { fail bad("InvalidCron", "minuteUTC must be 0-59 in $shown") }
+            if kind != "hourly" {
+                let hour = whole(schedule, "hourUTC")? ?? fail invalid
+                if kind == "weekly" {
+                    let day = text(schedule, "dayOfWeek")
+                    let n = DAYS.find_index({ d => d == day }) ?? fail invalid
+                    out.set("dayOfWeek", .Some(jn(n)))
+                }
+                if hour < 0 || hour > 23 { fail bad("InvalidCron", "hourUTC must be 0-23 in $shown") }
+                out.set("hourUTC", .Some(.Num(hour.to_f64())))
+            }
+            if kind == "monthly" {
+                let day = whole(schedule, "day")? ?? fail invalid
+                if day < 1 || day > 31 { fail bad("InvalidCron", "day of month must be 1-31 in $shown") }
+                out.set("day", .Some(.Num(day.to_f64())))
+            }
+            out.set("minuteUTC", .Some(match minute { .Some(m) => .Num(m.to_f64()), .None => .Null }))
+        }
+        "cron" => {
+            let expression = text(schedule, "cron")
+            if !is_cron(expression) { fail bad("InvalidCron", "Failed to parse cron expression") }
+            out.set("cronExpr", .Some(js(expression)))
+        }
+        _ => fail invalid
+    }
+    let (module, name) = blod.exec.split_path(text(v, "name"))
+    let bytes: Vec<blod.Val> = []
+    for b in std.bytes.of_str(args.json()) { bytes.push(jn(b.to_u64())) }
+    jo([("udfPath", js("$module:$name")), ("udfArgs", .List(bytes)), ("cronSchedule", out)])
+}
+
+/// JSON with two spaces of indentation.
+priv fn pretty(v: blod.Val, indent: str) -> str {
+    let deeper = "$indent  "
+    let parts: Vec<str> = []
+    match v {
+        .Obj(fs) => {
+            if fs.len() == 0 { return "{}" }
+            for f in fs { parts.push("$deeper${blod.sync.quote(f.key)}: ${pretty(f.val, deeper)}") }
+            "{\n${join(parts, ",\n")}\n$indent}"
+        }
+        .List(xs) => {
+            if xs.len() == 0 { return "[]" }
+            for x in xs { parts.push("$deeper${pretty(x, deeper)}") }
+            "[\n${join(parts, ",\n")}\n$indent]"
+        }
+        .Num(_) => show_whole(v)
+        other => other.json()
+    }
+}
+
+/// Whether text is a cron expression of five fields. When it fires is the scheduler's business.
+priv fn is_cron(expression: str) -> bool {
+    let parts: Vec<str> = []
+    for p in expression.split(" ") { if p != "" { parts.push(p.clone()) } }
+    if parts.len() != 5 { return false }
+    let limits: [(i64, i64, str); 5] = [(0, 59, ""), (0, 23, ""), (1, 31, ""), (1, 12, "JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC"), (0, 7, "SUNMONTUEWEDTHUFRISAT")]
+    for i in 0..5 {
+        for item in parts[i].split(",") {
+            if !is_cron_item(item, limits[i].0, limits[i].1, limits[i].2, i) { return false }
+        }
+    }
+    true
+}
+
+priv fn is_cron_item(item: str, low: i64, high: i64, names: str, field: u64) -> bool {
+    if item == "L" { return field == 2 || field == 4 }
+    if item == "?" { return field == 2 || field == 4 }
+    if field == 2 && item.ends_with("W") { return item == "LW" || is_cron_number(item[0..item.len() - 1], low, high, "") }
+    if field == 4 {
+        if (try item.find("#")).ok() is .Some(at) { return is_cron_number(item[0..at], low, high, names) && is_cron_number(item[at + 1..], 1, 5, "") }
+        if item.len() > 1 && item.ends_with("L") { return is_cron_number(item[0..item.len() - 1], low, high, names) }
+    }
+    let base: str = item.clone()
+    if (try item.find("/")).ok() is .Some(at) {
+        if !is_cron_number(item[at + 1..], 1, high, "") { return false }
+        base = item[0..at].clone()
+    }
+    if base == "*" { return true }
+    if (try base.find("-")).ok() is .Some(at) { return is_cron_number(base[0..at], low, high, names) && is_cron_number(base[at + 1..], low, high, names) }
+    is_cron_number(base, low, high, names)
+}
+
+priv fn is_cron_number(word: str, low: i64, high: i64, names: str) -> bool {
+    if word.len() == 3 && names != "" && (try names.find(upper(word))).ok() is .Some(at) { return at % 3 == 0 }
+    let n = std.num.parse_u64(word) ?? return false
+    n.to_i64() >= low && n.to_i64() <= high
+}
+
+priv fn upper(word: str) -> str {
+    let out = ""
+    for c in word.chars() { out.push_scalar(if c >= 'a' && c <= 'z' { c - 32 } else { c }) }
+    out
+}
+
+// ---- Schemas and auth configuration -----------------------------------------------------------
+
+/// The schema that `schema.js` exports. `plain` is how schema evaluation words errors, as opposed
+/// to a push.
+priv fn evaluate_schema_module(mut k: blod.exec.Caches, m: Module, plain: bool) -> blod.Val needs { blod.exec.Env } fails { blod.ApiError } {
+    let prefix = "Hit an error while evaluating your schema:\n"
+    let found = drive(mut k, [m.clone()], "value", [m.path.clone()], "schema", "{}")
+    if is_set(found, "error") {
+        let error = text(found, "error")
+        if missing_module(error, [m.clone()]) is .Some(x) { fail bad("NoImportModuleInSchema", "$prefix${x.1}: Can't import ${x.0} while evaluating schema") }
+        fail if plain { bad("InvalidSchema", error) } else { bad("Error", "$prefix$error") }
+    }
+    if is_set(found, "missing") { fail bad("MissingSchemaExportError", "${prefix}Schema file missing default export. $SCHEMA_DOCS") }
+    let exported = at(found, ["value"])
+    if !(exported is .Str(_)) { fail bad("InvalidSchemaExport", "${prefix}Default export from schema file isn't a Convex schema. $SCHEMA_DOCS") }
+    let v = blod.Val.parse(text(found, "value")) ?? fail match reserved_key(text(found, "value")) {
+        .Some(name) => bad("InvalidSchema", "${prefix}Field name $name starts with '$$', which is reserved.")
+        .None => bad("InvalidJson", "${prefix}Invalid JSON")
+    }
+    try { read_schema(v)? } catch { blod.ApiError { status, code, message } => fail blod.ApiError { status, code, message: "$prefix$message" } }
+}
+
+/// The first key of a JSON text that is reserved and stands for no special value.
+priv fn reserved_key(json: str) -> Option<str> {
+    let p = std.json.Pull.new(json)
+    let found: Option<str> = .None
+    try { find_reserved(mut p, mut found, 0)? } catch { std.json.Bad { .. } => return .None }
+    found
+}
+
+priv fn find_reserved(mut p: std.json.Pull, mut found: Option<str>, depth: u64) fails { std.json.Bad } {
+    match p.peek_kind()? {
+        .Array => {
+            if depth > 64 { p.skip_value()?; return }
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { find_reserved(mut p, mut found, depth + 1)? }
+        }
+        .Object => {
+            if depth > 64 { p.skip_value()?; return }
+            p.enter_object()?
+            while p.next_field_key()? is .Some(raw) {
+                let key = std.json.key_str(raw)?
+                if found is .None && key.starts_with("$$") && key != "$$integer" && key != "$$float" && key != "$$bytes" { found = .Some(key) }
+                find_reserved(mut p, mut found, depth + 1)?
+            }
+        }
+        _ => p.skip_value()?
+    }
+}
+
+/// The providers that `auth.config.js` lists.
+priv fn evaluate_auth(mut k: blod.exec.Caches, m: Module, env: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.ApiError } {
+    let found = drive(mut k, [m.clone()], "value", [m.path.clone()], "json", env.json())
+    let invalid = "The pushed auth config is invalid: "
+    let list = "auth config file must include a list of provider credentials: "
+    if is_set(found, "error") {
+        let error = text(found, "error")
+        if missing_variable(error) is .Some(name) { fail bad("AuthConfigMissingEnvironmentVariable", "Environment variable $name is used in auth config file but its value was not set\n") }
+        fail bad("InvalidAuthConfig", "$invalid$error")
+    }
+    if is_set(found, "missing") { fail bad("InvalidAuthConfig", "${invalid}auth config file is missing default export. $AUTH_DOCS") }
+    let v = at(found, ["value"])
+    if !(v is .Obj(_)) { fail bad("InvalidAuthConfig", "$invalid${list}invalid type: ${described(v)}, expected struct SerializedAuthConfig ") }
+    if !is_set(v, "providers") { fail bad("InvalidAuthConfig", "$invalid${list}missing field `providers` ") }
+    let .List(providers) = at(v, ["providers"]) else { fail bad("InvalidAuthConfig", "$invalid${list}invalid type: ${described(at(v, ["providers"]))}, expected a sequence ") }
+    let out: Vec<blod.Val> = []
+    for p in providers {
+        out.push(read_provider(p) ?? fail bad("InvalidAuthConfig", "$invalid${list}data did not match any variant of untagged enum SerializedAuthInfo "))
+    }
+    .List(out)
+}
+
+priv fn missing_variable(error: str) -> Option<str> {
+    let mark = "blod: missing variable "
+    let from = error.find(mark) ?? return .None
+    let tail: str = error[from + mark.len()..].clone()
+    let end = tail.find("\n") ?? tail.len()
+    .Some(tail[0..end].clone())
+}
+
+/// A provider without what the server does not know, or `None` when it is not one.
+priv fn read_provider(p: blod.Val) -> Option<blod.Val> {
+    if text(p, "type") == "customJwt" {
+        let out = jo([("type", js("customJwt"))])
+        for key in ["issuer", "jwks", "algorithm"] {
+            let v = at(p, [key.clone()])
+            if !(v is .Str(_)) { return .None }
+            out.set(key, .Some(v))
+        }
+        if text(p, "algorithm") != "RS256" && text(p, "algorithm") != "ES256" && text(p, "algorithm") != "ES384" { return .None }
+        if is_set(p, "applicationID") {
+            if !(at(p, ["applicationID"]) is .Str(_)) { return .None }
+            out.set("applicationID", .Some(at(p, ["applicationID"])))
+        }
+        return .Some(out)
+    }
+    if !(at(p, ["domain"]) is .Str(_)) || !(at(p, ["applicationID"]) is .Str(_)) { return .None }
+    .Some(jo([("applicationID", at(p, ["applicationID"])), ("domain", at(p, ["domain"]))]))
+}
+
+/// A value the way a type error names it.
+priv fn described(v: blod.Val) -> str {
+    match v {
+        .Null => "null"
+        .Bool(b) => "boolean `$b`"
+        .Num(n) => if n == n.floor() { "integer `${show_whole(v)}`" } else { "floating point `$n`" }
+        .Str(s) => "string ${blod.sync.quote(s)}"
+        .List(_) => "sequence"
+        _ => "map"
+    }
+}
+
+priv fn show_whole(v: blod.Val) -> str {
+    if v is .Num(n) && n == n.floor() && n.abs() < 1e15 { return "${n.to_i64()}" }
+    v.json()
+}

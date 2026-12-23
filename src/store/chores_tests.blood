@@ -38,7 +38,7 @@ priv fn write_docs(mut c: Db, dep: u64, from: u64, to: u64, add: u64) needs { Io
     }
 }
 
-priv fn count(mut c: Db, sql: str) -> u64 needs { Io } fails { blod.StoreError } { num(query(mut c, "SELECT count(*) FROM $sql", [])?, 0, 0) }
+priv fn tally(mut c: Db, sql: str) -> u64 needs { Io } fails { blod.StoreError } { num(query(mut c, "SELECT tally(*) FROM $sql", [])?, 0, 0) }
 
 @derive(Copy)
 priv enum Case { Drops, Floor, Sizes, Bundles, Reads, Stuck, Tick }
@@ -142,15 +142,15 @@ priv fn check_drops(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { 
     unpin(mut c, dep, "export")?
     let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
     let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
-    assert count(mut c, "idx WHERE ix = 17")? == 0
-    assert count(mut c, "docs WHERE tbl = 16")? == 5000
+    assert tally(mut c, "idx WHERE ix = 17")? == 0
+    assert tally(mut c, "docs WHERE tbl = 16")? == 5000
     assert !pin(mut c, dep, "late", before, 60)?
     let _ = push_meta(mut c, dep, "{\"components\":{}}")?
     for _i in 0..3 { let _ = housekeep(mut c, dep, 0, std.u64.MAX)? }
-    assert count(mut c, "docs WHERE tbl = 16")? == 0
-    assert count(mut c, "idx WHERE tbl = 16")? == 0
+    assert tally(mut c, "docs WHERE tbl = 16")? == 0
+    assert tally(mut c, "idx WHERE tbl = 16")? == 0
     assert table_sizes(mut c, dep)?.len() == 0
-    assert count(mut c, "docs WHERE tbl = 3")? == 0
+    assert tally(mut c, "docs WHERE tbl = 3")? == 0
 }
 
 test "what a push drops is deleted once nobody can read it" {
@@ -213,7 +213,7 @@ priv fn check_bundles(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails 
     let _ = query(mut c, "UPDATE docs SET body = regexp_replace(body, '\"until\":[0-9]+', '\"until\":1') WHERE tbl = 3", [])?
     let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
     assert get_bundle(mut c, dep, hash)? is .None
-    assert count(mut c, "docs WHERE tbl = 3")? == 0
+    assert tally(mut c, "docs WHERE tbl = 3")? == 0
 }
 
 test "bundles live as long as metadata mentions them" {

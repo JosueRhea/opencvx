@@ -1,0 +1,57 @@
+/// Addresses, handles and mounts over a small made-up deployment.
+namespace blod.deploy
+
+priv fn sample() -> blod.store.Meta {
+    let raw = blod.Val.parse(r#"{"env":{"A":"1"},"components":{
+        "":{"id":"root","state":"active","functions":{"a.js:f":{"kind":"Query","public":true},"dir/b.js:default":{"kind":"Query"}},
+            "httpRoutes":[{"route":{"path":"/x","method":"GET"}},{"route":{"path":"/one/*","method":"POST"}}],"mounts":{"/one/":"_reference/childComponent/one"}},
+        "one":{"id":"c1","state":"active","env":{"B":{"type":"envVar","name":"A"},"C":{"type":"value","value":"v"},"D":{"type":"envVar","name":"NONE"}},
+            "functions":{"lib/m.js:g":{"kind":"Query","public":true},"lib/m.js:h":{"kind":"Query","public":false}},
+            "httpRoutes":[{"route":{"path":"/ping","method":"GET"}}],"mounts":{"/deep/":"_reference/childComponent/two"}},
+        "one/two":{"id":"c2","state":"active","functions":{},"httpRoutes":[{"route":{"path":"/ping","method":"GET"}}]},
+        "gone":{"id":"c3","state":"unmounted","functions":{}}}}"#) ?? .Null
+    blod.store.Meta.read(1, raw, 1)
+}
+
+priv fn aim(component: str, address: str) -> str {
+    try {
+        let (c, f) = target_of(sample(), component, blod.Val.parse(address) ?? .Null)?
+        "$c|$f"
+    } catch { e => e.message }
+}
+
+test "addresses" {
+    assert aim("", r#"{"name":"a:f"}"#) == "|a:f"
+    assert aim("one", r#"{"name":"lib/m:h"}"#) == "one|lib/m:h"
+    assert aim("", r#"{"reference":"_reference/childComponent/one/lib/m/g"}"#) == "one|lib/m.js:g"
+    assert aim("", r#"{"reference":"_reference/childComponent/one/lib/m/h"}"#) == "Child component 'one' does not export 'lib.m.h'"
+    assert aim("", r#"{"reference":"_reference/childComponent/gone/lib/m/h"}"#) == "Child component 'gone' not found"
+    assert aim("", r#"{"reference":"nonsense"}"#) == "Invalid reference: nonsense"
+}
+
+test "handles" {
+    let m = sample()
+    let h = handle_of(m, "one", "lib/m:g") ?? ""
+    assert h.ends_with("#lib/m:g")
+    assert find_handle(m, h) == .Some(("one", "lib/m.js:g"))
+    // The part behind `#` is only a hint.
+    assert find_handle(m, h.replace("#lib/m:g", "")) == .Some(("one", "lib/m.js:g"))
+    assert find_handle(m, "function://nothing#lib/m:g") is .None
+    assert handle_of(m, "one", "lib/m:none") is .None
+    assert find_handle(m, handle_of(m, "", "dir/b") ?? "") == .Some(("", "dir/b.js:default"))
+}
+
+test "variables of a component" {
+    let e = environment(sample(), "one")
+    assert e.json() == r#"{"B":"1","C":"v"}"#
+}
+
+test "mounts" {
+    let m = sample()
+    assert route_http(m, "GET", "/x") == .Some(("", "/x"))
+    assert route_http(m, "GET", "/one/ping") == .Some(("one", "/ping"))
+    assert route_http(m, "GET", "/one/deep/ping") == .Some(("one/two", "/ping"))
+    assert route_http(m, "GET", "/one/deep/none") == .Some(("one/two", "/none"))
+    // Nothing matches, so the app's own router says so.
+    assert route_http(m, "GET", "/one") == .Some(("", "/one"))
+}

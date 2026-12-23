@@ -2,15 +2,20 @@
 namespace blod.exec
 
 pub shareable extern service Jsx {
-    fn init() = "jsx_init"
+    fn init(allow_private: i32) = "jsx_init"
+    /// Becomes readable when `ready` has something to report.
+    fn ready_fd() -> i32 = "jsx_ready_fd"
+    fn ready(mut dst: [u8]) -> u64 = "jsx_ready"
     fn new(heap_mb: u64) -> i64 = "jsx_new"
     fn free(h: i64) = "jsx_free"
-    fn begin(h: i64, bundle: [u8], init: [u8], cpu_ms: u64) -> i32 = "jsx_begin"
-    fn feed(h: i64, msg: [u8]) -> i32 = "jsx_feed"
-    fn pump(h: i64, wait_ms: u64) -> i32 = "jsx_pump"
+    fn begin(h: i64, bundle: [u8], init: [u8], cpu_ms: u64, tag: u64) -> i32 = "jsx_begin"
+    fn event(h: i64, kind: i32, id: i64, text: [u8], bytes: [u8]) -> i32 = "jsx_event"
+    fn pump(h: i64) -> i32 = "jsx_pump"
     fn end(h: i64) = "jsx_end"
     fn out_len(h: i64) -> u64 = "jsx_out_len"
     fn out_copy(h: i64, mut dst: [u8]) = "jsx_out_copy"
+    fn blob_len(h: i64, i: u64) -> u64 = "jsx_blob_len"
+    fn blob_copy(h: i64, i: u64, mut dst: [u8]) = "jsx_blob_copy"
     fn bundle_has(id: [u8]) -> i32 = "jsx_bundle_has"
     fn bundle_put(id: [u8], pack: [u8]) -> i32 = "jsx_bundle_put"
     fn schema_len() -> u64 = "jsx_schema_len"
@@ -19,17 +24,34 @@ pub shareable extern service Jsx {
 
 pub bundle Env = { Jsx, blod.store.Io, std.sys.Stdio }
 
-// What jsx_begin, jsx_feed and jsx_pump return.
+// What jsx_begin, jsx_event and jsx_pump return.
+/// The run goes on, or nothing is pending outside: only a reply can move it.
 const OK: i32 = 0
 const MESSAGES: i32 = 1
 const TIMEOUT: i32 = 2
 const OOM: i32 = 3
+/// Fetches or timers are in flight.
 const WAITING: i32 = 4
+const REFUSED: i32 = 6
 
-pub fn take_out(h: i64) -> str needs { Jsx } {
+// Kinds of events.
+const REPLY: i32 = 0
+const DRAIN: i32 = 6
+const INPUT: i32 = 7
+const INPUT_END: i32 = 8
+
+priv fn take_out(h: i64) -> str needs { Jsx } {
     let v: Vec<u8> = Vec.filled(Jsx.out_len(h), 0u8)
     Jsx.out_copy(h, mut v)
     std.text.from_utf8_lossy(v)
+}
+
+/// The bytes that came with a message. They are gone once the run continues.
+priv fn blob(h: i64, m: blod.Val) -> Vec<u8> needs { Jsx } {
+    let i = blod.store.num_of(m, "blob")
+    let v: Vec<u8> = Vec.filled(Jsx.blob_len(h, i), 0u8)
+    Jsx.blob_copy(h, i, mut v)
+    v
 }
 
 /// The SQL that creates an empty database.
@@ -44,13 +66,15 @@ pub struct Pool { pub idle: Vec<i64> }
 
 pub fn Pool.new() -> Pool { Pool { idle: [] } }
 
+/// V8 needs room besides what it lets a function use, so that a copy during garbage collection fits.
+const HEAP_MB: u64 = 96
+const MAX_IDLE: u64 = 8
+
 priv fn pool_take(mut p: Pool) -> i64 needs { Jsx } {
     match (try p.idle.pop()).ok() { .Some(h) => h, .None => Jsx.new(HEAP_MB) }
 }
 
 priv fn pool_give(mut p: Pool, h: i64, healthy: bool) needs { Jsx } {
     Jsx.end(h)
-    if healthy && p.idle.len() < 8 { p.idle.push(h) } else { Jsx.free(h) }
+    if healthy && p.idle.len() < MAX_IDLE { p.idle.push(h) } else { Jsx.free(h) }
 }
-
-const HEAP_MB: u64 = 128

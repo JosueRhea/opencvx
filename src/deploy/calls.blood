@@ -1,0 +1,41 @@
+/// How functions name each other across components, and the system calls about functions and the
+/// deployment.
+namespace blod.deploy
+
+/// The component and the function that `address` means to a function of `component`. The address
+/// is what `ctx.runQuery` and its like send: a `name`, a `functionHandle` or a `reference`.
+pub fn target_of(meta: blod.store.Meta, component: str, address: blod.Val) -> (str, str) fails { blod.UdfError } {
+    if is_set(address, "functionHandle") {
+        return find_handle(meta, text(address, "functionHandle")) ?? fail refusal("Function handle not found")
+    }
+    if !is_set(address, "reference") { return (component.clone(), text(address, "name")) }
+    let reference = text(address, "reference")
+    let steps = reference.split("/")
+    if steps.len() >= 3 && steps[0] == "_reference" && steps[1] == "function" { return (component.clone(), join(steps[2..], "/")) }
+    if steps.len() < 4 || steps[0] != "_reference" || steps[1] != "childComponent" { fail refusal("Invalid reference: $reference") }
+    let child = steps[2].clone()
+    let path = if component == "" { child.clone() } else { "$component/$child" }
+    let comp: blod.Val = match meta.raw_component(path) { .Some(c) => c.to_owned(), .None => .Null }
+    if text(comp, "state") != "active" { fail refusal("Child component '$child' not found") }
+    let (module, name) = steps_path(steps[3..])
+    if !blod.store.flag_of(at(comp, ["functions", "$module:$name"]), "public") { fail refusal("Child component '$child' does not export '${join(steps[3..], ".")}'") }
+    (path, "$module:$name")
+}
+
+/// Answers the system calls of this package as JSON. `None` when `op` is none of them.
+pub fn syscall(meta: blod.store.Meta, call: blod.Call, op: str, args: blod.Val) -> Option<str> fails { blod.UdfError } {
+    match op {
+        "1.0/createFunctionHandle" => {
+            let (component, path) = target_of(meta, call.component, args)?
+            let handle = handle_of(meta, component, path) ?? fail refusal("Function handle not found")
+            .Some(js(handle).json())
+        }
+        "1.0/getFunctionMetadata" => {
+            let (module, name) = blod.exec.split_path(call.path)
+            let stem: str = module[0..module.len() - 3].clone()
+            .Some(jo([("name", js(if name == "default" { stem } else { "$stem:$name" })), ("componentPath", js(call.component))]).json())
+        }
+        "1.0/getDeploymentMetadata" => .Some(jo([("name", js(text(at(meta.raw, ["origin"]), "name"))), ("region", .Null), ("class", js("s16"))]).json())
+        _ => .None
+    }
+}

@@ -223,7 +223,7 @@ fn Tx.table_for_insert(mut tx: Tx, meta: blod.store.Meta, name: str) -> TableRef
             name: name.clone()
             tablet: (blod.store.num_of(next, "tablet") + n).to_u32()
             number: (blod.store.num_of(next, "number") + n).to_u32()
-            indexes: [blod.store.Index { name: "by_creation_time", ix, fields: ["_creationTime"] }]
+            indexes: [blod.store.Index { name: "by_creation_time", ix, fields: ["_creationTime"] }], building: []
         }
     })
     tx.tables_rev += 1

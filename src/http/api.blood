@@ -95,17 +95,19 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
         "/api/run/*" => .Some(call_by_path(hub, mut k, mut c, mut f, r)?)
         "/api/run_test_function" => .Some(run_test_function(hub, mut c, mut f, r)?)
         "/api/shapes2" => .Some(shapes(hub, mut k, mut c, mut f, r)?)
-        "/api/get_config_hashes" => .Some(json({ let p = push(hub, mut k, mut c, mut f, r)?; blod.deploy.config_hashes(mut c, p.meta)? }))
-        "/api/deploy2/evaluate_schema" => .Some(json({ let p = push(hub, mut k, mut c, mut f, r)?; blod.deploy.evaluate_schema(mut k, p.meta, p.body)? }))
-        "/api/deploy2/start_push" => .Some(json({ let p = push(hub, mut k, mut c, mut f, r)?; blod.deploy.start_push(mut k, mut c, p.meta, p.body)? }))
-        "/api/deploy2/wait_for_schema" => { let _ = push(hub, mut k, mut c, mut f, r)?; .Some(json_text("{\"type\":\"complete\"}")) }
-        "/api/deploy2/finish_push" => .Some(json({ let p = push(hub, mut k, mut c, mut f, r)?; blod.deploy.finish_push(mut k, mut c, p.d.id, p.body)? }))
-        "/api/update_environment_variables" => {
-            let d = administered(hub, mut c, mut f, r)?
-            blod.deploy.update_env(mut k, mut c, d.id, body_of(r)?)?
+        "/api/delete_tables" => {
+            let p = push(hub, mut k, mut c, mut f, r)?
+            blod.data.delete_tables(mut k, mut c, p.d.id, unpacked(r)?)?
             .Some(empty(200))
         }
         _ => {
+            let text = if r.method == "GET" { "" } else { unpacked(r)? }
+            let body: blod.Val = blod.Val.parse(text) ?? .Null
+            let given = blod.store.text_of(body, "adminKey")
+            let token: Token = try { token_of(r)? } catch { blod.ApiError { .. } => .None }
+            let key: Option<str> = if given == "" { token.key() } else { .Some(plain_key(given)) }
+            let d = f.find(hub, mut c, r, key)?
+            if blod.deploy.route(hub, mut k, mut c, d, r, text)? is .Some(a) { return .Some(if a == "" { empty(200) } else { json_text(a) }) }
             std.sys.Stdio.eprintln("http: ${r.method} ${route.path} is not implemented")
             fail blod.ApiError { status: 501, code: "NotImplemented", message: "${route.path} is not implemented" }
         }

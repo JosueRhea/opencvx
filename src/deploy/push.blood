@@ -1,411 +1,533 @@
-/// `convex deploy` and `convex dev`: analyse the new code, work out what changes, make it current
-/// in one transaction. Nothing is remembered between the steps except stored bundles.
+/// `convex deploy` and `convex dev`: analyse the new code, prepare what the new schemas need, and
+/// make everything current in one transaction. Between the steps nothing is remembered but stored
+/// bundles and the pending schemas in the metadata.
 namespace blod.deploy
 
-/// A module as pushed.
-struct Module {
-    path: str
-    source: str
-    map: str
-    environment: str
+const MODULE: str = "{path:s,source:s,sourceMap:s?,environment:s?}"
+const PUSHING: str = "Hit an error while pushing:\n"
+const MAX_ATTEMPTS: u64 = 30
+
+priv fn start_shape() -> str {
+    "{adminKey:s,dryRun:b?,forCodegen:b?,functions:s,appDefinition:{definition:$MODULE?,dependencies:[s],schema:$MODULE?,changedModules:[$MODULE],unchangedModuleHashes:[{path:s,environment:s,sha256:s}]?,udfServerVersion:s},componentDefinitions:[{definitionPath:s,definition:$MODULE,dependencies:[s],schema:$MODULE?,functions:[$MODULE],udfServerVersion:s}],nodeDependencies:[*]}"
 }
 
-pub fn bad(code: str, message: str) -> blod.ApiError { blod.ApiError { status: 400, code: code.clone(), message: message.clone() } }
-
-/// An object out of alternating keys and values.
-priv fn obj(keys: [str], vals: [blod.Val]) -> blod.Val {
-    let out = blod.Val.empty_obj()
-    for i in 0..keys.len() { out.set(keys[i], .Some(vals[i].clone())) }
-    out
+/// The prefix that errors of a push have.
+priv fn while_pushing(e: blod.ApiError) -> blod.ApiError {
+    // Problems with the request itself come before the push.
+    if e.code == "InvalidConfig" || e.message.starts_with(PUSHING) { return blod.ApiError { status: e.status, code: e.code.clone(), message: e.message.clone() } }
+    blod.ApiError { status: e.status, code: e.code.clone(), message: "$PUSHING${e.message}" }
 }
 
-priv fn s(text: str) -> blod.Val { .Str(text.clone()) }
+// ---- Reading a push ---------------------------------------------------------------------------
 
-/// The path `keys` inside `v`, or null.
-priv fn at(v: blod.Val, keys: [str]) -> blod.Val {
-    let here = v.clone()
-    for k in keys {
-        here = match here.field(k) { .Some(x) => x.to_owned(), .None => .Null }
-    }
-    here
-}
-
-priv struct Items { list: Vec<blod.Val> }
-
-priv fn items(v: blod.Val, key: str) -> Vec<blod.Val> {
-    match v.field(key) { .Some(xs) => match xs.to_owned() { .List(list) => list, _ => [] }, .None => [] }
-}
-
-/// The fields of the object at `key`.
-priv fn fields(v: blod.Val, key: str) -> Vec<blod.Field> {
-    match v.field(key) { .Some(xs) => match xs.to_owned() { .Obj(list) => list, _ => [] }, .None => [] }
-}
-
-// ---- Bundles ----------------------------------------------------------------------------------
-
-/// Where a pack lists its modules with their environments.
-const MANIFEST: str = "//modules"
-
-priv fn push_entry(mut out: std.bytes.Bytes, path: str, text: str) {
-    out.push_u32_le(path.len().to_u32())
-    out.push_u32_le(text.len().to_u32())
-    out.push_str(path)
-    out.push_str(text)
-}
-
-/// The modules as one blob, in the layout native/jsx.cpp reads.
-priv fn pack(modules: [Module]) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
-    let list: Vec<blod.Val> = []
-    for m in modules {
-        push_entry(mut out, m.path, m.source)
-        if m.map != "" { push_entry(mut out, "${m.path}.map", m.map) }
-        list.push(obj(["path", "environment"], [s(m.path), s(m.environment)]))
-    }
-    let manifest: blod.Val = .List(list)
-    push_entry(mut out, MANIFEST, manifest.json())
-    out.into_vec()
-}
-
-/// Reads a pack back.
-priv fn unpack(b: [u8]) -> Vec<Module> {
-    let texts: Map<str, str> = Map.new()
-    let p = 0u64
-    while p + 8 <= b.len() {
-        let n = std.bytes.load_u32_le(b, p).to_u64()
-        let m = std.bytes.load_u32_le(b, p + 4).to_u64()
-        if p + 8 + n + m > b.len() { break }
-        texts.insert(std.text.from_utf8_lossy(b[p + 8..p + 8 + n]), std.text.from_utf8_lossy(b[p + 8 + n..p + 8 + n + m]))
-        p += 8 + n + m
-    }
-    let out: Vec<Module> = []
-    let manifest = blod.Val.parse(texts.get_cloned_str(MANIFEST) ?? "[]") ?? .Null
-    if manifest is .List(xs) {
-        for x in xs {
-            let path = blod.store.text_of(x, "path")
-            out.push(Module { source: texts.get_cloned_str(path) ?? "", map: texts.get_cloned_str("$path.map") ?? "", environment: blod.store.text_of(x, "environment"), path })
+/// A version like `1.52.0`.
+priv fn read_version(v: str) -> blod.Val fails { blod.ApiError } {
+    if v == "" { fail bad("InvalidConfig", "empty string, expected a semver version") }
+    let names: [str; 3] = ["major", "minor", "patch"]
+    let core: str = v[0..(try v.find("-")).ok() ?? v.len()].clone()
+    let parts = core.split(".")
+    for i in 0..3 {
+        if i >= parts.len() || parts[i] == "" { fail bad("InvalidConfig", if i == 0 { "unexpected character '.' while parsing major version number" } else { "unexpected end of input while parsing ${names[i]} version number" }) }
+        for c in parts[i].chars() {
+            if !(c >= '0' && c <= '9') { fail bad("InvalidConfig", "unexpected character '${std.text.from_scalar(c)}' while parsing ${names[i]} version number") }
         }
     }
-    out
+    js(v)
 }
 
-priv fn hex(b: [u8]) -> str { std.text.to_hex(b.to_vec()) }
-
-/// What the CLI compares to decide which modules to send again.
-priv fn module_hash(m: Module) -> str { hex(std.crypto.sha256("${m.source}${m.map}")) }
-
-/// The modules of a push: those sent, and those the server already has.
-priv fn modules_of(mut c: blod.store.Db, meta: blod.store.Meta, app: blod.Val) -> Vec<Module> needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
-    let out: Vec<Module> = []
-    let old: Vec<Module> = []
-    let kept = items(app, "unchangedModuleHashes")
-    if kept.len() > 0 {
-        if meta.component("") is .Some(comp) {
-            if blod.store.get_bundle(mut c, meta.dep, pg.decode_bytea_hex(comp.bundle) ?? [])? is .Some(b) { old = unpack(b) }
-        }
-    }
-    for k in kept {
-        let path = blod.store.text_of(k, "path")
-        let i = old.find_index({ m => m.path == path }) ?? fail bad("ModuleNotFound", "Unchanged module $path is not deployed")
-        out.push(old[i].clone())
-    }
-    let sent = items(app, "changedModules")
-    if app.field("definition") is .Some(d) && d is .Obj(_) { sent.push(d.to_owned()) }
-    if app.field("schema") is .Some(d) && d is .Obj(_) { sent.push(d.to_owned()) }
-    for x in sent {
-        out.push(Module { path: blod.store.text_of(x, "path"), source: blod.store.text_of(x, "source"), map: blod.store.text_of(x, "sourceMap"), environment: blod.store.text_of(x, "environment") })
-    }
-    out.sort_by({ a, b => a.path.cmp(b.path) })
-    out
+priv fn optional_module(x: blod.Val) -> Option<Module> fails { blod.ApiError } {
+    if x is .Null { .None } else { .Some(read_module(x)?) }
 }
 
-// ---- Schema -----------------------------------------------------------------------------------
-
-/// The database indexes of a schema's table, `_creationTime` appended as the index stores it.
-priv fn indexes_of(table: blod.Val) -> Vec<blod.Val> {
-    let out: Vec<blod.Val> = []
-    for x in items(table, "indexes") {
-        let fs = items(x, "fields")
-        if !(fs.len() > 0 && fs[fs.len() - 1] is .Str("_creationTime")) { fs.push(s("_creationTime")) }
-        out.push(obj(["indexDescriptor", "fields"], [at(x, ["indexDescriptor"]), .List(fs)]))
-    }
-    out.sort_by({ a, b => blod.store.text_of(a, "indexDescriptor").cmp(blod.store.text_of(b, "indexDescriptor")) })
-    out
-}
-
-/// `defineSchema(..).export()` in the order and with the defaults the server answers with.
-priv fn tidy_schema(schema: blod.Val) -> blod.Val {
-    if !(schema is .Obj(_)) { return .Null }
-    let tables = items(schema, "tables")
-    for t in mut tables {
-        let ixs: blod.Val = .List(indexes_of(t))
-        t.set("indexes", .Some(ixs))
-    }
-    tables.sort_by({ a, b => blod.store.text_of(a, "tableName").cmp(blod.store.text_of(b, "tableName")) })
-    let out = schema.clone()
-    out.set("tables", .Some(.List(tables)))
-    out
-}
-
-/// The indexes `schema` has and the deployment does not, as `indexDiffs` lists them.
-priv fn added_indexes(meta: blod.store.Meta, schema: blod.Val) -> Vec<blod.Val> {
-    let out: Vec<blod.Val> = []
-    for t in items(schema, "tables") {
-        let table = blod.store.text_of(t, "tableName")
-        for x in indexes_of(t) {
-            let name = blod.store.text_of(x, "indexDescriptor")
-            if has_index(meta, table, name) { continue }
-            out.push(obj(["name", "type", "fields", "staged"], [s("$table.$name"), s("database"), at(x, ["fields"]), .Bool(false)]))
-        }
-    }
-    out
-}
-
-priv fn has_index(meta: blod.store.Meta, table: str, name: str) -> bool {
-    let .Some(comp) = meta.component("") else { return false }
-    let .Some(t) = comp.table(table) else { return false }
-    for x in t.indexes { if x.name == name { return true } }
-    false
-}
-
-priv fn index_diff(meta: blod.store.Meta, schema: blod.Val) -> blod.Val {
-    obj(["added_indexes", "removed_indexes", "enabled_indexes", "disabled_indexes"], [.List(added_indexes(meta, schema)), .List([]), .List([]), .List([])])
-}
-
-// ---- The steps --------------------------------------------------------------------------------
-
-/// `POST /api/get_config_hashes`
-pub fn config_hashes(mut c: blod.store.Db, meta: blod.store.Meta) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
-    let hashes: Vec<blod.Val> = []
-    let version: blod.Val = .Null
-    if meta.component("") is .Some(comp) {
-        if comp.bundle != "" && blod.store.get_bundle(mut c, meta.dep, pg.decode_bytea_hex(comp.bundle) ?? [])? is .Some(b) {
-            for m in unpack(b) {
-                if m.path == "schema.js" || m.path == "convex.config.js" { continue }
-                hashes.push(obj(["path", "hash", "environment"], [s(m.path), s(module_hash(m)), s(m.environment)]))
-            }
-        }
-        if meta.raw_component("") is .Some(raw) { version = at(raw, ["serverVersion"]) }
-    }
-    obj(["config", "moduleHashes", "udfServerVersion", "nodeVersion", "nodeDefaultMemoryMb"], [obj(["functions"], [s("convex/")]), .List(hashes), version, .Null, .Null])
-}
-
-priv fn analysis_error(e: blod.UdfError) -> blod.ApiError { bad("InvalidModules", "Hit an error while pushing:\n${e.message}") }
-
-/// `POST /api/deploy2/evaluate_schema`
-pub fn evaluate_schema(mut k: blod.exec.Caches, meta: blod.store.Meta, body: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.ApiError } {
-    let sent = at(body, ["appDefinition", "schema"])
-    let schema: blod.Val = .Null
-    if sent is .Obj(_) {
-        let p = pack([Module { path: "schema.js", source: blod.store.text_of(sent, "source"), map: "", environment: "isolate" }])
-        match blod.exec.analyze(mut k, "\\x${hex(std.crypto.sha256(p))}", p, ["schema.js"], "{}") {
-            .Ok(found) => schema = tidy_schema(parsed(at(found, ["schema"])))
-            .Err(e) => fail analysis_error(e)
-        }
-    }
-    let tables: Vec<blod.Val> = []
-    for t in items(schema, "tables") {
-        tables.push(obj(["name", "outcome", "numDocs", "sizeBytes", "canSkipAfterStagedValidation"], [s(blod.store.text_of(t, "tableName")), s("supersetOfShape"), .Num(0.0), .Num(0.0), .Bool(false)]))
-    }
-    let indexes = added_indexes(meta, schema)
-    for x in mut indexes {
-        x.set("change", .Some(s("added")))
-        x.set("needsBackfill", .Some(.Bool(true)))
-        x.set("numDocs", .Some(.Num(0.0)))
-    }
-    let one = obj(["definitionPath", "schemaValidation", "tables", "indexes", "discardedStagedValidators"], [s(""), at(schema, ["schemaValidation"]), .List(tables), .List(indexes), .List([])])
-    obj(["componentSchemaEvaluations", "newComponentDefinitions"], [obj([""], [one]), .List([])])
-}
-
-/// JSON that arrived inside a string.
-priv fn parsed(v: blod.Val) -> blod.Val {
-    match v { .Str(t) => blod.Val.parse(t) ?? .Null, other => other.clone() }
-}
-
-/// `POST /api/deploy2/start_push`
-pub fn start_push(mut k: blod.exec.Caches, mut c: blod.store.Db, meta: blod.store.Meta, body: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+/// The definitions of a push, the app first. Unchanged modules come from the stored bundle.
+priv fn definitions_of(mut c: blod.store.Db, meta: blod.store.Meta, body: blod.Val) -> Vec<Definition> needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
     let app = at(body, ["appDefinition"])
-    if items(body, "componentDefinitions").len() > 0 { fail bad("NotImplemented", "Components are not implemented") }
-    let modules = modules_of(mut c, meta, app)?
-    let paths: Vec<str> = []
-    for m in modules {
-        if m.environment == "node" { fail bad("NotImplemented", "Node.js actions are not implemented") }
-        if !m.path.starts_with("_deps/") && m.path != "convex.config.js" { paths.push(m.path.clone()) }
-    }
-    let p = pack(modules)
-    let digest = std.crypto.sha256(p)
-    let env = match meta.raw.field("env") { .Some(e) => e.json(), .None => "{}" }
-    let found = match blod.exec.analyze(mut k, "\\x${hex(digest)}", p, paths, env) {
-        .Ok(v) => v
-        .Err(e) => fail analysis_error(e)
-    }
-    blod.store.put_bundle(mut c, meta.dep, digest, p)?
-    let schema = tidy_schema(parsed(at(found, ["schema"])))
-    let functions = blod.Val.empty_obj()
-    let routes: Vec<blod.Val> = []
-    let exports = blod.Val.empty_obj()
-    for f in fields(found, "modules") {
-        let entry = f.val.clone()
-        entry.set("sourceMapped", .Some(.Null))
-        for r in items(entry, "httpRoutes") { routes.push(at(r, ["route"])) }
-        for x in items(entry, "functions") {
-            let name = blod.store.text_of(x, "name")
-            let leaf = obj(["type", "resource"], [s("leaf"), obj(["type", "path"], [s("function"), obj(["component", "udfPath"], [s(""), s("${f.key}:$name")])])])
-            let stem = f.key.replace(".js", "")
-            let steps = stem.split("/")
-            steps.push(name)
-            add_export(mut exports, steps, 0, leaf)
+    let modules: Vec<Module> = []
+    for x in items(app, "changedModules") { modules.push(read_module(x)?) }
+    let kept = items(app, "unchangedModuleHashes")
+    let out: Vec<Definition> = [Definition {
+        path: "", config: optional_module(at(app, ["definition"]))?, modules: [], schema_module: optional_module(at(app, ["schema"]))?
+        needs_first: blod.store.strings(app, "dependencies"), version: read_version(text(app, "udfServerVersion"))?
+    }]
+    if kept.len() > 0 {
+        let old = stored_modules(mut c, meta.dep, bundle_of(meta, ""))?
+        for x in kept {
+            let path = text(x, "path")
+            let i = old.find_index({ m => m.path == path && m.environment == text(x, "environment") }) ?? fail while_pushing(blod.ApiError { status: 409, code: "MissingExistingModule", message: "Could not find existing unchanged module." })
+            if module_hash(old[i]) != text(x, "sha256") { fail while_pushing(blod.ApiError { status: 409, code: "ExistingModuleHashConflict", message: "Existing module hash does not match." }) }
+            modules.push(old[i].clone())
         }
-        functions.set(f.key, .Some(entry))
     }
-    let definition = blod.Val.parse("{\"path\":\"\",\"definitionType\":{\"type\":\"app\"},\"childComponents\":[],\"httpMounts\":{},\"httpPrefix\":null,\"exports\":{\"type\":\"branch\",\"branch\":[]},\"envVars\":null,\"init\":null}") ?? .Null
-    let config = obj(["serverVersion", "importPhaseRngSeed", "importPhaseUnixTimestamp"], [at(app, ["udfServerVersion"]), .Bin(std.crypto.sha256(digest).to_vec()), .Int(std.time.wall_ns())])
-    let analysis = obj(["definition", "schema", "functions", "udfConfig"], [definition, schema.clone(), functions, config])
-    let size = obj(["zippedSizeBytes", "unzippedSizeBytes"], [.Int(p.len().to_i64()), .Int(p.len().to_i64())])
-    let isolate = obj(["environment", "externalPackageId", "nodeVersion", "packageSize", "sha256", "storageKey"], [s("isolate"), .Null, .Null, size, .Bin(digest.to_vec()), s(hex(digest))])
-    let package = obj(["type", "isolate", "node"], [s("split"), isolate, .Null])
-    let app_out = obj(["definitionPath", "componentPath", "httpPrefix", "args", "env", "childComponents", "httpRoutes", "exports"], [s(""), s(""), .Null, blod.Val.empty_obj(), blod.Val.empty_obj(), blod.Val.empty_obj(), obj(["httpModuleRoutes", "mounts"], [.List(routes), .List([])]), exports])
-    let change = obj(["allocatedComponentIds", "schemaIds", "indexDiffs"], [obj([""], [s("root")]), obj([""], [s(hex(digest))]), obj([""], [index_diff(meta, schema)])])
-    obj(["environmentVariables", "externalDepsId", "componentDefinitionPackages", "appAuth", "analysis", "app", "schemaChange"], [
-        blod.Val.empty_obj(), .Null, obj([""], [package]), .List([]), obj([""], [analysis]), app_out, change
+    out[0].modules = modules
+    for x in items(body, "componentDefinitions") {
+        let path = text(x, "definitionPath")
+        if path == "" || find_definition(out, path) is .Some(_) { fail bad("InvalidConfig", "Invalid component definition path \"$path\"") }
+        let own: Vec<Module> = []
+        for f in items(x, "functions") {
+            let m = read_module(f)?
+            if m.environment == "node" { fail while_pushing(bad("NodeActionsNotSupported", "Node actions are not supported in components. Remove `\"use node;\" from ${m.path}")) }
+            own.push(m)
+        }
+        out.push(Definition { path, config: optional_module(at(x, ["definition"]))?, modules: own, schema_module: optional_module(at(x, ["schema"]))?, needs_first: blod.store.strings(x, "dependencies"), version: read_version(text(x, "udfServerVersion"))? })
+    }
+    for d in out { if d.modules.any({ m => m.environment == "node" }) { fail while_pushing(bad("NotImplemented", "Node.js actions are not implemented")) } }
+    for d in mut out {
+        if d.config is .Some(m) { d.modules.push(m.clone()) }
+        if d.schema_module is .Some(m) { d.modules.push(m.clone()) }
+        d.modules.sort_by({ a, b => a.path.cmp(b.path) })
+    }
+    out
+}
+
+priv fn bundle_of(meta: blod.store.Meta, path: str) -> str {
+    match meta.component(path) { .Some(comp) => comp.bundle.clone(), .None => "" }
+}
+
+/// Whether a module can hold functions.
+priv fn is_function_module(path: str) -> bool {
+    !path.starts_with("_deps/") && path != CONFIG_PATH && path != "schema.js" && path != "auth.config.js"
+}
+
+priv fn function_modules(modules: [Module]) -> Vec<str> {
+    let out: Vec<str> = []
+    for m in modules { if is_function_module(m.path) { out.push(m.path.clone()) } }
+    out
+}
+
+/// Runs the code of every definition and fills in what it contains.
+priv fn analyze_definitions(mut k: blod.exec.Caches, mut all: Vec<Definition>, meta: blod.store.Meta) needs { blod.exec.Env } fails { blod.ApiError } {
+    let env = environment(meta, "").json()
+    let builtin = builtin_variables(meta).json()
+    evaluate_definitions(mut k, mut all, env)?
+    for d in mut all {
+        let paths = function_modules(d.modules)
+        d.functions = if d.path == "" { analyze_modules(mut k, d.modules, paths, env)? } else { analyze_modules(mut k, d.modules, paths, builtin)? }
+        if d.schema_module is .Some(m) { d.schema = evaluate_schema_module(mut k, m, false)? }
+        if d.path != "" { d.definition.set("exports", .Some(listed_exports(d.functions))) }
+    }
+}
+
+// ---- Starting ---------------------------------------------------------------------------------
+
+/// `POST /api/deploy2/start_push` and `evaluate_push`.
+priv fn start_push(mut k: blod.exec.Caches, mut c: blod.store.Db, hub: blod.Hub, dep: u64, body: blod.Val, only_evaluate: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let (_, meta) = settled(mut k, mut c, hub, dep)?
+    let all = definitions_of(mut c, meta, body)?
+    start_definitions(mut k, mut c, meta, mut all, blod.store.flag_of(body, "forCodegen"), only_evaluate || blod.store.flag_of(body, "dryRun"), only_evaluate)?
+}
+
+/// The metadata, with the addresses that a deployment lacks before its first push.
+priv fn settled(mut k: blod.exec.Caches, mut c: blod.store.Db, hub: blod.Hub, dep: u64) -> (u64, blod.store.Meta) needs { blod.exec.Env } fails { blod.StoreError } {
+    let (begin, meta) = snapshot(mut k, mut c, dep)?
+    if is_set(meta.raw, "origin") { return (begin, meta) }
+    let raw = meta.raw.clone()
+    raw.set("origin", .Some(origin_of(hub)))
+    (begin, blod.store.Meta.read(dep, raw, meta.ts))
+}
+
+priv fn start_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, meta: blod.store.Meta, mut all: Vec<Definition>, codegen: bool, dry: bool, only_evaluate: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let dep = meta.dep
+    let auth: blod.Val = .List([])
+    let tree = try {
+        analyze_definitions(mut k, mut all, meta)?
+        for m in all[0].modules { if m.path == "auth.config.js" { auth = evaluate_auth(mut k, m, environment(meta, ""))? } }
+        let count = 0u64
+        let prefix = at(all[0].definition, ["httpPrefix"])
+        instantiate(all, "", "", blod.Val.empty_obj(), prefix, codegen, 0, mut count)?
+    } catch { e => fail while_pushing(e) }
+    let packages = blod.Val.empty_obj()
+    let analysis = blod.Val.empty_obj()
+    let wall = std.time.wall_ns()
+    for d in all {
+        let p = pack(d.modules)
+        let digest = std.crypto.sha256(p)
+        if !dry { blod.store.put_bundle(mut c, dep, digest, p)? }
+        let size = jo([("zippedSizeBytes", .Int(p.len().to_i64())), ("unzippedSizeBytes", .Int(p.len().to_i64()))])
+        let isolate = jo([("environment", js("isolate")), ("externalPackageId", .Null), ("nodeVersion", .Null), ("packageSize", size), ("sha256", .Bin(digest.to_vec())), ("storageKey", js(hex(digest)))])
+        packages.set(d.path, .Some(jo([("type", js("split")), ("isolate", isolate), ("node", .Null)])))
+        let config = jo([("serverVersion", d.version.clone()), ("importPhaseRngSeed", .Bin(std.crypto.sha256(digest).to_vec())), ("importPhaseUnixTimestamp", .Int(wall))])
+        analysis.set(d.path, .Some(jo([("definition", d.definition.clone()), ("schema", d.schema.clone()), ("functions", d.functions.clone()), ("udfConfig", config)])))
+    }
+    let nodes: Vec<Installed> = []
+    flatten(tree, .None, mut nodes)
+    let wanted_schemas: Vec<Wanted> = []
+    for n in nodes {
+        let schema: blod.Val = match find_definition(all, n.definition) { .Some(d) => d.schema.clone(), .None => .Null }
+        wanted_schemas.push(Wanted { path: n.path.clone(), name: n.name.clone(), schema })
+    }
+    let change = submit_schemas(mut k, mut c, dep, wanted_schemas, dry)?
+    if only_evaluate { return jo([("schemaChange", change)]) }
+    jo([
+        ("environmentVariables", variable_times(meta)), ("externalDepsId", .Null), ("componentDefinitionPackages", packages)
+        ("appAuth", auth), ("analysis", analysis), ("app", tree), ("schemaChange", change)
     ])
 }
 
-/// Files `leaf` under `steps` in a tree of `{type: branch, children}`.
-priv fn add_export(mut tree: blod.Val, steps: [str], from: u64, leaf: blod.Val) {
-    if from + 1 == steps.len() {
-        tree.set(steps[from], .Some(leaf.clone()))
-        return
-    }
-    let branch = match tree.field(steps[from]) { .Some(b) => b.to_owned(), .None => obj(["type", "children"], [s("branch"), blod.Val.empty_obj()]) }
-    let children = at(branch, ["children"])
-    add_export(mut children, steps, from + 1, leaf)
-    branch.set("children", .Some(children))
-    tree.set(steps[from], .Some(branch))
+/// The schema that a component is about to get.
+priv struct Wanted {
+    path: str
+    name: Option<str>
+    schema: blod.Val
 }
 
-/// `POST /api/deploy2/finish_push`: makes the pushed code, schema and indexes current.
-pub fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, body: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let start = at(body, ["startPush"])
-    let analysis = at(start, ["analysis", ""])
-    let schema = at(analysis, ["schema"])
-    let digest: Vec<u8> = match at(start, ["componentDefinitionPackages", "", "isolate", "sha256"]) { .Bin(b) => b, _ => fail bad("BadPush", "startPush has no package") }
-    for _attempt in 0..20 {
-        let (begin, _) = blod.store.latest(mut c, dep)?
-        let meta = blod.exec.current_meta(mut k, mut c, dep)?
-        if meta.ts > begin { continue }
-        let diff = index_diff(meta, schema)
-        let previous: blod.Val = .Null
-        let known = blod.Val.empty_obj()
-        if meta.raw_component("") is .Some(r) {
-            known = r.to_owned()
-            previous = at(known, ["schema"])
-        }
+priv fn random_id(number: u32) -> str needs { blod.store.Io } fails { blod.StoreError } { blod.DocId { table: number, raw: blod.store.new_token()? }.encode() }
+
+/// Creates what new schemas need: components, tables and indexes, which are filled while the old
+/// code goes on running. Returns the `schemaChange` of a push. When `dry`, nothing is written.
+priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, all: [Wanted], dry: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    for _attempt in 0..MAX_ATTEMPTS {
+        let (begin, meta) = snapshot(mut k, mut c, dep)?
         let raw = meta.raw.clone()
-        let entries: Vec<blod.store.Entry> = []
-        let tables = install_tables(mut c, meta, mut raw, at(known, ["tables"]), schema, begin, mut entries)?
-        let functions = blod.Val.empty_obj()
-        let crons: Vec<blod.Val> = []
-        for m in fields(analysis, "functions") {
-            for f in items(m.val, "functions") {
-                functions.set("${m.key}:${blod.store.text_of(f, "name")}", .Some(obj(["kind", "public", "args", "returns", "pos"], [
-                    s(blod.store.text_of(f, "udfType")), .Bool(blod.store.text_of(at(f, ["visibility"]), "kind") == "public"), at(f, ["args"]), at(f, ["returns"]), at(f, ["pos"])
-                ])))
-            }
-            for x in items(m.val, "cronSpecs") { crons.push(x.clone()) }
-        }
-        let next = obj(["bundle", "tables", "functions", "schema", "crons", "serverVersion", "httpRoutes"], [
-            s("\\x${hex(digest)}"), tables, functions, schema.clone(), .List(crons), at(analysis, ["udfConfig", "serverVersion"]), at(start, ["app", "httpRoutes", "httpModuleRoutes"])
-        ])
         let components = at(raw, ["components"])
-        let created = components.field("") is .None
-        components.set("", .Some(next))
-        raw.set("components", .Some(components))
-        let write = blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .None, new: .Some(raw) }
-        entries.append_move(blod.store.entries_of(meta, [write.clone()]))
-        // A push reads whole tables to fill indexes, so any concurrent write must make it start over.
-        let everything: Vec<blod.KeyRange> = [blod.store.meta_range()]
-        for e in entries { if e.ix != blod.store.IX_META { everything.push(blod.KeyRange { ix: blod.store.IX_BY_ID, lo: [], hi: .None }); break } }
-        let txn = blod.Txn { dep, begin, reads: everything, writes: [write] }
-        let ok = try { let _ = blod.store.commit(mut c, txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?; true } catch {
-            blod.Conflict { .. } => false
-            _ => ?
+        let allocated = blod.Val.empty_obj()
+        let ids = blod.Val.empty_obj()
+        let diffs = blod.Val.empty_obj()
+        let more: Vec<blod.DocWrite> = []
+        for w in all {
+            let comp = at(components, [w.path.clone()])
+            if comp is .Null {
+                comp = jo([("id", js(random_id(COMPONENTS_NUMBER)?)), ("state", js("new")), ("name", match w.name { .Some(n) => js(n), .None => .Null })])
+                if w.path != "" { allocated.set(w.path, .Some(at(comp, ["id"]))) }
+            }
+            let changes = compare(wanted(w.schema), installed(comp))
+            diffs.set(w.path, .Some(diff_of(changes)))
+            if dry {
+                ids.set(w.path, .Some(.Null))
+                continue
+            }
+            prepare_indexes(mut raw, mut comp, w.schema, changes)
+            let before = text(at(comp, ["pending"]), "id")
+            let id = ""
+            if w.schema is .Null { comp.set("pending", .None) }
+            else if at(comp, ["schema"]) == w.schema {
+                id = text(comp, "schemaId")
+                comp.set("pending", .None)
+            } else if at(comp, ["pending", "schema"]) == w.schema { id = before.clone() }
+            else {
+                id = random_id(SCHEMAS_NUMBER)?
+                comp.set("pending", .Some(jo([("id", js(id)), ("schema", w.schema.clone())])))
+            }
+            if before != "" && before != id { more.push(progress_write(before, .None)) }
+            let retry = id != "" && id == before && progress_of(mut c, dep, id, begin)?.state == "failed"
+            if id != "" && (id != before || retry) && id != text(comp, "schemaId") {
+                let todo = tables_to_check(meta.component(w.path), at(comp, ["schema"]), w.schema)
+                if todo.len() > 0 { more.push(progress_write(id, .Some(Progress { state: "pending", from: begin, tables: todo.clone(), todo, cursor: "", error: "", table: "", checked: blod.Val.empty_obj() }))) }
+                else if retry { more.push(progress_write(id, .None)) }
+            }
+            ids.set(w.path, .Some(if id == "" { .Null } else { js(id) }))
+            components.set(w.path, .Some(comp))
         }
-        if !ok { continue }
-        let added: Vec<blod.Val> = []
-        for m in fields(analysis, "functions") { added.push(s(m.key)) }
-        let component = obj(["diffType", "moduleDiff", "udfConfigDiff", "cronDiff", "indexDiff", "schemaDiff"], [
-            obj(["type"], [s(if created { "create" } else { "modify" })])
-            obj(["added", "removed"], [.List(added), .List([])])
-            .Null
-            obj(["added", "updated", "deleted"], [.List([]), .List([]), .List([])])
-            diff
-            obj(["previous_schema", "next_schema"], [if previous is .Null { .Null } else { .Str(previous.json()) }, .Str(schema.json())])
-        ])
-        return obj(["authDiff", "definitionDiffs", "componentDiffs"], [obj(["added", "removed"], [.List([]), .List([])]), obj([""], [blod.Val.empty_obj()]), obj([""], [component])])
+        let change = jo([("allocatedComponentIds", allocated), ("schemaIds", ids), ("indexDiffs", diffs)])
+        if dry { return change }
+        raw.set("components", .Some(components))
+        if raw == meta.raw && more.len() == 0 { return change }
+        if put_meta(mut c, meta, begin, raw, [], more)? is .Some(_) { return change }
     }
-    fail blod.ApiError { status: 503, code: "PushConflict", message: "The deployment kept changing during this push" }
+    fail keeps_changing()
 }
 
-/// The new `tables` metadata: known tables keep their numbers, new indexes are filled.
-priv fn install_tables(mut c: blod.store.Db, meta: blod.store.Meta, mut raw: blod.Val, known: blod.Val, schema: blod.Val, begin: u64, mut entries: Vec<blod.store.Entry>) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
-    let tables: blod.Val = if known is .Obj(_) { known.clone() } else { blod.Val.empty_obj() }
+/// Table numbers that appear in the IDs of things the metadata holds. No user table has them.
+const COMPONENTS_NUMBER: u32 = 24
+const SCHEMAS_NUMBER: u32 = 25
+const PACKAGES_NUMBER: u32 = 26
+const VARIABLES_NUMBER: u32 = 27
+
+/// Adds the tables and indexes that a schema needs and the component does not have. Queries cannot
+/// see the new indexes yet, their keys being marked.
+priv fn prepare_indexes(mut raw: blod.Val, mut comp: blod.Val, schema: blod.Val, changes: [Change]) {
+    let tables: blod.Val = match comp.field("tables") { .Some(t) => t.to_owned(), .None => blod.Val.empty_obj() }
+    let created: Vec<str> = []
     for t in items(schema, "tables") {
-        let name = blod.store.text_of(t, "tableName")
-        let entry: blod.Val = match tables.field(name) { .Some(e) => e.to_owned(), .None => .Null }
-        if entry is .Null {
-            let creation = obj(["type", "fields", "ix"], [s("database"), .List([s("_creationTime")]), .Num(blod.store.take_next(mut raw, "ix").to_f64())])
-            entry = obj(["tablet", "number", "indexes"], [.Num(blod.store.take_next(mut raw, "tablet").to_f64()), .Num(blod.store.take_next(mut raw, "number").to_f64()), obj(["by_creation_time"], [creation])])
-        }
-        entry.set("doc", .Some(at(t, ["documentType"])))
+        let name = text(t, "tableName")
+        if tables.field(name) is .Some(_) { continue }
+        let creation = jo([("type", js("database")), ("fields", .List([js("_creationTime")])), ("ix", jn(blod.store.take_next(mut raw, "ix")))])
+        tables.set(name, .Some(jo([("tablet", jn(blod.store.take_next(mut raw, "tablet"))), ("number", jn(blod.store.take_next(mut raw, "number"))), ("indexes", jo([("by_creation_time", creation)]))])))
+        created.push(name)
+    }
+    for ch in changes {
+        let entry = at(tables, [ch.ix.table.clone()])
         let indexes = at(entry, ["indexes"])
-        for x in indexes_of(t) {
-            let index = blod.store.text_of(x, "indexDescriptor")
-            if indexes.field(index) is .Some(old) && at(old, ["fields"]) == at(x, ["fields"]) { continue }
-            let ix = blod.store.take_next(mut raw, "ix")
-            indexes.set(index, .Some(obj(["type", "fields", "ix"], [s("database"), at(x, ["fields"]), .Num(ix.to_f64())])))
-            if meta.component("") is .Some(comp) && comp.table(name) is .Some(old) {
-                backfill(mut c, meta.dep, old, ix.to_u32(), blod.store.strings(x, "fields"), begin, mut entries)?
+        match ch.fate {
+            .Same | .Disabled => continue
+            // Nothing uses it yet, so it can go right away.
+            .Dropped => if ch.old.contains("#") { indexes.set(ch.old, .None) } else { continue }
+            .Enabled => {
+                let x = at(indexes, [ch.old.clone()])
+                x.set("staged", .None)
+                x.set("fresh", .Some(.Bool(true)))
+                indexes.set(ch.old, .None)
+                indexes.set("${ch.ix.name}$PENDING", .Some(x))
+            }
+            .Added => {
+                let x = ch.ix.def.clone()
+                x.set("ix", .Some(jn(blod.store.take_next(mut raw, "ix"))))
+                x.set("fresh", .Some(.Bool(true)))
+                if ch.ix.staged { x.set("staged", .Some(.Bool(true))) }
+                if text(x, "type") == "database" && !has_str(created, ch.ix.table) { x.set("state", .Some(js("backfilling"))) }
+                indexes.set("${ch.ix.name}$PENDING", .Some(x))
             }
         }
         entry.set("indexes", .Some(indexes))
-        tables.set(name, .Some(entry))
+        tables.set(ch.ix.table, .Some(entry))
     }
-    tables
+    comp.set("tables", .Some(tables))
 }
 
-/// Entries of a new index for every document the table has at `begin`.
-priv fn backfill(mut c: blod.store.Db, dep: u64, t: blod.store.Table, ix: u32, fields: [str], begin: u64, mut entries: Vec<blod.store.Entry>) needs { blod.store.Io } fails { blod.StoreError } {
-    let range = blod.KeyRange { ix: blod.store.IX_BY_ID, lo: blod.store.id_prefix(t.tablet).view_of().to_vec(), hi: .Some(blod.store.id_prefix(t.tablet + 1).view_of().to_vec()) }
-    loop {
-        let rows = blod.store.scan(mut c, dep, range, begin, false, 1000)?
-        for r in rows { entries.push(blod.store.Entry { ix, key: blod.store.index_key(fields, r.doc), tablet: t.tablet, id: r.id, present: true }) }
-        if rows.len() < 1000 { return }
-        range.lo = rows[rows.len() - 1].key.clone()
-        range.lo.push(0)
+/// Puts the prepared indexes into use, takes away what the schema lacks, and notes what documents
+/// must look like. `None` when an index is missing, because another push removed it.
+priv fn settle_tables(comp: blod.Val, schema: blod.Val) -> Option<blod.Val> {
+    let tables: blod.Val = match comp.field("tables") { .Some(t) => t.to_owned(), .None => blod.Val.empty_obj() }
+    let changes = compare(wanted(schema), installed(comp))
+    for ch in changes { if ch.fate == Fate.Dropped {
+        let entry = at(tables, [ch.ix.table.clone()])
+        let indexes = at(entry, ["indexes"])
+        indexes.set(ch.old, .None)
+        entry.set("indexes", .Some(indexes))
+        tables.set(ch.ix.table, .Some(entry))
+    } }
+    for ch in changes {
+        if ch.fate == Fate.Added { return .None }
+        if ch.fate == Fate.Dropped { continue }
+        let entry = at(tables, [ch.ix.table.clone()])
+        let indexes = at(entry, ["indexes"])
+        let x = at(indexes, [ch.old.clone()])
+        x.set("fresh", .None)
+        x.set("staged", if ch.ix.staged { .Some(.Bool(true)) } else { .None })
+        indexes.set(ch.old, .None)
+        indexes.set(if ch.ix.staged { "${ch.ix.name}$STAGED" } else { ch.ix.name.clone() }, .Some(x))
+        entry.set("indexes", .Some(indexes))
+        tables.set(ch.ix.table, .Some(entry))
     }
-}
-
-/// `POST /api/update_environment_variables`
-pub fn update_env(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, body: blod.Val) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let changes = items(body, "changes")
-    if changes.len() == 0 { return }
-    for _attempt in 0..20 {
-        let (begin, _) = blod.store.latest(mut c, dep)?
-        let meta = blod.exec.current_meta(mut k, mut c, dep)?
-        if meta.ts > begin { continue }
-        let raw = meta.raw.clone()
-        let env = at(raw, ["env"])
-        for x in changes { env.set(blod.store.text_of(x, "name"), match x.field("value") { .Some(v) => if v is .Str(_) { .Some(v.to_owned()) } else { .None }, .None => .None }) }
-        raw.set("env", .Some(env))
-        let write = blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .None, new: .Some(raw) }
-        let entries = blod.store.entries_of(meta, [write.clone()])
-        let txn = blod.Txn { dep, begin, reads: [blod.store.meta_range()], writes: [write] }
-        let ok = try { let _ = blod.store.commit(mut c, txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?; true } catch {
-            blod.Conflict { .. } => false
-            _ => ?
+    let enforced = blod.store.flag_of(schema, "schemaValidation")
+    if tables is .Obj(all) {
+        for t in all.clone() {
+            let document: blod.Val = if enforced { document_type(schema, t.key) } else { .Null }
+            let entry = t.val.clone()
+            entry.set("doc", if document is .Null { .None } else { .Some(document) })
+            tables.set(t.key, .Some(entry))
         }
-        if ok { return }
     }
-    fail blod.ApiError { status: 503, code: "Conflict", message: "The deployment kept changing" }
+    .Some(tables)
+}
+
+/// What `finish_push` reports about indexes: those that came into use or existence, and those that went.
+priv fn finished_diff(comp: blod.Val, schema: blod.Val) -> blod.Val {
+    let changes = compare(wanted(schema), installed(comp))
+    let added: Vec<blod.Val> = []
+    for ch in changes {
+        if ch.fate != Fate.Same || ch.old == "" { continue }
+        for h in installed(comp) { if h.table == ch.ix.table && h.key == ch.old && h.fresh { added.push(listed_index(ch.ix)) } }
+    }
+    let out = diff_of(changes)
+    out.set("added_indexes", .Some(.List(added)))
+    out
+}
+
+// ---- Finishing --------------------------------------------------------------------------------
+
+/// `POST /api/deploy2/finish_push`: makes the pushed code, schemas and components current.
+priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, hub: blod.Hub, dep: u64, start: blod.Val, dry: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let nodes: Vec<Installed> = []
+    flatten(at(start, ["app"]), .None, mut nodes)
+    let bundles = blod.Val.empty_obj()
+    let contents = blod.Val.empty_obj()
+    for p in fields(start, "componentDefinitionPackages") {
+        let .Bin(digest) = at(p.val, ["isolate", "sha256"]) else { fail bad("BadPush", "startPush has no package for \"${p.key}\"") }
+        let bundle = "\\x${hex(digest)}"
+        let paths: Vec<str> = []
+        for m in stored_modules(mut c, dep, bundle)? { paths.push(m.path.clone()) }
+        if paths.len() == 0 && !dry { fail bad("BadPush", "The package of \"${p.key}\" is not stored") }
+        bundles.set(p.key, .Some(js(bundle)))
+        contents.set(p.key, .Some(strs(paths)))
+    }
+    let ids = at(start, ["schemaChange", "schemaIds"])
+    let definition_diffs = blod.Val.empty_obj()
+    for d in fields(start, "analysis") { definition_diffs.set(d.key, .Some(blod.Val.empty_obj())) }
+    for _attempt in 0..MAX_ATTEMPTS {
+        // Normally the CLI has waited already, and this only looks.
+        let _ = wait_for(mut k, mut c, dep, ids, FINISH_WAIT_MS)?
+        let (begin, meta) = snapshot(mut k, mut c, dep)?
+        check_variables(meta, start)?
+        let raw = meta.raw.clone()
+        let components = at(raw, ["components"])
+        let reads: Vec<blod.KeyRange> = []
+        let more: Vec<blod.DocWrite> = []
+        let diffs = blod.Val.empty_obj()
+        let again = false
+        for n in nodes {
+            let analysis = at(start, ["analysis", n.definition.clone()])
+            let old = at(components, [n.path.clone()])
+            let schema = at(analysis, ["schema"])
+            let id = text(ids, n.path)
+            if old is .Null { fail bad("RaceDetected", "Component ${n.path} was removed during the push") }
+            if !(schema is .Null) && id == "" && !dry { fail bad("BadPush", "startPush has no schema ID for \"${n.path}\"") }
+            if id != "" && id != text(old, "schemaId") {
+                if id != text(at(old, ["pending"]), "id") { fail bad("SchemaAlreadyOverwritten", "Schema has already been overwritten.") }
+                let p = progress_of(mut c, dep, id, begin)?
+                let .Some(component) = meta.component(n.path) else { fail keeps_changing() }
+                // Documents written since the last page are checked here. Those written from now
+                // on make this transaction start over.
+                if p.state == "validated" && p.tables.len() > 0 && p.from + LOG_NS >= begin {
+                    if check_changed(mut c, meta, component, schema, p.tables, p.from, begin)? is .Some(b) {
+                        p.state = "failed"
+                        p.error = b.1.clone()
+                    }
+                    for name in p.tables { if component.table(name) is .Some(t) { reads.push(table_range(t.tablet)) } }
+                } else if p.state == "validated" && p.tables.len() > 0 { restart_check(mut c, meta, id, begin, p)?; again = true }
+                if p.state == "failed" { fail bad("SchemaAlreadyFailed", "Schema has already been failed with error: ${p.error}") }
+                if p.state != "validated" { fail bad("SchemaNotReady", "The documents of the deployment are still being checked against the new schema.") }
+                if p.tables.len() > 0 { more.push(progress_write(id, .None)) }
+            }
+            let next = next_component(old, analysis, n, text(bundles, n.definition), at(contents, [n.definition.clone()]), id)
+            let .Some(tables) = settle_tables(old, schema) else { fail bad("SchemaAlreadyOverwritten", "Schema has already been overwritten.") }
+            next.set("tables", .Some(tables))
+            diffs.set(n.path, .Some(component_diff(old, next, finished_diff(old, schema))))
+            components.set(n.path, .Some(next))
+        }
+        if again { continue }
+        for old in fields(raw, "components") {
+            if nodes.any({ n => n.path == old.key }) || text(old.val, "state") == "unmounted" { continue }
+            // A push that never finished left it.
+            if text(old.val, "state") == "new" { components.set(old.key, .None); continue }
+            let next = unmounted(old.val)
+            let diff = component_diff(old.val, next, diff_of([]))
+            diff.set("diffType", .Some(jo([("type", js("unmount"))])))
+            diffs.set(old.key, .Some(diff))
+            components.set(old.key, .Some(next))
+        }
+        let auth = at(start, ["appAuth"])
+        let auth_diff = auth_diff_of(at(raw, ["auth"]), auth)
+        if dry { return jo([("authDiff", auth_diff), ("definitionDiffs", blod.Val.empty_obj()), ("componentDiffs", blod.Val.empty_obj())]) }
+        raw.set("components", .Some(components))
+        raw.set("auth", .Some(auth))
+        raw.set("authConfig", .Some(.Bool(has_str(blod.store.strings(contents, ""), "auth.config.js"))))
+        raw.set("origin", .Some(origin_of(hub)))
+        if put_meta(mut c, meta, begin, raw, reads, more)? is .Some(_) {
+            return jo([("authDiff", auth_diff), ("definitionDiffs", definition_diffs), ("componentDiffs", diffs)])
+        }
+    }
+    fail keeps_changing()
+}
+
+const FINISH_WAIT_MS: u64 = 10000
+
+/// Begins a check again whose last page is too long ago.
+priv fn restart_check(mut c: blod.store.Db, meta: blod.store.Meta, id: str, begin: u64, p: Progress) needs { blod.store.Io } fails { blod.StoreError } {
+    let fresh = p.clone()
+    fresh.state = "pending"
+    fresh.todo = p.tables.clone()
+    fresh.cursor = ""
+    fresh.checked = blod.Val.empty_obj()
+    fresh.from = begin
+    let _ = put(mut c, meta, blod.Txn { dep: meta.dep, begin, reads: [progress_key(id), blod.store.meta_range()], writes: [progress_write(id, .Some(fresh))] })?
+}
+
+/// A component's metadata after the push, `tables` aside.
+priv fn next_component(old: blod.Val, analysis: blod.Val, n: Installed, bundle: str, modules: blod.Val, schema_id: str) -> blod.Val {
+    let functions = blod.Val.empty_obj()
+    let crons: blod.Val = .List([])
+    let routes: blod.Val = .Null
+    for m in fields(analysis, "functions") {
+        for f in items(m.val, "functions") {
+            functions.set("${m.key}:${text(f, "name")}", .Some(jo([
+                ("kind", at(f, ["udfType"])), ("public", .Bool(text(at(f, ["visibility"]), "kind") == "public")), ("args", at(f, ["args"])), ("returns", at(f, ["returns"])), ("pos", at(f, ["pos"]))
+            ])))
+        }
+        if m.key == "crons.js" && is_set(m.val, "cronSpecs") { crons = at(m.val, ["cronSpecs"]) }
+        if m.key == "http.js" { routes = at(m.val, ["httpRoutes"]) }
+    }
+    let node = n.node.clone()
+    jo([
+        ("id", at(old, ["id"])), ("state", js("active")), ("name", match n.name { .Some(x) => js(x), .None => .Null }), ("definition", js(n.definition))
+        ("httpPrefix", at(node, ["httpPrefix"])), ("mounts", at(analysis, ["definition", "httpMounts"])), ("env", at(node, ["env"])), ("variables", at(analysis, ["definition", "envVars"]))
+        ("bundle", js(bundle)), ("modules", modules.clone()), ("functions", functions), ("crons", crons), ("httpRoutes", routes)
+        ("serverVersion", at(analysis, ["udfConfig", "serverVersion"])), ("schema", at(analysis, ["schema"])), ("schemaId", js(schema_id))
+    ])
+}
+
+/// A component that the app no longer uses keeps its tables, and nothing that could run.
+priv fn unmounted(old: blod.Val) -> blod.Val {
+    let out = old.clone()
+    out.set("state", .Some(js("unmounted")))
+    out.set("functions", .Some(blod.Val.empty_obj()))
+    out.set("modules", .Some(.List([])))
+    out.set("crons", .Some(.List([])))
+    out.set("httpRoutes", .Some(.Null))
+    out.set("bundle", .Some(js("")))
+    out.set("pending", .None)
+    out
+}
+
+/// What one component's part of a push changes, as `finish_push` reports it.
+priv fn component_diff(old: blod.Val, next: blod.Val, indexes: blod.Val) -> blod.Val {
+    let had = blod.store.strings(old, "modules")
+    let has = blod.store.strings(next, "modules")
+    let added: Vec<str> = []
+    let removed: Vec<str> = []
+    for m in has { if !has_str(had, m) { added.push(m.clone()) } }
+    for m in had { if !has_str(has, m) { removed.push(m.clone()) } }
+    added.sort()
+    removed.sort()
+    let crons = [Vec.new<str>(), Vec.new<str>(), Vec.new<str>()]
+    for x in items(next, "crons") {
+        let name = text(x, "identifier")
+        let before: blod.Val = .Null
+        for y in items(old, "crons") { if text(y, "identifier") == name { before = at(y, ["spec"]) } }
+        if before is .Null { crons[0].push(name) } else if before != at(x, ["spec"]) { crons[1].push(name) }
+    }
+    for y in items(old, "crons") {
+        let name = text(y, "identifier")
+        if !(items(next, "crons").any({ x => text(x, "identifier") == name })) { crons[2].push(name) }
+    }
+    let version = text(old, "serverVersion")
+    let next_version = text(next, "serverVersion")
+    let old_schema = at(old, ["schema"])
+    let next_schema = at(next, ["schema"])
+    let kind = match text(old, "state") { "new" => "create", "unmounted" => "remount", _ => "modify" }
+    jo([
+        ("diffType", jo([("type", js(kind))]))
+        ("moduleDiff", jo([("added", strs(added)), ("removed", strs(removed))]))
+        ("udfConfigDiff", if version == "" || version == next_version { .Null } else { jo([("previous_version", js(version)), ("next_version", js(next_version))]) })
+        ("cronDiff", jo([("added", strs(crons[0])), ("updated", strs(crons[1])), ("deleted", strs(crons[2]))]))
+        ("indexDiff", indexes.clone())
+        ("schemaDiff", if old_schema == next_schema { .Null } else { jo([("previous_schema", schema_text(old_schema)), ("next_schema", schema_text(next_schema))]) })
+    ])
+}
+
+priv fn schema_text(v: blod.Val) -> blod.Val { if v is .Null { .Null } else { .Str(ordered(v)) } }
+
+priv fn auth_diff_of(old: blod.Val, next: blod.Val) -> blod.Val {
+    let was = auth_texts(old)
+    let now = auth_texts(next)
+    let added: Vec<str> = []
+    let removed: Vec<str> = []
+    for x in now { if !has_str(was, x) { added.push(x.clone()) } }
+    for x in was { if !has_str(now, x) { removed.push(x.clone()) } }
+    jo([("added", strs(added)), ("removed", strs(removed))])
+}
+
+priv fn auth_texts(v: blod.Val) -> Vec<str> {
+    let out: Vec<str> = []
+    if v is .List(xs) { for x in xs { out.push(x.json()) } }
+    out
+}
+
+/// Refuses a push when the variables changed since it began, or do not fit what the app declares.
+priv fn check_variables(meta: blod.store.Meta, start: blod.Val) fails { blod.ApiError } {
+    if variable_times(meta) != at(start, ["environmentVariables"]) { fail bad("RaceDetected", "Environment variables have changed during push") }
+    let missing: Vec<str> = []
+    let env = at(meta.raw, ["env"])
+    let declared = sorted_pairs(at(start, ["analysis", "", "definition"]), "envVars")
+    for d in declared { if env.field(d.0) is .None && !blod.store.flag_of(d.1, "optional") { missing.push(d.0.clone()) } }
+    if missing.len() > 0 { fail bad("MissingEnvironmentVariables", "Required environment variables are not set: ${join(missing, ", ")}. Set them in the Convex dashboard or CLI before pushing.") }
+    check_values(env, declared)?
+}
+
+/// Whether the variables that are set fit the validators of `declared`.
+priv fn check_values(env: blod.Val, declared: [(str, blod.Val)]) fails { blod.ApiError } {
+    for d in declared {
+        let .Some(value) = env.field(d.0) else { continue }
+        let validator = parsed(at(d.1, ["value"]))
+        if mismatch(validator, value, "", .None) is .Some(_) { fail bad("InvalidEnvironmentVariable", "Environment variable ${d.0} does not match its declared validator ${show_validator(validator)}.") }
+    }
 }
