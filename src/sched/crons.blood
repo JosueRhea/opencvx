@@ -1,0 +1,160 @@
+/// Crons as documents: `_cron_jobs` says what runs and how often, `_cron_next_run`, whose document has
+/// the same random part in its ID, when it runs next, and `_cron_job_logs` how the last runs went.
+namespace blod.sched
+
+/// How many runs of a cron are remembered, and how much of each.
+const KEPT_LOGS: u64 = 5
+const MAX_CRON_LOG: u64 = 1000
+const MAX_CRON_RESULT: u64 = 1000
+
+struct Timer { raw: [u8; 16], cron: blod.Val, next: blod.Val }
+
+fn Timer.name(t: Timer) -> str { blod.store.text_of(t.cron, "name") }
+fn Timer.path(t: Timer) -> str { blod.store.text_of(part(t.cron, "cronSpec"), "udfPath") }
+fn Timer.is_running(t: Timer) -> bool { blod.store.text_of(part(t.next, "state"), "type") == "inProgress" }
+
+/// The arguments of the function, as a list.
+fn Timer.args(t: Timer) -> blod.Val {
+    let .Bin(bytes) = part(part(t.cron, "cronSpec"), "udfArgs") else { return .List([]) }
+    try { blod.data.to_value(blod.data.raw_json(std.text.from_utf8_lossy(bytes))?)? } catch { blod.BadValue { .. } => .List([]) }
+}
+
+priv fn load_timer(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, raw: [u8; 16]) -> Option<Timer> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let .Some(a) = tx.number_of(meta, CRONS) else { return .None }
+    let .Some(b) = tx.number_of(meta, NEXT_RUNS) else { return .None }
+    let .Some(cron) = tx.read(meta, mut c, blod.DocId { table: a, raw })? else { return .None }
+    let .Some(next) = tx.read(meta, mut c, blod.DocId { table: b, raw })? else { return .None }
+    .Some(Timer { raw, cron, next })
+}
+
+priv fn save_next(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, t: Timer) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let .Some(n) = tx.number_of(meta, NEXT_RUNS) else { return }
+    let _ = tx.write(meta, mut c, blod.DocId { table: n, raw: t.raw }, .Some(t.next.clone()))?
+}
+
+priv fn remove(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str, raw: [u8; 16]) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let .Some(n) = tx.number_of(meta, table) else { return }
+    let _ = tx.write(meta, mut c, blod.DocId { table: n, raw }, .None)?
+}
+
+priv fn raw_of(doc: blod.Val) -> Option<[u8; 16]> { .Some(blod.DocId.decode(blod.store.text_of(doc, "_id"))?.raw) }
+
+priv fn lot() -> u64 needs { std.sys.Random } fails { blod.StoreError } {
+    let b = std.sys.Random.bytes(8) ?? fail blod.StoreError { why: "no entropy", unknown: false }
+    std.bytes.load_u32_le(b, 0).to_u64()
+}
+
+/// Makes the crons of a component what a push says: `[{identifier, spec}]`. A cron that stays the
+/// same goes on as if nothing had happened. False when one of them can never run.
+pub fn apply_crons(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, component: str, crons: [blod.Val]) -> bool needs { blod.store.Io } fails { blod.StoreError } {
+    if crons.len() == 0 && !(meta.component(component) is .Some(x) && x.table(CRONS) is .Some(_)) { return true }
+    let outside = tx.step_aside(component)
+    let good = try { compare_crons(mut tx, meta, mut c, crons)? } catch {
+        blod.UdfError { message, data } => fail trouble(blod.UdfError { message, data })
+        _ => ?
+    }
+    tx.step_back(move outside)
+    good
+}
+
+priv fn compare_crons(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, crons: [blod.Val]) -> bool needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let old = tx.look_up(meta, mut c, CRONS, "by_name", [], [], "asc", 10_000)?
+    let now = std.time.wall_ns()
+    for x in crons {
+        let name = blod.store.text_of(x, "identifier")
+        let spec = blod.deploy.shown_cron(part(x, "spec"))
+        let schedule = part(spec, "cronSchedule")
+        let i = old.find_index({ o => blod.store.text_of(o, "name") == name }) ?? old.len()
+        if i == old.len() {
+            let .Some(next) = next_run(schedule, .None, now, lot()?) else { return false }
+            let id = tx.insert_system(meta, CRONS, record([("name", text(name)), ("cronSpec", spec)]))?
+            let _ = tx.insert_beside(meta, NEXT_RUNS, id.raw, record([("cronJobId", text(id.encode())), ("state", record([("type", text("pending"))])), ("prevTs", .Null), ("nextTs", .Int(next))]))?
+            continue
+        }
+        let was = part(old[i], "cronSpec")
+        if was == spec { continue }
+        let .Some(raw) = raw_of(old[i]) else { continue }
+        let before = part(was, "cronSchedule")
+        if before != schedule {
+            let .Some(next) = next_run(schedule, .None, now, lot()?) else { return false }
+            // One that runs all the time takes the new times up by itself. Changing them here would
+            // only get in its way.
+            let first = next_run(before, .None, now, lot()?) ?? now
+            let second = next_run(before, .Some(first), first, lot()?) ?? std.i64.MAX
+            if second - now > 30 * SECOND && load_timer(mut tx, meta, mut c, raw)? is .Some(t) {
+                let t = t
+                t.next.set("nextTs", .Some(.Int(next)))
+                save_next(mut tx, meta, mut c, t)?
+            }
+        }
+        let doc = old[i].clone()
+        doc.set("cronSpec", .Some(spec))
+        if tx.number_of(meta, CRONS) is .Some(n) { let _ = tx.write(meta, mut c, blod.DocId { table: n, raw }, .Some(doc))? }
+    }
+    for o in old {
+        let name = blod.store.text_of(o, "name")
+        if crons.any({ x => blod.store.text_of(x, "identifier") == name }) { continue }
+        let .Some(raw) = raw_of(o) else { continue }
+        remove(mut tx, meta, mut c, CRONS, raw)?
+        remove(mut tx, meta, mut c, NEXT_RUNS, raw)?
+        forget_logs(mut tx, meta, mut c, name, 0)?
+    }
+    true
+}
+
+/// Keeps the newest `most` logs of a cron.
+priv fn forget_logs(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str, most: u64) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let logs = tx.look_up(meta, mut c, LOGS, "by_name", [blod.data.condition("Eq", "name", text(name))], [], "desc", 100)?
+    for i in most..logs.len() { if raw_of(logs[i]) is .Some(raw) { remove(mut tx, meta, mut c, LOGS, raw)? } }
+}
+
+/// How a run ended: its result or its error, what it printed, and how many seconds it took.
+struct Ending { result: Result<blod.Val, str>, lines: Vec<str>, seconds: f64 }
+
+/// Notes how a run ended, and when the next one is.
+priv fn conclude_run(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, move timer: Timer, e: Ending) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let t = timer
+    let due = whole_of(t.next, "nextTs") ?? 0
+    let status = match e.result {
+        .Ok(v) => {
+            let whole = blod.data.show(v)
+            let result = if whole.len() <= MAX_CRON_RESULT { record([("type", text("default")), ("value", text(blod.exec.float_json(v)))]) } else { record([("type", text("truncated")), ("truncated_log", text(whole[0..whole.floor_char_boundary(MAX_CRON_RESULT)].clone()))]) }
+            record([("type", text("success")), ("result", result)])
+        }
+        .Err(why) => record([("type", text("err")), ("error", text(why))])
+    }
+    write_log(mut tx, meta, mut c, t, due, status, e.lines, e.seconds)?
+    // This machine may be behind the clock that found the run to be due.
+    let now = std.num.max(std.time.wall_ns(), due)
+    let schedule = part(part(t.cron, "cronSpec"), "cronSchedule")
+    let next = next_run(schedule, .Some(due), now, lot()?) ?? std.i64.MAX
+    let skipped = 0i64
+    if next < now {
+        // Only intervals count from the last run and may have fallen behind. All others start from now.
+        let step = std.num.max((whole_of(schedule, "seconds") ?? 1).saturating_mul(SECOND), SECOND)
+        skipped = (now - next + step - 1) / step
+        write_log(mut tx, meta, mut c, t, next, record([("type", text("canceled")), ("num_canceled", .Int(skipped))]), [], 0.0)?
+        next = next.saturating_add(skipped.saturating_mul(step))
+    }
+    t.next.set("state", .Some(record([("type", text("pending"))])))
+    t.next.set("prevTs", .Some(.Int(due)))
+    t.next.set("nextTs", .Some(.Int(next)))
+    save_next(mut tx, meta, mut c, t)?
+}
+
+priv fn write_log(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, t: Timer, ts: i64, status: blod.Val, lines: [str], seconds: f64) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let kept: Vec<blod.Val> = []
+    let size = 0u64
+    for l in lines {
+        if size + l.len() > MAX_CRON_LOG { break }
+        size += l.len()
+        kept.push(text(l))
+    }
+    let cut = kept.len() < lines.len()
+    let spec = part(t.cron, "cronSpec")
+    let _ = tx.insert_system(meta, LOGS, record([
+        ("name", text(t.name())), ("ts", .Int(ts)), ("udfPath", part(spec, "udfPath")), ("udfArgs", part(spec, "udfArgs")), ("status", status.clone())
+        ("logLines", record([("logLines", .List(kept)), ("isTruncated", .Bool(cut))])), ("executionTime", .Num(seconds))
+    ]))?
+    forget_logs(mut tx, meta, mut c, t.name(), KEPT_LOGS)?
+}

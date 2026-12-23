@@ -24,6 +24,8 @@ pub struct Tx {
     /// How many marks are open. Without one nothing can be undone, so nothing is remembered.
     marks: u64
     nested: bool
+    /// The server itself is reading, which may see every table.
+    aside: bool = false
 }
 
 /// What a function has used of its limits. File and scheduler calls count themselves here.
@@ -36,6 +38,7 @@ pub struct Usage {
     pub queries: u64 = 0
     pub functions_scheduled: u64 = 0
     pub scheduled_bytes: u64 = 0
+    pub largest_scheduled: u64 = 0
     pub files_written: u64 = 0
     pub file_bytes_written: u64 = 0
     pub files_read: u64 = 0
@@ -216,14 +219,17 @@ fn Tx.table_for_insert(mut tx: Tx, meta: blod.store.Meta, name: str) -> TableRef
     // take the same ones cannot both commit.
     let n = tx.created.len()
     let next = match meta.raw.field("next") { .Some(v) => v.to_owned(), .None => blod.Val.empty_obj() }
-    let ix = (blod.store.num_of(next, "ix") + n).to_u32()
+    let ix = blod.store.num_of(next, "ix").to_u32()
+    for t in tx.created { ix += t.table.indexes.len().to_u32() }
+    let indexes: Vec<blod.store.Index> = [blod.store.Index { name: "by_creation_time", ix, fields: ["_creationTime"] }]
+    for x in blod.sched.indexes_of(name) { indexes.push(blod.store.Index { name: x.0.clone(), ix: ix + indexes.len().to_u32(), fields: x.1.clone() }) }
     tx.created.push(Created {
         component: tx.component.clone()
         table: blod.store.Table {
             name: name.clone()
             tablet: (blod.store.num_of(next, "tablet") + n).to_u32()
             number: (blod.store.num_of(next, "number") + n).to_u32()
-            indexes: [blod.store.Index { name: "by_creation_time", ix, fields: ["_creationTime"] }], building: []
+            indexes, building: []
         }
     })
     tx.tables_rev += 1
@@ -257,7 +263,7 @@ fn Tx.saw(mut tx: Tx, ix: u32, lo: [u8], hi: [u8]) fails { Stop } {
     let before = tx.reads[at].spans.len()
     add_span(mut tx.reads[at].spans, lo, hi)
     tx.usage.queries = tx.usage.queries + tx.reads[at].spans.len() - before
-    if tx.usage.queries > MAX_QUERIES { fail over("Too many reads in a single function execution (limit: $MAX_QUERIES).") }
+    if tx.usage.queries > MAX_QUERIES && !tx.aside { fail over("Too many reads in a single function execution (limit: $MAX_QUERIES).") }
 }
 
 /// Adds a range to disjoint sorted ranges, joining those that touch it.
@@ -287,6 +293,7 @@ priv fn add_span(mut spans: Vec<Span>, lo: [u8], hi: [u8]) {
 fn Tx.charge_read(mut tx: Tx, size: u64) fails { Stop } {
     tx.usage.docs_read += 1
     tx.usage.bytes_read += size
+    if tx.aside { return }
     if tx.usage.docs_read > MAX_DOCS_READ { fail over("Too many documents read in a single function execution (limit: $MAX_DOCS_READ).") }
     if tx.usage.bytes_read > MAX_BYTES_READ { fail over("Too many bytes read in a single function execution (limit: $MAX_BYTES_READ bytes).") }
 }
@@ -358,8 +365,8 @@ fn Tx.put(mut tx: Tx, meta: blod.store.Meta, r: TableRef, id: blod.DocId, move o
     // The write that goes over a limit is counted, but does not happen.
     tx.usage.docs_written += 1
     tx.usage.bytes_written += match new { .Some(d) => d.size(), .None => 0 }
-    if tx.usage.docs_written > MAX_DOCS_WRITTEN { fail refuse("Too many writes in a single function execution (limit: $MAX_DOCS_WRITTEN)") }
-    if tx.usage.bytes_written > MAX_BYTES_WRITTEN { fail refuse("Too many bytes written in a single function execution (limit: ${show_bytes(MAX_BYTES_WRITTEN)})") }
+    if tx.usage.docs_written > MAX_DOCS_WRITTEN && !tx.aside { fail refuse("Too many writes in a single function execution (limit: $MAX_DOCS_WRITTEN)") }
+    if tx.usage.bytes_written > MAX_BYTES_WRITTEN && !tx.aside { fail refuse("Too many bytes written in a single function execution (limit: ${show_bytes(MAX_BYTES_WRITTEN)})") }
     let gone: Vec<(u32, Vec<u8>)> = []
     let here: Vec<(u32, Vec<u8>)> = []
     let t = at_ref(tx, meta, r)
@@ -386,20 +393,24 @@ pub fn Tx.finish(mut tx: Tx, meta: blod.store.Meta) -> Vec<blod.store.Entry> {
     tx.txn.reads = tx.read_set()
     // What appeared and disappeared within the transaction never was.
     tx.txn.writes.retain({ w => w.old is .Some(_) || w.new is .Some(_) })
+    tx.txn.due = tx.due_now(meta)
     if tx.created.len() == 0 { return blod.store.entries_of(meta, tx.txn.writes) }
     let raw = meta.raw.clone()
     for i in 0..tx.created.len() {
         let t = tx.created[i].clone()
-        let ix = blod.store.take_next(mut raw, "ix")
         let table = blod.Val.empty_obj()
         table.set("tablet", .Some(.Num(blod.store.take_next(mut raw, "tablet").to_f64())))
         table.set("number", .Some(.Num(blod.store.take_next(mut raw, "number").to_f64())))
-        let by_time = blod.Val.empty_obj()
-        by_time.set("type", .Some(.Str("database")))
-        by_time.set("fields", .Some(.List([.Str("_creationTime")])))
-        by_time.set("ix", .Some(.Num(ix.to_f64())))
         let indexes = blod.Val.empty_obj()
-        indexes.set("by_creation_time", .Some(by_time))
+        for x in t.table.indexes {
+            let fields: Vec<blod.Val> = []
+            for f in x.fields { fields.push(.Str(f.clone())) }
+            let index = blod.Val.empty_obj()
+            index.set("type", .Some(.Str("database")))
+            index.set("fields", .Some(.List(fields)))
+            index.set("ix", .Some(.Num(blod.store.take_next(mut raw, "ix").to_f64())))
+            indexes.set(x.name, .Some(index))
+        }
         table.set("indexes", .Some(indexes))
         with_in(mut raw, ["components", t.component, "tables", t.table.name], table)
     }
@@ -409,6 +420,25 @@ pub fn Tx.finish(mut tx: Tx, meta: blod.store.Meta) -> Vec<blod.store.Entry> {
     entries.append_move(blod.store.entries_of(next, [change.clone()]))
     tx.txn.writes.push(change)
     entries
+}
+
+/// What the documents written say about background work.
+priv fn Tx.due_now(tx: Tx, meta: blod.store.Meta) -> Vec<blod.Due> {
+    let timed: Vec<(u32, str)> = []
+    for c in meta.components { for t in c.tables { if blod.sched.is_timed(t.name) { timed.push((t.tablet, t.name.clone())) } } }
+    for t in tx.created { if blod.sched.is_timed(t.table.name) { timed.push((t.table.tablet, t.table.name.clone())) } }
+    let out: Vec<blod.Due> = []
+    if timed.len() == 0 { return out }
+    for w in tx.txn.writes {
+        for t in timed {
+            if t.0 != w.tablet { continue }
+            let key = std.bytes.Bytes.new()
+            key.push_u32_be(w.tablet)
+            key.push_bytes(w.id.raw)
+            blod.sched.note_due(mut out, t.1, key.into_vec(), w.old, w.new)
+        }
+    }
+    out
 }
 
 /// Sets the value at `path` inside `v`, creating objects on the way.

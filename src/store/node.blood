@@ -19,6 +19,8 @@ priv struct Bells {
     all: Vec<std.sync.Semaphore>
     /// Rung after every commit made here, so that the tail need not wait for its next look.
     news: std.sync.Semaphore
+    /// Rung after those that changed what is to be done and when.
+    work: std.sync.Semaphore
 }
 
 priv struct Turns {
@@ -40,7 +42,7 @@ pub fn Node.new() -> Node {
     Node {
         turns: std.sync.Shared.new_mutex<Turns>(Turns { queues: Map.new(), fates: Map.new(), free })
         logs: std.sync.Shared.new_mutex<Logs>(Logs { of: Map.new(), bytes: 0 })
-        bells: std.sync.Shared.new<Bells>(Bells { all: bells, news: std.sync.Semaphore.new(0) })
+        bells: std.sync.Shared.new<Bells>(Bells { all: bells, news: std.sync.Semaphore.new(0), work: std.sync.Semaphore.new(0) })
     }
 }
 
@@ -77,6 +79,7 @@ priv fn commit_grouped(mut c: Db, move r: Request) -> Fate needs { Io } {
     let ring = c.node.turns.with_mutex { mut t => leave(mut t, dep, fates) }
     c.node.bells.with { b => for i in ring { b.all[i].release(1) } }
     c.node.bells.with { b => if b.news.available_permits() == 0 { b.news.release(1) } }
+    if group.any({ r => r.dues > 0 || r.meta is .Some(_) }) { c.node.ring_for_work() }
     first_of(fates)
 }
 
@@ -232,6 +235,11 @@ priv fn entries_between(all: Logs, dep: u64, after: u64) -> Option<Vec<LogEntry>
 pub fn Node.wait_for_commit(n: Node, timeout_ms: u64) {
     n.bells.with { b => { let _ = b.news.acquire_timeout(1, std.time.millis(timeout_ms.to_i64())) } }
 }
+
+/// Waits, at most so long, until a commit of this node changes what is to be done.
+pub fn Node.wait_for_work(n: Node, most: std.time.Duration) { n.bells.with { b => { let _ = b.work.acquire_timeout(1, most) } } }
+/// Ends that wait.
+pub fn Node.ring_for_work(n: Node) { n.bells.with { b => if b.work.available_permits() == 0 { b.work.release(1) } } }
 
 /// The newest commit of `dep` that this node has heard of. It may be behind, but it is a snapshot
 /// that exists, and it includes every commit made here.

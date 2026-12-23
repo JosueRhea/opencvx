@@ -20,12 +20,23 @@ pub struct DocWrite {
     pub new: Option<Val>
 }
 
+/// When background work is to be done, noted with the transaction that decides it. `key` names a
+/// document: its tablet, then its ID. Without `at` there is nothing left to do for it.
+@derive(Eq)
+pub struct Due {
+    pub pool: u8
+    pub key: Vec<u8>
+    /// Nanoseconds since 1970.
+    pub at: Option<i64>
+}
+
 /// A transaction: everything it read, and what it wants to write, as of snapshot `begin`.
 pub struct Txn {
     pub dep: u64
     pub begin: u64
     pub reads: Vec<KeyRange>
     pub writes: Vec<DocWrite>
+    pub due: Vec<Due> = []
 }
 
 /// Two transactions touched the same keys. The caller retries from a new snapshot.
@@ -53,6 +64,22 @@ pub enum Caller {
     Admin { acting_as: Option<str> }
 }
 
+/// The scheduled function that a call belongs to.
+@derive(Eq)
+pub struct JobRef {
+    /// The component that scheduled it, whose table it is in.
+    pub component: str
+    pub id: str
+    /// It is a cron, which has no scheduled function.
+    pub cron: bool = false
+    /// The call is the job itself, not something that the job called.
+    pub whole: bool = false
+    /// It runs in the transaction of the job itself.
+    pub within: bool = false
+    /// Names this run of it.
+    pub execution: str = ""
+}
+
 pub struct Call {
     pub dep: u64
     pub component: str
@@ -66,6 +93,7 @@ pub struct Call {
     pub journal: Option<str>
     /// Names a mutation that must happen once however often it is sent, or is empty.
     pub once: str = ""
+    pub job: Option<JobRef> = .None
 }
 
 /// The function itself failed. `data` is set for a ConvexError.

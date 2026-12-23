@@ -17,7 +17,7 @@ const PAGE_ROWS: u64 = 500
 const LOG_NS: u64 = 120_000_000_000
 
 /// The newest metadata together with a snapshot that contains it.
-priv fn snapshot(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> (u64, blod.store.Meta) needs { blod.exec.Env } fails { blod.StoreError } {
+pub fn snapshot(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> (u64, blod.store.Meta) needs { blod.exec.Env } fails { blod.StoreError } {
     loop {
         let (begin, _) = blod.store.latest(mut c, dep)?
         let meta = blod.exec.current_meta(mut k, mut c, dep)?

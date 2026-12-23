@@ -73,12 +73,25 @@ pub fn Tx.insert(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: blod.Va
 /// Inserts a document into a system table, which has no schema and no limits on who sees it. The
 /// packages that own `_storage`, `_scheduled_functions` and their private tables use it.
 pub fn Tx.insert_system(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: blod.Val) -> blod.DocId needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    tx.insert_beside(meta, name, new_id(0)?.raw, doc)?
+}
+
+/// The same with the ID's random part given, so that documents of two tables can belong together.
+pub fn Tx.insert_beside(mut tx: Tx, meta: blod.store.Meta, name: str, raw: [u8; 16], move doc: blod.Val) -> blod.DocId needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let r = tx.table_for_insert(meta, name)
-    let id = new_id(at_ref(tx, meta, r).number)?
+    let id = blod.DocId { table: at_ref(tx, meta, r).number, raw }
     let time = tx.next_creation
     tx.next_creation = std.f64.from_bits(time.to_bits() + 1)
-    tx.put(meta, r, id, .None, .Some(finished(doc, id, time)?))?
+    tx.put(meta, r, id, .None, .Some(labelled(doc, id, time)))?
     id
+}
+
+/// A document of the server's own with its system fields.
+priv fn labelled(move doc: blod.Val, id: blod.DocId, time: f64) -> blod.Val {
+    let out = doc
+    out.set("_id", .Some(.Str(id.encode())))
+    out.set("_creationTime", .Some(.Num(time)))
+    out
 }
 
 /// The document `id`, whatever table it is in.
@@ -92,7 +105,8 @@ pub fn Tx.read(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: blod
 pub fn Tx.write(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: blod.DocId, move new: Option<blod.Val>) -> bool needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let .Some(r) = tx.table_numbered(meta, id.table) else { return false }
     let .Some(old) = tx.get(meta, mut c, r, id)? else { return false }
-    let next: Option<blod.Val> = match move new { .Some(d) => .Some(finished(d, id, creation_of(old))?), .None => .None }
+    let own = at_ref(tx, meta, r).name.starts_with("_")
+    let next: Option<blod.Val> = match move new { .Some(d) => .Some(if own { labelled(d, id, creation_of(old)) } else { finished(d, id, creation_of(old))? }), .None => .None }
     tx.put(meta, r, id, .Some(old), next)?
     true
 }

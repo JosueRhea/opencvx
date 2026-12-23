@@ -34,6 +34,35 @@ priv fn recalled(mut c: blod.store.Db, mut tx: blod.data.Tx, call: blod.Call) ->
 }
 priv fn remember(mut tx: blod.data.Tx, call: blod.Call, v: blod.Val, logs: [str]) { if call.once != "" { blod.sync.remember(mut tx.txn, call.once, v.json(), logs) } }
 
+/// A job runs only while it is still wanted, and what it did and its end are one transaction.
+priv fn enter_job(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> bool needs { Env } fails { blod.StoreError } {
+    match call.job { .Some(j) => if j.whole { blod.sched.enter(mut tx, meta, mut c, call)? } else { true }, .None => true }
+}
+priv fn leave_job(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call, v: blod.Val, logs: [str], began: u64) needs { Env } fails { blod.StoreError } {
+    if call.job is .Some(j) && j.whole { blod.sched.leave(mut tx, meta, mut c, call, v, logs, (std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0)? }
+}
+
+/// What a function that a job calls knows about the job.
+priv fn part_of(job: Option<blod.JobRef>) -> Option<blod.JobRef> { match job { .Some(j) => .Some(blod.JobRef { whole: false, ..j.clone() }), .None => .None } }
+
+/// `ctx.scheduler` in a query or mutation, and in an action. `None` if it is some other call.
+priv fn schedule_call(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call, op: str, args: str) -> Option<str> needs { Env } fails { blod.StoreError, blod.UdfError } {
+    blod.sched.syscall(mut tx, meta, mut c, call, op, args)?
+}
+priv fn schedule_in_action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, op: str, args: str) -> Option<Result<str, blod.UdfError>> needs { Env } fails { blod.StoreError } {
+    blod.sched.from_action(mut k, mut c, call, op, args)?
+}
+
+/// Lines at the end of a mutation's log about what it nearly used up.
+priv fn warn(mut logs: Vec<str>, tx: blod.data.Tx) { for w in blod.sched.warnings(tx.usage) { push_log(mut logs, w, MAX_LOG_LINES) } }
+
+/// JSON with doubles as the reference writes them: `7.0`.
+pub fn float_json(v: blod.Val) -> str {
+    let out = std.bytes.Bytes.new()
+    push_floats(mut out, v)
+    out.into_str_lossy()
+}
+
 /// Tells whoever caches results what this one depends on.
 priv fn tell(mut o: blod.Outcome, r: Ran) {
     o.saw_identity = r.saw_identity
@@ -68,7 +97,7 @@ priv fn about_call(meta: blod.store.Meta, call: blod.Call, op: str, args: str) -
 priv fn target_of(meta: blod.store.Meta, component: str, args: blod.Val) -> (str, str) fails { blod.UdfError } { blod.deploy.target_of(meta, component, args)? }
 
 /// Why no function can have this path, or `None`.
-priv fn bad_path(path: str) -> Option<str> {
+pub fn bad_path(path: str) -> Option<str> {
     let at = path.find(":") ?? path.len()
     let module: str = path[0..at].clone()
     match blod.http.bad_module(module) {

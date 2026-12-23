@@ -171,7 +171,7 @@ fn Args.wrong(a: Args, why: str) -> blod.UdfError { refuse("Invalid arguments fo
 fn Args.bad(a: Args, field: str, why: str) -> blod.UdfError { refuse("Invalid argument `$field` for `${a.name}`: $why") }
 
 /// What JSON value `v` is, as messages about types say it.
-priv fn describe(v: blod.Val) -> str {
+pub fn describe(v: blod.Val) -> str {
     match v {
         .Null => "null"
         .Bool(b) => "boolean `$b`"
@@ -257,7 +257,7 @@ fn Args.check_version(a: Args) fails { blod.UdfError } {
 }
 
 /// Decodes a document ID.
-priv fn decode_id(text: str) -> blod.DocId fails { blod.BadValue } {
+pub fn decode_id(text: str) -> blod.DocId fails { blod.BadValue } {
     if blod.DocId.decode(text) is .Some(id) { return id }
     fail bad_value("Unable to decode ID: ${id_trouble(text)}")
 }

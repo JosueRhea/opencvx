@@ -1,0 +1,54 @@
+/// Reading and writing on the server's own behalf inside somebody's transaction: every table is
+/// visible, and nothing counts against the function's limits.
+namespace blod.data
+
+/// Where the function was when the server stepped in.
+pub struct Aside { usage: Usage, component: str, aside: bool }
+
+/// Turns to the tables of `component`. `step_back` returns to the function.
+pub fn Tx.step_aside(mut tx: Tx, component: str) -> Aside {
+    let a = Aside { usage: std.mem.replace(mut tx.usage, Usage {}), component: std.mem.replace(mut tx.component, component.clone()), aside: tx.aside }
+    tx.aside = true
+    a
+}
+
+pub fn Tx.step_back(mut tx: Tx, move a: Aside) {
+    let Aside { usage, component, aside } = move a
+    tx.usage = usage
+    tx.component = component
+    tx.aside = aside
+}
+
+/// The number of a table of this component, if it exists.
+pub fn Tx.number_of(tx: Tx, meta: blod.store.Meta, name: str) -> Option<u32> { .Some(at_ref(tx, meta, tx.table(meta, name)?).number) }
+
+/// The name of the table with this number.
+pub fn Tx.table_name(tx: Tx, meta: blod.store.Meta, number: u32) -> Option<str> { .Some(at_ref(tx, meta, tx.table_numbered(meta, number)?).name) }
+
+/// A condition on an index: `kind` is `Eq`, `Gt`, `Gte`, `Lt` or `Lte`.
+pub fn condition(kind: str, field: str, value: blod.Val) -> blod.Val {
+    let raw = (try raw_json(value.json())).ok() ?? .Null
+    record([("type", .Str(kind.clone())), ("fieldPath", .Str(field.clone())), ("value", raw)])
+}
+
+/// A filter: the text in `field` is `value`.
+pub fn where_equal(field: str, value: str) -> blod.Val {
+    record([("filter", record([("$$eq", .List([record([("$$field", .Str(field.clone()))]), record([("$$literal", .Str(value.clone()))])]))]))])
+}
+
+/// The first `most` documents in a range of an index.
+pub fn Tx.look_up(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str, index: str, range: [blod.Val], filters: [blod.Val], order: str, most: u64) -> Vec<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    if tx.table(meta, table) is .None { return [] }
+    let steps = filters.to_vec()
+    steps.push(record([("limit", .Num(most.to_f64()))]))
+    read_all(mut tx, meta, mut c, asked(range_scan(table, index, range, order), steps))?
+}
+
+/// A page of a range of an index, as `.paginate(paginationOpts)` returns it.
+pub fn Tx.page_up(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str, index: str, range: [blod.Val], order: str, a: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    page_of(mut tx, meta, mut c, asked(range_scan(table, index, range, order), []), a, MAX_SHOWN_ROWS, MAX_SHOWN_BYTES)?
+}
+
+priv fn range_scan(table: str, index: str, range: [blod.Val], order: str) -> blod.Val {
+    record([("type", .Str("IndexRange")), ("indexName", .Str("$table.$index")), ("range", .List(range.to_vec())), ("order", .Str(order.clone()))])
+}

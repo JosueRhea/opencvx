@@ -48,6 +48,9 @@ priv fn described(name: str) -> Option<(blod.UdfKind, str)> {
         "frontend/createTable.js:default" => .Some((.Mutation, object_type([("table", STRING), within])))
         "frontend/deleteDocuments.js:default" => .Some((.Mutation, object_type([within, ("toDelete", pairs)])))
         "frontend/patchDocumentsFields.js:default" => .Some((.Mutation, object_type([("table", STRING), ("fields", ANY), ("ids?", list_type(STRING)), within])))
+        "frontend/listCronJobs.js:default" | "frontend/listCronJobRuns.js:default" => .Some((.Query, object_type([within])))
+        "frontend/paginatedScheduledJobs.js:default" => .Some((.Query, object_type([within, ("paginationOpts", page), ("udfPath?", STRING)])))
+        "frontend/scheduler.js:getArgs" => .Some((.Query, object_type([("argsId", "{\"type\":\"id\",\"tableName\":\"_scheduled_job_args\"}"), within])))
         "frontend/replaceDocument.js:default" => .Some((.Mutation, object_type([("id", STRING), ("document", ANY), within])))
         _ => .None
     }
@@ -71,7 +74,10 @@ priv fn checked(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: s
     try { fit(tx, meta, is, a, false)? } catch { u => fail refuse("${u.text()}\n") }
     let id = blod.store.text_of(a, "componentId")
     if id == "" { return answer(mut tx, meta, mut c, name, a)? }
-    let path = component_path(meta, id) ?? fail refuse("Component $id not found")
+    let path = component_path(meta, id) ?? {
+        let _ = try { decode_id(id)? } catch { blod.BadValue { why } => fail refuse("Invalid arguments for `runUdf`: $why\n") }
+        fail refuse("Component $id not found")
+    }
     let outside = std.mem.replace(mut tx.component, path)
     let out = answer(mut tx, meta, mut c, name, a)?
     tx.component = outside
@@ -79,7 +85,7 @@ priv fn checked(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: s
 }
 
 /// The path of the component whose document ID is `id`.
-priv fn component_path(meta: blod.store.Meta, id: str) -> Option<str> {
+pub fn component_path(meta: blod.store.Meta, id: str) -> Option<str> {
     let .Some(all) = meta.raw.field("components") else { return .None }
     let .Obj(all) = all else { return .None }
     for f in all { if blod.store.text_of(f.val, "id") == id { return .Some(f.key.clone()) } }
@@ -155,7 +161,7 @@ priv fn answer(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: st
             let _ = try { op(mut tx, meta, mut c, "replace", [("id", id), ("value", value)])? } catch { blod.UdfError { message, .. } => fail told(message), _ => ? }
             successful().json()
         }
-        _ => fail refuse("$name is described but not written")
+        _ => match blod.sched.view_of(mut tx, meta, mut c, name, a)? { .Some(v) => v.json(), .None => fail refuse("$name is described but not written") }
     }
 }
 

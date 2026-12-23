@@ -256,15 +256,15 @@ priv fn Cron.minute_from(c: Cron, from: u64) -> Option<u64> {
     .None
 }
 
-/// How a cron repeats, as metadata has it: `{"type":"daily","hourUTC":3,"minuteUTC":null}`.
+/// How a cron repeats: `{"type":"daily","hourUTC":3,"minuteUTC":null}`.
 priv fn cron_of(schedule: blod.Val) -> Option<Cron> {
-    let minute = blod.store.num_of(schedule, "minuteUTC")
-    let hour = blod.store.num_of(schedule, "hourUTC")
+    let minute = whole_of(schedule, "minuteUTC") ?? 0
+    let hour = whole_of(schedule, "hourUTC") ?? 0
     Cron.parse(match blod.store.text_of(schedule, "type") {
         "hourly" => "$minute * * * *"
         "daily" => "$minute $hour * * *"
-        "weekly" => "$minute $hour * * ${blod.store.num_of(schedule, "dayOfWeek")}"
-        "monthly" => "$minute $hour ${blod.store.num_of(schedule, "day")} * *"
+        "weekly" => "$minute $hour * * ${whole_of(schedule, "dayOfWeek") ?? 0}"
+        "monthly" => "$minute $hour ${whole_of(schedule, "day") ?? 0} * *"
         _ => blod.store.text_of(schedule, "cronExpr")
     })
 }
@@ -275,10 +275,10 @@ priv fn cron_of(schedule: blod.Val) -> Option<Cron> {
 pub fn next_run(schedule: blod.Val, before: Option<i64>, now: i64, lot: u64) -> Option<i64> {
     if blod.store.text_of(schedule, "type") == "interval" {
         let .Some(t) = before else { return .Some(now) }
-        return .Some(t.saturating_add(blod.store.num_of(schedule, "seconds").to_i64().saturating_mul(SECOND)))
+        return .Some(t.saturating_add((whole_of(schedule, "seconds") ?? 1).saturating_mul(SECOND)))
     }
     let cron = cron_of(schedule)?
-    let free = blod.store.text_of(schedule, "type") != "cron" && !(schedule.field("minuteUTC") is .Some(.Num(_)))
+    let free = blod.store.text_of(schedule, "type") != "cron" && whole_of(schedule, "minuteUTC") is .None
     let period = if free { 3600i64 } else { 60 }
     let old = match before { .Some(t) => t / SECOND % period, .None => 0 }
     let delay = if old == 0 { (lot % period.to_u64()).to_i64() } else { old }

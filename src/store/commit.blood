@@ -34,6 +34,11 @@ priv struct Request {
     size_ids: str
     size_docs: str
     size_bytes: str
+    /// Background work: pools, documents and times.
+    dues: u64
+    due_pools: str
+    due_ids: str
+    due_ats: str
     /// The new metadata document, if this commit writes one.
     meta: Option<blod.Val>
     /// Set when documents contain the timestamp of this commit: what to encode again once it is known.
@@ -92,6 +97,14 @@ priv fn request(txn: blod.Txn, entries: [Entry], wall: u64, token: [u8; 16]) -> 
             join(mut size_bytes, "${by.1}", 1)
         }
     })
+    let due_pools = std.bytes.Bytes.new()
+    let due_ids: Vec<Vec<u8>> = []
+    let due_ats = std.bytes.Bytes.new()
+    for d in txn.due {
+        join(mut due_pools, "${d.pool}", 1)
+        due_ids.push(d.key.clone())
+        join(mut due_ats, match d.at { .Some(t) => "$t", .None => "NULL" }, 1)
+    }
     Request {
         dep: txn.dep
         begin: txn.begin
@@ -112,6 +125,10 @@ priv fn request(txn: blod.Txn, entries: [Entry], wall: u64, token: [u8; 16]) -> 
         size_ids: array_inside(byteas_text(size_ids))
         size_docs: size_docs.into_str_lossy()
         size_bytes: size_bytes.into_str_lossy()
+        dues: txn.due.len()
+        due_pools: due_pools.into_str_lossy()
+        due_ids: array_inside(byteas_text(due_ids))
+        due_ats: due_ats.into_str_lossy()
         meta
         draft: if txn.writes.any({ w => match w.new { .Some(v) => v.wants_commit_ts(), .None => false } }) { .Some(Draft { txn: txn.clone(), entries: entries.to_vec() }) } else { .None }
     }
@@ -185,6 +202,9 @@ const PUT_DOCS: str = "INSERT INTO docs SELECT $$1, t, i, s, b FROM unnest($$2::
 const PUT_IDX: str = "INSERT INTO idx SELECT $$1, x, k, s, t, i FROM unnest($$2::int[], $$3::bytea[], $$4::bigint[], $$5::int[], $$6::bytea[]) AS u(x, k, s, t, i)"
 const PUT_COMMITS: str = "INSERT INTO commits (dep, ts, token, keys) SELECT $$1, s, t, k FROM unnest($$2::bigint[], $$3::uuid[], $$4::bytea[]) AS u(s, t, k)"
 const SET_CLOCK: str = "UPDATE deployments SET last_ts = $$2 WHERE id = $$1"
+const NOTE_JOBS: str = "SELECT note_jobs($$1, $$2, $$3, $$4, $$5)"
+/// Changed metadata may let jobs run that could not before.
+const WAKE: str = "UPDATE wakes SET due = least(due, clock_ns()) WHERE dep = $$1"
 /// Refuses, by dividing by zero, a commit whose metadata mentions a bundle that is not there.
 const HAVE_BUNDLES: str = "SELECT 1 / (CASE WHEN EXISTS (SELECT 1 FROM unnest($$1::bytea[]) AS u(h) WHERE NOT EXISTS (SELECT 1 FROM bundles WHERE dep = $$2 AND hash = u.h)) THEN 0 ELSE 1 END)"
 /// Read committed, whatever the server's default is: the log must be read as it is once the lock is
@@ -243,6 +263,8 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
     add(mut second, PUT_COMMITS, [int(dep), array(group.ts), array(group.tokens), array(group.keys)])
     add(mut second, SET_CLOCK, [int(dep), int(ts)])
     if group.size_ids.len() > 0 { add(mut second, ADD_SIZES, [int(dep), array(group.size_ids), array(group.size_docs), array(group.size_bytes)]) }
+    if accepted.any({ i => rs[i].meta is .Some(_) }) { add(mut second, WAKE, [int(dep)]) }
+    if group.due_ids.len() > 0 { add(mut second, NOTE_JOBS, [int(dep), array(group.due_pools), array(group.due_ids), array(group.due_ats), pg.Param.text("${std.time.wall_ns()}")]) }
     for i in accepted {
         let .Some(new) = rs[i].meta else { continue }
         let old = try { parse_doc(cell(seen[4], 0, 0))? } catch { blod.StoreError { .. } => blod.Val.empty_obj() }
@@ -333,6 +355,9 @@ priv struct Group {
     size_ids: std.bytes.Bytes
     size_docs: std.bytes.Bytes
     size_bytes: std.bytes.Bytes
+    due_pools: std.bytes.Bytes
+    due_ids: std.bytes.Bytes
+    due_ats: std.bytes.Bytes
 }
 
 priv fn Group.new() -> Group {
@@ -341,6 +366,7 @@ priv fn Group.new() -> Group {
         ixs: std.bytes.Bytes.new(), entry_keys: std.bytes.Bytes.new(), entry_ts: std.bytes.Bytes.new(), entry_tablets: std.bytes.Bytes.new(), entry_ids: std.bytes.Bytes.new()
         ts: std.bytes.Bytes.new(), tokens: std.bytes.Bytes.new(), keys: std.bytes.Bytes.new()
         size_ids: std.bytes.Bytes.new(), size_docs: std.bytes.Bytes.new(), size_bytes: std.bytes.Bytes.new()
+        due_pools: std.bytes.Bytes.new(), due_ids: std.bytes.Bytes.new(), due_ats: std.bytes.Bytes.new()
     }
 }
 
@@ -357,6 +383,9 @@ priv fn Group.add(mut g: Group, r: Request, ts: u64) {
     join(mut g.size_ids, r.size_ids, r.sizes)
     join(mut g.size_docs, r.size_docs, r.sizes)
     join(mut g.size_bytes, r.size_bytes, r.sizes)
+    join(mut g.due_pools, r.due_pools, r.dues)
+    join(mut g.due_ids, r.due_ids, r.dues)
+    join(mut g.due_ats, r.due_ats, r.dues)
     join(mut g.ts, "$ts", 1)
     join(mut g.tokens, pg.Uuid.from_bytes(r.token).to_text(), 1)
     join(mut g.keys, array_inside(byteas_text([r.keys.clone()])), 1)
