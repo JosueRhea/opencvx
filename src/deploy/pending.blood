@@ -1,0 +1,319 @@
+/// Schemas on their way: checking existing documents page by page, so that no transaction ever has
+/// to read a whole table.
+///
+/// A push leaves `pending: {id, schema}` in the metadata of each component whose schema changes.
+/// How far the check has come is a document of its own, in a tablet that no metadata hands out,
+/// because every metadata change restarts all running functions. Whoever waits for the schema does
+/// the work; two at once are harmless.
+///
+/// A page is read at the newest snapshot. Documents changed since the previous page are checked
+/// again with the help of the commit log, so at the end everything was checked as of `from`.
+/// `finish_push` closes the last gap inside its own transaction.
+namespace blod.deploy
+
+const PROGRESS_TABLET: u32 = 5
+const PAGE_ROWS: u64 = 500
+/// Older than this, the log may be gone and the check begins again. Retention is 240 seconds.
+const LOG_NS: u64 = 120_000_000_000
+
+/// The newest metadata together with a snapshot that contains it.
+priv fn snapshot(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> (u64, blod.store.Meta) needs { blod.exec.Env } fails { blod.StoreError } {
+    loop {
+        let (begin, _) = blod.store.latest(mut c, dep)?
+        let meta = blod.exec.current_meta(mut k, mut c, dep)?
+        if meta.ts <= begin { return (begin, meta) }
+    }
+}
+
+/// Replaces the metadata, and writes `more`. `None` when somebody else was faster.
+priv fn put_meta(mut c: blod.store.Db, meta: blod.store.Meta, begin: u64, raw: blod.Val, reads: [blod.KeyRange], more: [blod.DocWrite]) -> Option<u64> needs { blod.store.Io } fails { blod.StoreError } {
+    let writes = more.to_vec()
+    writes.push(blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(raw.clone()) })
+    let watched = reads.to_vec()
+    watched.push(blod.store.meta_range())
+    put(mut c, meta, blod.Txn { dep: meta.dep, begin, reads: watched, writes })?
+}
+
+priv fn put(mut c: blod.store.Db, meta: blod.store.Meta, txn: blod.Txn) -> Option<u64> needs { blod.store.Io } fails { blod.StoreError } {
+    let entries = blod.store.entries_of(meta, txn.writes)
+    for w in txn.writes {
+        if w.tablet == PROGRESS_TABLET { entries.push(blod.store.Entry { ix: blod.store.IX_BY_ID, key: blod.store.id_key(w.tablet, w.id.encode()), tablet: w.tablet, id: w.id, present: w.new is .Some(_) }) }
+    }
+    try { .Some(blod.store.commit(mut c, txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?) } catch {
+        blod.Conflict { .. } => .None
+        _ => ?
+    }
+}
+
+priv fn keeps_changing() -> blod.ApiError { blod.ApiError { status: 503, code: "PushConflict", message: "The deployment kept changing during this request" } }
+
+// ---- Progress ---------------------------------------------------------------------------------
+
+priv struct Progress {
+    /// `pending`, `validated` or `failed`.
+    state: str
+    /// Everything before this place was checked as of here.
+    from: u64
+    todo: Vec<str>
+    /// All tables this is about.
+    tables: Vec<str>
+    cursor: str
+    error: str
+    table: str
+    /// How many documents of each table were checked.
+    checked: blod.Val
+}
+
+priv fn progress_id(id: str) -> blod.DocId {
+    let digest = std.crypto.sha256("push:$id")
+    let raw = [0u8; 16]
+    for i in 0..16 { raw[i] = digest[i] }
+    blod.DocId { table: 0, raw }
+}
+
+priv fn progress_key(id: str) -> blod.KeyRange {
+    let lo = blod.store.id_key(PROGRESS_TABLET, progress_id(id).encode())
+    let hi = lo.clone()
+    hi.push(0)
+    blod.KeyRange { ix: blod.store.IX_BY_ID, lo, hi: .Some(hi) }
+}
+
+priv fn progress_write(id: str, p: Option<view Progress>) -> blod.DocWrite {
+    let new: Option<blod.Val> = match p {
+        .Some(x) => .Some(jo([("state", js(x.state)), ("from", js("${x.from}")), ("todo", strs(x.todo)), ("tables", strs(x.tables)), ("cursor", js(x.cursor)), ("error", js(x.error)), ("table", js(x.table)), ("checked", x.checked.clone())]))
+        .None => .None
+    }
+    blod.DocWrite { tablet: PROGRESS_TABLET, id: progress_id(id), old: .None, new }
+}
+
+/// How far the check of schema `id` has come. Without a document there was nothing to check.
+priv fn progress_of(mut c: blod.store.Db, dep: u64, id: str, begin: u64) -> Progress needs { blod.store.Io } fails { blod.StoreError } {
+    let .Some(v) = blod.store.get(mut c, dep, PROGRESS_TABLET, progress_id(id).raw, begin)? else { return Progress { state: "validated", from: begin, todo: [], tables: [], cursor: "", error: "", table: "", checked: blod.Val.empty_obj() } }
+    Progress {
+        state: text(v, "state"), from: std.num.parse_u64(text(v, "from")) ?? 0, todo: blod.store.strings(v, "todo"), tables: blod.store.strings(v, "tables")
+        cursor: text(v, "cursor"), error: text(v, "error"), table: text(v, "table"), checked: at(v, ["checked"])
+    }
+}
+
+/// The tables whose documents must be checked before `schema` can replace `active`.
+priv fn tables_to_check(existing: Option<view blod.store.Component>, active: blod.Val, schema: blod.Val) -> Vec<str> {
+    let out: Vec<str> = []
+    if !blod.store.flag_of(schema, "schemaValidation") { return out }
+    let .Some(component) = existing else { return out }
+    for t in items(schema, "tables") {
+        let name = text(t, "tableName")
+        if component.table(name) is .None { continue }
+        let document = at(t, ["documentType"])
+        if document is .Null || is_type(document, "any") || is_enforced(active, name, document) { continue }
+        out.push(name)
+    }
+    out
+}
+
+/// Whether the active schema already guarantees `document`.
+priv fn is_enforced(active: blod.Val, table: str, document: blod.Val) -> bool {
+    if !blod.store.flag_of(active, "schemaValidation") { return false }
+    let old = document_type(active, table)
+    !(old is .Null) && accepts_no_more(old, document)
+}
+
+priv fn document_type(schema: blod.Val, table: str) -> blod.Val {
+    for t in items(schema, "tables") { if text(t, "tableName") == table { return at(t, ["documentType"]) } }
+    .Null
+}
+
+priv fn table_range(tablet: u32) -> blod.KeyRange {
+    blod.KeyRange { ix: blod.store.IX_BY_ID, lo: blod.store.id_prefix(tablet).into_vec(), hi: .Some(blod.store.id_prefix(tablet + 1).into_vec()) }
+}
+
+/// The error of the first of `rows` that does not fit.
+priv fn first_misfit(rows: [blod.store.Row], table: str, document: blod.Val, component: blod.store.Component) -> Option<str> {
+    for r in rows {
+        if document_mismatch(document, r.doc, .Some(component)) is .Some(why) { return .Some("Document with ID \"${r.id.encode()}\" in table \"$table\" does not match the schema: $why") }
+    }
+    .None
+}
+
+/// Checks the documents of `tables` that changed after `after`, as of `at`.
+priv fn check_changed(mut c: blod.store.Db, meta: blod.store.Meta, component: blod.store.Component, schema: blod.Val, tables: [str], after: u64, at: u64) -> Option<(str, str)> needs { blod.store.Io } fails { blod.StoreError } {
+    if tables.len() == 0 || at <= after { return .None }
+    let seen: Set<Vec<u8>> = Set.new()
+    for commit in blod.store.log_since(mut c, meta.dep, after)? {
+        if commit.0 > at { continue }
+        let p = 0u64
+        let keys = commit.1.clone()
+        while p + 8 <= keys.len() {
+            let ix = std.bytes.load_u32_le(keys, p)
+            let n = std.bytes.load_u32_le(keys, p + 4).to_u64()
+            if p + 8 + n > keys.len() { break }
+            let key: Vec<u8> = keys.view_of()[p + 8..p + 8 + n].to_vec()
+            p += 8 + n
+            if ix != blod.store.IX_BY_ID || key.len() < 4 || !seen.insert(key.clone()) { continue }
+            let tablet = std.bytes.load_u32_be(key, 0)
+            for name in tables {
+                let .Some(t) = component.table(name) else { continue }
+                if t.tablet != tablet { continue }
+                let hi = key.clone()
+                hi.push(0)
+                let rows = blod.store.scan(mut c, meta.dep, blod.KeyRange { ix, lo: key.clone(), hi: .Some(hi) }, at, false, 1)?
+                if first_misfit(rows, name, document_type(schema, name), component) is .Some(why) { return .Some((name.clone(), why)) }
+            }
+        }
+    }
+    .None
+}
+
+/// Checks one more page for the pending schema of `path`. True when there was nothing left to do.
+priv fn advance(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, path: str) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+    let (begin, meta) = snapshot(mut k, mut c, dep)?
+    let .Some(raw) = meta.raw_component(path) else { return true }
+    let .Some(component) = meta.component(path) else { return true }
+    let id = text(at(raw, ["pending"]), "id")
+    let schema = at(raw, ["pending", "schema"])
+    if id == "" { return true }
+    let p = progress_of(mut c, dep, id, begin)?
+    if p.state != "pending" { return true }
+    if p.from + LOG_NS < begin {
+        p.todo = p.tables.clone()
+        p.cursor = ""
+        p.checked = blod.Val.empty_obj()
+        p.from = begin
+    }
+    let bad_one = check_changed(mut c, meta, component, schema, p.tables, p.from, begin)?
+    p.from = begin
+    if bad_one is .None && p.todo.len() > 0 {
+        let name: str = p.todo[0].clone()
+        let rows: Vec<blod.store.Row> = []
+        if component.table(name) is .Some(t) {
+            let range = table_range(t.tablet)
+            if p.cursor != "" { range.lo = pg.decode_bytea_hex("\\x${p.cursor}") ?? range.lo.clone() }
+            rows = blod.store.scan(mut c, dep, range, begin, false, PAGE_ROWS)?
+        }
+        if first_misfit(rows, name, document_type(schema, name), component) is .Some(why) { bad_one = .Some((name.clone(), why)) }
+        p.checked.set(name, .Some(jn(blod.store.num_of(p.checked, name) + rows.len())))
+        if rows.len() == PAGE_ROWS {
+            let next = rows[rows.len() - 1].key.clone()
+            next.push(0)
+            p.cursor = hex(next)
+        } else {
+            p.cursor = ""
+            p.todo = p.todo[1..].to_vec()
+        }
+    }
+    if bad_one is .Some(b) {
+        p.state = "failed"
+        p.table = b.0.clone()
+        p.error = b.1.clone()
+    } else if p.todo.len() == 0 { p.state = "validated" }
+    // If another waiter was faster, its progress counts.
+    let _ = put(mut c, meta, blod.Txn { dep, begin, reads: [progress_key(id), blod.store.meta_range()], writes: [progress_write(id, .Some(p))] })?
+    false
+}
+
+// ---- Indexes ----------------------------------------------------------------------------------
+
+/// Fills indexes that are still `backfilling`, one per call. True when there was none. The store's
+/// housekeeping does this in the background and in pages; until that is merged, waiting does it.
+priv fn fill_index(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+    let (begin, meta) = snapshot(mut k, mut c, dep)?
+    for comp in fields(meta.raw, "components") {
+        for t in fields(comp.val, "tables") {
+            for x in fields(t.val, "indexes") {
+                if text(x.val, "state") != "backfilling" { continue }
+                let raw = meta.raw.clone()
+                edit_index(mut raw, comp.key, t.key, x.key)
+                let tablet = blod.store.num_of(t.val, "tablet").to_u32()
+                let range = table_range(tablet)
+                let whole = range.clone()
+                let write = blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(raw) }
+                let entries = blod.store.entries_of(meta, [write.clone()])
+                loop {
+                    let rows = blod.store.scan(mut c, dep, range, begin, false, 1000)?
+                    for r in rows { entries.push(blod.store.Entry { ix: blod.store.num_of(x.val, "ix").to_u32(), key: blod.store.index_key(blod.store.strings(x.val, "fields"), r.doc), tablet, id: r.id, present: true }) }
+                    if rows.len() < 1000 { break }
+                    range.lo = rows[rows.len() - 1].key.clone()
+                    range.lo.push(0)
+                }
+                let txn = blod.Txn { dep, begin, reads: [blod.store.meta_range(), whole], writes: [write] }
+                // After a conflict the next call begins again.
+                let _: Option<u64> = try { .Some(blod.store.commit(mut c, txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?) } catch {
+                    blod.Conflict { .. } => .None
+                    _ => ?
+                }
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// Takes the `backfilling` state off an index.
+priv fn edit_index(mut raw: blod.Val, component: str, table: str, index: str) {
+    let all = at(raw, ["components"])
+    let comp = at(all, [component.clone()])
+    let tables = at(comp, ["tables"])
+    let t = at(tables, [table.clone()])
+    let indexes = at(t, ["indexes"])
+    let x = at(indexes, [index.clone()])
+    x.set("state", .None)
+    indexes.set(index, .Some(x))
+    t.set("indexes", .Some(indexes))
+    tables.set(table, .Some(t))
+    comp.set("tables", .Some(tables))
+    all.set(component, .Some(comp))
+    raw.set("components", .Some(all))
+}
+
+// ---- Status -----------------------------------------------------------------------------------
+
+/// Where the schemas of a push are, as `wait_for_schema` answers.
+priv fn schema_status(mut c: blod.store.Db, meta: blod.store.Meta, begin: u64, ids: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
+    let status = blod.Val.empty_obj()
+    let complete = true
+    let .Obj(wanted_ids) = ids else { return jo([("type", js("complete"))]) }
+    for w in wanted_ids {
+        let .Str(id) = w.val else { continue }
+        let raw: blod.Val = match meta.raw_component(w.key) { .Some(r) => r.to_owned(), .None => .Null }
+        let valid = text(raw, "schemaId") == id
+        if !valid {
+            if text(at(raw, ["pending"]), "id") != id { return jo([("type", js("raceDetected"))]) }
+            let p = progress_of(mut c, meta.dep, id, begin)?
+            if p.state == "failed" { return jo([("type", js("failed")), ("error", js(p.error)), ("componentPath", js(w.key)), ("tableName", js(p.table))]) }
+            valid = p.state == "validated"
+        }
+        let (done, total) = index_counts(raw)
+        if !valid || done < total { complete = false }
+        status.set(w.key, .Some(jo([("schemaValidationComplete", .Bool(valid)), ("indexesComplete", jn(done)), ("indexesTotal", jn(total))])))
+    }
+    if complete { jo([("type", js("complete"))]) } else { jo([("type", js("inProgress")), ("components", status)]) }
+}
+
+/// How many indexes that are not staged are ready, and how many there are.
+priv fn index_counts(raw: blod.Val) -> (u64, u64) {
+    let done = 0u64
+    let total = 0u64
+    for t in fields(raw, "tables") {
+        for x in fields(t.val, "indexes") {
+            if x.key == "by_creation_time" || is_staged(x.key, x.val) { continue }
+            total += 1
+            if text(x.val, "state") != "backfilling" { done += 1 }
+        }
+    }
+    (done, total)
+}
+
+/// Works on the schemas `ids` until they are ready or `timeout_ms` is over.
+priv fn wait_for(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ids: blod.Val, timeout_ms: u64) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError } {
+    let stop = std.sys.Clock.now() + std.num.min(timeout_ms, MAX_WAIT_MS) * 1_000_000
+    loop {
+        let (begin, meta) = snapshot(mut k, mut c, dep)?
+        let status = schema_status(mut c, meta, begin, ids)?
+        if text(status, "type") != "inProgress" || std.sys.Clock.now() > stop { return status }
+        let idle = true
+        if ids is .Obj(all) { for w in all { if w.val is .Str(_) && !advance(mut k, mut c, dep, w.key)? { idle = false } } }
+        if !fill_index(mut k, mut c, dep)? { idle = false }
+        if idle { std.sys.Clock.sleep(std.time.millis(20)) }
+    }
+}
+
+const MAX_WAIT_MS: u64 = 60000

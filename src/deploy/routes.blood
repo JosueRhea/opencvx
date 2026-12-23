@@ -1,0 +1,99 @@
+/// The administration routes: which path does what, and what its body looks like.
+namespace blod.deploy
+
+const KEY_SHAPE: str = "{adminKey:s}"
+const WAIT_SHAPE: str = "{adminKey:s,schemaChange:{allocatedComponentIds:*,schemaIds:*,indexDiffs:*?},timeoutMs:n?,dryRun:b?}"
+const FINISH_SHAPE: str = "{adminKey:s,startPush:{environmentVariables:*,externalDepsId:*?,componentDefinitionPackages:*,appAuth:*,analysis:*,app:*,schemaChange:{allocatedComponentIds:*,schemaIds:*}},dryRun:b?}"
+const COMPLETED_SHAPE: str = "{adminKey:s,spans:[*]}"
+const URL_SHAPE: str = "{requestDestination:=convexCloud|convexSite;,url:s?}"
+const DEFAULT_WAIT_MS: f64 = 10000.0
+
+/// Answers an administration request as JSON text, the empty text being an empty answer. `None`
+/// when the path is none of these.
+pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, r: blod.net.Request, body: str) -> Option<str> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let path = r.path()
+    let dep = d.id
+    // Routes that carry the key in their body.
+    if r.method == "POST" {
+        let shape: Option<str> = match path {
+            "/api/get_config" | "/api/get_config_hashes" => .Some(KEY_SHAPE)
+            "/api/prepare_schema" => .Some(PREPARE_SHAPE)
+            "/api/push_config" => .Some(CONFIG_SHAPE)
+            "/api/deploy2/start_push" | "/api/deploy2/evaluate_push" | "/api/deploy2/evaluate_schema" => .Some(start_shape())
+            "/api/deploy2/wait_for_schema" => .Some(WAIT_SHAPE)
+            "/api/deploy2/finish_push" => .Some(FINISH_SHAPE)
+            "/api/deploy2/report_push_completed" => .Some(COMPLETED_SHAPE)
+            _ => .None
+        }
+        if shape is .Some(shape) {
+            let b = read_body(body, shape)?
+            if !std.crypto.ct_eq(text(b, "adminKey"), blod.http.admin_key(d)) { fail bad_admin_key() }
+            let answer: blod.Val = match path {
+                "/api/get_config" => get_config(mut k, mut c, dep)?
+                "/api/get_config_hashes" => get_config_hashes(mut k, mut c, dep)?
+                "/api/prepare_schema" => prepare_schema(mut k, mut c, dep, b)?
+                "/api/push_config" => push_config(mut k, mut c, hub, dep, b)?
+                "/api/deploy2/start_push" => start_push(mut k, mut c, hub, dep, b, false)?
+                "/api/deploy2/evaluate_push" => start_push(mut k, mut c, hub, dep, b, true)?
+                "/api/deploy2/evaluate_schema" => evaluate_schemas(mut k, mut c, dep, b)?
+                "/api/deploy2/wait_for_schema" => {
+                    let limit = match at(b, ["timeoutMs"]) { .Num(n) => n, _ => DEFAULT_WAIT_MS }
+                    wait_for(mut k, mut c, dep, at(b, ["schemaChange", "schemaIds"]), std.num.max(std.num.min(limit, MAX_WAIT_MS.to_f64()), 0.0).to_u64())?
+                }
+                "/api/deploy2/finish_push" => try { finish_push(mut k, mut c, hub, dep, at(b, ["startPush"]), blod.store.flag_of(b, "dryRun"))? } catch {
+                    blod.ApiError { status, code, message } => fail while_pushing(blod.ApiError { status, code, message })
+                    _ => ?
+                }
+                _ => .Null
+            }
+            return .Some(answer.json())
+        }
+    }
+    // Routes that carry it in a header. Some exist with and without a version.
+    let plain = if path.starts_with("/api/v1/") { "/api/${path["/api/v1/".len()..]}" } else { path.clone() }
+    let known = match "${r.method} $plain" {
+        "GET /api/list_environment_variables" | "POST /api/update_environment_variables" | "POST /api/update_canonical_url" => true
+        "GET /api/get_canonical_urls" | "GET /api/deployment_info" | "GET /api/environment_variables" | "PATCH /api/environment_variables" | "POST /api/pause_deployment" | "POST /api/unpause_deployment" => plain != path
+        "GET /api/get_indexes" | "POST /api/delete_component" => plain == path
+        _ => r.method == "GET" && path.starts_with("/api/schema_state/")
+    }
+    if !known { return .None }
+    let shape: Option<str> = match "${r.method} $plain" {
+        "POST /api/update_environment_variables" => .Some(CHANGES_SHAPE)
+        "PATCH /api/environment_variables" => .Some(PATCH_SHAPE)
+        "POST /api/update_canonical_url" => .Some(URL_SHAPE)
+        "POST /api/delete_component" => .Some("{componentId:s?}")
+        _ => .None
+    }
+    let b: blod.Val = match shape { .Some(s) => read_body(body, s)?, .None => .Null }
+    check_header_key(d, r)?
+    match "${r.method} $plain" {
+        "GET /api/list_environment_variables" => return .Some(list_variables(snapshot(mut k, mut c, dep)?.1).json())
+        "GET /api/environment_variables" => return .Some(list_variables_v1(snapshot(mut k, mut c, dep)?.1).json())
+        "PATCH /api/environment_variables" => return .Some(change_variables(mut k, mut c, dep, items(b, "changes"), blod.store.flag_of(b, "dryRun"))?.json())
+        "POST /api/update_environment_variables" => { let _ = change_variables(mut k, mut c, dep, items(b, "changes"), false)? }
+        "GET /api/get_canonical_urls" => return .Some(canonical_urls(settled(mut k, mut c, hub, dep)?.1).json())
+        "POST /api/update_canonical_url" => set_canonical_url(mut k, mut c, hub, dep, b)?
+        "GET /api/deployment_info" => return .Some("{\"kind\":\"selfHosted\"}")
+        "POST /api/pause_deployment" => set_paused(mut k, mut c, dep, true)?
+        "POST /api/unpause_deployment" => set_paused(mut k, mut c, dep, false)?
+        "GET /api/get_indexes" => {
+            let (_, meta) = snapshot(mut k, mut c, dep)?
+            let app: blod.Val = match meta.raw_component("") { .Some(x) => x.to_owned(), .None => .Null }
+            return .Some(jo([("indexes", component_indexes(app))]).json())
+        }
+        "POST /api/delete_component" => delete_component(mut k, mut c, dep, text(b, "componentId"))?
+        _ => return .Some(schema_state(mut k, mut c, dep, path["/api/schema_state/".len()..].clone())?.json())
+    }
+    .Some("")
+}
+
+priv fn bad_admin_key() -> blod.ApiError { blod.ApiError { status: 401, code: "BadAdminKey", message: "The provided admin key was invalid for this instance" } }
+
+/// The key of the `Authorization` header. Behind a colon it may say whom the administrator acts as.
+priv fn check_header_key(d: blod.store.Deployment, r: blod.net.Request) fails { blod.ApiError } {
+    let given: str = match r.header("authorization") { .Some(a) => if a.starts_with("Convex ") { a["Convex ".len()..].clone() } else { "" }, .None => "" }
+    if given == "" { fail blod.ApiError { status: 403, code: "BadDeployKey", message: "The provided deploy key was invalid for this deployment. Double check that the environment this key was generated for matches the desired deployment." } }
+    if (try given.find(":")).ok() is .Some(end) { given = given[0..end].clone() }
+    if !std.crypto.ct_eq(given, blod.http.admin_key(d)) { fail bad_admin_key() }
+}

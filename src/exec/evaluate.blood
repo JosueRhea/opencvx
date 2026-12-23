@@ -1,0 +1,33 @@
+/// Runs trusted code around pushed modules, before they are deployed and without a database.
+namespace blod.exec
+
+/// Imports `path` from a pack of modules and calls its export `run`, whose `invokeAction` gives a
+/// string. System calls are never answered, so waiting for one ends in an error like any other.
+pub fn evaluate(mut k: Caches, pack: [u8], path: str, args: str, env: str, cpu_ms: u64) -> Result<str, str> needs { Env } {
+    let bundle = "\\x${std.enc.hex_str(std.crypto.sha256(pack))}"
+    if Jsx.bundle_has(bundle) == 0 && Jsx.bundle_put(bundle, pack) != 0 { return .Err("The modules cannot be read") }
+    let h = pool_take(mut k.pool)
+    let target = Target { path: path.clone(), name: "run", bundle, env: env.clone() }
+    let st = Jsx.begin(h, target.bundle, init_text(target, "action", args, wall_ms(), 0), cpu_ms)
+    let result: Option<Result<str, str>> = .None
+    let healthy = true
+    while result is .None {
+        if st == OK { st = Jsx.pump(h, cpu_ms + 1000) }
+        if st != MESSAGES {
+            healthy = false
+            result = .Some(.Err(match st {
+                TIMEOUT | WAITING => "Function execution timed out (maximum duration: ${cpu_ms / 1000}s)"
+                _ => death(st, h, false).message
+            }))
+            break
+        }
+        for m in messages(h).items {
+            if blod.store.text_of(m, "t") == "done" {
+                result = .Some(match finish(m) { .Ok(s) => .Ok(s), .Err(e) => .Err(e.message) })
+            }
+        }
+        st = OK
+    }
+    pool_give(mut k.pool, h, healthy)
+    result ?? .Err("no result")
+}

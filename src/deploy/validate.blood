@@ -1,0 +1,338 @@
+/// Validators, in the JSON form that `v.object(..).json` has: printing, checking values against
+/// them, and comparing two of them.
+namespace blod.deploy
+
+priv fn is_type(v: blod.Val, name: str) -> bool { text(v, "type") == name }
+
+/// The variants of a validator: those of a union, or itself.
+priv fn cases(v: blod.Val) -> Vec<blod.Val> { if is_type(v, "union") { items(v, "value") } else { [v.clone()] } }
+
+priv fn is_optional(field: blod.Val) -> bool { blod.store.flag_of(field, "optional") }
+
+// ---- Printing ---------------------------------------------------------------------------------
+
+/// A validator the way a developer writes it.
+priv fn show_validator(v: blod.Val) -> str {
+    match text(v, "type") {
+        "id" => "v.id(\"${text(v, "tableName")}\")"
+        "number" => "v.float64()"
+        "bigint" => "v.int64()"
+        "commitTs" => "v.commitTs()"
+        "map" | "set" => "v.any()"
+        "literal" => "v.literal(${show_literal(at(v, ["value"]))})"
+        "array" => "v.array(${show_validator(at(v, ["value"]))})"
+        "record" => "v.record(${show_validator(at(v, ["keys"]))}, ${show_validator(at(v, ["values", "fieldType"]))})"
+        "union" => {
+            let parts: Vec<str> = []
+            for x in items(v, "value") { parts.push(show_validator(x)) }
+            "v.union(${join(parts, ", ")})"
+        }
+        "object" => {
+            let parts: Vec<str> = []
+            for f in fields(v, "value") {
+                let inner = show_validator(at(f.val, ["fieldType"]))
+                parts.push(if is_optional(f.val) { "${f.key}: v.optional($inner)" } else { "${f.key}: $inner" })
+            }
+            "v.object({${join(parts, ", ")}})"
+        }
+        "function" => {
+            let parts: Vec<str> = []
+            if is_set(v, "fnType") { parts.push("fnType: \"${text(v, "fnType")}\"") }
+            if is_set(v, "args") { parts.push("args: ${show_validator(at(v, ["args"]))}") }
+            if is_set(v, "returns") { parts.push("returns: ${show_validator(at(v, ["returns"]))}") }
+            if parts.len() == 0 { "v.function()" } else { "v.function({ ${join(parts, ", ")} })" }
+        }
+        other => "v.$other()"
+    }
+}
+
+priv fn show_literal(v: blod.Val) -> str {
+    match v {
+        .Int(_) => "<bigint>"
+        .Num(_) => show_value(v)
+        other => other.json()
+    }
+}
+
+/// A value the way error messages show it.
+priv fn show_value(v: blod.Val) -> str {
+    match v {
+        .Num(x) => {
+            let out = ""
+            if x != x { return "NaN" }
+            if x - x != 0.0 { return if x > 0.0 { "Infinity" } else { "-Infinity" } }
+            if x > -9007199254740992.0 && x < 9007199254740992.0 && x.to_i64().to_f64() == x {
+                if x == 0.0 && x.to_bits() != 0 { return "-0.0" }
+                out.push_i64(x.to_i64())
+                out.push(".0")
+            } else { out.push_f64_shortest(x) }
+            out
+        }
+        .Int(n) => "${n}n"
+        .Bin(b) => "Bytes(${std.enc.base64_str(b, .Standard)})"
+        .List(xs) => {
+            let parts: Vec<str> = []
+            for x in xs { parts.push(show_value(x)) }
+            "[${join(parts, ", ")}]"
+        }
+        .Obj(fs) => {
+            let parts: Vec<str> = []
+            for f in fs { parts.push("${if is_identifier(f.key) { f.key.clone() } else { blod.sync.quote(f.key) }}: ${show_value(f.val)}") }
+            "{${join(parts, ", ")}}"
+        }
+        other => other.json()
+    }
+}
+
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+/// Letters, digits and underscores, not beginning with a digit.
+priv fn is_identifier(name: str) -> bool {
+    if name.len() == 0 || is_digit(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !is_letter(c) && !is_digit(c) && c != '_' { return false }
+    }
+    true
+}
+
+// ---- Checking values --------------------------------------------------------------------------
+
+/// Why `x` does not fit `v`, or nothing. `path` is where in the document `x` is. `tables` says
+/// which table the number inside an ID stands for.
+priv fn mismatch(v: blod.Val, x: blod.Val, path: str, tables: Option<view blod.store.Component>) -> Option<str> {
+    let place = if path == "" { "" } else { "Path: $path" }
+    let fits = match text(v, "type") {
+        "any" | "map" | "set" => true
+        "null" => x is .Null
+        "number" => x is .Num(_)
+        "bigint" | "commitTs" => x is .Int(_)
+        "boolean" => x is .Bool(_)
+        "string" => x is .Str(_)
+        "bytes" => x is .Bin(_)
+        "function" => match x { .Str(s) => s.starts_with("function://"), _ => false }
+        "id" => {
+            let want = text(v, "tableName")
+            match table_named_by(x, tables) {
+                .None => false
+                .Some(found) => {
+                    if found == want { return .None }
+                    let id = match x { .Str(s) => s.clone(), _ => "" }
+                    return .Some("Found ID \"$id\" from table `$found`, which does not match the table name in validator `v.id(\"$want\")`.$place")
+                }
+            }
+        }
+        "literal" => {
+            let want = at(v, ["value"])
+            if want == x { return .None }
+            return .Some("`${show_value(x)}` does not match literal validator `v.literal(${show_literal(want)})`.$place")
+        }
+        "array" => match x {
+            .List(xs) => {
+                let inner = at(v, ["value"])
+                for i in 0..xs.len() { if mismatch(inner, xs[i], "$path[$i]", tables) is .Some(why) { return .Some(why) } }
+                return .None
+            }
+            _ => false
+        }
+        "record" => match x {
+            .Obj(fs) => {
+                let keys = at(v, ["keys"])
+                let values = at(v, ["values", "fieldType"])
+                for f in fs {
+                    if mismatch(keys, .Str(f.key.clone()), "$path.keys()", tables) is .Some(why) { return .Some(why) }
+                    if mismatch(values, f.val, "$path.values()", tables) is .Some(why) { return .Some(why) }
+                }
+                return .None
+            }
+            _ => false
+        }
+        "object" => match x {
+            .Obj(fs) => {
+                let wanted = fields(v, "value")
+                let tail = "\n$place\nObject: ${show_value(x)}\nValidator: ${show_validator(v)}"
+                for w in wanted {
+                    match x.field(w.key) {
+                        .Some(inner) => if mismatch(at(w.val, ["fieldType"]), inner, "$path.${w.key}", tables) is .Some(why) { return .Some(why) }
+                        .None => if !is_optional(w.val) { return .Some("Object is missing the required field `${w.key}`. Consider wrapping the field validator in `v.optional(...)` if this is expected.$tail") }
+                    }
+                }
+                for f in fs { if wanted.find_index({ w => w.key == f.key }) is .None { return .Some("Object contains extra field `${f.key}` that is not in the validator.$tail") } }
+                return .None
+            }
+            _ => false
+        }
+        "union" => {
+            let options = items(v, "value")
+            if options.len() == 1 { return mismatch(options[0], x, path, tables) }
+            let any = false
+            for o in options { if mismatch(o, x, path, tables) is .None { any = true } }
+            any
+        }
+        _ => false
+    }
+    if fits { return .None }
+    .Some("Value does not match validator.\n$place\nValue: ${show_value(x)}\nValidator: ${show_validator(v)}")
+}
+
+priv fn table_named_by(x: blod.Val, tables: Option<view blod.store.Component>) -> Option<str> {
+    let .Str(s) = x else { return .None }
+    let .Some(id) = blod.DocId.decode(s) else { return .None }
+    let .Some(c) = tables else { return .None }
+    match c.table_of(id.table) { .Some(t) => .Some(t.name.clone()), .None => .None }
+}
+
+/// Why a stored document does not fit its table's validator. System fields are not part of it.
+pub fn document_mismatch(validator: blod.Val, doc: blod.Val, tables: Option<view blod.store.Component>) -> Option<str> {
+    if validator is .Null || is_type(validator, "any") { return .None }
+    let own: Vec<blod.Field> = []
+    if doc is .Obj(fs) { for f in fs { if !f.key.starts_with("_") { own.push(f.clone()) } } }
+    mismatch(validator, .Obj(own), "", tables)
+}
+
+// ---- Comparing validators ---------------------------------------------------------------------
+
+/// Whether everything `a` accepts is accepted by `b`. It may say no when the answer is yes: then
+/// documents are checked that need not be.
+priv fn accepts_no_more(a: blod.Val, b: blod.Val) -> bool {
+    if a == b || is_type(b, "any") { return true }
+    let ka = text(a, "type")
+    let kb = text(b, "type")
+    if ka == "union" {
+        for x in items(a, "value") { if !accepts_no_more(x, b) { return false } }
+        return true
+    }
+    if kb == "union" {
+        for x in items(b, "value") { if accepts_no_more(a, x) { return true } }
+        return ka == "boolean" && accepts_no_more(boolean(true), b) && accepts_no_more(boolean(false), b)
+    }
+    match ka {
+        "array" => kb == "array" && accepts_no_more(at(a, ["value"]), at(b, ["value"]))
+        "object" => {
+            if kb != "object" { return false }
+            let old = at(a, ["value"])
+            let new = at(b, ["value"])
+            for f in fields(a, "value") { if new.field(f.key) is .None { return false } }
+            for f in fields(b, "value") {
+                let ok = match old.field(f.key) {
+                    .None => is_optional(f.val)
+                    .Some(o) => (is_optional(f.val) || !is_optional(o)) && accepts_no_more(at(o, ["fieldType"]), at(f.val, ["fieldType"]))
+                }
+                if !ok { return false }
+            }
+            true
+        }
+        "literal" => match at(a, ["value"]) { .Str(_) => kb == "string", .Num(_) => kb == "number", .Int(_) => kb == "bigint" || kb == "commitTs", .Bool(_) => kb == "boolean", _ => false }
+        "id" => kb == "string"
+        "function" => kb == "string" || kb == "function"
+        "bigint" | "commitTs" => kb == "bigint" || kb == "commitTs"
+        _ => false
+    }
+}
+
+priv fn boolean(b: bool) -> blod.Val { jo([("type", js("literal")), ("value", .Bool(b))]) }
+
+/// Whether documents that fit can have something at this path.
+priv fn can_hold(v: blod.Val, path: [str]) -> bool {
+    if path.len() == 0 { return true }
+    match text(v, "type") {
+        "any" | "map" | "set" => true
+        "union" => {
+            for x in items(v, "value") { if can_hold(x, path) { return true } }
+            false
+        }
+        "object" => match at(v, ["value"]).field(path[0]) { .Some(f) => can_hold(at(f, ["fieldType"]), path[1..]), .None => false }
+        _ => false
+    }
+}
+
+/// Whether documents that fit can have an array of numbers at this path.
+priv fn can_hold_vector(v: blod.Val, path: [str]) -> bool {
+    if is_type(v, "any") { return true }
+    if is_type(v, "union") {
+        for x in items(v, "value") { if can_hold_vector(x, path) { return true } }
+        return false
+    }
+    if path.len() == 0 { return is_type(v, "array") && accepts_no_more(jo([("type", js("number"))]), at(v, ["value"])) }
+    if !is_type(v, "object") { return false }
+    match at(v, ["value"]).field(path[0]) { .Some(f) => can_hold_vector(at(f, ["fieldType"]), path[1..]), .None => false }
+}
+
+/// Whether environment variables, which are strings, can be declared with it.
+priv fn is_stringlike(v: blod.Val) -> bool {
+    match text(v, "type") {
+        "string" => true
+        "literal" => at(v, ["value"]) is .Str(_)
+        "union" => {
+            for x in items(v, "value") { if !is_stringlike(x) { return false } }
+            true
+        }
+        _ => false
+    }
+}
+
+// ---- Accepting validators ---------------------------------------------------------------------
+
+/// Checks that `v` is a validator and brings it into the form the server stores.
+priv fn read_validator(v: blod.Val) -> blod.Val fails { blod.ApiError } {
+    let kind = text(v, "type")
+    match kind {
+        "null" | "number" | "bigint" | "commitTs" | "boolean" | "string" | "bytes" | "any" => jo([("type", js(kind))])
+        "map" | "set" => jo([("type", js("any"))])
+        "id" => {
+            if !(at(v, ["tableName"]) is .Str(_)) { fail bad_json() }
+            jo([("type", js(kind)), ("tableName", at(v, ["tableName"]))])
+        }
+        "literal" => {
+            if v.field("value") is .None { fail bad_json() }
+            jo([("type", js(kind)), ("value", at(v, ["value"]))])
+        }
+        "array" => jo([("type", js(kind)), ("value", read_validator(at(v, ["value"]))?)])
+        "record" => {
+            let keys = read_validator(at(v, ["keys"]))?
+            let values = read_field(at(v, ["values"]))?
+            if !accepts_no_more(keys, jo([("type", js("string"))])) {
+                fail bad("InvalidRecordType", "Records can only have string keys. Your validator contains a record with key typed as `${show_validator(keys)}`, which is not a subtype of `v.string()`")
+            }
+            for k in cases(keys) { if is_type(k, "literal") { fail bad("InvalidRecordType", "Records cannot have string literal keys") } }
+            if is_optional(values) { fail bad("InvalidRecordType", "Records cannot have optional values") }
+            jo([("type", js(kind)), ("keys", keys), ("values", values)])
+        }
+        "object" => {
+            let out = blod.Val.empty_obj()
+            if !(at(v, ["value"]) is .Obj(_)) { fail bad_json() }
+            for f in fields(v, "value") {
+                check_field_name(f.key)?
+                out.set(f.key, .Some(read_field(f.val)?))
+            }
+            jo([("type", js(kind)), ("value", out)])
+        }
+        "union" => {
+            let out: Vec<blod.Val> = []
+            if !(at(v, ["value"]) is .List(_)) { fail bad_json() }
+            for x in items(v, "value") { out.push(read_validator(x)?) }
+            jo([("type", js(kind)), ("value", .List(out))])
+        }
+        "function" => {
+            let out = jo([("type", js(kind))])
+            if is_set(v, "fnType") { out.set("fnType", .Some(at(v, ["fnType"]))) }
+            if is_set(v, "args") { out.set("args", .Some(read_validator(at(v, ["args"]))?)) }
+            if is_set(v, "returns") { out.set("returns", .Some(read_validator(at(v, ["returns"]))?)) }
+            out
+        }
+        _ => fail bad_json()
+    }
+}
+
+priv fn read_field(v: blod.Val) -> blod.Val fails { blod.ApiError } {
+    let .Bool(optional) = at(v, ["optional"]) else { fail bad_json() }
+    jo([("fieldType", read_validator(at(v, ["fieldType"]))?), ("optional", .Bool(optional))])
+}
+
+priv fn bad_json() -> blod.ApiError { bad("InvalidJson", "Invalid JSON") }
+
+priv fn check_field_name(name: str) fails { blod.ApiError } {
+    if name.starts_with("$$") { fail bad("InvalidSchema", "Field name $name starts with '$$', which is reserved.") }
+    if name == "" { fail bad("InvalidSchema", "Field name cannot be empty") }
+}

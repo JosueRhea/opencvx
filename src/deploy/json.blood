@@ -1,0 +1,122 @@
+/// Small tools for building and reading JSON documents.
+namespace blod.deploy
+
+pub fn bad(code: str, message: str) -> blod.ApiError { blod.ApiError { status: 400, code: code.clone(), message: message.clone() } }
+
+/// An object out of `(key, value)` pairs.
+priv fn jo(pairs: [(str, blod.Val)]) -> blod.Val {
+    let out = blod.Val.empty_obj()
+    for p in pairs { out.set(p.0, .Some(p.1.clone())) }
+    out
+}
+
+priv fn js(text: str) -> blod.Val { .Str(text.clone()) }
+priv fn jn(n: u64) -> blod.Val { .Num(n.to_f64()) }
+
+priv fn strs(xs: [str]) -> blod.Val {
+    let out: Vec<blod.Val> = []
+    for x in xs { out.push(.Str(x.clone())) }
+    .List(out)
+}
+
+/// The value under `keys` inside `v`, or null.
+priv fn at(v: blod.Val, keys: [str]) -> blod.Val {
+    let here = v.clone()
+    for k in keys {
+        here = match here.field(k) { .Some(x) => x.to_owned(), .None => .Null }
+    }
+    here
+}
+
+priv fn text(v: blod.Val, key: str) -> str { blod.store.text_of(v, key) }
+
+priv fn items(v: blod.Val, key: str) -> Vec<blod.Val> {
+    match v.field(key) { .Some(xs) => match xs { .List(list) => list.clone(), _ => [] }, .None => [] }
+}
+
+/// The fields of the object at `key`.
+priv fn fields(v: blod.Val, key: str) -> Vec<blod.Field> {
+    match v.field(key) { .Some(xs) => match xs { .Obj(list) => list.clone(), _ => [] }, .None => [] }
+}
+
+priv fn is_set(v: blod.Val, key: str) -> bool {
+    match v.field(key) { .Some(x) => !(x is .Null), .None => false }
+}
+
+/// JSON that arrived inside a string.
+priv fn parsed(v: blod.Val) -> blod.Val {
+    match v { .Str(t) => blod.Val.parse(t) ?? .Null, other => other.clone() }
+}
+
+priv fn by_text(key: str, a: blod.Val, b: blod.Val) -> std.Ordering { text(a, key).cmp(text(b, key)) }
+
+priv fn has_str(xs: [str], x: str) -> bool {
+    for y in xs { if y == x { return true } }
+    false
+}
+
+priv fn join(xs: [str], between: str) -> str {
+    let out = ""
+    for i in 0..xs.len() {
+        if i > 0 { out.push(between) }
+        out.push(xs[i])
+    }
+    out
+}
+
+priv fn hex(b: [u8]) -> str { std.enc.hex_str(b) }
+
+/// Fields of schemas and validators in the order the official server writes them. Its answers
+/// contain whole schemas as text, so the order is visible.
+const ORDER: [str; 25] = [
+    "tables", "schemaValidation", "type", "fnType", "args", "returns", "tableName", "indexDescriptor", "searchField", "vectorField"
+    "dimensions", "dimension", "indexes", "stagedDbIndexes", "searchIndexes", "stagedSearchIndexes", "vectorIndexes", "stagedVectorIndexes"
+    "documentType", "stagedDocumentType", "fields", "filterFields", "keys", "fieldType", "optional"
+]
+
+priv fn rank(key: str) -> u64 {
+    for i in 0..ORDER.len() { if ORDER[i] == key { return i } }
+    ORDER.len()
+}
+
+/// The text of a schema or validator.
+priv fn ordered(v: blod.Val) -> str {
+    let out = ""
+    push_ordered(mut out, v, false)
+    out
+}
+
+/// `named` means that the keys are names a developer chose, which stay sorted.
+priv fn push_ordered(mut out: str, v: blod.Val, named: bool) {
+    match v {
+        .Obj(fields) => {
+            let sorted = fields.clone()
+            if !named { sorted.sort_by({ a, b => rank(a.key).cmp(rank(b.key)) }) }
+            let object = !named && text(v, "type") == "object"
+            let literal = !named && text(v, "type") == "literal"
+            out.push("{")
+            for i in 0..sorted.len() {
+                if i > 0 { out.push(",") }
+                out.push(blod.sync.quote(sorted[i].key))
+                out.push(":")
+                // The number in a literal is a float, and is written like one.
+                if literal && sorted[i].val is .Num(n) && n == n.floor() && n.abs() < 1e15 {
+                    out.push("${n.to_i64()}.0")
+                    continue
+                }
+                push_ordered(mut out, sorted[i].val, object && sorted[i].key == "value")
+            }
+            out.push("}")
+        }
+        .List(xs) => {
+            out.push("[")
+            for i in 0..xs.len() {
+                if i > 0 { out.push(",") }
+                push_ordered(mut out, xs[i], false)
+            }
+            out.push("]")
+        }
+        other => out.push(other.json())
+    }
+}
+

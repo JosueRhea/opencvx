@@ -18,7 +18,8 @@ const admin = (t) => async (method, url, body, key = t.target.adminKey) => {
 };
 const system = (t) => (path, args = {}, componentPath) => admin(t)("POST", "/api/query", { path, args, format: "json", ...(componentPath ? { componentPath } : {}) });
 // IDs are random, so they must not decide the order.
-const orderKey = (x) => (typeof x?.path === "string" ? x.path : JSON.stringify(x));
+const canonical = (x) => JSON.stringify(x, (_, v) => (v && typeof v === "object" && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).sort(([a], [b]) => (a < b ? -1 : 1))) : v));
+const orderKey = (x) => (typeof x?.path === "string" ? x.path : canonical(x));
 const rows = (xs) => (Array.isArray(xs) ? [...xs].sort((a, b) => orderKey(a).localeCompare(orderKey(b))) : xs);
 
 const restore = (t) => t.cli("restore the app", ["deploy", "--typecheck", "disable", "--codegen", "disable", "-y"]);
@@ -40,6 +41,15 @@ const tidy = (v) => {
   const out = {};
   for (const [k, x] of Object.entries(v)) out[k] = /^(importPhaseRngSeed|importPhaseUnixTimestamp|sha256|storageKey|unzippedSizeBytes|zippedSizeBytes|hash|schemaIds|allocatedComponentIds)$/.test(k) ? (x && typeof x === "object" ? Object.keys(x) : `<${k}>`) : /_indexes$|^indexes$/.test(k) ? rows(x) : tidy(x);
   return out;
+};
+
+// IDs in the CLI's output: some end in what looks like a duration, and columns are as wide as
+// their longest value.
+const plainIds = async (t, f) => {
+  const { rec } = t;
+  const clean = (l) => l.replace(/\b[0-9a-z]{24,37}(<dur>)?/g, "ID").replace(/ {2,}/g, " ").replace(/[-─]{4,}/g, "----");
+  t.rec = (label, value) => rec(label, Array.isArray(value?.out) ? { ...value, out: value.out.map(clean), err: value.err?.map(clean) } : value);
+  try { return await f(); } finally { t.rec = rec; }
 };
 
 export const scenarios = {
@@ -207,7 +217,8 @@ export const scenarios = {
     await t.try("bad: version", () => start(app(small, { udfServerVersion: "nope" }), { dryRun: true }));
     await t.try("bad: old version", async () => { const r = await start(app(small, { udfServerVersion: "0.1.0" }), { dryRun: true }); return r.status === 200 ? 200 : r; });
     await t.try("bad: unknown unchanged module", () => start(app(small, { unchangedModuleHashes: [{ path: "zzz.js", environment: "isolate", sha256: "00".repeat(32) }] }), { dryRun: true }));
-    await t.try("bad: no app", () => go("POST", "/api/deploy2/start_push", { adminKey: t.target.adminKey }));
+    // Keys differ in length, so the column does too.
+    await t.try("bad: no app", async () => { const r = await go("POST", "/api/deploy2/start_push", { adminKey: t.target.adminKey }); r.body.message = r.body.message.replace(/column \d+/, "column N"); return r; });
     for (const [label, body] of Object.entries({ "schema throws": "throw new Error('in schema');", "schema without default": "export const x = 1;", "schema not a schema": "export default 5;", "schema not JSON": "export default { export: () => '{' };", "schema reads env": "export default { export: () => process.env.X };", "schema imports": "import './a.js'; export default {};" })) {
       await t.try(`bad: ${label}`, () => start(app(small, { schema: mod("schema.js", body) }), { dryRun: true }));
       await t.try(`evaluate: ${label}`, () => go("POST", "/api/deploy2/evaluate_schema", push(t, app([], { schema: mod("schema.js", body) }))));
@@ -284,7 +295,8 @@ export const scenarios = {
     await whole("indexes again", [table("shapes", any, [ix("by_kind", "kind"), ix("by_two", "kind", "r")]), table("fresh", obj({ a: "string" }), [ix("by_a", "a")])]);
     await whole("index changed and removed", [table("shapes", any, [ix("by_kind", "r")]), table("fresh", obj({ a: "string" }))]);
     await whole("staged index", [table("shapes", any, [ix("by_kind", "r")], { stagedDbIndexes: [ix("by_later", "side")] })]);
-    await t.try("staged is listed", async () => rows((await sys("_system/frontend/indexes", { tableName: "shapes", tableNamespace: null })).body.value));
+    // Nobody waits for a staged index, so its backfill may still be running.
+    await t.try("staged is listed", async () => { for (let i = 0; ; i++) { const xs = (await sys("_system/frontend/indexes", { tableName: "shapes", tableNamespace: null })).body.value; if (i === 200 || !xs.some((x) => x.backfill.state === "backfilling")) return rows(xs); await sleep(50); } });
     await whole("staged index enabled", [table("shapes", any, [ix("by_kind", "r"), ix("by_later", "side")])]);
     await whole("index disabled", [table("shapes", any, [ix("by_later", "side")], { stagedDbIndexes: [ix("by_kind", "r")] })]);
     await whole("search and vector", [table("shapes", any, [], { searchIndexes: [{ indexDescriptor: "s", searchField: "kind", filterFields: ["r"] }], vectorIndexes: [{ indexDescriptor: "v", vectorField: "e", dimensions: 3, filterFields: [] }] })]);
@@ -364,7 +376,7 @@ export const scenarios = {
     await t.cli("run system table missing", ["data", "nothing_here"]);
     await t.http.mutation("db:clear", { table: "imported" });
     await t.http.mutation("db:insertMany", { table: "imported", docs: [{ name: "d1", value: 1 }, { name: "d2", value: 2.5 }] });
-    for (const format of ["pretty", "json", "jsonArray", "jsonl", "jsonLines", "csv"]) await t.cli(`data ${format}`, ["data", "imported", "--limit", "2", "--order", "desc", "--format", format]);
+    for (const format of ["pretty", "json", "jsonArray", "jsonl", "jsonLines", "csv"]) await plainIds(t, () => t.cli(`data ${format}`, ["data", "imported", "--limit", "2", "--order", "desc", "--format", format]));
     await t.cli("data unknown component", ["data", "--component", "nope"]);
     const { rec } = t;
     t.rec = (label, value) => rec(label, { ...value, out: value.out.map((l) => l.replace(/\d+\.json/, "N.json")) });
@@ -376,7 +388,7 @@ export const scenarios = {
     const schema = originals["schema.ts"];
     const broken = async (label, file, text) => {
       t.write(convex(file), text);
-      await t.cli(label, deploy);
+      await plainIds(t, () => t.cli(label, deploy));
       if (originals[file]) t.write(convex(file), originals[file]); else fs.rmSync(convex(file));
     };
     await broken("broken module", "deployTmp.ts", "export const x: number = 1;\nfunction inner() {\n  throw new Error('no import for you');\n}\ninner();\n");
@@ -425,7 +437,7 @@ export const scenarios = {
     await t.cli("run in component", ["run", "--component", "first", "lib:add", '{"n":5}']);
     await t.cli("run in nested component", ["run", "--component", "first/inner", "lib:list"]);
     await t.cli("data tables in component", ["data", "--component", "first"]);
-    await t.cli("data in component", ["data", "--component", "first", "counts", "--format", "jsonLines"]);
+    await plainIds(t, () => t.cli("data in component", ["data", "--component", "first", "counts", "--format", "jsonLines"]));
     await t.cli("env does not reach in", ["run", "--component", "second", "lib:env"]);
     await t.try("modules everywhere", async () => { const r = await sys("_system/frontend/modules:listForAllComponents"); return rows(r.body.value?.map(([c, ms]) => [Object.keys(ids).find((k) => ids[k] === c) ?? c, rows(ms)])); });
     await t.try("modules of one", async () => { const r = await sys("_system/frontend/modules:list", { componentId: ids.first }); return rows(r.body.value); });

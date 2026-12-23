@@ -1,0 +1,90 @@
+/// What a deployment is and does as a whole: its addresses, whether it is paused, its indexes.
+namespace blod.deploy
+
+/// What every function answers while the deployment is paused.
+pub const PAUSED: str = "Cannot run functions while this deployment is paused. Resume the deployment in the dashboard settings to allow functions to run."
+
+pub fn is_paused(meta: blod.store.Meta) -> bool { text(meta.raw, "state") == "paused" }
+
+/// Changes the metadata with `edit` until nobody else was faster.
+priv fn edit_meta(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, key: str, value: blod.Val) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    for _attempt in 0..MAX_ATTEMPTS {
+        let (begin, meta) = snapshot(mut k, mut c, dep)?
+        let raw = meta.raw.clone()
+        raw.set(key, if value is .Null { .None } else { .Some(value.clone()) })
+        if raw == meta.raw || put_meta(mut c, meta, begin, raw, [], [])? is .Some(_) { return }
+    }
+    fail keeps_changing()
+}
+
+/// `POST /api/v1/pause_deployment` and its opposite.
+priv fn set_paused(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, paused: bool) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let (_, meta) = snapshot(mut k, mut c, dep)?
+    if !paused && !is_paused(meta) { fail bad("UnpauseDeploymentFailed", "Deployment is not currently paused.") }
+    edit_meta(mut k, mut c, dep, "state", if paused { js("paused") } else { .Null })?
+}
+
+priv fn canonical_urls(meta: blod.store.Meta) -> blod.Val {
+    jo([("convexCloudUrl", js(address(meta.raw, "cloud"))), ("convexSiteUrl", js(address(meta.raw, "site")))])
+}
+
+/// `POST /api/update_canonical_url`. Without `url` the deployment goes back to its own address.
+priv fn set_canonical_url(mut k: blod.exec.Caches, mut c: blod.store.Db, hub: blod.Hub, dep: u64, body: blod.Val) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let which = if text(body, "requestDestination") == "convexCloud" { "cloud" } else { "site" }
+    for _attempt in 0..MAX_ATTEMPTS {
+        let (begin, meta) = snapshot(mut k, mut c, dep)?
+        let raw = meta.raw.clone()
+        let urls: blod.Val = match raw.field("urls") { .Some(u) => u.to_owned(), .None => blod.Val.empty_obj() }
+        urls.set(which, if is_set(body, "url") { .Some(at(body, ["url"])) } else { .None })
+        raw.set("urls", .Some(urls))
+        if !is_set(raw, "origin") { raw.set("origin", .Some(origin_of(hub))) }
+        if raw == meta.raw { return }
+        refresh_auth(mut k, mut c, meta, mut raw)?
+        if put_meta(mut c, meta, begin, raw, [], [])? is .Some(_) { return }
+    }
+    fail keeps_changing()
+}
+
+/// `POST /api/delete_component`: deletes an unmounted component, its tables and its children.
+priv fn delete_component(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: str) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    for _attempt in 0..MAX_ATTEMPTS {
+        let (begin, meta) = snapshot(mut k, mut c, dep)?
+        let raw = meta.raw.clone()
+        let components = at(raw, ["components"])
+        let path = ""
+        let state = ""
+        for x in fields(raw, "components") { if id != "" && text(x.val, "id") == id {
+            path = x.key.clone()
+            state = text(x.val, "state")
+        } }
+        if state == "" { fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } }
+        if state != "unmounted" { fail bad("ComponentMustBeUnmounted", "Component must be unmounted before deletion") }
+        for x in fields(raw, "components") { if x.key == path || x.key.starts_with("$path/") { components.set(x.key, .None) } }
+        raw.set("components", .Some(components))
+        if put_meta(mut c, meta, begin, raw, [], [])? is .Some(_) { return }
+    }
+    fail keeps_changing()
+}
+
+const INTERNAL: str = "Your request couldn't be completed. Try again later."
+
+/// What an index covers, as lists of indexes show it.
+priv fn index_fields(x: Ix) -> blod.Val {
+    match text(x.def, "type") {
+        "search" => jo([("searchField", at(x.def, ["searchField"])), ("filterFields", at(x.def, ["filterFields"]))])
+        "vector" => jo([("dimensions", at(x.def, ["dimensions"])), ("vectorField", at(x.def, ["vectorField"])), ("filterFields", at(x.def, ["filterFields"]))])
+        _ => at(x.def, ["fields"])
+    }
+}
+
+/// An index as `GET /api/get_indexes` and `prepare_schema` show it.
+priv fn table_index(x: Ix, state: str) -> blod.Val {
+    jo([("table", js(x.table)), ("name", js(x.name)), ("fields", index_fields(x)), ("backfill", jo([("state", js(state))])), ("staged", .Bool(x.staged))])
+}
+
+/// The indexes of one component.
+priv fn component_indexes(comp: blod.Val) -> blod.Val {
+    let out: Vec<blod.Val> = []
+    for x in installed(comp) { out.push(table_index(x, if x.filling { "in_progress" } else { "done" })) }
+    .List(out)
+}

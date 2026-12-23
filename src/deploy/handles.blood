@@ -1,0 +1,44 @@
+/// Function handles: `function://ID#module:name`. The ID is computed from the component and the
+/// function, so a handle needs no storage, and is the same whenever it is made.
+namespace blod.deploy
+
+/// Table number of the IDs in handles. No user table has it.
+const HANDLES_NUMBER: u32 = 28
+const HANDLE: str = "function://"
+
+priv fn handle_id(component_id: str, function: str) -> str {
+    let digest = std.crypto.sha256("handle:$component_id:$function")
+    let raw = [0u8; 16]
+    for i in 0..16 { raw[i] = digest[i] }
+    blod.DocId { table: HANDLES_NUMBER, raw }.encode()
+}
+
+/// The handle of a function such as `module:name`. `None` when the component has no such function.
+pub fn handle_of(meta: blod.store.Meta, component: str, path: str) -> Option<str> {
+    let (module, name) = blod.exec.split_path(path)
+    let .Some(comp) = meta.raw_component(component) else { return .None }
+    if at(comp, ["functions", "$module:$name"]) is .Null { return .None }
+    let shown: str = module[0..module.len() - 3].clone()
+    let fragment = if name == "default" { shown } else { "$shown:$name" }
+    .Some("$HANDLE${handle_id(text(comp, "id"), "$module:$name")}#$fragment")
+}
+
+/// The component and the function a handle stands for.
+pub fn find_handle(meta: blod.store.Meta, handle: str) -> Option<(str, str)> {
+    if !handle.starts_with(HANDLE) { return .None }
+    let rest: str = handle[HANDLE.len()..].clone()
+    let end = (try rest.find("#")).ok() ?? rest.len()
+    let id: str = rest[0..end].clone()
+    // The part behind `#` says where to look; only the ID counts.
+    let hint = if end < rest.len() { rest[end + 1..].clone() } else { "" }
+    let (module, name) = blod.exec.split_path(hint)
+    for comp in fields(meta.raw, "components") {
+        let own = text(comp.val, "id")
+        if handle_id(own, "$module:$name") == id && is_set(at(comp.val, ["functions"]), "$module:$name") { return .Some((comp.key.clone(), "$module:$name")) }
+    }
+    for comp in fields(meta.raw, "components") {
+        let own = text(comp.val, "id")
+        for f in fields(comp.val, "functions") { if handle_id(own, f.key) == id { return .Some((comp.key.clone(), f.key.clone())) } }
+    }
+    .None
+}

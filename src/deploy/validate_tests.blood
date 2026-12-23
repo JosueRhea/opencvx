@@ -1,0 +1,24 @@
+namespace blod.deploy
+
+priv fn v(json: str) -> blod.Val { blod.Val.parse(json) ?? .Null } 
+
+test "mismatches read like the official ones" {
+    let person = v("{\"type\":\"object\",\"value\":{\"kind\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"r\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false}}}")
+    let doc = v("{\"_id\":\"x\",\"kind\":\"sq\",\"side\":2}")
+    assert document_mismatch(person, doc, .None) == .Some("Object is missing the required field `r`. Consider wrapping the field validator in `v.optional(...)` if this is expected.\n\nObject: {kind: \"sq\", side: 2.0}\nValidator: v.object({kind: v.string(), r: v.float64()})")
+    assert document_mismatch(person, v("{\"kind\":1,\"r\":1}"), .None) == .Some("Value does not match validator.\nPath: .kind\nValue: 1.0\nValidator: v.string()")
+    assert document_mismatch(person, v("{\"kind\":\"a\",\"r\":1}"), .None) is .None
+}
+
+test "a wider validator accepts what a narrower one does" {
+    let a = v("{\"type\":\"object\",\"value\":{\"a\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}")
+    let b = v("{\"type\":\"object\",\"value\":{\"a\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true},\"b\":{\"fieldType\":{\"type\":\"any\"},\"optional\":true}}}")
+    assert accepts_no_more(a, b)
+    assert !accepts_no_more(b, a)
+    assert accepts_no_more(v("{\"type\":\"boolean\"}"), v("{\"type\":\"union\",\"value\":[{\"type\":\"literal\",\"value\":true},{\"type\":\"literal\",\"value\":false}]}"))
+}
+
+test "schema text keeps the official order" {
+    let t = v("{\"type\":\"object\",\"value\":{\"type\":{\"optional\":false,\"fieldType\":{\"type\":\"string\"}},\"id\":{\"optional\":true,\"fieldType\":{\"tableName\":\"t\",\"type\":\"id\"}}}}")
+    assert ordered(t) == "{\"type\":\"object\",\"value\":{\"id\":{\"fieldType\":{\"type\":\"id\",\"tableName\":\"t\"},\"optional\":true},\"type\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}"
+}

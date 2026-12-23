@@ -60,9 +60,11 @@ priv fn kind_word(k: blod.UdfKind) -> str {
 
 /// Finds the function `call` names, or says why it cannot be called.
 priv fn resolve(m: blod.store.Meta, call: blod.Call) -> Target fails { blod.UdfError } {
+    if blod.deploy.is_paused(m) { fail failed(blod.deploy.PAUSED) }
     let (path, name) = split_path(call.path)
     let shown = "${path[0..path.len() - 3]}:$name"
-    let missing = "Could not find ${if call.allow_internal { "" } else { "public " }}function for '$shown'. Did you forget to run `npx convex dev` or `npx convex deploy`?"
+    let inside = if call.component == "" { "" } else { " in '${call.component}'" }
+    let missing = "Could not find ${if call.allow_internal { "" } else { "public " }}function for '$shown'$inside. Did you forget to run `npx convex dev` or `npx convex deploy`?"
     let .Some(component) = m.raw_component(call.component) else { fail failed(missing) }
     let .Some(fs) = component.field("functions") else { fail failed(missing) }
     let .Some(f) = fs.field("$path:$name") else { fail failed(missing) }
@@ -71,7 +73,7 @@ priv fn resolve(m: blod.store.Meta, call: blod.Call) -> Target fails { blod.UdfE
     if kind != kind_word(call.kind) {
         fail failed("Trying to execute $shown as ${kind_word(call.kind)}, but it is defined as $kind.")
     }
-    let env = match m.raw.field("env") { .Some(e) => e.json(), .None => "{}" }
+    let env = blod.deploy.environment(m, call.component).json()
     Target { path, name, bundle: blod.store.text_of(component, "bundle"), env }
 }
 
@@ -164,6 +166,9 @@ priv fn log_line(m: blod.Val) -> str { "[${blod.store.text_of(m, "level")}] ${bl
 
 /// Runs a query or mutation inside `tx`. Functions it calls share `tx`.
 priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut tx: blod.data.Tx, call: blod.Call, now: f64, seed: u64, depth: u64) -> Ran needs { Env } fails { blod.StoreError } {
+    if call.path.starts_with("_system/") {
+        return Ran { result: match blod.deploy.system(mut tx, meta, mut c, call)? { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e) }, logs: [] }
+    }
     let t = try { resolve(meta, call)? } catch { e => return Ran { result: .Err(e), logs: [] } }
     load_bundle(mut c, call.dep, t.bundle)?
     let args = call.args.json()
@@ -197,18 +202,24 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
                     let id = blod.store.num_of(m, "id")
                     let a: blod.Val = match m.field("args") { .Some(a) => a.to_owned(), .None => .Null }
                     let r: Result<str, blod.UdfError> = if op == "1.0/runUdf" {
-                        let inner = nested(call, a)
-                        if depth >= MAX_DEPTH { .Err(failed("Function calls are nested too deeply")) } else {
-                            let ran = in_tx(mut pool, meta, mut c, mut tx, inner, now, seed + id, depth + 1)?
-                            logs.append_move(move ran.logs)
-                            ran.result
+                        let inner: Result<blod.Call, blod.UdfError> = try { .Ok(nested(meta, call, a)?) } catch { e => .Err(e) }
+                        match inner {
+                            .Err(e) => .Err(e)
+                            .Ok(inner) => if depth >= MAX_DEPTH { .Err(failed("Function calls are nested too deeply")) } else {
+                                tx.component = inner.component.clone()
+                                let ran = in_tx(mut pool, meta, mut c, mut tx, inner, now, seed + id, depth + 1)?
+                                tx.component = call.component.clone()
+                                logs.append_move(move ran.logs)
+                                ran.result
+                            }
                         }
                     } else {
                         try {
+                            if blod.deploy.syscall(meta, call, op, a)? is .Some(json) { .Ok(json) } else {
                             match blod.data.call(mut tx, meta, mut c, op, a)? {
                                 .Some(json) => .Ok(json)
                                 .None => .Err(failed("$op is not implemented"))
-                            }
+                            } }
                         } catch {
                             blod.UdfError { message, data } => .Err(blod.UdfError { message, data })
                             blod.StoreError { why, unknown } => {
@@ -233,13 +244,14 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
 }
 
 /// The call that `ctx.runQuery`, `ctx.runMutation` or `ctx.runAction` describes.
-priv fn nested(outer: blod.Call, args: blod.Val) -> blod.Call {
+priv fn nested(meta: blod.store.Meta, outer: blod.Call, args: blod.Val) -> blod.Call fails { blod.UdfError } {
+    let (component, path) = blod.deploy.target_of(meta, outer.component, args)?
     let kind: blod.UdfKind = match blod.store.text_of(args, "udfType") { "mutation" => .Mutation, "action" => .Action, _ => .Query }
     let inner: blod.Val = match args.field("args") { .Some(a) => a.to_owned(), .None => blod.Val.empty_obj() }
     blod.Call {
         dep: outer.dep
-        component: outer.component.clone()
-        path: blod.store.text_of(args, "name")
+        component
+        path
         kind
         args: .List([inner])
         caller: outer.caller.clone()
@@ -247,6 +259,18 @@ priv fn nested(outer: blod.Call, args: blod.Val) -> blod.Call {
         allow_internal: true
         journal: .None
     }
+}
+
+/// `nested` for an action, which holds no metadata while it runs others.
+priv fn inner_call(k: Caches, outer: blod.Call, args: blod.Val) -> Result<blod.Call, blod.UdfError> {
+    let .Some(meta) = k.metas.get_view(outer.dep) else { return .Err(failed("metadata vanished")) }
+    try { .Ok(nested(meta, outer, args)?) } catch { e => .Err(e) }
+}
+
+/// An action's system calls that need nothing but the metadata.
+priv fn about(k: Caches, call: blod.Call, op: str, args: blod.Val) -> Result<str, blod.UdfError> {
+    let .Some(meta) = k.metas.get_view(call.dep) else { return .Err(failed("metadata vanished")) }
+    try { .Ok(blod.deploy.syscall(meta, call, op, args)? ?? return .Err(failed("$op is not implemented"))) } catch { e => .Err(e) }
 }
 
 /// Runs an action. It has no transaction: each query or mutation it calls gets its own.
@@ -282,11 +306,16 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64)
                     let op = blod.store.text_of(m, "op")
                     let a: blod.Val = match m.field("args") { .Some(a) => a.to_owned(), .None => .Null }
                     let word = match op { "1.0/actions/query" => "query", "1.0/actions/mutation" => "mutation", "1.0/actions/action" => "action", _ => "" }
-                    let r: Result<str, blod.UdfError> = if word == "" { .Err(failed("$op is not implemented")) } else {
+                    let r: Result<str, blod.UdfError> = if word == "" { about(k, call, op, a) } else {
                         a.set("udfType", .Some(.Str(word)))
-                        let o = run_at(mut k, mut c, nested(call, a), .None, depth + 1)?
-                        logs.append_move(move o.logs)
-                        match o.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e) }
+                        match inner_call(k, call, a) {
+                            .Err(e) => .Err(e)
+                            .Ok(inner) => {
+                                let o = run_at(mut k, mut c, inner, .None, depth + 1)?
+                                logs.append_move(move o.logs)
+                                match o.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e) }
+                            }
+                        }
                     }
                     push_reply(mut replies, blod.store.num_of(m, "id"), r)
                 }

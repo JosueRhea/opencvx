@@ -1,0 +1,92 @@
+/// `POST /api/deploy2/evaluate_schema`: what a push would do to tables and indexes, before it is made.
+namespace blod.deploy
+
+/// Beyond this many documents a table counts as having this many.
+const MAX_COUNTED: u64 = 100000
+
+priv fn evaluate_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, body: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let pushed: Vec<(str, blod.Val)> = []
+    let app = optional_module(at(body, ["appDefinition", "schema"]))?
+    pushed.push(("", match app { .Some(m) => evaluate_schema_module(mut k, m, true)?, .None => .Null }))
+    for d in items(body, "componentDefinitions") {
+        let own = optional_module(at(d, ["schema"]))?
+        pushed.push((text(d, "definitionPath"), match own { .Some(m) => evaluate_schema_module(mut k, m, true)?, .None => .Null }))
+    }
+    let (begin, meta) = snapshot(mut k, mut c, dep)?
+    let out = blod.Val.empty_obj()
+    let used: Vec<str> = [""]
+    let raw = meta.raw.clone()
+    let all = fields(raw, "components")
+    if !(all.any({ x => x.key == "" })) { all.push(blod.Field { key: "", val: blod.Val.empty_obj() }) }
+    for x in all {
+        let definition = text(x.val, "definition")
+        if text(x.val, "state") == "new" || (x.key != "" && definition == "") { continue }
+        used.push(definition.clone())
+        let schema: blod.Val = .Null
+        let comp = x.val.clone()
+        // A component that the push does not mention keeps its tables and indexes.
+        if !(pushed.any({ p => p.0 == definition })) { comp = blod.Val.empty_obj() }
+        for p in pushed { if p.0 == definition { schema = p.1.clone() } }
+        out.set(x.key, .Some(evaluate_component(mut c, dep, begin, comp, definition, schema)?))
+    }
+    let new: Vec<str> = []
+    for p in pushed { if !has_str(used, p.0) { new.push(p.0.clone()) } }
+    new.sort()
+    jo([("componentSchemaEvaluations", out), ("newComponentDefinitions", strs(new))])
+}
+
+priv fn evaluate_component(mut c: blod.store.Db, dep: u64, begin: u64, comp: blod.Val, definition: str, schema: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
+    let sizes: Map<str, (u64, u64)> = Map.new()
+    let changes = compare(wanted(schema), installed(comp))
+    let names: Vec<str> = []
+    for t in items(schema, "tables") { names.push(text(t, "tableName")) }
+    for ch in changes { if !has_str(names, ch.ix.table) { names.push(ch.ix.table.clone()) } }
+    for name in names {
+        let tablet = blod.store.num_of(at(comp, ["tables", name.clone()]), "tablet").to_u32()
+        sizes.insert(name.clone(), if tablet == 0 { (0, 0) } else { table_size(mut c, dep, tablet, begin)? })
+    }
+    let enforced = blod.store.flag_of(schema, "schemaValidation")
+    let active = at(comp, ["schema"])
+    let tables: Vec<blod.Val> = []
+    for t in items(schema, "tables") {
+        let name = text(t, "tableName")
+        let (count, bytes) = sizes.get_cloned_str(name) ?? (0, 0)
+        let document = at(t, ["documentType"])
+        let outcome = if !enforced { "notValidated" }
+            else if document is .Null || is_type(document, "any") || is_enforced(active, name, document) { "supersetOfEnforced" }
+            else if count == 0 { "supersetOfShape" } else { "mustWalk" }
+        tables.push(jo([("name", js(name)), ("outcome", js(outcome)), ("numDocs", jn(count)), ("sizeBytes", jn(bytes)), ("canSkipAfterStagedValidation", .Bool(false))]))
+    }
+    changes.sort_by({ a, b =>
+        let (x, y) = ("${a.ix.table}.${a.ix.name}", "${b.ix.table}.${b.ix.name}")
+        if x == y { (if a.fate == Fate.Dropped { 0u64 } else { 1u64 }).cmp(if b.fate == Fate.Dropped { 0u64 } else { 1u64 }) } else { x.cmp(y) }
+    })
+    let indexes: Vec<blod.Val> = []
+    for ch in changes {
+        let x = listed_index(ch.ix)
+        let word = match ch.fate { .Added => "added", .Same => "identical", .Enabled => "enabled", .Disabled => "disabled", .Dropped => "dropped" }
+        x.set("change", .Some(js(word)))
+        x.set("needsBackfill", .Some(.Bool(ch.fate == Fate.Added || (ch.ix.filling && (ch.fate == Fate.Same || ch.fate == Fate.Enabled)))))
+        x.set("numDocs", .Some(jn((sizes.get_cloned_str(ch.ix.table) ?? (0, 0)).0)))
+        indexes.push(x)
+    }
+    jo([("definitionPath", js(definition)), ("schemaValidation", .Bool(enforced)), ("tables", .List(tables)), ("indexes", .List(indexes)), ("discardedStagedValidators", .List([]))])
+}
+
+/// Documents and bytes of a table, counted in pages.
+priv fn table_size(mut c: blod.store.Db, dep: u64, tablet: u32, begin: u64) -> (u64, u64) needs { blod.store.Io } fails { blod.StoreError } {
+    let count = 0u64
+    let bytes = 0u64
+    let range = table_range(tablet)
+    while count < MAX_COUNTED {
+        let rows = blod.store.scan(mut c, dep, range, begin, false, 1000)?
+        for r in rows {
+            count += 1
+            bytes += r.doc.size()
+        }
+        if rows.len() < 1000 { break }
+        range.lo = rows[rows.len() - 1].key.clone()
+        range.lo.push(0)
+    }
+    (count, bytes)
+}

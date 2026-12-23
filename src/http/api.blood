@@ -82,35 +82,32 @@ priv fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: b
         "/instance_name" => return Answer { status: 200, content_type: "text/plain; charset=utf-8", body: deployment_of(hub, mut c)?.name }
         _ => ()
     }
-    if r.method != "POST" { return Answer { status: 404, content_type: "", body: "" } }
-    let bytes = r.body.clone()
-    if r.header("content-encoding") is .Some("br") { bytes = brotli.decompress(r.body, blod.net.MAX_BODY) ?? fail blod.deploy.bad("BadBody", "The body is not valid brotli") }
-    let text = std.bytes.to_str(bytes) ?? fail blod.deploy.bad("BadJsonBody", "The body is not UTF-8")
-    let body = try { blod.Val.parse(text)? } catch { blod.BadValue { why } => fail blod.deploy.bad("BadJsonBody", why) }
-    let d = deployment_of(hub, mut c)?
-    match path {
-        "/api/query" => return function(mut k, mut c, d, r, body, .Query)?
-        "/api/mutation" => return function(mut k, mut c, d, r, body, .Mutation)?
-        "/api/action" => return function(mut k, mut c, d, r, body, .Action)?
-        _ => ()
-    }
-    check_admin(d, r, body)?
-    let meta = blod.exec.current_meta(mut k, mut c, d.id)?
-    match path {
-        "/api/get_config_hashes" => json(blod.deploy.config_hashes(mut c, meta)?)
-        "/api/deploy2/evaluate_schema" => json(blod.deploy.evaluate_schema(mut k, meta, body)?)
-        "/api/deploy2/start_push" => json(blod.deploy.start_push(mut k, mut c, meta, body)?)
-        "/api/deploy2/wait_for_schema" => Answer { status: 200, content_type: JSON, body: "{\"type\":\"complete\"}" }
-        "/api/deploy2/finish_push" => json(blod.deploy.finish_push(mut k, mut c, d.id, body)?)
-        "/api/update_environment_variables" => {
-            blod.deploy.update_env(mut k, mut c, d.id, body)?
-            empty()
+    if r.method == "POST" {
+        let kind: Option<blod.UdfKind> = match path { "/api/query" => .Some(.Query), "/api/mutation" => .Some(.Mutation), "/api/action" => .Some(.Action), _ => .None }
+        if kind is .Some(kind) {
+            let body = try { blod.Val.parse(body_text(r)?)? } catch {
+                blod.BadValue { why } => fail blod.deploy.bad("BadJsonBody", why)
+                _ => ?
+            }
+            let d = deployment_of(hub, mut c)?
+            return function(mut k, mut c, d, r, body, kind)?
         }
-        _ => {
-            std.sys.Stdio.eprintln("not implemented: $path")
+    }
+    let d = deployment_of(hub, mut c)?
+    match blod.deploy.route(hub, mut k, mut c, d, r, body_text(r)?)? {
+        .Some(a) => Answer { status: 200, content_type: if a == "" { "" } else { JSON }, body: a }
+        .None => {
+            std.sys.Stdio.eprintln("not implemented: ${r.method} $path")
             Answer { status: 404, content_type: "", body: "" }
         }
     }
+}
+
+/// The body as text, decompressed.
+priv fn body_text(r: blod.net.Request) -> str fails { blod.ApiError } {
+    let bytes = r.body.clone()
+    if r.header("content-encoding") is .Some("br") { bytes = brotli.decompress(r.body, blod.net.MAX_BODY) ?? fail blod.deploy.bad("BadBody", "The body is not valid brotli") }
+    std.bytes.to_str(bytes) ?? fail blod.deploy.bad("BadJsonBody", "The body is not UTF-8")
 }
 
 /// `POST /api/query` and its like: `{path, args, format}` to `{status, value | errorMessage, logLines}`.
