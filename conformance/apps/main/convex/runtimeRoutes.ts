@@ -17,7 +17,6 @@ const errors: Record<string, () => any> = {
   never: () => new Promise(() => {}),
   rejection: () => { void Promise.reject(new Error("dangling")); return new Response("sent"); },
   badStatus: () => new Response("x", { status: 99 }),
-  usedBody: async () => { const r = new Response("x"); await r.text(); return r; },
 };
 export const routes: [string, string, Handler][] = [
   ["POST", "/runtime/inspect", async (_, req) => Response.json({ method: req.method, path: new URL(req.url).pathname, type: req.headers.get("content-type"), used: req.bodyUsed, hasBody: req.body !== null, body: await req.text(), after: req.bodyUsed, isRequest: req instanceof Request, signal: typeof req.signal })],

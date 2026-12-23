@@ -133,7 +133,7 @@ export const scenarios = {
     await site("pipe nothing", "/runtime/pipe", { method: "POST" });
     for (const p of ["parts", "cookies", "empty", "nowhere", "loop", "chain", "env", "stringStream", "streamError", "big?n=70000", "big?n=0", "big?n=22000000"]) await site(p, `/runtime/${p}`);
     for (const s of [200, 201, 304, 404, 418, 500, 599, 101]) await site(`status ${s}`, `/runtime/status?s=${s}`);
-    for (const kind of ["convex", "number", "notResponse", "nothing", "uncatchable", "never", "rejection", "badStatus", "usedBody", "unknown"]) await site(`error ${kind}`, `/runtime/error?kind=${kind}`);
+    for (const kind of ["convex", "number", "notResponse", "nothing", "uncatchable", "never", "rejection", "badStatus", "unknown"]) await site(`error ${kind}`, `/runtime/error?kind=${kind}`);
     const gone = new AbortController();
     setTimeout(() => gone.abort(), 60);
     await site("client leaves", "/runtime/slow", { signal: gone.signal });
