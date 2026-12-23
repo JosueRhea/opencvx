@@ -2,6 +2,8 @@
 //
 //   node lib/query-load.mjs             blod
 //   node lib/query-load.mjs --reference the official backend, for comparison
+//   node lib/query-load.mjs --fresh     no speed: two nodes, and every answer must show every commit
+//                                       that either of them had acknowledged before the question
 //   node lib/query-load.mjs --url URL   a backend that runs already and has the main app
 //
 // `same` asks the same thing again and again, `different` never asks twice, and `counter` reads the
@@ -83,10 +85,36 @@ if (!isMainThread) {
       clearInterval(timer);
     }
   };
+  // Commits go to one node and to the other. Meanwhile many ask both the same question.
+  const fresh = async (urls) => {
+    const call = async (url, kind, path, name) => {
+      const r = await (await fetch(`${url}/api/${kind}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path, args: { name }, format: "json" }) })).json();
+      if (r.status !== "success") throw new Error(JSON.stringify(r));
+      return r.value;
+    };
+    const until = performance.now() + 10_000, late = {};
+    let commits = 0, answers = 0;
+    await Promise.all(Array.from({ length: 4 }, async (_, lane) => {
+      const name = `fresh ${lane}`;
+      let least = 0;
+      const readers = Array.from({ length: 6 }, async (_, i) => {
+        while (performance.now() < until) {
+          const from = least, got = await call(urls[i % 2], "query", "db:counter", name);
+          answers++;
+          if ((got ?? 0) < from) late[from - got] = (late[from - got] ?? 0) + 1;
+        }
+      });
+      for (let i = lane; performance.now() < until; i++, commits++) least = await call(urls[i % 2], "mutation", "db:bump", name);
+      await Promise.all(readers);
+    }));
+    const n = Object.values(late).reduce((a, b) => a + b, 0);
+    console.log(`${n ? "BAD" : "ok "} ${answers} answers during ${commits} commits, ${n} missed one`, late);
+    if (n || answers < 1000 || commits < 50) process.exitCode = 1;
+  };
   const given = process.argv.indexOf("--url");
   if (given > 0) await all(process.argv[given + 1]);
   else {
-    const { ROOT, startOracle } = await import("./targets.mjs");
+    const { ROOT, startOracle, waitFor } = await import("./targets.mjs");
     const { startBlod } = await import("./blod.mjs");
     const { freePorts } = await import("./proxy.mjs");
     const [port, sitePort] = await freePorts(2);
@@ -98,7 +126,15 @@ if (!isMainThread) {
       const env = { ...process.env, CONVEX_SELF_HOSTED_URL: target.url, CONVEX_SELF_HOSTED_ADMIN_KEY: target.adminKey, CI: "1" };
       const code = await new Promise((ok) => spawn(path.join(ROOT, "node_modules/.bin/convex"), ["deploy", "--typecheck", "disable", "-y"], { cwd: dir, stdio: "ignore", env }).on("close", ok));
       if (code !== 0) throw new Error(`the push failed with ${code}`);
-      await all(target.url);
+      if (process.argv.includes("--fresh")) {
+        const [port2, sitePort2] = await freePorts(2);
+        const db = `${process.env.BLOD_PG ?? "postgres://blod@127.0.0.1:54329"}/blod_conf_${process.pid}_${port}?sslmode=disable`;
+        const node = spawn(process.env.BLOD_BIN ?? path.join(ROOT, "../bin/blod"), ["serve", "--db", db, "--port", `${port2}`, "--site-port", `${sitePort2}`, "--deployment", "conformance"], { stdio: "ignore" });
+        try {
+          await waitFor(`http://127.0.0.1:${port2}/version`, 20000, () => node.exitCode);
+          await fresh([target.url, `http://127.0.0.1:${port2}`]);
+        } finally { node.kill(); }
+      } else await all(target.url);
     } finally {
       await target.stop();
       fs.rmSync(dir, { recursive: true, force: true });

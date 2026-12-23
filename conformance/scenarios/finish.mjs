@@ -264,7 +264,8 @@ export const scenarios = {
       const seen = got.map((m) => m.type).join();
       counts[seen] = (counts[seen] ?? 0) + 1;
     }
-    t.rec("messages after each of 80 mutations", counts);
+    // Now and then the reference sends an empty second one: ten of 80 are allowed, not a fifth of them.
+    t.rec("one answer and one picture after nearly every one of 80 mutations", (counts["MutationResponse,Transition"] ?? 0) >= 70 || counts);
     ws.terminate();
   },
   // The server pings at once and then every five seconds, whatever the client says.
@@ -278,6 +279,42 @@ export const scenarios = {
     await sleep(5500);
     t.rec("after seven seconds", pings);
     ws.terminate();
+  },
+  // The same question again: whoever answers from memory must not be told apart from one who does not.
+  async finishAgain(t) {
+    const post = async (url, body, headers = {}) => {
+      const r = await t.fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+      const text = await r.text();
+      return { status: r.status, body: text && JSON.parse(text) };
+    };
+    const admin = { authorization: `Convex ${t.target.adminKey}` };
+    const acting = (name) => ({ authorization: `Convex ${t.target.adminKey}:${Buffer.from(JSON.stringify({ subject: name, issuer: "https://x", name })).toString("base64")}` });
+    const ask = (args, format = "json", headers) => post("/api/query", { path: "finish:again", args, format }, headers);
+    const variable = (value) => post("/api/update_environment_variables", { changes: [{ name: "FINISH_AGAIN", value }] }, admin);
+    for (const format of ["json", "convex_encoded_json", "json", "export_json", "json", "convex_encoded_json", "export_json"]) await t.try(`again as ${format}`, () => ask({ v: 1 }, format));
+    for (let i = 0; i < 3; i++) await t.try(`failure ${i}`, () => ask({ v: 1, fail: true }));
+    for (let i = 0; i < 3; i++) await t.try(`refused ${i}`, () => ask({ v: 1, fail: "yes" }));
+    for (const who of [undefined, acting("ann"), acting("bob"), acting("ann"), admin, undefined]) await t.try("who asks", () => ask({ v: 1, who: true }, "json", who));
+    for (const who of [acting("ann"), undefined]) await t.try("nobody is asked for", () => ask({ v: 2 }, "json", who));
+    for (let i = 0; i < 2; i++) {
+      await t.try("secret for administrators", () => post("/api/query", { path: "fns:secret", args: {}, format: "json" }, admin));
+      await t.try("secret for others", () => post("/api/query", { path: "fns:secret", args: {}, format: "json" }));
+    }
+    for (const value of ["one", "two", null]) {
+      await variable(value);
+      await t.try(`variable ${value}`, () => ask({ v: 1 }));
+    }
+    // Every answer after a commit shows it, whatever others ask meanwhile.
+    let late = 0, busy = true;
+    const noise = Promise.all(Array.from({ length: 6 }, async () => { while (busy) await ask({ v: 1 }); }));
+    for (let i = 0; i < 60; i++) {
+      const { body } = await post("/api/mutation", { path: "db:bump", args: { name: "again" }, format: "json" });
+      const seen = await Promise.all([ask({ v: 1 }), ask({ v: 1 }), ask({ v: `other ${i}` })]);
+      for (const s of seen) if (s.body.value.count !== body.value) late++;
+    }
+    busy = false;
+    await noise;
+    t.rec("answers that missed a commit", late);
   },
   // What counts as a query of the database: the reference reads modules, components and variables.
   async finishBooks(t) {

@@ -39,3 +39,14 @@ export const counts = query({
     return out;
   },
 });
+
+// Everything that a remembered answer must notice, and what it must repeat.
+export const again = query({
+  args: { v: v.any(), fail: v.optional(v.boolean()), who: v.optional(v.boolean()) },
+  handler: async (ctx, a) => {
+    console.log("asked", a.v);
+    if (a.fail) throw new Error("no luck");
+    const c = await ctx.db.query("counters").withIndex("by_name", (q) => q.eq("name", "again")).unique();
+    return { v: a.v, big: 5n, zero: -0, infinite: Infinity, bytes: new Uint8Array([1, 2]).buffer, count: c?.value ?? null, variable: process.env.FINISH_AGAIN ?? null, who: a.who ? ((await ctx.auth.getUserIdentity())?.name ?? null) : undefined };
+  },
+});
