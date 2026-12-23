@@ -104,7 +104,6 @@ export const scenarios = {
     const points = [];
     for (let c = 0x21; c < 0x3000; c += 1) if (!(c >= 0x300 && c < 0x340 && c % 3)) points.push(c);
     for (const c of [0x3005, 0x3007, 0x3031, 0x309d, 0x30fb, 0x30fc, 0x4e00, 0xa015, 0xa4d0, 0xa610, 0xa66e, 0xa670, 0xa674, 0xa8fb, 0xa8fd, 0xaa70, 0xabe3, 0xabe9, 0xac00, 0xfb1e, 0xfb20, 0xfdf2, 0xfe70, 0xff10, 0xff21, 0xff3f, 0xff66, 0x10107, 0x10341, 0x10400, 0x1d400, 0x1d7ce, 0x1f130, 0x1f600, 0x20000, 0x2ebf0, 0x30000, 0x31350]) points.push(c);
-    for (let i = 0; i < points.length; i += 4000) await put(t, points.slice(i, i + 4000).map((c, k) => ({ n: c, text: `q${(i + k).toString(36)}x${String.fromCodePoint(c)}yend`, kind: 1 })));
     // Those that split leave the word "yend" alone; the others do not.
     const split = [];
     for (let i = 0; i < points.length; i += 500) await put(t, points.slice(i, i + 500).map((c) => ({ n: c, text: `x${String.fromCodePoint(c)}yend`, kind: 100 + i / 500 })));
