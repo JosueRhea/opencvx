@@ -191,9 +191,9 @@ pub fn ping_all(hub: blod.Hub, now: u64) {
 /// thread can hear of a commit before its mutation has ended.
 fn Session.mutation_ended(mut s: Session, ts: Option<u64>) {
     s.current = .None
-    let shown = match s.step { .Some(p) => match ts { .Some(ts) => p.to >= ts, .None => false }, .None => false }
+    let shown = match s.step { .Some(p) => match ts { .Some(at) => p.to >= at, .None => false }, .None => false }
     if !shown { s.owed = true }
-    if ts is .Some(ts) { s.floor = std.num.max(s.floor, ts) }
+    if ts is .Some(at) { s.floor = std.num.max(s.floor, at) }
 }
 
 /// Takes in one event. True when the connection is gone.

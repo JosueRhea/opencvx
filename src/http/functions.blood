@@ -172,7 +172,7 @@ priv fn call_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
         match wished(mut k, mut c, d, who, w)? {
             .Ok(call) => {
                 match blod.sync.query(hub, mut k, mut c, call, r.at, format.number())? {
-                    .Written(text) => return .Some(json_text(text.clone()))
+                    .Written(text) => return .Some(json_text(text))
                     .Fresh { outcome, kept } => {
                         let text = outcome_text(outcome, format)
                         if kept is .Some(x) { blod.sync.keep(hub, x, format.number(), text) }

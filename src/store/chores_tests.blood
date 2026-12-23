@@ -158,7 +158,8 @@ priv fn check_drops(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { 
 priv fn put_once(mut c: Db, dep: u64, i: u64) needs { Io } fails { blod.StoreError } {
     let begin = latest(mut c, dep)?.0
     let meta = current(mut c, dep)?
-    try { let _ = put_all(mut c, meta, begin, [], [blod.DocWrite { tablet: ONCE_TABLET, id: doc_id(i), old: .None, new: .Some(a_doc(i, 0, i)) }])? } catch { blod.Conflict { .. } => (), _ => ? }
+    // A conflict means that it is there already, which is what the test wants.
+    let _: Option<u64> = try { .Some(put_all(mut c, meta, begin, [], [blod.DocWrite { tablet: ONCE_TABLET, id: doc_id(i), old: .None, new: .Some(a_doc(i, 0, i)) }])?) } catch { blod.Conflict { .. } => .None, _ => ? }
 }
 
 priv fn check_once(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
