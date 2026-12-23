@@ -1,0 +1,247 @@
+/// Tokens, keys and identities that the scenarios cannot use: either the official backend dies of
+/// them, or what matters is what happens between two requests.
+namespace blod.auth
+
+const NOW: u64 = 1_800_000_000
+const SECOND: u64 = 1_000_000_000
+/// Any number is a private key.
+const PRIVATE: [u8; 32] = [7u8; 32]
+const CLAIMS: str = "\"iss\":\"https://i.example\",\"sub\":\"ann\""
+
+priv fn b64(s: str) -> str { std.enc.base64_str(std.bytes.of_str(s), .UrlNoPad) }
+
+/// A token with a genuine ES256 signature.
+priv fn minted(head: str, payload: str) -> str needs { blod.exec.Jsx } {
+    let data = "${b64(head)}.${b64(payload)}"
+    let sig = [0u8; 64]
+    assert blod.exec.Jsx.auth_sign(PRIVATE, std.bytes.of_str(data), mut sig) == 1
+    "$data.${std.enc.base64_str(sig, .UrlNoPad)}"
+}
+
+/// The key set with the public key as `k`, and whatever else.
+priv fn key_set(more: str) -> str needs { blod.exec.Jsx } {
+    let p = [0u8; 64]
+    assert blod.exec.Jsx.auth_public(PRIVATE, mut p) == 1
+    "{\"keys\":[{\"kid\":\"k\",\"kty\":\"EC\",\"crv\":\"P-256\",\"x\":\"${std.enc.base64_str(p[0..32], .UrlNoPad)}\",\"y\":\"${std.enc.base64_str(p[32..64], .UrlNoPad)}\"}$more]}"
+}
+
+priv fn provider(set: str, alg: str) -> blod.Val {
+    let p = blod.Val.empty_obj()
+    p.set("type", .Some(.Str("customJwt")))
+    p.set("issuer", .Some(.Str("https://i.example")))
+    p.set("jwks", .Some(.Str("data:application/json;base64,${std.enc.base64_str(std.bytes.of_str(set), .Standard)}")))
+    p.set("algorithm", .Some(.Str(alg.clone())))
+    .List([p])
+}
+
+/// Whom a token speaks for, or the code of its refusal and the start of its message.
+priv fn verdict(providers: blod.Val, jwt: str) -> str needs { blod.exec.Jsx, std.sys.Clock } {
+    let keys = std.sync.Mutex.new(Keys.new())
+    let v = try { verify(keys, 1, providers, jwt, NOW)?.claims } catch {
+        blod.ApiError { code, message, .. } => "$code ${message[0..std.num.min(message.len(), 22)]}"
+        Missing { url, .. } => "missing $url"
+    }
+    let _ = std.sync.Mutex.into_inner(move keys)
+    v
+}
+
+const HEAD: str = "{\"alg\":\"ES256\",\"kid\":\"k\"}"
+const NOT_DECODED: str = "InvalidAuthHeader Could not decode token"
+
+test "only a genuine token speaks for somebody" {
+    provide { std.sys.Host, blod.exec.Jsx } {
+        let p = provider(key_set(""), "ES256")
+        let good = minted(HEAD, "{$CLAIMS,\"exp\":1800000100}")
+        assert verdict(p, good).contains("\"tokenIdentifier\":\"https://i.example|ann\"")
+        // The signature of one token under the claims of another.
+        let other = minted(HEAD, "{\"iss\":\"https://i.example\",\"sub\":\"bob\",\"exp\":1800000100}")
+        let (a, b) = (good.split("."), other.split("."))
+        assert verdict(p, "${b[0]}.${b[1]}.${a[2]}").starts_with(NOT_DECODED)
+        assert verdict(p, "${a[0]}.${a[1]}.").starts_with(NOT_DECODED)
+        // A token must not choose how it is verified.
+        for alg in ["none", "None", "HS256", "RS256", "ES384", "EdDSA", ""] {
+            assert verdict(p, minted("{\"alg\":\"$alg\",\"kid\":\"k\"}", "{$CLAIMS,\"exp\":1800000100}")).starts_with(NOT_DECODED)
+        }
+        assert verdict(provider(key_set(""), "RS256"), good).starts_with(NOT_DECODED)
+        assert verdict(p, minted("{\"alg\":\"ES256\"}", "{$CLAIMS,\"exp\":1800000100}")).starts_with(NOT_DECODED)
+        assert verdict(p, minted("{\"alg\":\"ES256\",\"kid\":\"x\"}", "{$CLAIMS,\"exp\":1800000100}")).starts_with(NOT_DECODED)
+    }
+}
+
+test "a secret in a public key set signs nothing" {
+    provide { std.sys.Host, blod.exec.Jsx } {
+        let p = provider(key_set(",{\"kid\":\"s\",\"kty\":\"oct\",\"k\":\"AAAA\"}"), "ES256")
+        for alg in ["HS256", "ES256"] { assert !verdict(p, minted("{\"alg\":\"$alg\",\"kid\":\"s\"}", "{$CLAIMS,\"exp\":1800000100}")).starts_with("{") }
+        assert verdict(p, minted(HEAD, "{$CLAIMS,\"exp\":1800000100}")).starts_with("{")
+    }
+}
+
+test "a token is good for its time and the leeway" {
+    provide { std.sys.Host, blod.exec.Jsx } {
+        let p = provider(key_set(""), "ES256")
+        for (times, good) in [
+            ("\"exp\":1799999995", true), ("\"exp\":1799999994", false), ("\"exp\":1800000100,\"nbf\":1800000005", true), ("\"exp\":1800000100,\"nbf\":1800000006", false)
+            ("\"exp\":1800000100,\"iat\":1800000006", false), ("\"iat\":1", false)
+            // Dates beyond all calendars, of which the official backend dies.
+            ("\"exp\":1e18", false), ("\"exp\":9007199254740993", false), ("\"exp\":-1e300", false), ("\"exp\":1800000100,\"nbf\":1e300", false), ("\"exp\":\"soon\"", false)
+        ] { assert verdict(p, minted(HEAD, "{$CLAIMS,$times}")).starts_with("{") == good }
+    }
+}
+
+test "no text is too odd for a token" {
+    provide { std.sys.Host, blod.exec.Jsx } {
+        let p = provider(key_set(""), "ES256")
+        let g = std.rand.seeded(5)
+        let good = minted(HEAD, "{$CLAIMS,\"exp\":1800000100}")
+        for i in 0..3000u64 {
+            let b = std.bytes.of_str(good)
+            for _ in 0..1 + i % 3 {
+                let at = g.below(b.len())
+                b[at] = (32 + g.below(95)).to_u8()
+            }
+            let odd = std.bytes.to_str(b) ?? ""
+            // Of the last character of a signature some bits mean nothing.
+            assert odd == good || !verdict(p, odd).starts_with("{") || odd[0..odd.len() - 1] == good[0..good.len() - 1]
+        }
+        assert verdict(p, ".".repeat(1000)).starts_with("InvalidAuthHeader")
+        assert verdict(p, "a.${b64("{\"iss\":${"[".repeat(5000)}")}.c").starts_with("InvalidAuthHeader")
+    }
+}
+
+// ---- The cache --------------------------------------------------------------------------------
+
+priv fn session(conn: u64) -> Waiter { .Session(conn) }
+priv fn page(kid: str) -> Ended {
+    Ended { page: .Keys([Key { kid: .Some(kid.clone()), kind: "EC", alg: .None, signs: true }]), age: MAX_AGE, size: 100 }
+}
+priv fn failure() -> Ended { Ended { page: .Failed { status: 401, why: "no" }, age: FAILURE, size: 2 } }
+
+priv fn ask(mut k: Keys, dep: u64, url: str, kid: str, now: u64) -> str {
+    match k.keys(dep, url, .Custom, .Some(kid.clone()), false, now) {
+        .Ok(found) => "${found.len()}"
+        .Err(.Failed { why, .. }) => why.clone()
+        .Err(.Missing(m)) => match k.park(dep, m, session(1), now) { .Yes => "parked", .No => "again", .Full => "full" }
+    }
+}
+
+/// Fetches everything that may be fetched. Returns how many fetches there were.
+priv fn fetch_all(mut k: Keys, now: u64, how: bool) -> u64 {
+    let n = 0u64
+    loop {
+        let .Some((f, allowed)) = k.next(now) else { return n }
+        if allowed { n += 1 }
+        let _ = k.conclude(f.name, if how && allowed { page("k") } else { failure() }, now)
+    }
+}
+
+test "many who want the same keys cause one fetch, and all go on" {
+    let k = Keys.new()
+    for _ in 0..50 { assert ask(mut k, 1, "u", "k", SECOND) == "parked" }
+    let .Some((f, true)) = k.next(SECOND) else { assert false; return }
+    assert k.next(SECOND) is .None
+    assert k.conclude(f.name, page("k"), SECOND).len() == 50
+    assert ask(mut k, 1, "u", "k", SECOND) == "1"
+    assert k.waiters == 0 && k.running == 0
+    // Another deployment does not get them.
+    assert ask(mut k, 2, "u", "k", SECOND) == "parked"
+}
+
+test "unknown key IDs do not become requests" {
+    let k = Keys.new()
+    assert ask(mut k, 1, "u", "k", SECOND) == "parked"
+    assert fetch_all(mut k, SECOND, true) == 1
+    let n = 0u64
+    // Ten strangers a second, for five minutes.
+    for i in 0..3000u64 {
+        let now = SECOND + i * SECOND / 10
+        let _ = ask(mut k, 1, "u", "odd $i", now)
+        n += fetch_all(mut k, now, true)
+        assert ask(mut k, 1, "u", "k", now) == "1"
+    }
+    assert n > 0 && n <= 10
+}
+
+test "good keys survive a provider that is down, for a while" {
+    let k = Keys.new()
+    assert ask(mut k, 1, "u", "k", SECOND) == "parked"
+    assert fetch_all(mut k, SECOND, true) == 1
+    let late = SECOND + MAX_AGE + SECOND
+    // What is a little too old still serves, and is fetched meanwhile.
+    assert ask(mut k, 1, "u", "k", late) == "1"
+    assert fetch_all(mut k, late, false) == 1
+    assert ask(mut k, 1, "u", "k", late + SECOND) == "1"
+    assert fetch_all(mut k, late + SECOND, false) == 0
+    let end = SECOND + KEEP + MAX_AGE
+    let _ = ask(mut k, 1, "u", "k", end)
+    let _ = fetch_all(mut k, end, false)
+    assert ask(mut k, 1, "u", "k", end) == "no"
+}
+
+test "one deployment cannot take the place of the others" {
+    let k = Keys.new()
+    let full = 0u64
+    for i in 0..5000u64 { if ask(mut k, 1, "u$i", "k", SECOND) == "full" { full += 1 } }
+    assert full >= 4000
+    assert k.entries.len() <= MAX_ENTRIES_OF_ONE
+    assert ask(mut k, 2, "u", "k", SECOND) == "parked"
+    // The first one's fetches hang, and the second's starts all the same.
+    let others = 0u64
+    let first: Vec<str> = []
+    loop {
+        let .Some((f, _)) = k.next(SECOND) else { break }
+        if f.dep == 2 { others += 1 }
+        first.push(f.name)
+    }
+    assert others == 1 && first.len() == MAX_RUNNING_OF_ONE + 1
+    for name in first { let _ = k.conclude(name, failure(), SECOND) }
+    // With everything concluded nothing is left over.
+    assert fetch_all(mut k, SECOND, false) > 0
+    assert k.waiters == 0 && k.held == 0
+}
+
+test "URLs that strangers choose are fetched rarely" {
+    let k = Keys.new()
+    let n = 0u64
+    for i in 0..600u64 {
+        let now = SECOND * (1 + i / 10)
+        if k.page(1, Missing { url: "odd$i", kind: .Document, odd: true, round: 0 }, now) is .Err(m) { let _ = k.park(1, m, session(i), now) }
+        n += fetch_all(mut k, now, true)
+    }
+    assert n <= ODD_BURST + 60 * SECOND / ODD_EARN
+}
+
+test "who waits with a big request takes no more than its share" {
+    let k = Keys.new()
+    let big: Waiter = .Http(blod.net.Request { conn: 1, site: false, method: "POST", target: "/api/query", headers: [], body: Vec.filled(20_000_000, 0u8), fault: .None, length: .None, chunked: false, http10: false, keep_alive: true, expects: false })
+    let taken = 0u64
+    for _ in 0..10 { if k.park(1, missing("u", .Custom, false), big.clone(), SECOND) is .Yes { taken += 1 } }
+    assert taken == 3
+    let _ = fetch_all(mut k, SECOND, true)
+    assert k.held == 0
+}
+
+// ---- Identities -------------------------------------------------------------------------------
+
+test "equal identities are equal texts" {
+    let want = "{\"tokenIdentifier\":\"i|s\",\"issuer\":\"i\",\"subject\":\"s\",\"name\":\"n\",\"zip\":1}"
+    assert assumed("{\"subject\":\"s\",\"zip\":1,\"name\":\"n\",\"issuer\":\"i\"}") == .Some(want.clone())
+    assert assumed("{\"zip\": 1, \"name\":\"n\",\"issuer\":\"i\",\"tokenIdentifier\":null, \"subject\":\"s\"}") == .Some(want)
+    for bad in ["", "1", "[]", "{}", "{\"subject\":\"s\"}", "{\"subject\":1,\"issuer\":\"i\"}", "{\"tokenIdentifier\":\"x\",\"emailVerified\":\"yes\"}"] { assert assumed(bad) is .None }
+}
+
+test "only an administrator is known inside components" {
+    let ann: blod.Caller = .User("{}")
+    assert across(ann, "", "") == ann
+    assert across(ann, "", "c") == .Anonymous && across(ann, "c", "") == .Anonymous
+    assert across(.Admin(.None), "", "c") == .Admin(.None)
+    assert across(.Admin(.Some("{}")), "", "c") == .Anonymous
+}
+
+test "a deployment's signing key follows from its secret" {
+    provide { std.sys.Host, blod.exec.Jsx } {
+        let a = public_keys([1u8; 32])?
+        assert a == public_keys([1u8; 32])? && a != public_keys([2u8; 32])?
+        assert keys_of(std.bytes.of_str(a), true)?.len() == 1
+        assert !a.contains("\"d\"")
+    }
+}

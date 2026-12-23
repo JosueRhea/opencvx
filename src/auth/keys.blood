@@ -12,8 +12,9 @@ const MIN_AGE: u64 = 1_000_000_000
 /// They can still be used this much later, while new ones are on their way. So whoever waited for the
 /// second of two answers finds the first one still there.
 const GRACE: u64 = 10_000_000_000
-/// How long keys outlive a provider that no longer answers, and how often it is asked then.
-const KEEP: u64 = 600_000_000_000
+/// For how long after they came keys are used if their provider no longer answers, and how often it is
+/// asked then.
+const KEEP: u64 = 1_800_000_000_000
 const RETRY: u64 = 5_000_000_000
 /// How long a failure is an answer too.
 const FAILURE: u64 = 2_000_000_000
@@ -32,6 +33,9 @@ const MAX_BYTES: u64 = 268_435_456
 const MAX_BYTES_OF_ONE: u64 = 16_777_216
 const MAX_WAITERS: u64 = 10_000
 const MAX_WAITERS_OF_ONE: u64 = 2000
+/// The requests that wait are kept with their bodies.
+const MAX_HELD: u64 = 536_870_912
+const MAX_HELD_OF_ONE: u64 = 67_108_864
 const MAX_RUNNING: u64 = 256
 const MAX_RUNNING_OF_ONE: u64 = 16
 /// Fetches a deployment may start at once, and how long it takes to earn another.
@@ -54,6 +58,8 @@ pub enum Waiter {
     Http { request: blod.net.Request }
     Session { conn: u64 }
 }
+
+fn Waiter.size(w: Waiter) -> u64 { match w { .Http(r) => r.body.len(), .Session(_) => 0 } }
 
 struct Entry {
     dep: u64
@@ -78,6 +84,7 @@ struct Share {
     entries: u64 = 0
     bytes: u64 = 0
     waiters: u64 = 0
+    held: u64 = 0
     running: u64 = 0
     allowed: Allowance
     odd: Allowance
@@ -102,10 +109,11 @@ pub struct Keys {
     queue: Vec<str>
     bytes: u64
     waiters: u64
+    held: u64
     running: u64
 }
 
-pub fn Keys.new() -> Keys { Keys { entries: Map.new(), shares: Map.new(), queue: [], bytes: 0, waiters: 0, running: 0 } }
+pub fn Keys.new() -> Keys { Keys { entries: Map.new(), shares: Map.new(), queue: [], bytes: 0, waiters: 0, held: 0, running: 0 } }
 
 /// What is long and chosen by strangers becomes short, and nobody can choose it to collide.
 priv fn name_of(dep: u64, kind: Kind, url: str) -> str {
@@ -198,13 +206,18 @@ fn Keys.park(mut k: Keys, dep: u64, m: Missing, move waiter: Waiter, now: u64) -
         k.entries.insert(name.clone(), Entry { dep, url: m.url.clone(), kind: m.kind, odd: m.odd, used: now })
         let _ = k.shares.modify(dep, { mut s => s.entries += 1 })
     }
-    let full = k.waiters >= MAX_WAITERS
+    let size = waiter.size()
+    let full = k.waiters >= MAX_WAITERS || k.held + size > MAX_HELD
     let _ = k.shares.modify(dep, { mut s => {
-        full = full || s.waiters >= MAX_WAITERS_OF_ONE
-        if !full { s.waiters += 1 }
+        full = full || s.waiters >= MAX_WAITERS_OF_ONE || s.held + size > MAX_HELD_OF_ONE
+        if !full {
+            s.waiters += 1
+            s.held += size
+        }
     } })
     if full { return .Full }
     k.waiters += 1
+    k.held += size
     let given: Option<Waiter> = .Some(waiter)
     let _ = k.entries.modify(name, { mut e => if std.mem.replace(mut given, .None) is .Some(w) { e.waiters.push(w) } })
     k.want(name)
@@ -311,12 +324,15 @@ fn Keys.conclude(mut k: Keys, name: str, move end: Ended, now: u64) -> Vec<Waite
         }
     } })
     let n = out.len()
+    let size = out.fold(0u64, { sum, w => sum + w.size() })
     k.waiters -= n
+    k.held -= size
     k.running -= 1
     k.bytes = k.bytes + grown.0 - grown.1
     let bytes = 0u64
     let _ = k.shares.modify(dep, { mut s => {
         s.waiters -= n
+        s.held -= size
         s.running -= 1
         s.bytes = s.bytes + grown.0 - grown.1
         bytes = s.bytes
