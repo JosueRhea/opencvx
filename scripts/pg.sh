@@ -7,7 +7,11 @@ bin=$(echo "$root"/conformance/node_modules/@embedded-postgres/*/native/bin)
 data=${BLOD_PG_DATA:-$HOME/.cache/blod/pg}
 case "${1:-start}" in
 start)
-  "$bin/pg_ctl" -D "$data" status >/dev/null 2>&1 && { echo "already running"; exit 0; }
+  if "$bin/pg_ctl" -D "$data" status >/dev/null 2>&1; then
+    # Its programs belong to the worktree that started it. Without them it answers, but can no longer load anything.
+    [ -x "$(ps -o args= -p "$(head -1 "$data/postmaster.pid")" | cut -d' ' -f1)" ] && { echo "already running"; exit 0; }
+    "$bin/pg_ctl" -D "$data" -w -m fast stop >/dev/null
+  fi
   [ -f "$data/PG_VERSION" ] || { mkdir -p "$data"; "$bin/initdb" -D "$data" -U blod -A trust -E UTF8 --locale=C >/dev/null; }
   "$bin/pg_ctl" -D "$data" -w -l "$data/server.log" \
     -o "-p 54329 -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c max_connections=1000" start >/dev/null
