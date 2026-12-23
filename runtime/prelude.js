@@ -301,39 +301,43 @@
     });
 
   // ---- Events ------------------------------------------------------------------------------------
-  let eventState;
-  class Event {
-    #s;
-    static {
-      eventState = (e) => (typeof e === "object" && e !== null && #s in e ? e.#s : undefined);
+  // Nothing is an event before there is that class.
+  let eventState = () => undefined;
+  provide(["Event"], () => {
+    class Event {
+      #s;
+      static {
+        eventState = (e) => (typeof e === "object" && e !== null && #s in e ? e.#s : undefined);
+      }
+      constructor(type, options = {}) {
+        this.#s = {
+          type: String(type), bubbles: !!options?.bubbles, cancelable: !!options?.cancelable, composed: !!options?.composed,
+          target: null, current: null, phase: 0, prevented: false, stopped: false, halted: false, time: now(),
+        };
+        defineProperty(this, "isTrusted", { value: false, enumerable: true });
+      }
+      get type() { return this.#s.type; }
+      get target() { return this.#s.target; }
+      get srcElement() { return this.#s.target; }
+      get currentTarget() { return this.#s.current; }
+      get eventPhase() { return this.#s.phase; }
+      get bubbles() { return this.#s.bubbles; }
+      get cancelable() { return this.#s.cancelable; }
+      get composed() { return this.#s.composed; }
+      get defaultPrevented() { return this.#s.prevented; }
+      get returnValue() { return !this.#s.prevented; }
+      get cancelBubble() { return this.#s.stopped; }
+      get initialized() { return true; }
+      get timeStamp() { return this.#s.time; }
+      composedPath() { return this.#s.current ? [this.#s.current] : []; }
+      preventDefault() { if (this.#s.cancelable) this.#s.prevented = true; }
+      stopPropagation() { this.#s.stopped = true; }
+      stopImmediatePropagation() { this.#s.stopped = this.#s.halted = true; }
     }
-    constructor(type, options = {}) {
-      this.#s = {
-        type: String(type), bubbles: !!options?.bubbles, cancelable: !!options?.cancelable, composed: !!options?.composed,
-        target: null, current: null, phase: 0, prevented: false, stopped: false, halted: false, time: now(),
-      };
-      defineProperty(this, "isTrusted", { value: false, enumerable: true });
-    }
-    get type() { return this.#s.type; }
-    get target() { return this.#s.target; }
-    get srcElement() { return this.#s.target; }
-    get currentTarget() { return this.#s.current; }
-    get eventPhase() { return this.#s.phase; }
-    get bubbles() { return this.#s.bubbles; }
-    get cancelable() { return this.#s.cancelable; }
-    get composed() { return this.#s.composed; }
-    get defaultPrevented() { return this.#s.prevented; }
-    get returnValue() { return !this.#s.prevented; }
-    get cancelBubble() { return this.#s.stopped; }
-    get initialized() { return true; }
-    get timeStamp() { return this.#s.time; }
-    composedPath() { return this.#s.current ? [this.#s.current] : []; }
-    preventDefault() { if (this.#s.cancelable) this.#s.prevented = true; }
-    stopPropagation() { this.#s.stopped = true; }
-    stopImmediatePropagation() { this.#s.stopped = this.#s.halted = true; }
-  }
-  defineProperties(Event, { NONE: { value: 0 }, CAPTURING_PHASE: { value: 1 }, AT_TARGET: { value: 2 }, BUBBLING_PHASE: { value: 3 } });
-  tag(Event);
+    defineProperties(Event, { NONE: { value: 0 }, CAPTURING_PHASE: { value: 1 }, AT_TARGET: { value: 2 }, BUBBLING_PHASE: { value: 3 } });
+    tag(Event);
+    return { Event };
+  });
 
   const listeners = new WeakMap();
   class EventTarget {
@@ -377,89 +381,95 @@
   class Window extends EventTarget {}
   tag(Window);
 
-  // Not a real Error underneath, so that cloning one gives a plain object.
-  const CODES = {
-    IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8,
-    NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14,
-    InvalidAccessError: 15, TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22,
-    TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25,
-  };
-  class DOMException {
-    #name;
-    #message;
-    constructor(message = "", options = "Error") {
-      this.#message = String(message);
-      this.#name = typeof options === "object" && options !== null ? String(options.name ?? "Error") : String(options);
-      if (typeof options === "object" && options !== null && "cause" in options) define(this, "cause", options.cause);
-      Error.captureStackTrace(this, new.target);
-    }
-    get name() { return this.#name; }
-    get message() { return this.#message; }
-    get code() { return CODES[this.#name] ?? 0; }
-  }
-  Object.setPrototypeOf(DOMException.prototype, Error.prototype);
-  tag(DOMException);
-  // Spelled out, because a regular expression here would give every isolate native code.
-  const CONSTANTS = "INDEX_SIZE:1 HIERARCHY_REQUEST:3 WRONG_DOCUMENT:4 INVALID_CHARACTER:5 NO_MODIFICATION_ALLOWED:7 NOT_FOUND:8 NOT_SUPPORTED:9 IN_USE_ATTRIBUTE:10 INVALID_STATE:11 SYNTAX:12 INVALID_MODIFICATION:13 NAMESPACE:14 INVALID_ACCESS:15 TYPE_MISMATCH:17 SECURITY:18 NETWORK:19 ABORT:20 URL_MISMATCH:21 QUOTA_EXCEEDED:22 TIMEOUT:23 INVALID_NODE_TYPE:24 DATA_CLONE:25 DOMSTRING_SIZE:2 NO_DATA_ALLOWED:6 VALIDATION:16";
-  for (const x of CONSTANTS.split(" ")) {
-    const [k, code] = x.split(":");
-    for (const o of [DOMException, DOMException.prototype]) defineProperty(o, k + "_ERR", { value: +code, enumerable: true });
-  }
-  class QuotaExceededError extends DOMException {
-    #quota;
-    #requested;
-    constructor(message = "", options = {}) {
-      super(message, "QuotaExceededError");
-      this.#quota = options?.quota ?? null;
-      this.#requested = options?.requested ?? null;
-    }
-    get quota() { return this.#quota; }
-    get requested() { return this.#requested; }
-  }
-  tag(QuotaExceededError);
-
-  class AbortSignal extends EventTarget {
-    constructor() {
-      super();
-      for (const [k, v] of [["aborted", false], ["reason", undefined], ["onabort", null]]) define(this, k, v);
-    }
-    static timeout(ms) {
-      const s = new AbortSignal();
-      void sleep(ms).then(() => signalAbort(s, new DOMException("The operation timed out.", "TimeoutError")));
-      return s;
-    }
-    static any(signals) {
-      const s = new AbortSignal();
-      for (const x of signals) {
-        if (x.aborted) {
-          signalAbort(s, x.reason);
-          return s;
-        }
+  provide(["DOMException", "QuotaExceededError"], () => {
+    // Not a real Error underneath, so that cloning one gives a plain object.
+    const CODES = {
+      IndexSizeError: 1, HierarchyRequestError: 3, WrongDocumentError: 4, InvalidCharacterError: 5, NoModificationAllowedError: 7, NotFoundError: 8,
+      NotSupportedError: 9, InUseAttributeError: 10, InvalidStateError: 11, SyntaxError: 12, InvalidModificationError: 13, NamespaceError: 14,
+      InvalidAccessError: 15, TypeMismatchError: 17, SecurityError: 18, NetworkError: 19, AbortError: 20, URLMismatchError: 21, QuotaExceededError: 22,
+      TimeoutError: 23, InvalidNodeTypeError: 24, DataCloneError: 25,
+    };
+    class DOMException {
+      #name;
+      #message;
+      constructor(message = "", options = "Error") {
+        this.#message = String(message);
+        this.#name = typeof options === "object" && options !== null ? String(options.name ?? "Error") : String(options);
+        if (typeof options === "object" && options !== null && "cause" in options) define(this, "cause", options.cause);
+        Error.captureStackTrace(this, new.target);
       }
-      for (const x of signals) x.addEventListener("abort", () => s.aborted || signalAbort(s, x.reason), { once: true });
-      return s;
+      get name() { return this.#name; }
+      get message() { return this.#message; }
+      get code() { return CODES[this.#name] ?? 0; }
     }
-    dispatchEvent(event) {
-      if (event.type === "abort" && typeof this.onabort === "function") this.onabort.call(this, event);
-      return super.dispatchEvent(event);
+    Object.setPrototypeOf(DOMException.prototype, Error.prototype);
+    tag(DOMException);
+    // Spelled out, because a regular expression here would give every isolate native code.
+    const CONSTANTS = "INDEX_SIZE:1 HIERARCHY_REQUEST:3 WRONG_DOCUMENT:4 INVALID_CHARACTER:5 NO_MODIFICATION_ALLOWED:7 NOT_FOUND:8 NOT_SUPPORTED:9 IN_USE_ATTRIBUTE:10 INVALID_STATE:11 SYNTAX:12 INVALID_MODIFICATION:13 NAMESPACE:14 INVALID_ACCESS:15 TYPE_MISMATCH:17 SECURITY:18 NETWORK:19 ABORT:20 URL_MISMATCH:21 QUOTA_EXCEEDED:22 TIMEOUT:23 INVALID_NODE_TYPE:24 DATA_CLONE:25 DOMSTRING_SIZE:2 NO_DATA_ALLOWED:6 VALIDATION:16";
+    for (const x of CONSTANTS.split(" ")) {
+      const [k, code] = x.split(":");
+      for (const o of [DOMException, DOMException.prototype]) defineProperty(o, k + "_ERR", { value: +code, enumerable: true });
     }
-    throwIfAborted() {
-      if (this.aborted) throw this.reason;
+    class QuotaExceededError extends DOMException {
+      #quota;
+      #requested;
+      constructor(message = "", options = {}) {
+        super(message, "QuotaExceededError");
+        this.#quota = options?.quota ?? null;
+        this.#requested = options?.requested ?? null;
+      }
+      get quota() { return this.#quota; }
+      get requested() { return this.#requested; }
     }
-    toString() { return "[object AbortSignal]"; }
-  }
-  tag(AbortSignal);
-  const signalAbort = (s, reason) => {
-    s.aborted = true;
-    s.reason = reason;
-    s.dispatchEvent(new Event("abort"));
-  };
-  class AbortController {
-    constructor() { this.signal = new AbortSignal(); }
-    abort(reason) { signalAbort(this.signal, reason === undefined ? new DOMException("This operation was aborted", "AbortError") : reason); }
-    toString() { return "[object AbortController]"; }
-  }
-  tag(AbortController);
+    tag(QuotaExceededError);
+    return { DOMException, QuotaExceededError };
+  });
+
+  provide(["AbortSignal", "AbortController"], () => {
+    class AbortSignal extends EventTarget {
+      constructor() {
+        super();
+        for (const [k, v] of [["aborted", false], ["reason", undefined], ["onabort", null]]) define(this, k, v);
+      }
+      static timeout(ms) {
+        const s = new AbortSignal();
+        void sleep(ms).then(() => signalAbort(s, new L.DOMException("The operation timed out.", "TimeoutError")));
+        return s;
+      }
+      static any(signals) {
+        const s = new AbortSignal();
+        for (const x of signals) {
+          if (x.aborted) {
+            signalAbort(s, x.reason);
+            return s;
+          }
+        }
+        for (const x of signals) x.addEventListener("abort", () => s.aborted || signalAbort(s, x.reason), { once: true });
+        return s;
+      }
+      dispatchEvent(event) {
+        if (event.type === "abort" && typeof this.onabort === "function") this.onabort.call(this, event);
+        return super.dispatchEvent(event);
+      }
+      throwIfAborted() {
+        if (this.aborted) throw this.reason;
+      }
+      toString() { return "[object AbortSignal]"; }
+    }
+    tag(AbortSignal);
+    const signalAbort = (s, reason) => {
+      s.aborted = true;
+      s.reason = reason;
+      s.dispatchEvent(new L.Event("abort"));
+    };
+    class AbortController {
+      constructor() { this.signal = new AbortSignal(); }
+      abort(reason) { signalAbort(this.signal, reason === undefined ? new L.DOMException("This operation was aborted", "AbortError") : reason); }
+      toString() { return "[object AbortController]"; }
+    }
+    tag(AbortController);
+    return { AbortSignal, AbortController };
+  });
 
   // ---- Bytes and text ----------------------------------------------------------------------------
   const isBuffer = (v) => v instanceof ArrayBuffer || v instanceof SharedArrayBuffer;
@@ -495,7 +505,7 @@
     const bytes = new Uint8Array(s.length);
     for (let i = 0; i < s.length; i++) {
       const c = s.charCodeAt(i);
-      if (c > 255) throw new DOMException("Failed to execute 'btoa': The string to be encoded contains characters outside of the Latin1 range.", "InvalidCharacterError");
+      if (c > 255) throw new L.DOMException("Failed to execute 'btoa': The string to be encoded contains characters outside of the Latin1 range.", "InvalidCharacterError");
       bytes[i] = c;
     }
     return encode64(bytes);
@@ -507,7 +517,7 @@
   };
   const decode64 = (s) => {
     digits ??= new Map(Array.from(ALPHABET, (c, i) => [c.charCodeAt(0), i]));
-    const bad = (why) => new DOMException(`Failed to execute 'atob': ${why}`, "InvalidCharacterError");
+    const bad = (why) => new L.DOMException(`Failed to execute 'atob': ${why}`, "InvalidCharacterError");
     s = s.replace(/[\t\n\f\r ]/g, "");
     if (s.length % 4 === 0) s = s.replace(/={1,2}$/, "");
     else if (s.length % 4 === 3) s = s.replace(/=$/, "");
@@ -1760,7 +1770,7 @@
           else resolve();
         };
         const stop = () => {
-          const e = signal.reason === undefined ? new DOMException("This operation was aborted", "AbortError") : signal.reason;
+          const e = signal.reason === undefined ? new L.DOMException("This operation was aborted", "AbortError") : signal.reason;
           const acts = [];
           if (!preventAbort) acts.push(() => (w.state === "writable" ? abortStream(w, e) : undefined));
           if (!preventCancel) acts.push(() => (s.state === "readable" ? cancelStream(s, e) : undefined));
@@ -2069,7 +2079,7 @@
         const fs = Object.fromEntries(["abort", "close", "start", "write"].map((k) => [k, method(sink, k, "First parameter")]));
         const w = (this.#w = {
           state: "writable", error: undefined, writer: null, queue: [], size: 0, high: highWater(strategy, 1), measure: sizeOf(strategy), sink: fs,
-          started: false, running: false, pressed: false, closeAsked: null, closeRunning: false, abortAsked: null, controller: new AbortController(),
+          started: false, running: false, pressed: false, closeAsked: null, closeRunning: false, abortAsked: null, controller: new L.AbortController(),
         });
         w.api = new WritableStreamDefaultController(OURS, w);
         press(w);
@@ -2558,7 +2568,7 @@
           from.body.used = true;
         } else [body] = wrap(null);
         this.#s = {
-          url, method, headers, body, signal: options.signal ?? from?.signal ?? new AbortSignal(), redirect: options.redirect ?? from?.redirect ?? "follow",
+          url, method, headers, body, signal: options.signal ?? from?.signal ?? new L.AbortSignal(), redirect: options.redirect ?? from?.redirect ?? "follow",
           keepalive: !!(options.keepalive ?? from?.keepalive), referrer: options.referrer ?? from?.referrer ?? "about:client", policy: options.referrerPolicy ?? from?.policy ?? "",
         };
       }
@@ -2664,7 +2674,7 @@
   let fetchId = 0;
   // What an event about a fetch is for: { head, body }
   const fetches = new Map();
-  const aborted = () => new DOMException("The signal has been aborted", "AbortError");
+  const aborted = () => new L.DOMException("The signal has been aborted", "AbortError");
   const sendBody = async (id, stream) => {
     const reader = stream.getReader();
     const f = fetches.get(id);
@@ -2829,7 +2839,7 @@
   // ---- Cryptography ------------------------------------------------------------------------------
   // The natives hold the primitives. Keys are kept as DER, or as plain bytes when they are secret.
   provide(["Crypto", "SubtleCrypto", "CryptoKey", "crypto"], () => {
-    const dom = (name) => (why) => new DOMException(why, name);
+    const dom = (name) => (why) => new L.DOMException(why, name);
     const operation = dom("OperationError"), data = dom("DataError"), access = dom("InvalidAccessError"), syntax = dom("SyntaxError"), unknown = dom("NotSupportedError");
     const bare = (o) => Object.assign(Object.create(null), o);
     const noRandom = () => {
@@ -3584,7 +3594,7 @@
       getRandomValues(into) {
         need(1, arguments.length, "getRandomValues", "Crypto");
         const kind = ArrayBuffer.isView(into) ? into[Symbol.toStringTag] : undefined;
-        if (!/^(Big)?(Int|Uint)\d+(Clamped)?Array$/.test(kind ?? "")) throw new DOMException("The provided ArrayBufferView is not an integer array type", "TypeMismatchError");
+        if (!/^(Big)?(Int|Uint)\d+(Clamped)?Array$/.test(kind ?? "")) throw new L.DOMException("The provided ArrayBufferView is not an integer array type", "TypeMismatchError");
         if (into.byteLength > 65536) throw new QuotaExceededError(`Byte length (${into.byteLength}) exceeds the number of bytes of entropy available via this API (65536)`);
         N.random(into);
         return into;
@@ -3629,7 +3639,7 @@
       if (at === undefined) return otherwise;
       if (typeof at === "number") return at;
       const mark = entries.findLast((e) => e.entryType === "mark" && e.name === String(at));
-      if (!mark) throw new DOMException(`Cannot find mark: "${at}"`, "SyntaxError");
+      if (!mark) throw new L.DOMException(`Cannot find mark: "${at}"`, "SyntaxError");
       return mark.startTime;
     };
     const drop = (type, name) => {
@@ -3708,7 +3718,7 @@
 
   const structuredClone = {
     structuredClone(value, options) {
-      if (options?.transfer?.length) throw new DOMException("structuredClone with transfer not supported", "DataCloneError");
+      if (options?.transfer?.length) throw new L.DOMException("structuredClone with transfer not supported", "DataCloneError");
       return N.clone(value);
     },
   }.structuredClone;
@@ -3914,9 +3924,9 @@
   // ---- Globals -----------------------------------------------------------------------------------
   // In the order in which the official runtime lists them. Its own come after the language's.
   const eager = {
-    Convex, Date, process, self: G, WeakRef: G.WeakRef, FinalizationRegistry: G.FinalizationRegistry, DOMException, QuotaExceededError, console, Event, EventTarget, structuredClone,
+    Convex, Date, process, self: G, WeakRef: G.WeakRef, FinalizationRegistry: G.FinalizationRegistry, console, EventTarget, structuredClone,
     setTimeout: setTimer("setTimeout", false), setInterval: setTimer("setInterval", true), clearTimeout: clearTimer("clearTimeout"), clearInterval: clearTimer("clearInterval"),
-    AbortController, AbortSignal, atob, btoa, fetch,
+    atob, btoa, fetch,
   };
   const VISIBLE = new Set(
     ("AbortController AbortSignal Blob Convex CryptoKey Date Event EventTarget File FormData Headers Request Response TextDecoder TextDecoderStream TextEncoder TextEncoderStream URL URLSearchParams " +
