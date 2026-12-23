@@ -13,7 +13,8 @@ priv fn check_loose(mut c: blod.store.Db, dep: u64, url: str) needs { blod.exec.
         let _ = blod.store.query(mut other, "WITH d AS (DELETE FROM docs WHERE dep = $$1 AND tbl = 16 RETURNING body) ${blod.store.LET_GO}", [blod.store.int(dep)])?
         // It may wait for the other or leave the row alone, but it must not forget the content.
         let _ = blod.store.execute(mut c, "SET lock_timeout = 200", [])?
-        try { sweep(mut c)? } catch { blod.StoreError { .. } => () }
+        let looked = try { sweep(mut c)?; "" } catch { blod.StoreError { why, .. } => why.clone() }
+        assert looked == "" || looked.contains("lock timeout")
         let _ = blod.store.execute(mut other, "COMMIT", [])?
         .Ok(())
     } catch { e => .Err(e) }
