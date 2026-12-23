@@ -186,6 +186,16 @@ pub fn ping_all(hub: blod.Hub, now: u64) {
 
 // ---- Events -----------------------------------------------------------------------------------
 
+/// The running mutation has ended, and committed at `ts` unless it failed. The client is owed a picture
+/// that shows the commit. The step that is being put together may be that picture already: another
+/// thread can hear of a commit before its mutation has ended.
+fn Session.mutation_ended(mut s: Session, ts: Option<u64>) {
+    s.current = .None
+    let shown = match s.step { .Some(p) => match ts { .Some(ts) => p.to >= ts, .None => false }, .None => false }
+    if !shown { s.owed = true }
+    if ts is .Some(ts) { s.floor = std.num.max(s.floor, ts) }
+}
+
 /// Takes in one event. True when the connection is gone.
 priv fn Session.hear(mut s: Session, hub: blod.Hub, mut c: blod.store.Db, move e: blod.Event) -> bool needs { blod.exec.Env } fails { End, blod.StoreError } {
     match move e {
@@ -198,9 +208,7 @@ priv fn Session.hear(mut s: Session, hub: blod.Hub, mut c: blod.store.Db, move e
         .Answered(reply) => s.on_answer(hub, reply)
         .Mutated { text, ts } => {
             s.say(hub, text)
-            s.current = .None
-            s.owed = true
-            if ts is .Some(ts) { s.floor = std.num.max(s.floor, ts) }
+            s.mutation_ended(ts)
             s.next_mutation(hub)
         }
         .Acted(text) => {
@@ -381,11 +389,12 @@ priv fn Session.begin(mut s: Session, hub: blod.Hub, mut c: blod.store.Db) needs
         catch_up(hub, mut c, s.dep)?
     }
     let .Some(m) = move plan else { return }
+    let empty = m.is_empty()
     let Move { to, news, missing, todo } = move m
     perform(hub, todo)
     s.stirred = false
-    // Somebody else's rerun gave what this client already has.
-    if !s.owed && to == s.sent.ts && news.len() == 0 && missing.len() == 0 { return }
+    // Somebody else's rerun gave what this client already has, or only what it does not watch has changed.
+    if !s.owed && empty { return }
     s.owed = false
     s.fresh = false
     s.step = .Some(Step { to, query_set: s.query_set, identity: s.identity, removed, news: move news, missing: move missing })

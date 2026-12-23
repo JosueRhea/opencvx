@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { randomUUID } from "node:crypto";
+import WebSocket from "ws";
 // What the first wave left open.
 const call = (t) => async (kind, path, args = {}, key = t.target.adminKey, more = {}) => {
   const r = await t.fetch(`/api/${kind}`, { method: "POST", headers: { "content-type": "application/json", ...(key ? { authorization: `Convex ${key}` } : {}) }, body: JSON.stringify({ path, args, format: "json", ...more }) });
@@ -244,6 +246,38 @@ export const scenarios = {
     for (const p of ["second", "first"]) await t.try(`delete ${p}`, () => go("POST", "/api/delete_component", { componentId: ids[p] }));
     await t.try("deleted", () => run(counts, ids.first));
     await go("POST", "/api/update_environment_variables", { changes: [{ name: "SHARED", value: null }] });
+  },
+  // A mutation is followed by its answer and one picture.
+  async finishOnePicture(t) {
+    const ws = new WebSocket(t.target.url.replace("http", "ws") + "/api/1.52.0/sync"), got = [], counts = {};
+    ws.on("message", (m) => { const j = JSON.parse(m); if (j.type !== "Ping") got.push(j); });
+    await new Promise((r) => ws.on("open", r));
+    const send = (m) => ws.send(JSON.stringify(m)), wait = async (n) => { for (let i = 0; i < 1000 && got.length < n; i++) await sleep(5); };
+    send({ type: "Connect", sessionId: randomUUID(), connectionCount: 0, lastCloseReason: "InitialConnect", clientTs: Date.now() });
+    send({ type: "ModifyQuerySet", baseVersion: 0, newVersion: 1, modifications: [{ type: "Add", queryId: 0, udfPath: "db:counter", args: [{ name: "onePicture" }] }] });
+    await wait(1);
+    for (let requestId = 0; requestId < 80; requestId++) {
+      got.length = 0;
+      send({ type: "Mutation", requestId, udfPath: "db:bump", args: [{ name: "onePicture" }] });
+      await wait(2);
+      await sleep(25);
+      const seen = got.map((m) => m.type).join();
+      counts[seen] = (counts[seen] ?? 0) + 1;
+    }
+    t.rec("messages after each of 80 mutations", counts);
+    ws.terminate();
+  },
+  // The server pings at once and then every five seconds, whatever the client says.
+  async finishPings(t) {
+    const ws = new WebSocket((t.target.directUrl ?? t.target.url).replace("http", "ws") + "/api/1.52.0/sync", { autoPong: false });
+    let pings = 0;
+    ws.on("ping", () => pings++);
+    await new Promise((r) => ws.on("open", r));
+    await sleep(1500);
+    t.rec("at once", pings);
+    await sleep(5500);
+    t.rec("after seven seconds", pings);
+    ws.terminate();
   },
   // What counts as a query of the database: the reference reads modules, components and variables.
   async finishBooks(t) {

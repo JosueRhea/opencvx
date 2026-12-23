@@ -711,7 +711,11 @@ priv fn expired(mut c: Conn, now: u64, flows: std.sync.Mutex<Map<u64, Flow>>) ->
     if c.ending == .Lingering { return quiet_for > LINGER_TIME }
     if c.ending != .No { return false }
     if c.ws {
-        if quiet_for > PONG_WITHIN { return true }
+        if quiet_for > PONG_WITHIN {
+            push_close(mut c.outbox, 1000, "ClientDisconnected")
+            c.ending = .Linger
+            return false
+        }
         if now - c.pinged >= PING_EVERY {
             c.pinged = now
             push_frame(mut c.outbox, OP_PING, [])

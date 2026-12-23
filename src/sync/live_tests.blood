@@ -213,3 +213,44 @@ test "a mutation is found in the log by its name" {
     assert l.once_by(7, id, 10, 19) == .Some(false)
     assert l.once_by(7, id, 10, 20) == .Some(true)
 }
+
+/// Runs everything that waits in `todo`, and returns the answers for sessions.
+priv fn run_all(mut l: Live, log: [(u64, u64)], todo: Todo) -> Vec<Reply> {
+    let out: Vec<Reply> = []
+    for r in todo.answers { out.push(r.clone()) }
+    for j in todo.runs { if l.start(j) is .Some(s) { for r in l.finish(j, finished(log, s)).answers { out.push(r.clone()) } } }
+    out
+}
+
+test "commits to other things are no news, and results given up are run again for those who need them" {
+    let l = Live.new()
+    let log: Vec<(u64, u64)> = []
+    let _ = l.skip_to(7, 10, 0)
+    let watched: Map<u64, Watched> = Map.new()
+    watched.insert(0, Watched { call: call_to("4", .Anonymous), entry: l.watch(1, call_to("4", .Anonymous), "", 0), told: "" })
+    let first = l.plan(7, 1, "", mut watched, 0, false, 0)
+    assert first is .Some(_)
+    if first is .Some(m) { assert run_all(mut l, log, m.todo).len() == 1 }
+    let _ = watched.modify(0, { mut w => w.told = "0" })
+    // Key 20 is not one of the query's.
+    log.push((11, 20))
+    assert l.absorb(7, [(11, packed(20, [20]))]).runs.len() == 0
+    let second = l.plan(7, 1, "", mut watched, 0, false, 0)
+    assert (match second { .Some(m) => m.to == 11 && m.is_empty(), .None => false })
+    // Without its body, the result still says that this client has it.
+    l.shed(0)
+    let third = l.plan(7, 1, "", mut watched, 0, false, 0)
+    assert (match third { .Some(m) => m.is_empty(), .None => false })
+    let others: Map<u64, Watched> = Map.new()
+    others.insert(0, Watched { call: call_to("4", .Anonymous), entry: l.watch(2, call_to("4", .Anonymous), "", 0), told: "" })
+    let fourth = l.plan(7, 2, "", mut others, 0, false, 0)
+    assert (match fourth { .Some(m) => m.missing.len() == 1 && m.todo.runs.len() == 1, .None => false })
+    if fourth is .Some(m) {
+        let answers = run_all(mut l, log, m.todo)
+        assert answers.len() == 1 && answers[0].conn == 2 && answers[0].answer.body == "0"
+    }
+    // It is known again for the next one.
+    others.insert(0, Watched { call: call_to("4", .Anonymous), entry: l.watch(2, call_to("4", .Anonymous), "", 0), told: "" })
+    let fifth = l.plan(7, 2, "", mut others, 0, false, 0)
+    assert (match fifth { .Some(m) => m.news.len() == 1, .None => false })
+}

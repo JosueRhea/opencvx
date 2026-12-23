@@ -35,6 +35,10 @@ struct Entry {
     /// How many queries of which connection watch this.
     watchers: Map<u64, u64>
     answer: Option<Answer>
+    /// The body of `answer` was given up to save memory. What is left says whether a client has it.
+    bare: bool
+    /// Tells apart the answers it has had.
+    stamp: u64
     /// `answer` is right for snapshots from `at` until before `until`, or until further notice.
     at: u64
     until: Option<u64>
@@ -63,22 +67,28 @@ struct Dep {
 }
 
 @derive(Copy)
-struct Idle { dep: u64, entry: u64, stamp: u64, bytes: u64 }
+struct Held { dep: u64, entry: u64, stamp: u64, bytes: u64 }
 
 pub struct Live {
     deps: Map<u64, Dep>
     next: u64
     /// Results that nobody watches, oldest first.
-    idle: std.VecDeque<Idle>
+    idle: std.VecDeque<Held>
     idle_bytes: u64
+    /// The results of the last runs, oldest first, also those that were replaced since.
+    held: std.VecDeque<Held>
+    held_bytes: u64
 }
 
-pub fn Live.new() -> Live { Live { deps: Map.new(), next: 1, idle: std.VecDeque.new(), idle_bytes: 0 } }
+pub fn Live.new() -> Live { Live { deps: Map.new(), next: 1, idle: std.VecDeque.new(), idle_bytes: 0, held: std.VecDeque.new(), held_bytes: 0 } }
 
 const MAX_LOG: u64 = 10_000
 const MAX_LOG_BYTES: u64 = 16_000_000
 const MAX_IDLE: u64 = 10_000
 const MAX_IDLE_BYTES: u64 = 64_000_000
+/// How much of the newest results is kept for those who come later or are slow. Older ones are run again
+/// for them.
+const MAX_HELD_BYTES: u64 = 268_435_456
 /// A result that depends on the time may be handed to newcomers for this long.
 const MAX_AGE: u64 = 5_000_000_000
 /// A deployment that nobody has asked about for this long is no longer followed.
@@ -334,7 +344,7 @@ priv fn Dep.entry_for(mut d: Dep, call: blod.Call, who: str, now: u64, mut next:
     next += 1
     d.names.insert(own.clone(), id)
     d.entries.insert(id, Entry {
-        call: call.clone(), who: who.clone(), names: [own], once_only: [], watchers: Map.new(), answer: .None, at: 0, until: .None, ranges: [], timed: .None, runs: [], idle: 0
+        call: call.clone(), who: who.clone(), names: [own], once_only: [], watchers: Map.new(), answer: .None, bare: false, stamp: 0, at: 0, until: .None, ranges: [], timed: .None, runs: [], idle: 0
     })
     id
 }
@@ -359,14 +369,14 @@ priv fn Live.settle(mut l: Live, mut d: Dep, dep: u64, id: u64) {
         d.entries.insert(id, move e)
         return
     }
-    if e.until is .Some(_) || e.answer is .None {
+    if e.until is .Some(_) || e.answer is .None || e.bare {
         d.dismiss(e, id)
         return
     }
     e.idle = l.next
     l.next += 1
     let bytes = match e.answer { .Some(a) => a.body.len() + 1024, .None => 0 }
-    l.idle.push_back(Idle { dep, entry: id, stamp: e.idle, bytes })
+    l.idle.push_back(Held { dep, entry: id, stamp: e.idle, bytes })
     l.idle_bytes += bytes
     d.entries.insert(id, move e)
     while l.idle.len() > MAX_IDLE || l.idle_bytes > MAX_IDLE_BYTES {
@@ -376,7 +386,7 @@ priv fn Live.settle(mut l: Live, mut d: Dep, dep: u64, id: u64) {
     }
 }
 
-priv fn Dep.evict(mut d: Dep, old: Idle) {
+priv fn Dep.evict(mut d: Dep, old: Held) {
     let gone = match d.entries.get_view(old.entry) { .Some(e) => e.idle == old.stamp && e.watchers.len() == 0 && e.runs.len() == 0, .None => false }
     if !gone { return }
     if d.entries.remove(old.entry) is .Some(e) { d.dismiss(e, old.entry) }
@@ -398,6 +408,9 @@ pub struct Move {
     pub missing: Map<u64, u64>
     pub todo: Todo
 }
+
+/// Nothing in it would be new to the client.
+pub fn Move.is_empty(m: Move) -> bool { m.news.len() == 0 && m.missing.len() == 0 }
 
 /// Picks the snapshot that the session on `conn` should move to next. If one past `least` is known
 /// for all its queries, that is the one: nothing has to run. With `newest`, or when the results of its
@@ -435,9 +448,13 @@ pub fn Live.plan(mut l: Live, dep: u64, conn: u64, who: str, mut queries: Map<u6
         let .Some(w) = queries.get_view(q) else { continue }
         let held = d.entries.remove(w.entry)
         let .Some(e) = held else { continue }
+        let needed = false
         if e.right_at(to) {
-            if e.answer is .Some(a) && a.digest != w.told { out.news.insert(q, a.clone()) }
-        } else {
+            if e.answer is .Some(a) && a.digest != w.told {
+                if e.bare { needed = true } else { out.news.insert(q, a.clone()) }
+            }
+        } else { needed = true }
+        if needed {
             e.demand(to, conn, w.entry, mut l.next, dep, mut out.todo)
             out.missing.insert(q, w.entry)
         }
@@ -537,6 +554,12 @@ pub fn Live.finish(mut l: Live, j: Job, f: Finished) -> Todo {
         for conn in waiters { todo.answers.push(Reply { conn, entry: j.entry, at: f.at, answer: f.answer.clone() }) }
         if e.answer is .None || f.at >= e.at {
             d.install(mut e, j.entry, f)
+            e.bare = false
+            e.stamp = l.next
+            l.next += 1
+            let bytes = f.answer.body.len() + 1024
+            l.held.push_back(Held { dep: j.dep, entry: j.entry, stamp: e.stamp, bytes })
+            l.held_bytes += bytes
             for conn in e.watchers.keys_view() { if !waiters.contains(conn) { todo.wake.push(conn) } }
         }
         if e.until is .Some(_) && e.watchers.len() > 0 { e.refresh(d.through, j.entry, mut l.next, j.dep, mut todo) }
@@ -544,7 +567,26 @@ pub fn Live.finish(mut l: Live, j: Job, f: Finished) -> Todo {
         l.settle(mut d, j.dep, j.entry)
     }
     l.deps.insert(j.dep, move d)
+    l.shed(MAX_HELD_BYTES)
     todo
+}
+
+/// Gives up the oldest results until the others take no more than `most`.
+fn Live.shed(mut l: Live, most: u64) {
+    while l.held_bytes > most {
+        let .Some(old) = l.held.pop_front() else { break }
+        l.held_bytes -= old.bytes
+        let _ = l.deps.modify(old.dep, { mut d => { let _ = d.entries.modify(old.entry, { mut e => if e.stamp == old.stamp { e.strip() } }) } })
+    }
+}
+
+priv fn Entry.strip(mut e: Entry) {
+    let held = std.mem.replace(mut e.answer, .None)
+    if move held is .Some(a) {
+        a.body = ""
+        e.answer = .Some(a)
+        e.bare = true
+    }
 }
 
 priv fn Dep.install(mut d: Dep, mut e: Entry, id: u64, f: Finished) {
@@ -636,7 +678,7 @@ pub fn Live.look(mut l: Live, call: blod.Call, who: str, now: u64) -> Lookup {
     l.next += 1
     let _ = d.entries.modify(id, { mut e => {
         // A failure may have been bad luck, such as running out of time, so asking again tries again.
-        let good = match e.answer { .Some(a) => a.ok, .None => false }
+        let good = match e.answer { .Some(a) => a.ok && !e.bare, .None => false }
         if good && e.right_at(at) { if e.answer is .Some(a) { out = .Known { answer: a.clone(), at } } } else {
             e.runs.push(Run { id: run, at, started: true, waiters: [], refresh: false })
             out = .Run { job: Job { dep: call.dep, entry: id, run }, at }
