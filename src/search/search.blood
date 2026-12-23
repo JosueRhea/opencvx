@@ -1,0 +1,93 @@
+/// Text and vector search. Every change of a document adds a row to the table `search` for each such
+/// index of its table: what the index needs to know about the document, or nothing when it left the
+/// index. Nodes keep whole indexes in memory and bring them up to date from those rows, so a search
+/// sees exactly its snapshot. docs/search.md explains the choices and what decides the results.
+namespace blod.search
+
+/// Memory that a document or a term takes besides its content, roughly.
+const SLOT_BYTES: u64 = 120
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Text, Vector }
+
+/// What an index covers. `size` is the number of dimensions of a vector index.
+@derive(Eq)
+pub struct Def {
+    pub kind: Kind
+    pub field: str
+    pub filters: Vec<str>
+    pub size: u32 = 0
+}
+
+/// The definition in the metadata of an index, or `None` for other indexes.
+pub fn Def.read(v: blod.Val) -> Option<Def> {
+    let filters = blod.store.strings(v, "filterFields")
+    match blod.store.text_of(v, "type") {
+        "search" => .Some(Def { kind: .Text, field: blod.store.text_of(v, "searchField"), filters })
+        "vector" => .Some(Def { kind: .Vector, field: blod.store.text_of(v, "vectorField"), filters, size: blod.store.num_of(v, "dimensions").to_u32() })
+        _ => .None
+    }
+}
+
+/// What the index keeps of a document. A text index counts all documents, a vector index has only those
+/// with a vector of the right size.
+pub fn Def.body(d: Def, doc: blod.Val) -> Option<Vec<u8>> {
+    match d.kind {
+        .Text => .Some(text_body(d, doc))
+        .Vector => vector_body(d, doc)
+    }
+}
+
+/// Stands for one value of one filter field. `None` is a missing field.
+pub fn filter_hash(field: u64, v: Option<view blod.Val>) -> u64 {
+    let key = std.bytes.Bytes.new()
+    key.push_u32_le(field.to_u32())
+    blod.push_key(mut key, v)
+    std.bytes.load_u64_le(std.crypto.sha256(key), 0)
+}
+
+/// The filter hashes of `doc`, with their number before them.
+priv fn push_filters(mut out: std.bytes.Bytes, d: Def, doc: blod.Val) {
+    out.push_byte(std.num.min(d.filters.len(), 255).to_u8())
+    for i in 0..std.num.min(d.filters.len(), 255) { out.push_u64_le(filter_hash(i, doc.path(d.filters[i]))) }
+}
+
+/// Reads what `push_filters` wrote at `at`, which moves on.
+priv fn read_filters(b: [u8], mut at: u64, mut into: Vec<u64>) -> bool {
+    if at >= b.len() { return false }
+    let n = b[at].to_u64()
+    at += 1
+    if at + 8 * n > b.len() { return false }
+    for _i in 0..n {
+        into.push(std.bytes.load_u64_le(b, at))
+        at += 8
+    }
+    true
+}
+
+/// The random part of a document ID, in the order of its bytes.
+@derive(Copy, Eq, Ord, Hash)
+pub struct Id { hi: u64, lo: u64 }
+
+pub fn Id.of(raw: [u8]) -> Id { if raw.len() < 16 { Id { hi: 0, lo: 0 } } else { Id { hi: std.bytes.load_u64_be(raw, 0), lo: std.bytes.load_u64_be(raw, 8) } } }
+
+pub fn Id.raw(id: Id) -> [u8; 16] {
+    let out = [0u8; 16]
+    for i in 0..8u64 {
+        out[i] = (id.hi >> (56 - 8 * i)).to_u8()
+        out[8 + i] = (id.lo >> (56 - 8 * i)).to_u8()
+    }
+    out
+}
+
+/// Whether any of `some` is among `has`.
+priv fn any_of(some: [u64], has: [u64]) -> bool {
+    for x in some { for y in has { if x == y { return true } } }
+    false
+}
+
+/// Whether all of `some` are among `has`.
+priv fn all_of(some: [u64], has: [u64]) -> bool {
+    for x in some { if !any_of([x], has) { return false } }
+    true
+}

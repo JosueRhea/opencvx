@@ -1,0 +1,161 @@
+/// Vector indexes: an exact scan over all vectors, by cosine similarity. The arithmetic follows the
+/// reference step by step, because applications see the scores: four sums of four lanes each with fused
+/// multiplication, then the rest one by one.
+namespace blod.search
+
+/// Vectors that share one allocation, so that a growing index is never copied.
+const BLOCK: u64 = 1024
+pub const MAX_NEAREST: u64 = 256
+pub const MAX_SIZE: u64 = 4096
+/// Shorter vectors than this are multiplied without lanes.
+const LANES: u64 = 16
+
+/// `filters`, then the numbers of the vector at length one.
+priv fn vector_body(d: Def, doc: blod.Val) -> Option<Vec<u8>> {
+    let v = doc.path(d.field) ?? return .None
+    let .List(items) = v else { return .None }
+    if items.len() != d.size.to_u64() { return .None }
+    let numbers: Vec<f32> = []
+    for x in items { if x is .Num(n) { numbers.push(n.to_f32()) } else { return .None } }
+    let out = std.bytes.Bytes.new()
+    push_filters(mut out, d, doc)
+    for x in unit(numbers) { out.push_u32_le(x.to_bits()) }
+    .Some(out.into_vec())
+}
+
+/// `v` at length one. What is almost zero stays as it is.
+priv fn unit(v: [f32]) -> Vec<f32> {
+    let square = dot(v, v)
+    if square < std.f32.EPSILON { return v.to_vec() }
+    let length = std.f32.sqrt(square)
+    let out: Vec<f32> = []
+    for x in v { out.push(x / length) }
+    out
+}
+
+/// The product of two vectors of the same length.
+priv fn dot(a: [f32], b: [f32]) -> f32 {
+    let n = std.num.min(a.len(), b.len())
+    let sums: [simd<f32, 4>; 4] = [std.simd.f32x4.splat(0.0f32); 4]
+    let (s0, s1, s2, s3) = (sums[0], sums[1], sums[2], sums[3])
+    let i = 0u64
+    while i + LANES <= n {
+        s0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, i), std.simd.f32x4.load_slice(b, i), s0)
+        s1 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, i + 4), std.simd.f32x4.load_slice(b, i + 4), s1)
+        s2 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, i + 8), std.simd.f32x4.load_slice(b, i + 8), s2)
+        s3 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, i + 12), std.simd.f32x4.load_slice(b, i + 12), s3)
+        i += LANES
+    }
+    let out = across(s0) + across(s1) + across(s2) + across(s3)
+    while i < n {
+        out += a[i] * b[i]
+        i += 1
+    }
+    out
+}
+
+@inline
+priv fn across(v: simd<f32, 4>) -> f32 {
+    let x = std.simd.f32x4.to_array(v)
+    (x[0] + x[1]) + (x[2] + x[3])
+}
+
+@derive(Copy)
+priv struct VectorDoc { id: Id, from: u64, to: u64 }
+
+pub struct VectorQuery {
+    pub numbers: Vec<f32>
+    pub limit: u64
+    /// Hashes of values, of which a document must have at least one. None at all means any document.
+    pub filters: Vec<u64>
+}
+
+@derive(Copy)
+pub struct Near { pub score: f32, pub id: Id }
+
+/// All versions of an index's vectors since `base`.
+pub struct VectorIndex {
+    size: u64
+    blocks: Vec<Vec<f32>>
+    docs: Vec<VectorDoc>
+    filters: Vec<u64>
+    stride: u64
+    newest: Map<Id, u32>
+    /// Places of versions that ended, in the order in which they did.
+    ended: std.VecDeque<u32>
+    pub bytes: u64
+}
+
+pub fn VectorIndex.new(size: u32) -> VectorIndex {
+    VectorIndex { size: size.to_u64(), blocks: [], docs: [], filters: [], stride: 0, newest: Map.new(), ended: std.VecDeque.new(), bytes: 0 }
+}
+
+/// Applies a change of a document at `ts`, which is not before any earlier one. The place of a version
+/// that ended before `base` is used again.
+pub fn VectorIndex.add(mut x: VectorIndex, id: Id, ts: u64, body: Option<Vec<u8>>, base: u64) {
+    if x.newest.remove(id) is .Some(n) {
+        x.docs[n.to_u64()].to = ts
+        x.ended.push_back(n)
+    }
+    let .Some(b) = body else { return }
+    let at = 0u64
+    let hashes: Vec<u64> = []
+    if !read_filters(b, mut at, mut hashes) || b.len() - at != 4 * x.size { return }
+    let doc = VectorDoc { id, from: ts, to: FOREVER }
+    let place = x.docs.len()
+    let oldest = match x.ended.front() { .Some(n) => n.to_owned(), .None => NONE }
+    if oldest != NONE && x.docs[oldest.to_u64()].to <= base { place = oldest.to_u64() }
+    if place < x.docs.len() {
+        let _ = x.ended.pop_front()
+        x.docs[place] = doc
+        for i in 0..hashes.len() { x.filters[place * x.stride + i] = hashes[i] }
+        let block = std.mem.replace(mut x.blocks[place / BLOCK], [])
+        for i in 0..x.size { block[place % BLOCK * x.size + i] = std.f32.from_bits(std.bytes.load_u32_le(b, at + 4 * i)) }
+        x.blocks[place / BLOCK] = block
+    } else {
+        x.stride = hashes.len()
+        x.docs.push(doc)
+        for h in hashes { x.filters.push(h) }
+        if place % BLOCK == 0 { x.blocks.push([]) }
+        let block = std.mem.replace(mut x.blocks[place / BLOCK], [])
+        for i in 0..x.size { block.push(std.f32.from_bits(std.bytes.load_u32_le(b, at + 4 * i))) }
+        x.blocks[place / BLOCK] = block
+        x.bytes += SLOT_BYTES + 8 * x.stride + 4 * x.size
+    }
+    x.newest.insert(id, place.to_u32())
+}
+
+/// Adds the nearest vectors as of `at` to `best`, which stays sorted and at most `limit` long.
+pub fn VectorIndex.search(x: VectorIndex, at: u64, q: VectorQuery, mut best: Vec<Near>) {
+    let v = unit(q.numbers)
+    if q.limit == 0 || v.len() != x.size { return }
+    for i in 0..x.docs.len() {
+        if x.docs[i].from > at || at >= x.docs[i].to { continue }
+        if q.filters.len() > 0 {
+            let has = x.filters[i * x.stride..(i + 1) * x.stride]
+            if !any_of(q.filters, has) { continue }
+        }
+        let from = i % BLOCK * x.size
+        let near = Near { score: dot(v, x.blocks[i / BLOCK][from..from + x.size]), id: x.docs[i].id }
+        if best.len() >= q.limit {
+            if !near.before(best[best.len() - 1]) { continue }
+            let _ = best.try_pop()
+        }
+        let lo = 0u64
+        let hi = best.len()
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if best[mid].before(near) { lo = mid + 1 } else { hi = mid }
+        }
+        best.insert(lo, near) ?? ()
+    }
+}
+
+/// Highest score first, what is not a number before all others, and then the highest ID.
+priv fn Near.before(a: Near, b: Near) -> bool {
+    let odd = std.f32.is_nan(a.score)
+    if odd != std.f32.is_nan(b.score) { return odd }
+    if a.score > b.score { return true }
+    if a.score < b.score { return false }
+    a.id > b.id
+}

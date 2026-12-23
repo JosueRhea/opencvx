@@ -1,0 +1,430 @@
+/// Full-text indexes: what is stored for a document, and ranking with BM25. All arithmetic is in f32 and
+/// in the order that the reference uses, because equal scores are then ordered by age.
+namespace blod.search
+
+/// Words of a query after this many are ignored.
+const MAX_WORDS: u64 = 16
+/// Different words that one search can look for, its filters included. Prefixes stand for many.
+const MAX_TERMS: u64 = 64
+pub const MAX_FILTERS: u64 = 8
+/// A search never finds more than this.
+pub const MAX_HITS: u64 = 1024
+const K1: f32 = 1.2f32
+const B: f32 = 0.75f32
+pub const FOREVER: u64 = 0xffff_ffff_ffff_ffff
+
+/// Distinct words that a transaction names in the log for one index. With more it only says that anything may
+/// have changed.
+const MAX_LOGGED: u64 = 4096
+
+/// `created: f64, words: u32, filters, terms: u32`, then each term as `length: u8, bytes, times: u32`.
+priv fn text_body(d: Def, doc: blod.Val) -> Vec<u8> {
+    let times: Map<str, u32> = Map.new()
+    let words = 0u32
+    if doc.path(d.field) is .Some(v) && v is .Str(text) {
+        each_word(text, { w =>
+            words += 1
+            times.insert(w.clone(), (times.get_cloned(w) ?? 0) + 1)
+            true
+        })
+    }
+    let out = std.bytes.Bytes.new()
+    let created: f64 = match doc.field("_creationTime") { .Some(v) => if v is .Num(n) { n } else { 0.0 }, .None => 0.0 }
+    out.push_u64_le(created.to_bits())
+    out.push_u32_le(words)
+    push_filters(mut out, d, doc)
+    out.push_u32_le(times.len().to_u32())
+    times.for_each({ w, n =>
+        out.push_byte(w.len().to_u8())
+        out.push_str(w)
+        out.push_u32_le(n)
+    })
+    out.into_vec()
+}
+
+/// Gives the terms of a body to `take`. False when the body makes no sense.
+priv fn each_term(b: [u8], start: u64, take: (str, u32) -> ()) -> bool {
+    let at = start
+    if at + 4 > b.len() { return false }
+    let n = std.bytes.load_u32_le(b, at)
+    at += 4
+    for _i in 0..n {
+        if at >= b.len() { return false }
+        let len = b[at].to_u64()
+        if at + 5 + len > b.len() { return false }
+        take(std.text.from_utf8_lossy(b[at + 1..at + 1 + len]), std.bytes.load_u32_le(b, at + 1 + len))
+        at += 5 + len
+    }
+    true
+}
+
+/// Where the terms begin in a body.
+priv fn terms_at(b: [u8]) -> u64 { if b.len() < 13 { b.len() } else { 13 + 8 * b[12].to_u64() } }
+
+// ---- What was read and written ----------------------------------------------------------------
+// The log names the words of every document that enters, leaves or changes: `1 word 0`. A search reads the
+// key of each of its words, and for a prefix all keys that begin with it. So it runs again when a
+// document that matches comes or goes, and not when others do.
+
+/// The words that a transaction changed in one index.
+pub struct Logged { words: Set<str>, any: bool }
+
+pub fn Logged.new() -> Logged { Logged { words: Set.new(), any: false } }
+
+pub fn Logged.add(mut l: Logged, body: [u8]) {
+    if l.any { return }
+    let _ = each_term(body, terms_at(body), { w, _n => if l.words.len() <= MAX_LOGGED { let _ = l.words.insert(w.clone()) } })
+    if l.words.len() > MAX_LOGGED { l.any = true }
+}
+
+pub fn Logged.keys(l: Logged) -> Vec<Vec<u8>> {
+    if l.any { return [[2u8]] }
+    let out: Vec<Vec<u8>> = []
+    for w in l.words.items_view() { out.push(word_key(w, 0)) }
+    out
+}
+
+priv fn word_key(w: str, end: u8) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_byte(1)
+    out.push_str(w)
+    out.push_byte(end)
+    out.into_vec()
+}
+
+/// The key ranges that a search depends on.
+pub fn TextQuery.ranges(q: TextQuery) -> Vec<(Vec<u8>, Vec<u8>)> {
+    // Words are UTF-8, so no byte of theirs is 0xff.
+    let out: Vec<(Vec<u8>, Vec<u8>)> = [([2u8], [3u8])]
+    for i in 0..q.words.len() {
+        if q.prefix && i + 1 == q.words.len() {
+            let lo = word_key(q.words[i], 0)
+            let _ = lo.try_pop()
+            out.push((lo, word_key(q.words[i], 0xff)))
+        } else { out.push((word_key(q.words[i], 0), word_key(q.words[i], 1))) }
+    }
+    out
+}
+
+// ---- The index --------------------------------------------------------------------------------
+
+pub struct TextQuery {
+    pub words: Vec<str>
+    /// The last word also stands for all that begin with it, at half the weight.
+    pub prefix: bool
+    /// Hashes of the values that a document must have, all of them.
+    pub filters: Vec<u64>
+}
+
+pub fn TextQuery.new(text: str, prefix: bool, filters: [u64]) -> TextQuery {
+    let words: Vec<str> = []
+    each_word(text, { w => words.push(w.clone()); words.len() < MAX_WORDS })
+    TextQuery { words, prefix, filters: filters.to_vec() }
+}
+
+@derive(Copy)
+pub struct Hit { pub score: f32, pub created: f64, pub id: Id }
+
+/// A version of a document, readable at snapshots from `from` up to but not including `to`.
+/// `before` is the version that it replaced, or `NONE`.
+priv struct TextDoc { id: Id, from: u64, to: u64, created: f64, words: u32, norm: u8, before: u32 }
+const NONE: u32 = 0xffff_ffff
+
+@derive(Copy)
+priv struct Posting { doc: u32, times: u32 }
+
+/// What a commit changed in the totals.
+@derive(Copy)
+priv struct Shift { ts: u64, docs: i64, words: i64 }
+
+/// All versions of an index's documents since `base`.
+pub struct TextIndex {
+    docs: Vec<TextDoc>
+    /// `stride` hashes for each document.
+    filters: Vec<u64>
+    stride: u64
+    /// The last version of each document, which may have ended.
+    last: Map<Id, u32>
+    terms: std.BTreeMap<str, u32>
+    postings: Vec<Vec<Posting>>
+    /// Totals of the newest snapshot, and how they came about.
+    live: i64
+    words: i64
+    shifts: std.VecDeque<Shift>
+    dead: u64
+    pub bytes: u64
+    /// Only documents that match this are kept. The others are counted.
+    only: Option<TextQuery>
+}
+
+pub fn TextIndex.new(only: Option<TextQuery>) -> TextIndex {
+    TextIndex { docs: [], filters: [], stride: 0, last: Map.new(), terms: std.BTreeMap.new(), postings: [], live: 0, words: 0, shifts: std.VecDeque.new(), dead: 0, bytes: 0, only: only.clone() }
+}
+
+/// Applies a change of a document at `ts`, which is not before any earlier one.
+pub fn TextIndex.add(mut t: TextIndex, id: Id, ts: u64, body: Option<Vec<u8>>) {
+    let docs = 0i64
+    let words = 0i64
+    if t.last.get_cloned(id) is .Some(n) && t.docs[n.to_u64()].to == FOREVER {
+        t.docs[n.to_u64()].to = ts
+        t.dead += 1
+        docs -= 1
+        words -= t.docs[n.to_u64()].words.to_i64()
+    }
+    if body is .Some(b) && b.len() >= 12 {
+        docs += 1
+        words += std.bytes.load_u32_le(b, 8).to_i64()
+        t.put(id, ts, b)
+    }
+    t.live += docs
+    t.words += words
+    if docs != 0 || words != 0 { t.shifts.push_back(Shift { ts, docs, words }) }
+}
+
+priv fn TextIndex.put(mut t: TextIndex, id: Id, ts: u64, b: [u8]) {
+    let words = std.bytes.load_u32_le(b, 8)
+    let at = 12u64
+    let hashes: Vec<u64> = []
+    if !read_filters(b, mut at, mut hashes) { return }
+    let doc = t.docs.len().to_u32()
+    let found: Vec<(str, u32)> = []
+    let any = t.only is .None
+    let _ = each_term(b, at, { w, n =>
+        let wanted = match t.only { .Some(q) => q.wants(w), .None => true }
+        if wanted { found.push((w.clone(), n)) }
+    })
+    if !any && found.len() == 0 { return }
+    t.stride = hashes.len()
+    for h in hashes { t.filters.push(h) }
+    t.docs.push(TextDoc { id, from: ts, to: FOREVER, before: t.last.get_cloned(id) ?? NONE, created: std.f64.from_bits(std.bytes.load_u64_le(b, 0)), words, norm: norm_of(words) })
+    t.last.insert(id, doc)
+    t.bytes += SLOT_BYTES + 8 * hashes.len()
+    for f in move found {
+        let (w, times) = f
+        t.bytes += 8
+        if t.terms.get_cloned(w) is .Some(p) { t.postings[p.to_u64()].push(Posting { doc, times }); continue }
+        t.bytes += SLOT_BYTES
+        t.terms.insert(w, t.postings.len().to_u32())
+        t.postings.push([Posting { doc, times }])
+    }
+}
+
+priv fn TextQuery.wants(q: TextQuery, w: str) -> bool {
+    for i in 0..q.words.len() {
+        if q.words[i] == w || (q.prefix && i + 1 == q.words.len() && w.starts_with(q.words[i])) { return true }
+    }
+    false
+}
+
+/// Forgets what only snapshots before `base` could see, once that is worth the work.
+pub fn TextIndex.compact(mut t: TextIndex, base: u64) {
+    while t.shifts.front() is .Some(s) && s.ts <= base { let _ = t.shifts.pop_front() }
+    if t.dead < 1000 || t.dead < t.docs.len() / 3 { return }
+    let moved: Vec<u32> = []
+    let docs: Vec<TextDoc> = []
+    let filters: Vec<u64> = []
+    for i in 0..t.docs.len() {
+        if t.docs[i].to <= base { moved.push(NONE); continue }
+        moved.push(docs.len().to_u32())
+        for f in t.filters[i * t.stride..(i + 1) * t.stride] { filters.push(f) }
+        let d = t.docs[i].clone()
+        if d.before != NONE { d.before = moved[d.before.to_u64()] }
+        docs.push(d)
+    }
+    t.dead = 0
+    t.last = Map.new()
+    for i in 0..docs.len() {
+        t.last.insert(docs[i].id, i.to_u32())
+        if docs[i].to != FOREVER { t.dead += 1 }
+    }
+    t.docs = docs
+    t.filters = filters
+    t.bytes = t.docs.len() * (SLOT_BYTES + 8 * t.stride)
+    let terms: std.BTreeMap<str, u32> = std.BTreeMap.new()
+    let postings: Vec<Vec<Posting>> = []
+    t.terms.for_each({ w, p =>
+        let kept: Vec<Posting> = []
+        for x in t.postings[p.to_u64()] { if moved[x.doc.to_u64()] != NONE { kept.push(Posting { doc: moved[x.doc.to_u64()], times: x.times }) } }
+        if kept.len() > 0 {
+            t.bytes += SLOT_BYTES + 8 * kept.len()
+            terms.insert(w.clone(), postings.len().to_u32())
+            postings.push(kept)
+        }
+    })
+    t.terms = terms
+    t.postings = postings
+}
+
+// ---- Searching --------------------------------------------------------------------------------
+
+/// One of the two indexes of a search: what is committed, or what the transaction itself wrote.
+priv struct View { at: u64, hidden: Set<u32> }
+
+priv fn TextIndex.sees(t: TextIndex, v: View, doc: u32) -> bool {
+    let d = doc.to_u64()
+    t.docs[d].from <= v.at && v.at < t.docs[d].to && (v.hidden.len() == 0 || !v.hidden.contains(doc))
+}
+
+/// How many documents have the term.
+priv fn TextIndex.with_term(t: TextIndex, v: View, w: str) -> u64 {
+    let .Some(p) = t.terms.get_cloned(w) else { return 0 }
+    let n = 0u64
+    for x in t.postings[p.to_u64()] { if t.sees(v, x.doc) { n += 1 } }
+    n
+}
+
+/// Whether any document has the term with these postings.
+priv fn TextIndex.used(t: TextIndex, v: View, p: u32) -> bool {
+    for x in t.postings[p.to_u64()] { if t.sees(v, x.doc) { return true } }
+    false
+}
+
+priv struct Enough {}
+
+/// The first `most` terms in use that begin with `prefix`.
+priv fn TextIndex.beginning(t: TextIndex, v: View, prefix: str, most: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    try { t.walk(v, prefix, most, mut out)? } catch { Enough {} => () }
+    out
+}
+
+priv fn TextIndex.walk(t: TextIndex, v: View, prefix: str, most: u64, mut out: Vec<str>) fails { Enough } {
+    let lo: std.Bound<str> = .Included(prefix.clone())
+    t.terms.for_each_range(lo, .Unbounded, { w, p =>
+        if !w.starts_with(prefix) || out.len() >= most { fail Enough {} }
+        if t.used(v, p) { out.push(w.clone()) }
+    })
+}
+
+/// Documents and words at a snapshot.
+fn TextIndex.totals(t: TextIndex, v: View) -> (i64, i64) {
+    let docs = t.live
+    let words = t.words
+    let i = t.shifts.len()
+    while i > 0 {
+        i -= 1
+        let .Some(s) = t.shifts.get(i) else { break }
+        if s.ts <= v.at { break }
+        docs -= s.docs
+        words -= s.words
+    }
+    for h in v.hidden.items_view() {
+        if t.docs[h.to_u64()].from <= v.at && v.at < t.docs[h.to_u64()].to { docs -= 1; words -= t.docs[h.to_u64()].words.to_i64() }
+    }
+    (docs, words)
+}
+
+/// The best matches as of `at`, at most `MAX_HITS`, best first. `own` holds the documents that the
+/// transaction itself changed, and `changed` their IDs.
+pub fn TextIndex.search(t: TextIndex, at: u64, q: TextQuery, own: TextIndex, changed: [Id]) -> Vec<Hit> {
+    let filters: Set<u64> = Set.new()
+    for f in q.filters { if !filters.insert(f) { return [] } }
+    let base = View { at, hidden: Set.new() }
+    for id in changed { if t.version(id, at) is .Some(i) { let _ = base.hidden.insert(i) } }
+    let mine = View { at: FOREVER - 1, hidden: Set.new() }
+    let terms: Vec<(str, f32)> = []
+    for i in 0..q.words.len() {
+        let w = q.words[i]
+        if terms.any({ x => x.0 == w }) || t.with_term(base, w) + own.with_term(mine, w) == 0 { continue }
+        terms.push((w.clone(), 1.0f32))
+    }
+    if q.prefix && q.words.len() > 0 {
+        let prefix = q.words[q.words.len() - 1]
+        let room = MAX_TERMS - filters.len()
+        let all = t.beginning(base, prefix, room)
+        for w in own.beginning(mine, prefix, room) { if !all.contains(w) { all.push(w.clone()) } }
+        all.sort()
+        for w in all {
+            if terms.len() >= room { break }
+            if !terms.any({ x => x.0 == w }) { terms.push((w.clone(), 0.5f32)) }
+        }
+    }
+    // Scores add up in the order of the terms' names.
+    terms.sort_by({ a, b => a.0.cmp(b.0) })
+    let (d0, w0) = t.totals(base)
+    let (d1, w1) = own.totals(mine)
+    let docs = (d0 + d1).to_u64()
+    if docs == 0 { return [] }
+    let average = (w0 + w1).to_u64().to_f32() / docs.to_f32()
+    let norms: Vec<f32> = []
+    for i in 0..256u64 { norms.push(K1 * (1.0f32 - B + B * norm_length(i.to_u8()).to_f32() / average)) }
+    let first = Sums.new(t)
+    let second = Sums.new(own)
+    for x in terms {
+        let n = t.with_term(base, x.0) + own.with_term(mine, x.0)
+        let rarity = std.f32.ln(1.0f32 + ((docs - n).to_f32() + 0.5f32) / (n.to_f32() + 0.5f32))
+        let weight = rarity * (1.0f32 + K1) * x.1
+        first.add(t, base, q.filters, x.0, weight, norms)
+        second.add(own, mine, q.filters, x.0, weight, norms)
+    }
+    let out: Vec<Hit> = []
+    first.hits(t, mut out)
+    second.hits(own, mut out)
+    keep_best(mut out)
+    out
+}
+
+/// The version of a document that a snapshot sees.
+priv fn TextIndex.version(t: TextIndex, id: Id, at: u64) -> Option<u32> {
+    let i = t.last.get_cloned(id) ?? NONE
+    while i != NONE && t.docs[i.to_u64()].from > at { i = t.docs[i.to_u64()].before }
+    if i != NONE && at < t.docs[i.to_u64()].to { .Some(i) } else { .None }
+}
+
+/// A score for each document: 0 before anything matched, below 0 when a filter refused it.
+priv struct Sums { of: Vec<f32>, touched: Vec<u32> }
+
+priv fn Sums.new(t: TextIndex) -> Sums { Sums { of: Vec.filled(t.docs.len(), 0.0f32), touched: [] } }
+
+priv fn Sums.add(mut s: Sums, t: TextIndex, v: View, filters: [u64], w: str, weight: f32, norms: [f32]) {
+    let .Some(p) = t.terms.get_cloned(w) else { return }
+    for x in t.postings[p.to_u64()] {
+        let d = x.doc.to_u64()
+        if s.of[d] < 0.0f32 || !t.sees(v, x.doc) { continue }
+        if s.of[d] == 0.0f32 {
+            if filters.len() > 0 {
+                let has = t.filters[d * t.stride..(d + 1) * t.stride]
+                if !all_of(filters, has) { s.of[d] = -1.0f32; continue }
+            }
+            s.touched.push(x.doc)
+        }
+        let n = x.times.to_f32()
+        s.of[d] += weight * (n / (n + norms[t.docs[d].norm.to_u64()]))
+    }
+}
+
+priv fn Sums.hits(s: Sums, t: TextIndex, mut out: Vec<Hit>) {
+    for d in s.touched {
+        out.push(Hit { score: s.of[d.to_u64()], created: t.docs[d.to_u64()].created, id: t.docs[d.to_u64()].id })
+        if out.len() >= 8 * MAX_HITS { keep_best(mut out) }
+    }
+}
+
+priv fn keep_best(mut hits: Vec<Hit>) {
+    hits.sort_by({ a, b =>
+        if a.score > b.score { .Less } else if a.score < b.score { .Greater } else if a.created > b.created { .Less } else if a.created < b.created { .Greater } else { b.id.cmp(a.id) }
+    })
+    hits.truncate(MAX_HITS)
+}
+
+// ---- Lengths ----------------------------------------------------------------------------------
+// The length of a text is remembered in one byte: exactly up to 40 words, then with three significant bits.
+
+priv fn norm_length(id: u8) -> u32 {
+    if id < 24 { return id.to_u32() }
+    let i = (id - 24).to_u32()
+    let low = i & 7
+    if i < 8 { return 24 + low }
+    24 + ((low | 8) << ((i >> 3) - 1))
+}
+
+/// The largest that is not longer than `words`.
+priv fn norm_of(words: u32) -> u8 {
+    let lo = 0u64
+    let hi = 255u64
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2
+        if norm_length(mid.to_u8()) <= words { lo = mid } else { hi = mid - 1 }
+    }
+    lo.to_u8()
+}

@@ -1,0 +1,25 @@
+/// Cutting text into words, exactly as the reference does.
+namespace blod.search
+
+/// Words of this many bytes and more are left out, measured before they become lower case.
+const LONG_WORD: u64 = 32
+
+/// Gives each word of `text`, in lower case, to `take`, until that returns false. A word is a run of
+/// letters and digits of any script.
+priv fn each_word(text: str, take: str -> bool) {
+    let word = ""
+    let raw = 0u64
+    for c in text.chars() {
+        if std.text.is_alphanumeric(c) {
+            raw += if c < 0x80 { 1 } else if c < 0x800 { 2 } else if c < 0x10000 { 3 } else { 4 }
+            if raw >= LONG_WORD { continue }
+            // The only letter whose lower case is two characters.
+            if c == 0x130 { word.push("i\u{307}") } else { word.push_scalar(std.text.lower_char(c)) }
+            continue
+        }
+        if raw > 0 && raw < LONG_WORD && !take(word) { return }
+        raw = 0
+        word = ""
+    }
+    if raw > 0 && raw < LONG_WORD { let _ = take(word) }
+}
