@@ -307,7 +307,8 @@ priv fn read_cron(v: blod.Val) -> blod.Val fails { blod.ApiError } {
         }
         "cron" => {
             let expression = text(schedule, "cron")
-            if !is_cron(expression) { fail bad("InvalidCron", "Failed to parse cron expression") }
+            let .Some(cron) = blod.sched.Cron.parse(expression) else { fail bad("InvalidCron", "Failed to parse cron expression") }
+            if cron.is_never() { fail bad("InvalidCron", "The cron spec \"$expression\" will never match any time") }
             out.set("cronExpr", .Some(js(expression)))
         }
         _ => fail invalid
@@ -336,50 +337,6 @@ priv fn pretty(v: blod.Val, indent: str) -> str {
         .Num(_) => show_whole(v)
         other => other.json()
     }
-}
-
-/// Whether text is a cron expression of five fields. When it fires is the scheduler's business.
-priv fn is_cron(expression: str) -> bool {
-    let parts: Vec<str> = []
-    for p in expression.split(" ") { if p != "" { parts.push(p.clone()) } }
-    if parts.len() != 5 { return false }
-    let limits: [(i64, i64, str); 5] = [(0, 59, ""), (0, 23, ""), (1, 31, ""), (1, 12, "JANFEBMARAPRMAYJUNJULAUGSEPOCTNOVDEC"), (0, 7, "SUNMONTUEWEDTHUFRISAT")]
-    for i in 0..5 {
-        for item in parts[i].split(",") {
-            if !is_cron_item(item, limits[i].0, limits[i].1, limits[i].2, i) { return false }
-        }
-    }
-    true
-}
-
-priv fn is_cron_item(item: str, low: i64, high: i64, names: str, field: u64) -> bool {
-    if item == "L" { return field == 2 || field == 4 }
-    if item == "?" { return field == 2 || field == 4 }
-    if field == 2 && item.ends_with("W") { return item == "LW" || is_cron_number(item[0..item.len() - 1], low, high, "") }
-    if field == 4 {
-        if (try item.find("#")).ok() is .Some(at) { return is_cron_number(item[0..at], low, high, names) && is_cron_number(item[at + 1..], 1, 5, "") }
-        if item.len() > 1 && item.ends_with("L") { return is_cron_number(item[0..item.len() - 1], low, high, names) }
-    }
-    let base: str = item.clone()
-    if (try item.find("/")).ok() is .Some(at) {
-        if !is_cron_number(item[at + 1..], 1, high, "") { return false }
-        base = item[0..at].clone()
-    }
-    if base == "*" { return true }
-    if (try base.find("-")).ok() is .Some(at) { return is_cron_number(base[0..at], low, high, names) && is_cron_number(base[at + 1..], low, high, names) }
-    is_cron_number(base, low, high, names)
-}
-
-priv fn is_cron_number(word: str, low: i64, high: i64, names: str) -> bool {
-    if word.len() == 3 && names != "" && (try names.find(upper(word))).ok() is .Some(at) { return at % 3 == 0 }
-    let n = std.num.parse_u64(word) ?? return false
-    n.to_i64() >= low && n.to_i64() <= high
-}
-
-priv fn upper(word: str) -> str {
-    let out = ""
-    for c in word.chars() { out.push_scalar(if c >= 'a' && c <= 'z' { c - 32 } else { c }) }
-    out
 }
 
 // ---- Schemas and auth configuration -----------------------------------------------------------
