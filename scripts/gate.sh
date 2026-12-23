@@ -17,7 +17,7 @@ blood lint >"$out/lint" 2>&1
 grep -E '^(blod\.|src/)' "$out/lint" | grep -v 'unwired_export' >"$out/ours"
 blood build -o bin/blod >"$out/build" 2>&1; build=$?
 if [ $check -ne 0 ] || [ $build -ne 0 ]; then cat "$out/check" "$out/build"; echo "GATE FAILED: does not compile"; exit 1; fi
-blood test >"$out/test" 2>&1 &
+blood test --timeout=60 >"$out/test" 2>&1 &
 t=$!
 (cd conformance && node run.mjs --jobs "${GATE_JOBS:-4}" --out "${GATE_OUT:-$out/conf}" ${1:+--only "$1"}) >"$out/conf.txt" 2>&1 &
 c=$!

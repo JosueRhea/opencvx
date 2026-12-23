@@ -82,6 +82,9 @@ priv fn client(url: str, node: Node, meta: Meta, seed: u64, n: u64) -> Vec<Seen>
     while out.len() < n && tries < n * 200 {
         tries += 1
         let seen = try { one_txn(mut c, meta, mut dice, seed * 1_000_000 + tries)? } catch { e => {
+            // On a slow disk connections are cut faster than anything gets done. Then a call may give up,
+            // and unless it says so nothing has happened, which the history shows.
+            if !e.unknown && was_cut(e.why) { continue }
             dbg("client $seed: ${e.why}")
             break
         } }
@@ -90,6 +93,8 @@ priv fn client(url: str, node: Node, meta: Meta, seed: u64, n: u64) -> Vec<Seen>
     c.close()
     out
 }
+
+priv fn was_cut(why: str) -> bool { why.contains("57P01") || why.contains("Error.Closed") || why.contains("Error.Io") }
 
 /// Replays the history in the order of its timestamps: every transaction must have seen exactly
 /// what the ones before it left.
@@ -154,8 +159,9 @@ priv fn janitor(url: str, dep: u64, window: u64, stop: std.sync.WaitFlag) -> boo
     let fine = true
     while fine && !stop.wait_timeout(1_000_000) {
         fine = try { let _ = housekeep(mut c, dep, window, std.u64.MAX)?; true } catch { e => {
-            dbg(e.why)
-            false
+            let cut = was_cut(e.why)
+            if !cut { dbg("janitor: ${e.why}") }
+            cut
         } }
     }
     c.close()
