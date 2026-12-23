@@ -35,7 +35,7 @@ client library or a new dashboard. The CLI is used in its self-hosted mode.
 | Query speed, one node | A repeated query 64,000 a second, a new one 5,600; p50 0.55 ms |
 | One deployment's writes | 740 to 3,300 commits a second with a real flush, depending on the number of workers |
 | Three nodes instead of one | 1.9 to 3.2 times the queries, all on one laptop. **The target of 2.5 is not proven**: that needs separate machines |
-| Not proven | See the end of the [README](README.md): several machines, a real S3, amd64, production |
+| Not proven | See [status](docs/status.md): several machines, a real S3, amd64, production |
 
 ## Architecture
 

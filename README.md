@@ -1,77 +1,41 @@
-# blod
+# bloody-convex
 
-blod runs apps written for [Convex](https://www.convex.dev) on your own machines, without changing them: same npm package
-`convex`, same CLI, same results. One cluster holds many deployments that are isolated from each other. Nodes keep nothing that
-matters: they all share one Postgres, any node answers any request, and nodes can be added or killed at any time.
+> [!WARNING]
+> **This is a test project.** It is an experiment to see how far a rewrite can go, and we are not committed to it. It has never
+> run in production, nobody promises to maintain it, and anything may change or stop. Do not put data in it that you cannot lose.
 
-It is written in [Blood](docs/blood-notes.md), runs functions in V8 and needs nothing but Postgres. It is not made by Convex.
+A rewrite of the [Convex](https://www.convex.dev) backend in [Blood](https://github.com/anomalyco/blood). Apps keep their code, the
+`convex` npm package and the CLI, and only point at another URL. It is not made by Convex or connected to it. In the code it is called `blod`.
 
-## Quick start
+## Goals
 
-You need Docker with Compose, Node.js 22 or newer, port 80, and this checkout. The first build downloads the
-compiler and V8.
+- **Drop-in:** the same answers as Convex's own backend, down to the error texts. A test suite runs both side by side and compares them.
+- **Scales out:** identical nodes that keep nothing that matters. Add them or kill them at any time.
+- **Many tenants:** one cluster holds many deployments, isolated from each other.
+- **Your own machines:** it needs Postgres, and nothing else. Files can go to an S3-compatible store.
 
-```sh
-cp deploy/env.example deploy/.env
-sed -i.bak "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" deploy/.env && rm deploy/.env.bak
-docker compose -f deploy/compose.yaml up -d --build --wait
-docker compose -f deploy/compose.yaml exec blod-1 blod deployment create main
+## How it works
+
+```
+clients, CLI ──► load balancer ──► any node (V8) ──► Postgres
 ```
 
-The last line prints the admin key. Now an app, in a directory of its own:
+Functions run on any node against a snapshot. To commit, the node locks the deployment's row in Postgres, checks that nothing the
+function read has changed, and writes. So each deployment has one order of writes, but no server owns it.
 
-```sh
-mkdir hello && cd hello && npm init -y && npm install convex@1.52.0
-mkdir convex && cat > convex/notes.ts <<'EOF'
-import { mutationGeneric as mutation, queryGeneric as query } from "convex/server";
-export const add = mutation(async ({ db }, { text }: { text: string }) => { await db.insert("notes", { text }); });
-export const all = query(async ({ db }) => (await db.query("notes").collect()).map((n) => n.text));
-EOF
-export CONVEX_SELF_HOSTED_URL=http://main.localhost
-export CONVEX_SELF_HOSTED_ADMIN_KEY='main|...'       # what `deployment create` printed
-npx convex deploy
-npx convex run notes:add '{"text":"hello"}'
-npx convex run notes:all
-```
+## Where it stands
 
-The last command prints a list with `hello`. An app that exists needs only the two variables. (macOS and Linux with
-systemd-resolved know every name under `localhost`. If yours does not, add `127.0.0.1 main.localhost` to `/etc/hosts`.) In a browser its client uses
-`http://main.localhost`. To remove everything, data included: `docker compose -f deploy/compose.yaml down -v`.
+8,655 of 8,657 checks are equal to Convex's backend, on macOS and on Linux (arm64). The other two are API documents left out for
+their licence. The writes of one deployment do not get faster with more nodes, and all deployments share one Postgres.
+[What is missing or not proven](docs/status.md).
 
-## What is where
+## Read on
 
-| | |
-|---|---|
-| [docs/deploy.md](docs/deploy.md) | One machine, several machines, names, certificates, what the load balancer must do |
-| [docs/upgrades.md](docs/upgrades.md) | New versions without a gap, and how the schema changes |
-| [docs/backup.md](docs/backup.md) | Backup, restore to a moment, failover of Postgres |
-| [docs/capacity.md](docs/capacity.md) | Connections, memory, workers, and what we measured |
-| [docs/shards.md](docs/shards.md), [docs/search.md](docs/search.md) | How deployments could be spread over databases; how search works |
-| [PLAN.md](PLAN.md), [AGENTS.md](AGENTS.md) | Architecture, state and plan; the rules for changing the code |
-
-`scripts/setup.sh && scripts/gate.sh` runs all checks on macOS, `deploy/test-linux.sh` in a Linux container. The most
-important one compares every answer with the one of Convex's own backend.
-
-## Limits
-
-- **The writes of one deployment** go one after the other through one row in Postgres. More nodes do not raise that, only more
-  deployments ([numbers](docs/capacity.md)). All deployments of a cluster share one Postgres.
-- Teams, billing and Convex's hosted dashboard are not part of it.
-- The two OpenAPI documents that Convex's backend serves are missing.
-- **`"use node"` actions of tenants you do not trust** need Linux and the rights in `compose.yaml`: only there a firewall keeps them out of
-  your network. Elsewhere a guard inside the process does, which hostile code gets around ([details](docs/deploy.md)).
-- A node that dies loses about the last second of its function logs and usage counts. No acknowledged write.
+- [Quick start](docs/quickstart.md) with Docker
+- [Deploying](docs/deploy.md), [capacity](docs/capacity.md), [backup](docs/backup.md), [upgrades](docs/upgrades.md)
+- [Architecture and plan](PLAN.md), [rules for changing the code](AGENTS.md)
 
 ## Licence
 
-No code comes from Convex's backend, whose licence (FSL-1.1) forbids building a competing product with it. Using blod yourself is
-fine; **get legal advice before you sell it as a service**.
-
-## What is not proven
-
-- **It has never run in production.** Everything here comes from tests on one laptop.
-- **Growing over several machines.** All nodes were on the same machine in every test.
-- **amd64.** The image was built and started under emulation only. The test suites ran on arm64.
-- **A real S3 store.** Tests used a small substitute.
-- **Encrypted connections to Postgres** use the TLS of the Blood packages, which nobody has audited. Clients' TLS ends at the load balancer.
-- **Blood itself** is young. The compiler version is fixed, and a fault in it would be a fault in blod.
+There is none yet, so all rights are reserved. No code comes from Convex's backend, whose licence (FSL-1.1) restricts competing products:
+get legal advice before you offer this as a service.
