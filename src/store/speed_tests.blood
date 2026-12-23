@@ -1,0 +1,53 @@
+/// Not a check of speed, which would be flaky, but the place to measure it:
+///   BLOD_BENCH=1 blood test -k "commit throughput" --show-output
+namespace blod.store
+
+priv fn hammer(url: str, node: Option<view Node>, meta: Meta, k0: u64, n: u64) -> u64 needs { Io } {
+    let opened: Option<Db> = try { match node { .Some(x) => .Some(x.connect(url)?), .None => .Some(connect(url)?) } } catch { _e => .None }
+    let .Some(c) = move opened else { return 0 }
+    let done = 0u64
+    for i in 0..n {
+        let ok = try {
+            let begin = latest(mut c, meta.dep)?.0
+            let k = k0 * 200 + i % 200
+            let _ = put_all(mut c, meta, begin, [meta_range(), point(k)], [put_doc(k, .None, .Some(a_doc(k, 1, i)))])?
+            true
+        } catch { blod.Conflict { .. } => false, blod.StoreError { .. } => false }
+        if ok { done += 1 }
+    }
+    c.close()
+    done
+}
+
+/// Commits per second of `threads` threads writing to one deployment.
+priv fn rate(url: str, meta: Meta, threads: u64, grouped: bool) -> (u64, u64) needs { Io, std.tasks.Tasks } {
+    let node = Node.new()
+    let done = 0u64
+    let start = std.sys.Clock.now()
+    scope {
+        let tasks: Vec<std.tasks.Task<u64, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<u64, std.tasks.NoError>>()
+        for i in 0..threads { tasks.push_linear(if grouped { fork { hammer(url, .Some(node), meta, i, 300) } } else { fork { hammer(url, .None, meta, i, 300) } }) }
+        for t in move tasks { done += std.tasks.Task.join_ok(move t) }
+    }
+    node.release()
+    (done, done * 1_000_000_000 / (std.sys.Clock.now() - start))
+}
+
+test "commit throughput" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        if std.sys.Env.var("BLOD_BENCH") is .Some(_) {
+            let url = rig()?
+            for threads in [1u64, 4, 16] {
+                for grouped in [false, true] {
+                    let c = connect(url)?
+                    let d = create_deployment(mut c, "d$threads$grouped", [1], first_meta()) ?? Deployment { id: 0, name: "", secret: [] }
+                    c.close()
+                    let (done, per_second) = rate(url, rig_meta(d.id)?, threads, grouped)
+                    std.sys.Stdio.eprintln("$threads threads, grouped $grouped: $done commits, $per_second/s")
+                }
+            }
+            drop_rig(url)?
+        }
+        assert true
+    }
+}

@@ -133,7 +133,7 @@ priv fn saboteur(url: str, stop: std.sync.WaitFlag) -> u64 needs { Io } {
     let cut = 0u64
     let opened: Option<Db> = try { .Some(connect("${SERVER}postgres")?) } catch { _e => .None }
     let .Some(c) = move opened else { return 0 }
-    while !stop.wait_timeout(15_000_000) {
+    while !stop.wait_timeout(4_000_000) {
         let r = try { query(mut c, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $$1 ORDER BY (state = 'active') DESC, random() LIMIT 1", [pg.Param.text(url[SERVER.len()..])])?.rows.len() } catch { _e => 0 }
         cut += r
     }
@@ -186,7 +186,7 @@ test "concurrent transactions are serializable in the order of their timestamps"
 test "cutting connections at random loses and doubles nothing" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let url = rig()?
-        let cut = serial_run(url, 8, 60, true)?
+        let cut = serial_run(url, 8, 150, true)?
         assert cut > 5
         drop_rig(url)?
     }

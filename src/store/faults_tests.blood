@@ -1,0 +1,81 @@
+/// Breaks the connection at every single point of a commit.
+namespace blod.store
+
+/// Lets `left` socket calls through, then fails the next one, once. Zero means never.
+priv layer Cut(move left: std.sync.Shared<std.sync.Atomic<u64>>, move sending: bool): std.sys.Net needs { std.sys.Net } {
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        if !sending && fires(left) { fail std.sys.IoError { path: "cut", kind: .BrokenPipe } }
+        std.sys.Net.recv_upto(fd, mut into, max_bytes)?
+    }
+    /// Half of the request still arrives.
+    fn send_vectored2(fd: std.os.Fd, a: [u8], b: [u8]) -> u64 fails { std.sys.IoError } {
+        if sending && fires(left) {
+            let _ = std.sys.Net.send_vectored2(fd, a[..a.len() / 2], b)?
+            fail std.sys.IoError { path: "cut", kind: .BrokenPipe }
+        }
+        std.sys.Net.send_vectored2(fd, a, b)?
+    }
+    ..
+}
+
+priv fn left_of(left: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 { left.with { a => a.load(.SeqCst) } }
+priv fn set_left(left: std.sync.Shared<std.sync.Atomic<u64>>, n: u64) { left.with { a => a.store(n, .SeqCst) } }
+
+priv fn fires(left: std.sync.Shared<std.sync.Atomic<u64>>) -> bool {
+    let n = left_of(left)
+    if n == 0 { return false }
+    set_left(left, n - 1)
+    n == 1
+}
+
+/// Adds one to a counter document, once for every point where the connection can break.
+priv fn count_up(url: str, left: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 needs { Io, std.test.Asserts } fails { blod.StoreError, blod.BadValue, blod.Conflict } {
+    let c = connect(url)?
+    let ran = try {
+        let d = create_deployment(mut c, "d", [1], first_meta())?
+        let meta = rig_meta(d.id)?
+        let n = 0u64
+        let points = 0u64
+        for at in 1..40 {
+            let begin = latest(mut c, d.id)?.0
+            let old = get(mut c, d.id, T, doc_id(1).raw, begin)?
+            assert (match old { .Some(x) => num_of(x, "n"), .None => 0 }) == n
+            set_left(left, at)
+            let ts = put_all(mut c, meta, begin, [meta_range(), point(1)], [put_doc(1, old, .Some(a_doc(1, 1, n + 1)))])?
+            let fired = left_of(left) == 0
+            set_left(left, 0)
+            n += 1
+            assert latest(mut c, d.id)?.0 == ts
+            assert log_since(mut c, d.id, 1)?.len() == n
+            if !fired { break }
+            points += 1
+        }
+        Result<u64, blod.StoreError>.Ok(points)
+    } catch {
+        blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown })
+        blod.Conflict { table } => .Err(blod.StoreError { why: "conflict on $table", unknown: false })
+        blod.BadValue { why } => .Err(blod.StoreError { why, unknown: false })
+    }
+    c.close()
+    ran?
+}
+
+test "a commit happens exactly once wherever an answer gets lost" {
+    provide { std.sys.Host } {
+        let url = rig()?
+        let left = std.sync.Shared.new_atomic<u64>(0)
+        provide { Cut(left.share(), false) } { assert (count_up(url, left) ?? 0) >= 2 }
+        std.sync.Shared.release_atomic(move left)
+        drop_rig(url)?
+    }
+}
+
+test "a commit happens exactly once wherever a request gets lost" {
+    provide { std.sys.Host } {
+        let url = rig()?
+        let left = std.sync.Shared.new_atomic<u64>(0)
+        provide { Cut(left.share(), true) } { assert (count_up(url, left) ?? 0) >= 2 }
+        std.sync.Shared.release_atomic(move left)
+        drop_rig(url)?
+    }
+}
