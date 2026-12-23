@@ -103,6 +103,17 @@ try {
     console.log(`ok ${label}: ${Object.keys(p).length} entries, ${JSON.parse(x.counters).length} counters, ${JSON.parse(x.files).length} files`);
   }
   if (s3) {
+    // A file with a wrong digest is refused, and its bytes go at once.
+    const { url } = started.at(-1), before = new Set(s3.objects.keys());
+    const c = new ConvexHttpClient(url, { logger: false });
+    for (const size of [10, 20 << 20]) {
+      const [to] = await c.mutation("files:m", { steps: [["generateUploadUrl"]] });
+      const r = await fetch(to, { method: "POST", body: Buffer.alloc(size, 1), headers: { digest: `sha-256=${sha("other")}` } });
+      assert.equal((await r.json()).code, "Sha256Mismatch");
+    }
+    for (let i = 0; [...s3.objects.keys()].some((k) => !before.has(k)); i++) { assert.ok(i < 100, "refused files stay in the bucket"); await new Promise((r) => setTimeout(r, 200)); }
+    assert.ok(s3.counts.DELETE >= 2);
+    assert.equal(s3.uploads.size, 0);
     assert.ok(s3.objects.size > 0 && s3.counts["POST upload"] > 0, "nothing went to S3 in parts");
     assert.deepEqual(s3.refused.filter((r) => !/NoSuchUpload|NoSuchKey/.test(r)), []);
     console.log("ok s3:", s3.objects.size, "objects,", JSON.stringify(s3.counts), s3.refused.length, "refused");
