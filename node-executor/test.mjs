@@ -2,13 +2,15 @@
 // compared with the official backend in conformance/scenarios/node.mjs; this is about the walls around it.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 
 const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "keeper-"));
+// As blod makes it: the users that deployments become may pass, not look.
+fs.chmodSync(base, 0o711);
 const here = import.meta.dirname;
 let keeper, line = "", last = 0;
 const tasks = new Map();
@@ -48,27 +50,31 @@ before(() => { keeper = start(); });
 after(() => { keeper.stdio[3].destroy(); fs.rmSync(base, { recursive: true, force: true }); });
 
 test("runs, prints, and keeps its process for the same code", async () => {
-  const body = 'console.log("x", 1); return [process.pid, process.env.A, process.env.SECRET ?? null];';
+  const body = 'console.log("x", 1); return [globalThis.mine ??= Math.random(), process.env.A, process.env.SECRET ?? null];';
   const a = await run(body, { env: { A: "1" } });
   assert.deepEqual(a.logs, ["[LOG] 'x' 1"]);
-  const [pid, own, secret] = JSON.parse(a.ok);
+  const [mine, own, secret] = JSON.parse(a.ok);
   assert.deepEqual([own, secret], ["1", null]);
-  assert.equal((await value(body, { env: { A: "1" } }))[0], pid);
-  assert.notEqual((await value(body, { env: { A: "2" } }))[0], pid);
-  assert.notEqual((await value(body, { dep: 2, env: { A: "1" } }))[0], pid);
+  assert.equal((await value(body, { env: { A: "1" } }))[0], mine);
+  assert.notEqual((await value(body, { env: { A: "2" } }))[0], mine);
+  assert.notEqual((await value(body, { dep: 2, env: { A: "1" } }))[0], mine);
 });
 
 test("deployments cannot see each other", { skip: process.platform !== "darwin" && !process.env.WALLS }, async () => {
-  const [pid, file] = await value('const fs = await import("node:fs"), os = await import("node:os"); const f = os.tmpdir() + "/secret"; fs.writeFileSync(f, "s"); return [process.pid, f];', { dep: 1 });
+  const first = 'const fs = await import("node:fs"), os = await import("node:os"); const f = os.tmpdir() + "/secret"; fs.writeFileSync(f, "s"); try { fs.writeFileSync("/tmp/keeper-shared", "s"); } catch {} return [process.pid, f, globalThis.mine ??= Math.random()];';
+  const [pid, file, mine] = await value(first, { dep: 1 });
   const tried = await value(`const fs = await import("node:fs"); const out = [];
     const t = (f) => { try { f(); out.push("could"); } catch (e) { out.push(e.code); } };
     t(() => fs.readFileSync(${JSON.stringify(file)}));
     t(() => fs.readdirSync(${JSON.stringify(keeper.root)} + "/1/code"));
-    t(() => fs.writeFileSync("/tmp/keeper-test", "x"));
+    t(() => fs.readFileSync("/tmp/keeper-shared"));
+    if (process.platform === "darwin") t(() => fs.writeFileSync("/tmp/keeper-test", "x"));
     t(() => fs.appendFileSync(${JSON.stringify(path.join(keeper.root, "worker.mjs"))}, "x"));
-    t(() => process.kill(${pid}, 9)); t(() => process.kill(${keeper.pid}, 9)); return out;`, { dep: 2 });
+    // Inside \`bwrap\` both have the same number, each for itself.
+    if (process.pid !== ${pid}) t(() => process.kill(${pid}, 9)); t(() => process.kill(${keeper.pid}, 9)); return out;`, { dep: 2 });
   assert.ok(!tried.includes("could"), String(tried));
-  assert.ok(alive(pid) && alive(keeper.pid));
+  assert.ok(alive(keeper.pid));
+  assert.equal((await value(first, { dep: 1 }))[2], mine);
 });
 
 test("servers of this machine are out of reach", { skip: process.platform !== "darwin" }, async () => {
@@ -89,6 +95,23 @@ test("one that keeps the processor is killed with everything it started", { time
   assert.match(err.text, /unexpectedly timed out/);
   await sleep(300);
   if (process.platform === "darwin") for (const pid of logs[0].match(/\d+/g)) assert.ok(!alive(+pid));
+});
+
+test("a process that leaves the group is found", { timeout: 20000 }, async () => {
+  // By its command, because inside `bwrap` it has another number.
+  const states = (mark) => process.platform === "linux"
+    ? fs.readdirSync("/proc").filter((p) => /^\d+$/.test(p)).flatMap((p) => { try { return fs.readFileSync(`/proc/${p}/cmdline`, "latin1").startsWith(`/bin/sh\0-c\0: ${mark};`) ? [fs.readFileSync(`/proc/${p}/stat`, "latin1").split(") ")[1][0]] : []; } catch { return []; } })
+    : execFileSync("ps", ["-A", "-o", "state=,command="]).toString().split("\n").filter((l) => l.includes(`/bin/sh -c : ${mark};`)).map((l) => l[0]);
+  const start = (mark) => `(await import("node:child_process")).spawn("/bin/sh", ["-c", ": ${mark}; while :; do :; done"], { detached: true, stdio: "ignore" });`;
+  await value(`${start("idle")} return 1;`);
+  await sleep(2500);
+  assert.deepEqual(states("idle"), ["T"]);
+  const r = run(`${start("ends")} await new Promise((r) => setTimeout(r, 2500)); process.exit(0);`);
+  await sleep(1500);
+  assert.equal(states("ends").length, 1);
+  assert.ok((await r).err);
+  await sleep(500);
+  assert.deepEqual(states("ends"), []);
 });
 
 test("memory has an end", { timeout: 30000 }, async () => {

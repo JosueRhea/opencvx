@@ -10,7 +10,7 @@
 //
 // One process runs one action at a time, and only code of one deployment, one bundle and one set of
 // variables. When it is idle it is stopped, so what an action has left behind cannot work on.
-import { spawn, execFile } from "node:child_process";
+import { spawn, spawnSync, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -67,9 +67,9 @@ const lines = (stream, take, tooLong) => {
 
 const home = (dep) => {
   const dir = path.join(root, String(dep));
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { mode: 0o700 });
-    if (separate(dep)) fs.chownSync(dir, user(dep), user(dep));
+  if (!fs.existsSync(dir)) for (const d of [dir, path.join(dir, "work")]) {
+    fs.mkdirSync(d, { mode: 0o700 });
+    if (separate()) fs.chownSync(d, user(dep), user(dep));
   }
   return dir;
 };
@@ -145,11 +145,13 @@ const dropUnused = () => {
 // macOS: a sandbox profile keeps a process away from the files of others, from the user's home, from
 // signals to others and from servers on this machine. It cannot name other networks, so an action can
 // reach what this machine reaches. /tmp belongs to everybody and is closed; os.tmpdir() is the action's own.
-// Linux: `bwrap` if it is there. Otherwise, if blod is root, each deployment is a user of its own.
+// Linux: `bwrap` if it is there and works. Otherwise, if blod is root, each deployment is a user of its own.
 // Without either there is nothing but separate processes, and blod says so when it starts.
 
 const which = (name) => (process.env.PATH ?? "").split(":").map((d) => path.join(d, name)).find((f) => f.startsWith("/") && fs.existsSync(f));
-const bwrap = process.platform === "linux" ? which("bwrap") : undefined;
+// In most containers `bwrap` may not do its work, even as root.
+const works = (file) => file && spawnSync(file, ["--ro-bind", "/", "/", "--unshare-pid", "--unshare-ipc", "--dev", "/dev", "--proc", "/proc", process.execPath, "--version"], { stdio: "ignore", timeout: 5000 }).status === 0;
+const found = process.platform === "linux" ? which("bwrap") : undefined, bwrap = works(found) ? found : undefined;
 const seatbelt = process.platform === "darwin" && fs.existsSync("/usr/bin/sandbox-exec");
 const separate = () => process.platform === "linux" && !bwrap && process.getuid() === 0;
 const user = (dep) => 100_000_000 + (Number(dep) % 1_000_000_000);
@@ -190,7 +192,9 @@ const launch = (dep, own, readable, file, args, env, stdio) => {
     return spawn(bwrap, ["--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/root", "--tmpfs", "/home", "--tmpfs", path.dirname(root), "--unshare-pid", "--unshare-ipc", "--proc", "/proc", "--bind", own, "/tmp", ...mounts, "--bind", own, own, "--die-with-parent", "--chdir", own, file, ...args], options);
   }
   if (separate()) Object.assign(options, { uid: user(dep), gid: user(dep) });
-  return spawn(file, args, options);
+  // Without `bwrap`, /tmp belongs to everybody. At least nobody can read there what another has written.
+  const mask = process.umask(0o077);
+  try { return spawn(file, args, options); } finally { process.umask(mask); }
 };
 
 // Nothing of blod's own environment, which holds the way to the database.
@@ -201,9 +205,9 @@ const bare = () => ({ PATH: `${path.dirname(process.execPath)}:/usr/local/bin:/u
 let made = 0;
 const begin = (task) => {
   const own = path.join(home(task.dep), "work", String(++made));
-  fs.mkdirSync(own, { recursive: true, mode: 0o700 });
+  fs.mkdirSync(own, { mode: 0o700 });
   if (separate()) fs.chownSync(own, user(task.dep), user(task.dep));
-  const w = { key: task.key, dep: task.dep, own, dirs: task.dirs, task: null, memory: task.memory, held: 0, since: Date.now(), gone: false };
+  const w = { key: task.key, dep: task.dep, own, dirs: task.dirs, task: null, memory: task.memory, held: 0, strays: new Map(), since: Date.now(), gone: false };
   workers.add(w);
   const installs = task.op === "install";
   if (installs) fs.writeFileSync(path.join(own, "package.json"), JSON.stringify({ name: "packages", version: "0.0.0", dependencies: Object.fromEntries(task.packages.map((p) => [p.name, p.version])) }), { mode: 0o644 });
@@ -244,7 +248,7 @@ const heard = (w, line) => {
   }
 };
 
-const signal = (w, name) => { try { process.kill(-w.process.pid, name); } catch {} };
+const signal = (w, name) => { for (const pid of [-w.process.pid, ...w.strays.keys()]) try { process.kill(pid, name); } catch {} };
 
 // The process has done its work and waits for more.
 const rest = (w) => {
@@ -382,20 +386,45 @@ lines(blod, (line) => {
 
 // ---- Housekeeping --------------------------------------------------------------------------------
 
+// Every process of this machine: [pid, parent, group, bytes]. Small images of Linux have no `ps`.
+const everyone = async () => {
+  if (process.platform !== "linux") return (await command("ps", ["-A", "-o", "pid=,ppid=,pgid=,rss="])).trim().split("\n").map((l) => { const [pid, parent, group, kb] = l.trim().split(/\s+/).map(Number); return [pid, parent, group, kb * 1024]; });
+  const out = [];
+  for (const pid of fs.readdirSync("/proc")) {
+    if (!/^\d+$/.test(pid)) continue;
+    try {
+      // The name, in parentheses, may contain anything.
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, "latin1"), rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+      out.push([+pid, +rest[1], +rest[2], 1024 * (/^VmRSS:\s+(\d+)/m.exec(fs.readFileSync(`/proc/${pid}/status`, "latin1"))?.[1] ?? 0)]);
+    } catch {}
+  }
+  return out;
+};
+
 // The limit of the heap does not hold for buffers and for processes that an action starts.
 const weigh = async () => {
   if (!workers.size) return;
-  const held = new Map();
-  for (const l of (await command("ps", ["-A", "-o", "pgid=,rss="])).split("\n")) { const [group, kb] = l.trim().split(/\s+/).map(Number); held.set(group, (held.get(group) ?? 0) + kb * 1024); }
+  const all = await everyone(), children = new Map(), members = new Map();
+  for (const p of all) {
+    for (const [map, key] of [[children, p[1]], [members, p[2]]]) if (map.has(key)) map.get(key).push(p); else map.set(key, [p]);
+  }
   const of = new Map();
-  let all = 0;
+  let sum = 0;
   for (const w of workers) {
-    w.held = held.get(w.process.pid) ?? 0;
-    all += w.held;
+    const own = w.process.pid;
+    if (!own) continue;
+    // A process can leave the group, but not its parents. Once seen it stays known when they are gone.
+    const family = new Map(), look = [...(members.get(own) ?? []), ...all.filter((p) => w.strays.get(p[0]) === p[2])];
+    for (let p; (p = look.pop());) if (!family.has(p[0])) { family.set(p[0], p); look.push(...(children.get(p[0]) ?? [])); }
+    w.strays = new Map([...family.values()].filter((p) => p[2] !== own).map((p) => [p[0], p[2]]));
+    if (w.gone) { signal(w, "SIGKILL"); continue; }
+    if (!w.task) signal(w, "SIGSTOP");
+    w.held = [...family.values()].reduce((n, p) => n + p[3], 0);
+    sum += w.held;
     of.set(w.dep, (of.get(w.dep) ?? 0) + w.held);
     if (w.held > (w.memory + 256) * MEGA) over(w, `The action ran out of memory (maximum memory usage: ${w.memory} MB)`);
   }
-  if (all <= MOST_MEMORY) return;
+  if (sum <= MOST_MEMORY) return;
   const idle = oldest();
   if (idle) return over(idle);
   const [dep] = [...of].sort((a, b) => b[1] - a[1])[0];
@@ -408,7 +437,7 @@ setInterval(() => {
   dropUnused();
   if (weighing) return;
   weighing = true;
-  weigh().catch(() => {}).finally(() => { weighing = false; });
+  weigh().catch((e) => process.stderr.write(`blod: the memory of actions in Node.js cannot be watched: ${e.message}\n`)).finally(() => { weighing = false; });
 }, 1000);
 
 // blod is gone, or wants this to end.
