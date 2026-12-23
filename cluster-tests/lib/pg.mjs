@@ -15,6 +15,7 @@ export function postgres(data, port) {
   const running = () => { try { run("pg_ctl", "-D", data, "status"); return true; } catch { return false; } };
   return {
     url: `postgres://blod@127.0.0.1:${port}`,
+    data,
     start(options = "") {
       if (!fs.existsSync(path.join(data, "PG_VERSION"))) {
         fs.mkdirSync(data, { recursive: true });
@@ -26,6 +27,8 @@ export function postgres(data, port) {
       catch (e) { for (let i = 0; !running(); i++) { if (i === 20) throw e; execFileSync("sleep", ["0.5"]); } }
     },
     stop() { if (running()) run("pg_ctl", "-D", data, "-w", "-m", "fast", "stop"); },
+    /// Makes a standby the one that takes writes.
+    promote() { run("pg_ctl", "-D", data, "-w", "promote"); },
     remove() { this.stop(); fs.rmSync(data, { recursive: true, force: true }); },
   };
 }
