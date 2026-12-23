@@ -172,7 +172,7 @@ export const scenarios = {
     const ids = [...(await t.http.mutation("sched:run", { fn: "sched:note", args: { name: "sched paused" }, delay: 400, times: 3 })), ...(await t.http.mutation("sched:run", { fn: "sched:actNote", args: { name: "sched pausedA" }, delay: 400 }))];
     await t.try("pause", () => go("POST", "/api/v1/pause_deployment", {}));
     const crons = async () => ((await sys("listCronJobRuns:default")).value ?? []).filter((r) => r.name === "every second").map((r) => r.ts).sort().at(-1);
-    await sleep(300);
+    await sleep(1200); // One that was due already may still run.
     const last = await crons();
     await sleep(2500);
     t.rec("no cron ran", last === (await crons()));
