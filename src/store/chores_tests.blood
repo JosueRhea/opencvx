@@ -279,6 +279,19 @@ priv fn check_bundles(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails 
     let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
     assert get_bundle(mut c, dep, hash)? is .None
     assert tally(mut c, "docs WHERE tbl = 3")? == 0
+    // A module that did not change stays with the bundle it came with, until it does.
+    let next = std.crypto.sha256("next")
+    put_bundle(mut c, dep, hash, [1])?
+    put_bundle(mut c, dep, next, [2])?
+    let now = "\"bundle\":\"\\\\x${std.enc.hex_str(next)}\",\"tables\":{}"
+    let _ = query(mut c, "UPDATE docs SET body = regexp_replace(body, '\"until\":[0-9]+', '\"until\":1') WHERE tbl = 3", [])?
+    let _ = push_meta(mut c, dep, with_bundle)?
+    let _ = push_meta(mut c, dep, "{\"components\":{\"\":{$now,\"packages\":{\"a.js\":\"\\\\x$hex\"}}}}")?
+    let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
+    assert get_bundle(mut c, dep, hash)? is .Some(_)
+    let _ = push_meta(mut c, dep, "{\"components\":{\"\":{$now}}}")?
+    let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
+    assert get_bundle(mut c, dep, hash)? is .None && get_bundle(mut c, dep, next)? is .Some(_)
 }
 
 test "bundles live as long as metadata mentions them" {
