@@ -10,6 +10,7 @@ const COMPONENT_ARG: str = "componentId:string?"
 /// Runs the system function `call` names. Another package adds its own with one line in the match.
 pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> Result<blod.Val, blod.UdfError> needs { blod.store.Io } fails { blod.StoreError } {
     if !(call.caller is .Admin(_)) { return .Err(refusal("You don't have permission to perform this operation.")) }
+    if call.component != "" && meta.raw_component(call.component) is .None { return .Err(refusal("Component path '${call.component}' not found")) }
     let (module, name) = blod.exec.split_path(call.path)
     let args = match call.args { .List(xs) => if xs.len() > 0 { xs[0].clone() } else { blod.Val.empty_obj() }, _ => blod.Val.empty_obj() }
     let answer: Option<blod.Val> = try {
@@ -208,13 +209,13 @@ priv fn package_id(bundle: str) -> str {
     blod.DocId { table: PACKAGES_NUMBER, raw }.encode()
 }
 
-/// A cron as the dashboard reads it: whole numbers are decimal text, arguments base64.
+/// A cron as the dashboard reads it: whole numbers are 64 bit integers, arguments are bytes.
 priv fn shown_cron(spec: blod.Val) -> blod.Val {
     let bytes: Vec<u8> = []
     for b in items(spec, "udfArgs") { if b is .Num(n) { bytes.push(n.to_u8()) } }
     let schedule = blod.Val.empty_obj()
-    for f in fields(spec, "cronSchedule") { schedule.set(f.key, .Some(match f.val { .Num(n) => js("${n.to_i64()}"), other => other.clone() })) }
-    jo([("udfPath", at(spec, ["udfPath"])), ("udfArgs", js(std.enc.base64_str(bytes, .Standard))), ("cronSchedule", schedule)])
+    for f in fields(spec, "cronSchedule") { schedule.set(f.key, .Some(match f.val { .Num(n) => .Int(n.to_i64()), other => other.clone() })) }
+    jo([("udfPath", at(spec, ["udfPath"])), ("udfArgs", .Bin(bytes)), ("cronSchedule", schedule)])
 }
 
 priv fn component_list(meta: blod.store.Meta) -> blod.Val {

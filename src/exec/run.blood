@@ -65,7 +65,7 @@ priv fn resolve(m: blod.store.Meta, call: blod.Call) -> Target fails { blod.UdfE
     let shown = "${path[0..path.len() - 3]}:$name"
     let inside = if call.component == "" { "" } else { " in '${call.component}'" }
     let missing = "Could not find ${if call.allow_internal { "" } else { "public " }}function for '$shown'$inside. Did you forget to run `npx convex dev` or `npx convex deploy`?"
-    let .Some(component) = m.raw_component(call.component) else { fail failed(missing) }
+    let .Some(component) = m.raw_component(call.component) else { fail failed(if call.component == "" { missing } else { "Component path '${call.component}' not found" }) }
     let .Some(fs) = component.field("functions") else { fail failed(missing) }
     let .Some(f) = fs.field("$path:$name") else { fail failed(missing) }
     if !call.allow_internal && !blod.store.flag_of(f, "public") { fail failed(missing) }
