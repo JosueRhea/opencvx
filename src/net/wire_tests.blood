@@ -248,3 +248,53 @@ test "any frames, in any pieces, read the same" (seed: u64) {
         assert once == frames_all(b, cuts(mut g, b.len()), true)
     }
 }
+
+/// What a connection writes for `answers` to one request.
+priv fn sent_for(method: str, site: bool, http10: bool, move answers: Vec<Out>) -> str {
+    let c = blank()
+    c.id = 7
+    c.site = site
+    let room = Room { now: 0, date: "D", held: 0 }
+    let into = std.sync.Channel.unbounded<In>()
+    let flows = std.sync.Mutex.new<Map<u64, Flow>>(Map.new())
+    take(mut c, std.bytes.of_str("$method /nope HTTP/1.${if http10 { "0" } else { "1" }}\r\nHost: x\r\n\r\n"), mut room, into, flows)
+    for a in move answers { send(mut c, a, mut room, into, flows) }
+    into.release()
+    let left = std.sync.Mutex.into_inner(move flows)
+    assert left.len() == 0
+    "${c.outbox.into_str_lossy().replace("\r\n", "|")}${if c.ending == .No { "" } else { "<closes>" }}"
+}
+
+priv fn streamed(status: u16, length: str) -> Vec<Out> {
+    let head = Head.new(status)
+    head.add("set-cookie", "a")
+    head.add("set-cookie", "b")
+    if length != "" { head.add("content-length", length) }
+    [.Start { conn: 7, head }, .Part { conn: 7, bytes: std.bytes.of_str("ab") }, .Part { conn: 7, bytes: [] }, .Part { conn: 7, bytes: std.bytes.of_str("c") }, .End(7)]
+}
+
+test "a streamed answer is framed for the client it goes to" {
+    let cookies = "set-cookie: a|set-cookie: b|"
+    assert sent_for("GET", true, false, streamed(200, "")) == "HTTP/1.1 200 OK|${cookies}transfer-encoding: chunked|date: D||2|ab|1|c|0||"
+    assert sent_for("GET", true, false, streamed(200, "3")) == "HTTP/1.1 200 OK|${cookies}content-length: 3|date: D||abc"
+    // Too few bytes: only closing tells the client. Too many never leave.
+    assert sent_for("GET", true, false, streamed(200, "9")).ends_with("||abc<closes>")
+    assert sent_for("GET", true, false, streamed(200, "2")).ends_with("||ab")
+    assert sent_for("GET", true, true, streamed(200, "")) == "HTTP/1.0 200 OK|${cookies}date: D||abc<closes>"
+    assert sent_for("GET", true, false, streamed(204, "")) == "HTTP/1.1 204 No Content|${cookies}date: D||"
+    assert sent_for("HEAD", false, false, streamed(200, "")) == "HTTP/1.1 200 OK|${cookies}date: D||"
+    assert sent_for("HEAD", true, false, streamed(200, "")) == "HTTP/1.1 200 OK|${cookies}content-length: 0|date: D||"
+    assert sent_for("HEAD", true, false, streamed(200, "3")) == "HTTP/1.1 200 OK|${cookies}content-length: 3|date: D||"
+}
+
+test "an aborted answer does not look complete" {
+    let head = Head.new(200)
+    assert sent_for("GET", true, false, [.Start { conn: 7, head }, .Part { conn: 7, bytes: std.bytes.of_str("ab") }, .Abort(7)]) == "HTTP/1.1 200 OK|transfer-encoding: chunked|date: D||2|ab|<closes>"
+}
+
+test "what a client may not say never reaches a head" {
+    let head = Head.new(200)
+    head.add("x-a", "b\r\nx-evil: 1")
+    head.add("x b", "c")
+    assert !sent_for("GET", true, false, [.Reply { conn: 7, head, body: [] }]).contains("|x-evil")
+}
