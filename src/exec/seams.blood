@@ -5,7 +5,11 @@ namespace blod.exec
 priv fn refusal(text: str) -> blod.UdfError { blod.UdfError { message: text.clone(), data: .None } }
 
 /// Starts the transaction of `call` at snapshot `begin`.
-priv fn new_tx(call: blod.Call, begin: u64, now: f64) -> blod.data.Tx { blod.data.Tx.new(call.dep, begin, call.component, now, call.kind, call.journal) }
+priv fn new_tx(call: blod.Call, begin: u64, now: f64) -> blod.data.Tx {
+    let tx = blod.data.Tx.new(call.dep, begin, call.component, now, call.kind, call.journal)
+    if call.kind is .Mutation && call.path.starts_with("_system/") { tx.by = .Admin { from: call.from.clone() } }
+    tx
+}
 
 /// The index entries that the finished transaction writes.
 priv fn close_tx(mut tx: blod.data.Tx, meta: blod.store.Meta) -> Vec<blod.store.Entry> { tx.finish(meta) }
@@ -147,7 +151,7 @@ priv fn check_address(args: blod.Val, what: str) fails { blod.UdfError } { blod.
 priv fn environment(meta: blod.store.Meta, component: str) -> str { blod.deploy.environment(meta, component).json() }
 
 /// Why the deployment runs nothing at the moment, or `None`.
-priv fn standstill(meta: blod.store.Meta) -> Option<str> { if blod.deploy.is_paused(meta) { .Some(blod.deploy.PAUSED) } else { .None } }
+priv fn standstill(meta: blod.store.Meta) -> Option<str> { if blod.ops.is_disabled(meta) { .Some(blod.ops.DISABLED) } else if blod.deploy.is_paused(meta) { .Some(blod.deploy.PAUSED) } else { .None } }
 
 /// Runs a function that comes with the server.
 priv fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> Result<str, blod.UdfError> needs { Env } fails { blod.StoreError } {

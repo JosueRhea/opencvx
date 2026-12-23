@@ -27,3 +27,73 @@ priv fn part(v: blod.Val, key: str) -> blod.Val { match v.field(key) { .Some(x) 
 
 /// What a log stream was told to do.
 priv fn config_of(doc: blod.Val) -> blod.Val { part(doc, "config") }
+
+/// A document without its system fields.
+priv fn bare(doc: blod.Val) -> blod.Val {
+    let out = doc.clone()
+    out.set("_id", .None)
+    out.set("_creationTime", .None)
+    out
+}
+
+const MAX_TURNS: u64 = 100
+
+priv fn too_busy() -> blod.StoreError { blod.StoreError { why: "a change met with other changes too often", unknown: false } }
+
+/// A transaction of the server's own on the tables above.
+struct Turn { tx: blod.data.Tx, meta: blod.store.Meta }
+
+fn Turn.begin(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> Turn needs { blod.exec.Env } fails { blod.StoreError } {
+    let (begin, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
+    let tx = blod.data.Tx.new(dep, begin, "", (std.time.wall_ns() / 1_000_000).to_f64(), .Mutation, .None)
+    // Nothing here counts against the limits of a function, and nothing is put on a bill.
+    let _ = tx.step_aside("")
+    Turn { tx, meta }
+}
+
+// Our own tables have no schema and our own reads no limits, so whatever refuses here is a fault.
+
+fn Turn.read(mut t: Turn, mut c: blod.store.Db, id: blod.DocId) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError } {
+    try { t.tx.read(t.meta, mut c, id)? } catch { blod.UdfError { message, .. } => fail refused(message), _ => ? }
+}
+
+fn Turn.all(mut t: Turn, mut c: blod.store.Db, table: str) -> Vec<blod.Val> needs { blod.store.Io } fails { blod.StoreError } {
+    try { t.tx.select(t.meta, mut c, table, "by_creation_time", .None, false, MOST)? } catch { blod.UdfError { message, .. } => fail refused(message), _ => ? }
+}
+
+fn Turn.write(mut t: Turn, mut c: blod.store.Db, id: blod.DocId, move new: Option<blod.Val>) needs { blod.store.Io } fails { blod.StoreError } {
+    try { let _ = t.tx.write(t.meta, mut c, id, new)? } catch { blod.UdfError { message, .. } => fail refused(message), _ => ? }
+}
+
+fn Turn.insert(mut t: Turn, table: str, move doc: blod.Val) -> str needs { blod.store.Io } fails { blod.StoreError } {
+    try { t.tx.insert_system(t.meta, table, doc)?.encode() } catch { blod.UdfError { message, .. } => fail refused(message), _ => ? }
+}
+
+priv fn refused(message: str) -> blod.StoreError { blod.StoreError { why: message.clone(), unknown: false } }
+
+fn Turn.tell(mut t: Turn, e: Event) needs { blod.store.Io } fails { blod.StoreError } { record(mut t.tx, t.meta, e)? }
+
+/// Commits. If something else was faster it waits a little and says that all must be done again.
+fn Turn.commit(mut t: Turn, mut c: blod.store.Db, tries: u64) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+    let entries = t.tx.finish(t.meta)
+    t.send(mut c, entries, tries)?
+}
+
+/// The same with new metadata.
+fn Turn.commit_with(mut t: Turn, mut c: blod.store.Db, raw: blod.Val, tries: u64) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+    let entries = t.tx.finish_with(t.meta, raw)
+    t.send(mut c, entries, tries)?
+}
+
+fn Turn.send(t: Turn, mut c: blod.store.Db, entries: [blod.store.Entry], tries: u64) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+    try {
+        let _ = blod.store.commit(mut c, t.tx.txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?
+        true
+    } catch {
+        blod.Conflict { .. } => {
+            std.sys.Clock.sleep(std.time.millis(std.num.min(tries * 2, 50).to_i64()))
+            false
+        }
+        _ => ?
+    }
+}

@@ -32,6 +32,8 @@ pub struct Tx {
     aside: bool = false
     /// What was read of each table.
     seen: Vec<Seen> = []
+    /// Whose doing this is, for the audit log.
+    pub by: blod.ops.Author = .System
 }
 
 /// Documents that were read of one table. `gets` are those asked for by their ID.
@@ -219,8 +221,8 @@ priv fn is_shown_system_table(name: str) -> bool { name == "_storage" || name ==
 
 /// The numbers of the reference's system tables. Imports bring IDs and table numbers along, so ours must
 /// be where users' tables never are, and `_storage` must have the same number everywhere.
-const SYSTEM_NUMBERS: [(str, u32); 10] = [
-    ("_exports", 516), ("_cron_jobs", 531), ("_cron_job_logs", 533), ("_scheduled_functions", 539), ("_storage", 540), ("_snapshot_imports", 541), ("_cron_next_run", 547)
+const SYSTEM_NUMBERS: [(str, u32); 13] = [
+    ("_exports", 516), ("_deployment_audit_log", 527), ("_log_sinks", 535), ("_usage_limits", 552), ("_cron_jobs", 531), ("_cron_job_logs", 533), ("_scheduled_functions", 539), ("_storage", 540), ("_snapshot_imports", 541), ("_cron_next_run", 547)
     ("_scheduled_job_args", 550), ("_backup_schedule", 557), ("_snapshot_import_parts", 559)
 ]
 
@@ -542,6 +544,16 @@ pub fn Tx.finish(mut tx: Tx, meta: blod.store.Meta) -> Vec<blod.store.Entry> {
     entries.append_move(blod.store.entries_of(next, [change.clone()]))
     tx.txn.writes.push(change)
     entries
+}
+
+/// The same for a transaction that makes `raw` the metadata.
+pub fn Tx.finish_with(mut tx: Tx, meta: blod.store.Meta, raw: blod.Val) -> Vec<blod.store.Entry> {
+    let _ = tx.finish(blod.store.Meta.read(meta.dep, raw, meta.ts))
+    let last = raw.clone()
+    if (try tx.txn.writes.pop()).ok() is .Some(w) { if w.tablet == blod.store.META_TABLET { last = w.new ?? last } else { tx.txn.writes.push(w) } }
+    tx.txn.writes.push(blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(last.clone()) })
+    tx.txn.reads.push(blod.store.meta_range())
+    blod.store.entries_of(blod.store.Meta.read(meta.dep, last, meta.ts), tx.txn.writes)
 }
 
 /// What the logs and metrics say about this transaction, once it is finished. Tables of the server do not

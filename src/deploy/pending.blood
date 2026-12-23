@@ -20,13 +20,21 @@ pub fn snapshot(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> (u64
     }
 }
 
-/// Replaces the metadata, and writes `more`. `None` when somebody else was faster.
-priv fn put_meta(mut c: blod.store.Db, meta: blod.store.Meta, begin: u64, raw: blod.Val, reads: [blod.KeyRange], more: [blod.DocWrite]) -> Option<u64> needs { blod.store.Io } fails { blod.StoreError } {
-    let writes = more.to_vec()
-    writes.push(blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(raw.clone()) })
-    let watched = reads.to_vec()
-    watched.push(blod.store.meta_range())
-    put(mut c, meta, blod.Txn { dep: meta.dep, begin, reads: watched, writes })?
+/// Replaces the metadata, and writes `more` and what the audit log says about it. `None` when somebody else
+/// was faster.
+pub fn put_meta(mut c: blod.store.Db, meta: blod.store.Meta, begin: u64, raw: blod.Val, reads: [blod.KeyRange], more: [blod.DocWrite], events: [blod.ops.Event]) -> Option<u64> needs { blod.store.Io } fails { blod.StoreError } {
+    let tx = blod.data.Tx.new(meta.dep, begin, "", (std.time.wall_ns() / 1_000_000).to_f64(), .Mutation, .None)
+    let next = blod.store.Meta.read(meta.dep, raw, meta.ts)
+    for e in events { blod.ops.record(mut tx, next, e)? }
+    let entries = tx.finish_with(meta, raw)
+    let txn = tx.txn.clone()
+    entries.append_move(blod.store.entries_of(next, more))
+    for w in more { txn.writes.push(w.clone()) }
+    for r in reads { txn.reads.push(r.clone()) }
+    try { .Some(blod.store.commit(mut c, txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?) } catch {
+        blod.Conflict { .. } => .None
+        _ => ?
+    }
 }
 
 priv fn put(mut c: blod.store.Db, meta: blod.store.Meta, txn: blod.Txn) -> Option<u64> needs { blod.store.Io } fails { blod.StoreError } {

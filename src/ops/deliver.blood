@@ -1,0 +1,16 @@
+/// The chores of this package that belong to no request.
+namespace blod.ops
+
+const LOOK_MS: i64 = 250
+
+/// Does what is due, for any deployment, until the node stops.
+pub fn attend(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
+    let k = blod.exec.Caches.new()
+    while !hub.stopping.load(.SeqCst) {
+        let busy = try { compare_due(mut k, mut c)? } catch { e => {
+            std.sys.Stdio.eprintln("blod: usage limits: ${e.why}")
+            false
+        } }
+        if !busy { std.sys.Clock.sleep(std.time.millis(LOOK_MS)) }
+    }
+}

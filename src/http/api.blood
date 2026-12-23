@@ -62,6 +62,7 @@ priv fn busy(most: u64, what: str) -> Answer {
 /// Answers one request. A request that called an action comes twice: the second time with what
 /// became of it.
 pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, move r: blod.net.Request, done: Option<blod.Outcome>) needs { blod.exec.Env } {
+    k.by = .Admin { from: origin_of(r) }
     let .Some(route) = route_of(r) else {
         send(hub, r.conn, none(404))
         return

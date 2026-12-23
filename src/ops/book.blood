@@ -28,11 +28,13 @@ pub struct Book {
     past: Vec<(u64, Counts)>
     /// By deployment and kind of function, how long all runs since the last look took together.
     busy: Map<str, u64>
+    /// What each deployment has used, for its limits.
+    used: Map<u64, Used>
     /// The present minute, as far as the book knows.
     newest: u64
 }
 
-pub fn Book.new() -> Book { Book { pages: Map.new(), size: 0, waits: [], counts: Map.new(), past: [], busy: Map.new(), newest: 0 } }
+pub fn Book.new() -> Book { Book { pages: Map.new(), size: 0, waits: [], counts: Map.new(), past: [], busy: Map.new(), used: Map.new(), newest: 0 } }
 
 /// Notes runs that have happened here.
 pub fn add(hub: blod.Hub, notes: [Note]) needs { std.sys.Clock } {
@@ -42,6 +44,7 @@ pub fn add(hub: blod.Hub, notes: [Note]) needs { std.sys.Clock } {
         if !n.progress {
             let c = b.open(n.dep, minute)
             c.count_note(n)
+            b.use_up(n.dep, n.used())
             if n.udf is .Query || n.udf is .Mutation {
                 let who = "${n.dep} ${udf_word(n.udf)}"
                 let so_far = b.busy.get_cloned(who) ?? 0
@@ -55,6 +58,11 @@ pub fn add(hub: blod.Hub, notes: [Note]) needs { std.sys.Clock } {
 
 /// The same for what a thread has collected during one job.
 pub fn take(hub: blod.Hub, mut k: blod.exec.Caches) needs { std.sys.Clock } {
+    k.by = .System
+    if k.used is .Some(u) {
+        count_use(hub, u.0, u.1)
+        k.used = .None
+    }
     if k.notes.len() == 0 { return }
     add(hub, k.notes)
     k.notes = []

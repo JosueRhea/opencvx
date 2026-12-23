@@ -208,6 +208,9 @@ fn Step.commit(mut s: Step, mut c: blod.store.Db, tries: u64) -> bool needs { bl
     s.send_off(mut c, tries, entries)?
 }
 
+/// Adds to the audit log what this transaction does.
+fn Step.tell(mut s: Step, by: blod.ops.Author, action: str, more: [(str, blod.Val)]) needs { blod.exec.Env } fails { blod.StoreError } { blod.ops.record(mut s.tx, s.meta, blod.ops.Event.new(by, action, more))? }
+
 /// The same for a transaction that is complete.
 fn Step.send_off(s: Step, mut c: blod.store.Db, tries: u64, entries: [blod.store.Entry]) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
     try {
@@ -240,6 +243,7 @@ pub fn js_call(mut k: blod.exec.Caches, mut c: blod.store.Db, call: blod.Call, o
             if mismatch(want, std.crypto.sha256(bytes)) is .Some(why) { fail refuse(why) }
         }
         let content = put(mut c, call.dep, bytes)?
+        k.used = .Some((call.dep, blod.ops.Used { calls: 1 }))
         return (text_json(add_file(mut k, mut c, call.dep, call.component, content, mime)?), [])
     }
     let name = name_of(blod.store.text_of(a, "id"), "storage.getMetadata")?
@@ -247,6 +251,7 @@ pub fn js_call(mut k: blod.exec.Caches, mut c: blod.store.Db, call: blod.Call, o
     let .Some(d) = find(mut s.tx, s.meta, mut c, name)? else { return ("null", []) }
     let size = blod.store.num_of(d, "size")
     if size > MAX_IN_JS { fail refuse("Array buffer allocation failed") }
+    k.used = .Some((call.dep, blod.ops.Used { calls: 1, egress: size }))
     (fields_of([("type", field(d, "contentType"))]).json(), read_exact(mut c, call.dep, blod.store.text_of(d, "$$file"), 0, size)?)
 }
 
@@ -337,13 +342,18 @@ pub fn answer(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
         }
         "frontend/fileStorageV2.js:deleteFile" => {
             delete(mut tx, meta, mut c, blod.store.text_of(a, "storageId"))?
+            tx.tell(meta, "delete_files", [("storage_ids", .List([field(a, "storageId")]))])?
             "null"
         }
         "frontend/fileStorageV2.js:deleteFiles" => {
             for id in blod.store.strings(a, "storageIds") { delete(mut tx, meta, mut c, id)? }
+            tx.tell(meta, "delete_files", [("storage_ids", field(a, "storageIds"))])?
             "null"
         }
-        "frontend/fileStorageV2.js:generateUploadUrl" => text_json(upload_url(meta, mut c, tx.component)?)
+        "frontend/fileStorageV2.js:generateUploadUrl" => {
+            tx.tell(meta, "generate_upload_url", [])?
+            text_json(upload_url(meta, mut c, tx.component)?)
+        }
         "frontend/latestExport.js:default" | "cli/exports.js:getLatest" => {
             let all = tx.select(meta, mut c, "_exports", "by_creation_time", .None, true, 1)?
             if all.len() == 0 { "null" } else { blod.data.shown(all[0].clone()).json() }

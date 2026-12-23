@@ -86,9 +86,18 @@ priv fn recent_errors(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Find
     page(out, 0.0)
 }
 
+const OWN_PATHS: [str; 6] = [
+    "/api/v1/list_audit_log_events", "/api/v1/get_current_usage", "/api/v1/list_usage_limits", "/api/v1/create_usage_limit", "/api/v1/update_usage_limit", "/api/v1/delete_usage_limit"
+]
+
+priv fn is_own(path: str) -> bool {
+    for i in 0..OWN_PATHS.len() { if OWN_PATHS[i] == path { return true } }
+    false
+}
+
 /// Whether `path` is a route of this package.
 pub fn is_mine(path: str) -> bool {
-    path.starts_with("/api/app_metrics/") || path == "/api/stream_function_logs" || path == "/api/stream_udf_execution" || path == "/api/recent_errors"
+    path.starts_with("/api/app_metrics/") || is_own(blod.http.stem(path)) || path == "/api/stream_function_logs" || path == "/api/stream_udf_execution" || path == "/api/recent_errors"
 }
 
 /// Answers a request for one of them. `None` when it has to wait.
@@ -97,6 +106,12 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f
     match path {
         "/api/stream_function_logs" | "/api/app_metrics/stream_function_logs" => stream(hub, mut c, mut f, r, cl.name == "npm-cli" || cl.name == "dashboard", false)?
         "/api/stream_udf_execution" | "/api/app_metrics/stream_udf_execution" => stream(hub, mut c, mut f, r, false, true)?
+        "/api/v1/list_audit_log_events" => .Some(list_events(hub, mut c, mut f, r)?)
+        "/api/v1/get_current_usage" => .Some(current_usage(hub, mut c, mut f, r)?)
+        "/api/v1/list_usage_limits" => .Some(list_limits(hub, mut k, mut c, mut f, r)?)
+        "/api/v1/create_usage_limit" => .Some(put_limit(hub, mut k, mut c, mut f, r, .None)?)
+        _ if path.starts_with("/api/v1/update_usage_limit/") => .Some(put_limit(hub, mut k, mut c, mut f, r, .Some(blod.http.segment(path, 3)))?)
+        _ if path.starts_with("/api/v1/delete_usage_limit/") => .Some(delete_limit(hub, mut k, mut c, mut f, r, blod.http.segment(path, 3))?)
         "/api/recent_errors" => .Some(recent_errors(hub, mut c, mut f, r)?)
         _ => .Some(metrics(hub, mut c, mut f, r, path["/api/app_metrics/".len()..].clone())?)
     }

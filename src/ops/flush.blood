@@ -34,6 +34,7 @@ pub fn keep(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
                 take_stock(hub, mut c, std.num.max(now - second, 1))?
                 let rows: Rows = hub.book.with({ mut b => b.changed() })
                 write_stats(mut c, node, rows)?
+                write_usage(hub, mut c)?
             }
             wake(hub, mut c)?
             .None
@@ -111,7 +112,10 @@ priv fn count_known(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
         }
         hub.book.with({ mut b => {
             let counts = b.open(t.dep, minute)
-            for h in t.hits { counts.count_hits(h.note, h.all, if h.first.len() > 0 { h.first[0].took } else { 0 }) }
+            for h in t.hits {
+                counts.count_hits(h.note, h.all, if h.first.len() > 0 { h.first[0].took } else { 0 })
+                b.use_up(t.dep, Used { calls: h.all })
+            }
             for s in spoiled { counts.add(SPOILED, s.0, s.1) }
             b.counts.insert(t.dep, counts)
             for n in notes { b.write(n) }
@@ -243,6 +247,7 @@ priv fn wake(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io, std.sys
 
 /// Deletes what is too old. Every node tries, so none has to be there.
 priv fn forget(mut c: blod.store.Db) needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+    let _ = blod.store.query(mut c, "DELETE FROM usage WHERE day < clock_ns() / 86400000000000 - 32", [])?
     let _ = blod.store.query(mut c, "DELETE FROM stats WHERE minute < $$1", [blod.store.int((std.time.wall_ns().to_u64() / MINUTE).saturating_sub(MINUTES_KEPT))])?
     let old = blod.store.query(mut c, "SELECT dep FROM log_heads WHERE last < clock_ns() / 1000 - $$1 ORDER BY last LIMIT 100", [blod.store.int(REST_US)])?
     for i in 0..old.rows.len() {

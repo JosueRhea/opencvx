@@ -73,14 +73,7 @@ pub fn delete_table(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, com
         component.set("tables", .Some(tables))
         components.set(path, .Some(component))
         raw.set("components", .Some(components))
-        let write = blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(raw) }
-        let entries = blod.store.entries_of(meta, [write.clone()])
-        let txn = blod.Txn { dep, begin, reads: [blod.store.meta_range()], writes: [write] }
-        let done = try { let _ = blod.store.commit(mut c, txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?; true } catch {
-            blod.Conflict { .. } => false
-            _ => ?
-        }
-        if done { return }
+        if blod.deploy.put_meta(mut c, meta, begin, raw, [], [], [blod.ops.Event.new(k.by, "delete_scheduled_jobs_table", blod.ops.component_of(meta, path))])? is .Some(_) { return }
     }
     fail blod.StoreError { why: "the deployment kept changing", unknown: false }
 }

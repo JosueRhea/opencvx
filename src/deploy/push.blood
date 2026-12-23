@@ -243,7 +243,7 @@ priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
         if dry { return change }
         raw.set("components", .Some(components))
         if raw == meta.raw && more.len() == 0 { return change }
-        if put_meta(mut c, meta, begin, raw, reads, more)? is .Some(_) { return change }
+        if put_meta(mut c, meta, begin, raw, reads, more, [])? is .Some(_) { return change }
     }
     fail keeps_changing()
 }
@@ -421,7 +421,7 @@ priv fn finished_diff(comp: blod.Val, schema: blod.Val) -> blod.Val {
 // ---- Finishing --------------------------------------------------------------------------------
 
 /// `POST /api/deploy2/finish_push`: makes the pushed code, schemas and components current.
-priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Val, dep: u64, start: blod.Val, dry: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Val, dep: u64, start: blod.Val, dry: bool, message: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let nodes: Vec<Installed> = []
     flatten(at(start, ["app"]), .None, mut nodes)
     let bundles = blod.Val.empty_obj()
@@ -474,7 +474,7 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
             let kept = runs_in(next)
             for r in runs_in(old) { if !has_str(kept, r) { more.push(no_run(r)) } }
             next.set("packages", .Some(kept_packages(mut c, dep, old, text(next, "bundle"))?))
-            diffs.set(n.path, .Some(component_diff(old, next, finished_diff(old, schema))))
+            diffs.set(n.path, .Some(component_diff(old, next, finished_diff(old, schema), n.path == "")))
             components.set(n.path, .Some(next))
         }
         for old in fields(raw, "components") {
@@ -483,7 +483,7 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
             if text(old.val, "state") == "new" { components.set(old.key, .None); continue }
             let next = unmounted(old.val)
             for r in runs_in(old.val) { more.push(no_run(r)) }
-            let diff = component_diff(old.val, next, diff_of([]))
+            let diff = component_diff(old.val, next, diff_of([]), false)
             diff.set("diffType", .Some(jo([("type", js("unmount"))])))
             diffs.set(old.key, .Some(diff))
             components.set(old.key, .Some(next))
@@ -499,6 +499,9 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
         let pushed = blod.store.Meta.read(dep, raw, meta.ts)
         let tx = blod.data.Tx.new(dep, begin, "", 0.0, .Mutation, .None)
         for x in fields(raw, "components") { if !blod.sched.apply_crons(mut tx, pushed, mut c, x.key, items(x.val, "crons"))? { fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } } }
+        let about: Vec<blod.Val> = []
+        for d in fields(jo([("all", diffs.clone())]), "all") { about.push(jo([("component_path", if d.key == "" { .Null } else { js(d.key) }), ("component_diff", logged_diff(d.val))])) }
+        blod.ops.record(mut tx, pushed, blod.ops.Event.new(k.by, "push_config_with_components", [("auth_diff", auth_diff.clone()), ("component_diffs", .List(about)), ("message", message.clone()), ("node_version_diff", .Null)]))?
         let _ = tx.finish(pushed)
         let txn = tx.txn.clone()
         if (try txn.writes.pop()).ok() is .Some(w) { if w.tablet == blod.store.META_TABLET { raw = w.new ?? raw } else { txn.writes.push(w) } }
@@ -571,7 +574,7 @@ priv fn unmounted(old: blod.Val) -> blod.Val {
 }
 
 /// What one component's part of a push changes, as `finish_push` reports it.
-priv fn component_diff(old: blod.Val, next: blod.Val, indexes: blod.Val) -> blod.Val {
+priv fn component_diff(old: blod.Val, next: blod.Val, indexes: blod.Val, root: bool) -> blod.Val {
     let had = blod.store.strings(old, "modules")
     let has = blod.store.strings(next, "modules")
     let added: Vec<str> = []
@@ -599,11 +602,36 @@ priv fn component_diff(old: blod.Val, next: blod.Val, indexes: blod.Val) -> blod
     jo([
         ("diffType", jo([("type", js(kind))]))
         ("moduleDiff", jo([("added", strs(added)), ("removed", strs(removed))]))
-        ("udfConfigDiff", if version == "" || version == next_version { .Null } else { jo([("previous_version", js(version)), ("next_version", js(next_version))]) })
+        ("udfConfigDiff", if version == "" && !root || version == next_version { .Null } else { jo([("previous_version", js(if version == "" { "Unspecified version" } else { version })), ("next_version", js(next_version))]) })
         ("cronDiff", jo([("added", strs(crons[0])), ("updated", strs(crons[1])), ("deleted", strs(crons[2]))]))
         ("indexDiff", indexes.clone())
         ("schemaDiff", if old_schema == next_schema { .Null } else { jo([("previous_schema", schema_text(old_schema)), ("next_schema", schema_text(next_schema))]) })
     ])
+}
+
+/// The same as the audit log has it, where a dimension is a whole number.
+priv fn logged_diff(diff: blod.Val) -> blod.Val {
+    let out = diff.clone()
+    let lists = at(diff, ["indexDiff"])
+    for l in fields(diff, "indexDiff") {
+        let all: Vec<blod.Val> = []
+        for x in items(lists, l.key) {
+            let x = x.clone()
+            if at(x, ["dimensions"]) is .Num(n) { x.set("dimensions", .Some(.Int(n.to_i64()))) }
+            all.push(x)
+        }
+        lists.set(l.key, .Some(.List(all)))
+    }
+    out.set("indexDiff", .Some(lists))
+    // What the bundler has split off is nobody's module.
+    let modules = blod.Val.empty_obj()
+    for key in ["added", "removed"] {
+        let all: Vec<blod.Val> = []
+        for m in blod.store.strings(at(diff, ["moduleDiff"]), key) { if !m.starts_with("_deps/") { all.push(.Str(m.clone())) } }
+        modules.set(key, .Some(.List(all)))
+    }
+    out.set("moduleDiff", .Some(modules))
+    out
 }
 
 priv fn schema_text(v: blod.Val) -> blod.Val { if v is .Null { .Null } else { .Str(ordered(v)) } }

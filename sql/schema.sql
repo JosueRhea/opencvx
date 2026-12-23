@@ -279,3 +279,26 @@ CREATE TABLE sinks (
   state       text   NOT NULL DEFAULT '{}'
 );
 CREATE INDEX sinks_due ON sinks (due);
+
+-- What deployments have used, by day (since 1970, UTC). All nodes add to the same row.
+CREATE TABLE usage (
+  dep         bigint NOT NULL,
+  day         bigint NOT NULL,
+  calls       bigint NOT NULL,
+  io          bigint NOT NULL,
+  egress      bigint NOT NULL,
+  function_ms bigint NOT NULL,
+  action_ms   bigint NOT NULL,
+  cpu_ms      bigint NOT NULL,
+  PRIMARY KEY (dep, day)
+) WITH (fillfactor = 50);
+CREATE INDEX usage_old ON usage (day);
+
+-- Deployments with usage limits, and when each is compared with them again. `told` is what the audit log
+-- knows already: by the ID of a limit, since when it counts and how high it was.
+CREATE TABLE limited (
+  dep  bigint PRIMARY KEY,
+  due  bigint NOT NULL,
+  told text   NOT NULL DEFAULT '{}'
+);
+CREATE INDEX limited_due ON limited (due);

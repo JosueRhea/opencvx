@@ -158,6 +158,7 @@ priv fn run(move config: Config, signals: std.sys.SignalWatcher) needs { blod.ex
         tasks.push_linear(fork { seek(hub) })
         tasks.push_linear(fork { blod.auth.keep(hub) })
         tasks.push_linear(fork { write_down(hub) })
+        tasks.push_linear(fork { attend(hub) })
         failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows, signals)?; .None } catch { e => .Some(e) }
         let patience = std.sys.Clock.now() + 5_000_000_000
         while hub.stopping.load(.SeqCst) && hub.busy() && std.sys.Clock.now() < patience { std.sys.Clock.sleep(std.time.millis(20)) }
@@ -237,6 +238,13 @@ priv fn seek(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
 priv fn write_down(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
     let .Some(c) = connect(hub) else { return }
     blod.ops.keep(hub, mut c)
+    c.close()
+}
+
+/// Usage limits and log streams.
+priv fn attend(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
+    let .Some(c) = connect(hub) else { return }
+    blod.ops.attend(hub, mut c)
     c.close()
 }
 

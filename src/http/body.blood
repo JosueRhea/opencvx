@@ -387,6 +387,7 @@ priv fn whole(b: [u8], mut at: u64, kind: str, most: u64) -> str fails { Wrong }
 pub fn unknown_variant(given: str, names: [str]) -> str {
     let list: Vec<str> = []
     for n in names { list.push("`$n`") }
+    if list.len() == 2 { return "unknown variant `$given`, expected ${std.text.join(list, " or ")}" }
     "unknown variant `$given`, expected ${if names.len() == 1 { "" } else { "one of " }}${std.text.join(list, ", ")}"
 }
 

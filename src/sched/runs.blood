@@ -154,6 +154,7 @@ priv fn transact(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, op: Op
     for i in 0..MAX_TRIES {
         let (begin, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
         let tx = blod.data.Tx.new(dep, begin, "", (std.time.wall_ns() / 1_000_000).to_f64(), .Mutation, .None)
+        tx.by = k.by.clone()
         let said = try { apply(mut tx, meta, mut c, op)? } catch {
             blod.UdfError { message, data } => return .Err(blod.UdfError { message, data })
             _ => ?
@@ -189,7 +190,8 @@ priv fn apply(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
             let outside = tx.step_aside(component)
             let given = blod.DocId.decode(id) ?? fail refusal("InvalidId")
             if tx.table_name(meta, given.table) is .Some(name) && name != JOBS { fail refusal("InvalidId") }
-            let _ = cancel(mut tx, meta, mut c, given.raw)?
+            let j = load(mut tx, meta, mut c, given.raw)?
+            if cancel(mut tx, meta, mut c, given.raw)? && j is .Some(j) { tx.tell(meta, "cancel_scheduled_function", [("scheduled_function_id", text(id)), ("function_path", part(j.details, "path"))])? }
             tx.step_back(move outside)
             ""
         }
@@ -210,6 +212,7 @@ priv fn apply(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
                 if raw_of(d) is .Some(raw) { let _ = cancel(mut tx, meta, mut c, raw)? }
                 n += 1
             }
+            if n > 0 { tx.tell(meta, "cancel_all_scheduled_functions", [])? }
             tx.step_back(move outside)
             if n < all.len() || n == CANCELED_AT_ONCE { "more" } else { "" }
         }
@@ -355,7 +358,7 @@ priv fn forget(mut k: blod.exec.Caches, mut c: blod.store.Db, claim: Claim) need
 priv fn attend(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, claim: Claim) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
     let key = claim.keys[0].clone()
     let (begin, meta) = blod.deploy.snapshot(mut k, mut c, claim.dep)?
-    if blod.deploy.is_paused(meta) { park(mut c, claim.dep, claim.pool, key, PAUSED_NS)?; return false }
+    if blod.deploy.is_paused(meta) || blod.ops.is_disabled(meta) { park(mut c, claim.dep, claim.pool, key, PAUSED_NS)?; return false }
     let .Some(at) = place(meta, key) else { drop_job(mut c, claim.dep, claim.pool, key)?; return false }
     let run = Run { dep: claim.dep, pool: claim.pool, key: key.clone(), component: at.0.clone(), raw: raw_at(key), request_id: hex_of(8)?, execution: hex_of(16)?, due: 0, started: false, began: std.sys.Clock.now() }
     let tx = blod.data.Tx.new(claim.dep, begin, "", 0.0, .Query, .None)

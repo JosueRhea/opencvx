@@ -52,7 +52,7 @@ priv fn described(name: str) -> Option<(blod.UdfKind, str)> {
         "frontend/paginatedScheduledJobs.js:default" => .Some((.Query, object_type([within, ("paginationOpts", page), ("udfPath?", STRING)])))
         "frontend/scheduler.js:getArgs" => .Some((.Query, object_type([("argsId", "{\"type\":\"id\",\"tableName\":\"_scheduled_job_args\"}"), within])))
         "frontend/replaceDocument.js:default" => .Some((.Mutation, object_type([("id", STRING), ("document", ANY), within])))
-        _ => blod.files.described(name)
+        _ => match blod.ops.described(name) { .Some(d) => .Some(d), .None => blod.files.described(name) }
     }
 }
 
@@ -151,14 +151,22 @@ priv fn answer(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: st
         "frontend/createTable.js:default" => {
             let table = blod.store.text_of(a, "table")
             not_read_only(table)?
-            let made = op(mut tx, meta, mut c, "insert", [("table", .Str(table)), ("value", blod.Val.empty_obj())])?
+            let made = op(mut tx, meta, mut c, "insert", [("table", .Str(table.clone())), ("value", blod.Val.empty_obj())])?
             let _ = op(mut tx, meta, mut c, "remove", [("id", .Str(blod.store.text_of(made, "_id")))])?
+            tx.tell(meta, "create_table", [("table", .Str(table))])?
             "null"
         }
         "frontend/deleteDocuments.js:default" => {
             let all = list_in(a, "toDelete")
             if all.len() > MAX_CHANGED_AT_ONCE { return unsuccessful("You can't delete more than $MAX_CHANGED_AT_ONCE. Try selecting fewer documents instead..").json() }
             for x in all { let _ = op(mut tx, meta, mut c, "remove", [("id", .Str(blod.store.text_of(x, "id")))])? }
+            let tables: Vec<str> = []
+            for x in all { if !tables.contains(blod.store.text_of(x, "tableName")) { tables.push(blod.store.text_of(x, "tableName")) } }
+            for table in tables {
+                let ids: Vec<blod.Val> = []
+                for x in all { if blod.store.text_of(x, "tableName") == table { ids.push(part(x, "id")) } }
+                tx.tell(meta, "delete_documents", [("table", .Str(table.clone())), ("document_ids", .List(ids))])?
+            }
             successful().json()
         }
         "frontend/patchDocumentsFields.js:default" => patch_documents(mut tx, meta, mut c, a)?.json()
@@ -167,10 +175,13 @@ priv fn answer(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: st
             let value = part(a, "document")
             if op(mut tx, meta, mut c, "get", [("id", id.clone())])? is .Null { return unsuccessful("Document does not exist.").json() }
             let _ = try { op(mut tx, meta, mut c, "replace", [("id", id), ("value", value)])? } catch { blod.UdfError { message, .. } => fail told(message), _ => ? }
+            let table: blod.Val = match blod.DocId.decode(blod.store.text_of(a, "id")) { .Some(id) => match tx.table_name(meta, id.table) { .Some(t) => .Str(t), .None => .Null }, .None => .Null }
+            tx.tell(meta, "update_documents", [("table", table), ("document_ids", .List([part(a, "id")]))])?
             successful().json()
         }
         _ => {
             if blod.files.answer(mut tx, meta, mut c, name, a)? is .Some(text) { return text }
+            if blod.ops.answer(mut tx, meta, mut c, name, a)? is .Some(text) { return text }
             match blod.sched.view_of(mut tx, meta, mut c, name, a)? { .Some(v) => v.json(), .None => fail refuse("$name is described but not written") }
         }
     }
@@ -182,6 +193,20 @@ priv fn record(fields: [(str, blod.Val)]) -> blod.Val {
     let out = blod.Val.empty_obj()
     for f in fields { out.set(f.0, .Some(f.1.clone())) }
     out
+}
+
+priv fn ids_of(docs: [blod.Val]) -> Vec<blod.Val> {
+    let out: Vec<blod.Val> = []
+    for d in docs { out.push(part(d, "_id")) }
+    out
+}
+
+/// Adds to the audit log what somebody has done to this component.
+pub fn Tx.tell(mut tx: Tx, meta: blod.store.Meta, action: str, more: [(str, blod.Val)]) needs { blod.store.Io } fails { blod.StoreError } {
+    let all: Vec<(str, blod.Val)> = blod.ops.component_of(meta, tx.component).to_vec()
+    for m in more { all.push(m.clone()) }
+    let by = tx.by.clone()
+    blod.ops.record(mut tx, meta, blod.ops.Event.new(by, action, all))?
 }
 
 priv fn list_in(v: blod.Val, key: str) -> Vec<blod.Val> {
@@ -297,12 +322,14 @@ priv fn add_documents(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, a
     let table = blod.store.text_of(a, "table")
     let docs = list_in(a, "documents")
     if docs.len() > MAX_CHANGED_AT_ONCE { return unsuccessful("Can’t import more than $MAX_CHANGED_AT_ONCE documents at once.") }
+    let ids: Vec<blod.Val> = []
     try {
         for d in docs {
             not_read_only(table)?
-            let _ = op(mut tx, meta, mut c, "insert", [("table", .Str(table.clone())), ("value", d.clone())])?
+            ids.push(part(op(mut tx, meta, mut c, "insert", [("table", .Str(table.clone())), ("value", d.clone())])?, "_id"))
         }
     } catch { blod.UdfError { message, .. } => fail told(message), _ => ? }
+    tx.tell(meta, "add_documents", [("table", .Str(table)), ("document_ids", .List(ids))])?
     successful()
 }
 
@@ -332,6 +359,7 @@ priv fn patch_documents(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db,
             let _ = op(mut tx, meta, mut c, "shallowMerge", [("id", .Str(blod.store.text_of(d, "_id"))), ("value", fields.clone())])?
         }
     } catch { blod.UdfError { message, .. } => fail told(message), _ => ? }
+    tx.tell(meta, "update_documents", [("table", part(a, "table")), ("document_ids", .List(ids_of(docs)))])?
     successful()
 }
 
@@ -342,6 +370,7 @@ priv fn clear_page(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, tabl
     let page = page_of(mut tx, meta, mut c, asked(scan_of(table, "asc"), []), record([("paginationOpts", opts)]), CLEARED_ROWS, CLEARED_BYTES)?
     let docs = list_in(page, "page")
     for d in docs { let _ = op(mut tx, meta, mut c, "remove", [("id", .Str(blod.store.text_of(d, "_id")))])? }
+    if docs.len() > 0 { tx.tell(meta, "delete_documents", [("table", .Str(table.clone())), ("document_ids", .List(ids_of(docs)))])? }
     record([("deleted", .Num(docs.len().to_f64())), ("continueCursor", .Str(blod.store.text_of(page, "continueCursor"))), ("hasMore", .Bool(!blod.store.flag_of(page, "isDone")))])
 }
 
@@ -549,32 +578,27 @@ pub fn delete_tables(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, bo
         let .Some(component) = meta.raw_component(path) else { return }
         let left = component.to_owned()
         let tables = match left.field("tables") { .Some(t) => t.to_owned(), .None => return }
-        let found = false
+        let gone: Vec<blod.Val> = []
         for name in names {
             if name.starts_with("_") || tables.field(name) is .None { continue }
             if kept_by_schema(component, name) is .Some(why) { fail blod.ApiError { status: 400, code: "SchemaEnforcementError", message: "Failed to delete table \"$name\" because $why" } }
             tables.set(name, .None)
-            found = true
+            gone.push(.Str(name.clone()))
         }
-        if !found { return }
+        if gone.len() == 0 { return }
         left.set("tables", .Some(tables))
         let raw = meta.raw.clone()
         let broken = broken_trials(mut c, dep, begin, left, names)?
-        with_in(mut raw, ["components", path], left)
-        let write = blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(raw) }
-        let reads: Vec<blod.KeyRange> = [blod.store.meta_range()]
-        let writes: Vec<blod.DocWrite> = [write]
+        with_in(mut raw, ["components", path.clone()], left)
+        let reads: Vec<blod.KeyRange> = []
+        let writes: Vec<blod.DocWrite> = []
         for b in broken {
             reads.push(b.0.clone())
             writes.push(b.1.clone())
         }
-        let entries = blod.store.entries_of(meta, writes)
-        let txn = blod.Txn { dep, begin, reads, writes }
-        let done = try { let _ = blod.store.commit(mut c, txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?; true } catch {
-            blod.Conflict { .. } => false
-            _ => ?
-        }
-        if done { return }
+        let about: Vec<(str, blod.Val)> = blod.ops.component_of(meta, path).to_vec()
+        about.push(("table_names", .List(gone)))
+        if blod.deploy.put_meta(mut c, meta, begin, raw, reads, writes, [blod.ops.Event.new(k.by, "delete_tables", about)])? is .Some(_) { return }
     }
     fail blod.ApiError { status: 503, code: "Conflict", message: "The deployment kept changing" }
 }

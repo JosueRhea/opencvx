@@ -7,6 +7,10 @@ pub struct Caches {
     metas: Map<u64, blod.store.Meta>
     /// What has run, for the logs and the metrics. `blod.ops.take` collects it after each job.
     pub notes: Vec<blod.ops.Note> = []
+    /// Who has sent the request that is being answered, for the audit log.
+    pub by: blod.ops.Author = .System
+    /// What this job has used that is in no note, and its deployment.
+    pub used: Option<(u64, blod.ops.Used)> = .None
 }
 
 pub fn Caches.new() -> Caches { Caches { pool: Pool.new(), metas: Map.new() } }

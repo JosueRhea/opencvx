@@ -152,10 +152,7 @@ priv fn clean_up(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) need
 /// Like `commit`, and makes `raw` the metadata if it is given.
 fn Step.commit_with(mut s: Step, mut c: blod.store.Db, tries: u64, raw: Option<blod.Val>) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
     if raw is .Some(new) {
-        let entries = s.tx.finish(s.meta)
-        let write = blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(s.meta.raw.clone()), new: .Some(new.clone()) }
-        entries.append_move(blod.store.entries_of(s.meta, [write.clone()]))
-        s.tx.txn.writes.push(write)
+        let entries = s.tx.finish_with(s.meta, new)
         return s.send_off(mut c, tries, entries)?
     }
     s.commit(mut c, tries)?
@@ -1009,9 +1006,37 @@ fn Importer.finish(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.D
         let new = staged(doc, "completed", [("timestamp", time_val(s.tx.txn.begin)), ("num_rows_written", time_val(total))])
         for f in ["$$at", "$$plan", "$$schemas"] { new.set(f, .None) }
         s.put(mut c, x.id, .Some(new))?
+        s.tell(.Admin { from: blod.Origin {} }, "snapshot_import", told_of(doc, raw, plan, all))?
         if s.commit_with(mut c, tries, .Some(afterwards(raw, plan, all)))? { return }
     }
     fail too_busy()
+}
+
+/// What the audit log says about an import.
+priv fn told_of(doc: blod.Val, raw: blod.Val, plan: [Target], all: bool) -> Vec<(str, blod.Val)> {
+    let (came, went): (Vec<(str, str)>, Vec<(str, str)>) = ([], [])
+    for t in plan { came.push((t.component.clone(), t.table.clone())) }
+    if all { if raw.field("components") is .Some(.Obj(cs)) { for comp in cs {
+        let .Obj(ts) = tables_in(raw, comp.key) else { continue }
+        for t in ts { if !t.key.starts_with("_") && !plan.any({ p => p.component == comp.key && p.table == t.key }) { went.push((comp.key.clone(), t.key.clone())) } }
+    } } }
+    [
+        ("table_names", grouped(mut came)), ("table_count", .Int(came.len().to_i64())), ("import_mode", field(doc, "mode")), ("import_format", field(doc, "format")), ("requestor", field(doc, "requestor"))
+        ("table_names_deleted", grouped(mut went)), ("table_count_deleted", .Int(went.len().to_i64()))
+    ]
+}
+
+/// The first tables by component. There may be too many for one entry.
+priv fn grouped(mut tables: Vec<(str, str)>) -> blod.Val {
+    tables.sort()
+    let out: Vec<(str, Vec<blod.Val>)> = []
+    for i in 0..std.num.min(tables.len(), 20) {
+        if out.len() == 0 || out[out.len() - 1].0 != tables[i].0 { out.push((tables[i].0.clone(), [])) }
+        out[out.len() - 1].1.push(.Str(tables[i].1.clone()))
+    }
+    let all: Vec<blod.Val> = []
+    for g in out { all.push(fields_of([("component", if g.0 == "" { .Null } else { .Str(g.0.clone()) }), ("table_names", .List(g.1.clone()))])) }
+    .List(all)
 }
 
 /// Documents that stay may point into a table that gets another number, and then their schema would
