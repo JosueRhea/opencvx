@@ -235,7 +235,7 @@ const NOTE_JOBS: str = "SELECT note_jobs($$1, $$2, $$3, $$4, $$5)"
 /// Changed metadata may let jobs run that could not before.
 const WAKE: str = "UPDATE wakes SET due = least(due, clock_ns()) WHERE dep = $$1"
 /// Refuses, by dividing by zero, a commit whose metadata mentions a bundle that is not there.
-const HAVE_BUNDLES: str = "SELECT 1 / (CASE WHEN EXISTS (SELECT 1 FROM unnest($$1::bytea[]) AS u(h) WHERE NOT EXISTS (SELECT 1 FROM bundles WHERE dep = $$2 AND hash = u.h)) THEN 0 ELSE 1 END)"
+const HAVE_BUNDLES: str = "SELECT 1 / (CASE WHEN EXISTS (SELECT 1 FROM unnest($$1::bytea[]) AS u(h) WHERE NOT EXISTS (SELECT 1 FROM bundles WHERE dep = $$2 AND hash = u.h AND part = 0)) THEN 0 ELSE 1 END)"
 /// Read committed, whatever the server's default is: the log must be read as it is once the lock is
 /// ours, not as it was when the transaction began.
 const BEGIN: str = "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE"

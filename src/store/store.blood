@@ -238,8 +238,15 @@ pub fn committed(mut c: Db, dep: u64, token: [u8; 16]) -> Option<u64> needs { Io
 }
 
 pub fn get_bundle(mut c: Db, dep: u64, hash: [u8]) -> Option<Vec<u8>> needs { Io } fails { blod.StoreError } {
-    let r = query(mut c, "SELECT pack FROM bundles WHERE dep = $$1 AND hash = $$2", [int(dep), bytea(hash)])?
-    if r.rows.len() == 0 { .None } else { .Some(bytes_of(r, 0, 0)) }
+    let out: Vec<u8> = []
+    let part = 0u64
+    loop {
+        let r = query(mut c, "SELECT pack, (SELECT count(*) FROM bundles WHERE dep = $$1 AND hash = $$2) FROM bundles WHERE dep = $$1 AND hash = $$2 AND part = $$3", [int(dep), bytea(hash), int(part)])?
+        if r.rows.len() == 0 { return .None }
+        out.append_copy(bytes_of(r, 0, 0))
+        part += 1
+        if part >= num(r, 0, 1) { return .Some(out) }
+    }
 }
 
 pub fn within(key: [u8], r: blod.KeyRange) -> bool {

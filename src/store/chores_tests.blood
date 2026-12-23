@@ -267,10 +267,13 @@ priv fn check_bundles(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails 
     let with_bundle = "{\"components\":{\"\":{\"bundle\":\"\\\\x$hex\",\"tables\":{}}}}"
     let early = try { let _ = push_meta(mut c, dep, with_bundle)?; false } catch { blod.StoreError { unknown, .. } => !unknown }
     assert early
-    put_bundle(mut c, dep, hash, [1, 2, 3])?
+    // Larger than one message to Postgres.
+    let large: Vec<u8> = Vec.filled(2 * BUNDLE_PART + 5, 7u8)
+    large[BUNDLE_PART] = 9
+    put_bundle(mut c, dep, hash, large)?
     let _ = push_meta(mut c, dep, with_bundle)?
     let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
-    assert get_bundle(mut c, dep, hash)? == .Some([1, 2, 3])
+    assert get_bundle(mut c, dep, hash)? == .Some(large)
     let _ = push_meta(mut c, dep, "{\"components\":{}}")?
     // The upload's day is not over.
     let _ = housekeep(mut c, dep, 0, std.u64.MAX)?

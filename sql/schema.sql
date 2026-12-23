@@ -158,8 +158,9 @@ END $$;
 CREATE TABLE bundles (
   dep  bigint NOT NULL,
   hash bytea  NOT NULL,
+  part integer NOT NULL,
   pack bytea  NOT NULL,
-  PRIMARY KEY (dep, hash)
+  PRIMARY KEY (dep, hash, part)
 );
 
 -- File contents when no S3-compatible store is configured, in 1 MiB parts.
