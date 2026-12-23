@@ -1,9 +1,16 @@
 /// `blod serve` runs a node; `blod deployment` manages the deployments of a database.
 namespace blod
 
-const USAGE: str = "usage: blod serve [--db URL] [--port N] [--site-port N] [--url URL] [--site-url URL] [--workers N] [--deployment NAME]\n       blod deployment create NAME [--db URL]   prints its admin key, also when it exists\n       blod deployment pause|resume|delete NAME [--db URL]\n       blod deployment rotate-key NAME [--db URL]\n       blod deployment list [--db URL]\n"
+const USAGE: str = "usage: blod serve [--db URL] [--port N] [--site-port N] [--url URL] [--site-url URL] [--workers N] [--deployment NAME] [--write-limit MIB]\n                  --write-limit: what a deployment may write in a second, 4 MiB unless told otherwise, 0 for any amount\n       blod deployment create NAME [--db URL]   prints its admin key, also when it exists\n       blod deployment pause|resume|delete NAME [--db URL]\n       blod deployment rotate-key NAME [--db URL]\n       blod deployment list [--db URL]\n"
 
 const ACTION_THREADS: u64 = 16
+
+/// `write_limit` is what a deployment may write in a second.
+priv fn node_with(write_limit: u64) -> blod.store.Node {
+    let n = blod.store.Node.new()
+    n.write_limit = write_limit
+    n
+}
 
 /// The value after `--name`.
 priv fn option(name: str, otherwise: str) -> str needs { std.sys.Env } {
@@ -29,6 +36,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns
                 let config = Config {
                     db, host: 0x7f000001, port: port.to_u16(), site_port: site.to_u16(), url: option("--url", "http://127.0.0.1:$port"), site_url: option("--site-url", "http://127.0.0.1:$site")
                     workers: std.num.parse_u64(option("--workers", "10")) ?? 10, deployment: option("--deployment", "")
+                    write_limit: (std.num.parse_u64(option("--write-limit", "4")) ?? 4).saturating_mul(1_048_576)
                 }
                 provide { std.tasks.PoolTasks, std.os.Libc } { serve(move config)? }
                 0
@@ -132,7 +140,7 @@ priv fn run(move config: Config, signals: std.sys.SignalWatcher) needs { blod.ex
     let waker = blod.net.waker(mut poll)?
     let hub = Hub {
         jobs: blod.cluster.Queue.new(config.workers), actions: blod.cluster.Queue.new(ACTION_THREADS), transfers: blod.cluster.Queue.new(TRANSFERS), outs: std.sync.Channel.unbounded<blod.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<blod.exec.Acts>(blod.exec.Acts.new()), node: blod.store.Node.new(), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new()), database_seen: std.sync.Atomic.new(std.sys.Clock.now()), stopping: std.sync.Atomic.new(false), held: std.sync.Mutex.new<blod.sched.Held>(blod.sched.Held.new()), keys: std.sync.Mutex.new<blod.auth.Keys>(blod.auth.Keys.new())
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<blod.exec.Acts>(blod.exec.Acts.new()), node: node_with(config.write_limit), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new()), database_seen: std.sync.Atomic.new(std.sys.Clock.now()), stopping: std.sync.Atomic.new(false), held: std.sync.Mutex.new<blod.sched.Held>(blod.sched.Held.new()), keys: std.sync.Mutex.new<blod.auth.Keys>(blod.auth.Keys.new()), book: std.sync.Mutex.new<blod.ops.Book>(blod.ops.Book.new())
     }
     let arrived = std.sync.Channel.unbounded<blod.net.In>()
     std.sys.Stdio.eprintln("blod: listening on ${hub.config.port} and ${hub.config.site_port}")
@@ -149,6 +157,7 @@ priv fn run(move config: Config, signals: std.sys.SignalWatcher) needs { blod.ex
         tasks.push_linear(fork { background(hub) })
         tasks.push_linear(fork { seek(hub) })
         tasks.push_linear(fork { blod.auth.keep(hub) })
+        tasks.push_linear(fork { write_down(hub) })
         failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows, signals)?; .None } catch { e => .Some(e) }
         let patience = std.sys.Clock.now() + 5_000_000_000
         while hub.stopping.load(.SeqCst) && hub.busy() && std.sys.Clock.now() < patience { std.sys.Clock.sleep(std.time.millis(20)) }
@@ -224,6 +233,13 @@ priv fn seek(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
     c.close()
 }
 
+/// Writes the logs and the metrics.
+priv fn write_down(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
+    let .Some(c) = connect(hub) else { return }
+    blod.ops.keep(hub, mut c)
+    c.close()
+}
+
 /// Exports and imports of any deployment.
 priv fn work_on_files(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
     let .Some(c) = connect(hub) else { return }
@@ -268,6 +284,7 @@ priv fn work(hub: Hub, jobs: blod.cluster.Queue) needs { blod.exec.Env, std.sys.
             // The session lost its place. The client reconnects and gets everything again.
             hub.send(.Close { conn, code: 1011, reason: "InternalServerError" })
         }
+        blod.ops.take(hub, mut k)
         jobs.done(dep, began)
     }
     c.close()
@@ -287,6 +304,7 @@ priv fn transfer(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
                 let k = blod.exec.Caches.new()
                 let f = blod.http.Finder.new()
                 blod.http.handle(hub, mut k, mut c, mut f, request, .None)
+                blod.ops.take(hub, mut k)
             }
             .Send(sending) => if (try blod.files.send(hub, mut c, sending)) is .Err(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }
             _ => ()

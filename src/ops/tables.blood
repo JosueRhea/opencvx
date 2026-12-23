@@ -1,0 +1,29 @@
+/// The system tables of this package: log streams, usage limits and the audit log.
+namespace blod.ops
+
+const SINKS: str = "_log_sinks"
+const LIMITS: str = "_usage_limits"
+const AUDIT: str = "_deployment_audit_log"
+/// There are never so many log streams or usage limits. The audit log is read in pages.
+const MOST: u64 = 1000
+
+/// The table `name` of the root component, if anything was ever in it.
+priv fn table_of(meta: blod.store.Meta, name: str) -> Option<blod.store.Table> {
+    let .Some(root) = meta.component("") else { return .None }
+    for t in root.tables { if t.name == name { return .Some(t.clone()) } }
+    .None
+}
+
+/// All documents of such a table as of `at`, oldest first.
+priv fn all_of(mut c: blod.store.Db, meta: blod.store.Meta, name: str, at: u64) -> Vec<blod.store.Row> needs { blod.store.Io } fails { blod.StoreError } {
+    let .Some(t) = table_of(meta, name) else { return [] }
+    let i = t.indexes.find_index({ x => x.name == "by_creation_time" }) ?? return []
+    blod.store.scan(mut c, meta.dep, blod.KeyRange { ix: t.indexes[i].ix, lo: [], hi: .None }, at, false, MOST)?
+}
+
+priv fn sinks_of(mut c: blod.store.Db, meta: blod.store.Meta, at: u64) -> Vec<blod.store.Row> needs { blod.store.Io } fails { blod.StoreError } { all_of(mut c, meta, SINKS, at)? }
+
+priv fn part(v: blod.Val, key: str) -> blod.Val { match v.field(key) { .Some(x) => x.to_owned(), .None => .Null } }
+
+/// What a log stream was told to do.
+priv fn config_of(doc: blod.Val) -> blod.Val { part(doc, "config") }

@@ -383,7 +383,7 @@ priv fn attend(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, cla
         }
     }
     let ref = blod.JobRef { component: run.component.clone(), id: d.id.clone(), cron: run.pool == CRONS_POOL, whole: true, within: kind is .Mutation, execution: run.execution.clone(), due: run.due }
-    let call = blod.Call { dep: run.dep, component: d.component.clone(), path: d.path.clone(), kind, args: d.args.clone(), caller: .Anonymous, request_id: run.request_id.clone(), allow_internal: true, journal: .None, job: .Some(ref) }
+    let call = blod.Call { dep: run.dep, component: d.component.clone(), path: d.path.clone(), kind, args: d.args.clone(), caller: .Anonymous, request_id: run.request_id.clone(), allow_internal: true, journal: .None, job: .Some(ref), via: blod.Via { by: if run.pool == CRONS_POOL { "Cron" } else { "Scheduler" } } }
     if kind is .Action {
         if !blod.exec.has_room(hub, run.dep) { park(mut c, run.dep, run.pool, key, FULL_NS)?; return false }
         if must(mut k, mut c, run.dep, .Begin(run.clone()))? == "" { return false }

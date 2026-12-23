@@ -1,0 +1,103 @@
+/// The logs as clients read them: `convex logs`, `convex dev` and the dashboard ask for what comes after a
+/// cursor, and wait if there is nothing yet. Any node can answer, because all it needs is in the database.
+namespace blod.ops
+
+const PAGE_ROWS: u64 = 1000
+const PAGE_SIZE: u64 = 8_000_000
+
+/// What a request for logs asks for.
+priv struct Asked {
+    /// In microseconds.
+    after: u64
+    /// The cursor as it came, for an answer that brings nothing.
+    cursor: f64
+    root: str
+}
+
+priv fn bad_query(why: str) -> blod.ApiError { blod.http.bad("BadQueryArgs", "Failed to deserialize query string: $why") }
+
+priv fn asked(r: blod.net.Request) -> Asked fails { blod.ApiError } {
+    let got = blod.http.parameters(r.query(), ["cursor", "sessionId", "clientRequestCounter"])?
+    let cursor: Option<f64> = match got.get_cloned(0) ?? .None {
+        .Some(s) => .Some(std.num.parse_f64(s) ?? fail bad_query("cursor: invalid float literal"))
+        .None => .None
+    }
+    let counter = whole(got.get_cloned(2) ?? .None, "clientRequestCounter")?
+    let .Some(at) = cursor else { fail bad_query("missing field `cursor`") }
+    let root = ""
+    if (got.get_cloned(1) ?? .None) is .Some(session) {
+        if (try std.Uuid.parse(session)) is .Err(_) { fail blod.http.internal() }
+        if counter is .Some(n) { root = "${session.ascii_lower_str()}:$n" }
+    }
+    let sane = at > 0.0 && at < 9_000_000_000_000.0
+    Asked { after: if sane { (at * 1000.0 + 0.5).to_u64() } else if at > 0.0 { std.i64.MAX.to_u64() } else { 0 }, cursor: at, root }
+}
+
+/// A whole number among the parameters of a query.
+priv fn whole(s: Option<str>, name: str) -> Option<u64> fails { blod.ApiError } {
+    let .Some(text) = s else { return .None }
+    if text == "" { fail bad_query("$name: cannot parse integer from empty string") }
+    .Some(std.num.parse_u64(text) ?? fail bad_query("$name: invalid digit found in string"))
+}
+
+const NEXT_ROWS: str = "SELECT seq, kind, head, lines FROM (SELECT *, sum(octet_length(head) + octet_length(lines)) OVER (ORDER BY seq) - octet_length(head) - octet_length(lines) AS before FROM (SELECT seq, kind, head, lines FROM fnlogs WHERE dep = $$1 AND seq > $$2 AND kind >= $$3 AND ($$4 = '' OR root = $$4) ORDER BY seq LIMIT $PAGE_ROWS) l) w WHERE before < $PAGE_SIZE ORDER BY seq"
+
+/// `GET /api/stream_function_logs`, and `/api/stream_udf_execution` when `whole`, which only tells of runs that
+/// have ended. `None` when the request waits.
+priv fn stream(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, structured: bool, ends_only: bool) -> Option<blod.http.Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let a = asked(r)?
+    let d = blod.http.administered(hub, mut c, mut f, r)?
+    if ends_only { a.root = "" }
+    let top = blod.store.query(mut c, "SELECT last FROM log_heads WHERE dep = $$1", [blod.store.int(d.id)])?
+    let last = if top.rows.len() == 0 { 0 } else { blod.store.num(top, 0, 0) }
+    let rows = blod.store.query(mut c, NEXT_ROWS, [blod.store.int(d.id), blod.store.int(a.after), blod.store.int(if ends_only { 1 } else { 0 }), pg.Param.text(a.root)])?
+    let n = rows.rows.len()
+    if n == 0 && a.root == "" {
+        if std.sys.Clock.now().saturating_sub(r.at) < PATIENCE && !hub.stopping.load(.SeqCst) && wait_for_more(hub, d.id, std.num.max(a.after, last), r) { return .None }
+        return .Some(page([], a.cursor))
+    }
+    let out: Vec<str> = []
+    for i in 0..n {
+        let head = blod.store.cell(rows, i, 2)
+        // What an action says has been told while it ran.
+        let told = !ends_only && blod.store.num(rows, i, 1) == 1 && (head.contains("\"udfType\":\"Action\",\"componentPath\"") || head.contains("\"udfType\":\"HttpAction\",\"componentPath\""))
+        out.push("$head,\"logLines\":${if told { "[]" } else { shown_lines(blod.store.cell(rows, i, 3), structured && !ends_only) }}}")
+    }
+    let to = if n > 0 && (n == PAGE_ROWS || a.root == "") { blod.store.num(rows, n - 1, 0) } else { std.num.max(last, a.after) }
+    .Some(page(out, if to == a.after { a.cursor } else { to.to_f64() / 1000.0 }))
+}
+
+priv fn page(entries: Vec<str>, cursor: f64) -> blod.http.Answer { blod.http.json_text("{\"entries\":[${std.text.join(entries, ",")}],\"newCursor\":${blod.http.number_text(cursor)}}") }
+
+priv fn shown_lines(lines: str, structured: bool) -> str {
+    if structured || lines == "[]" { return lines.clone() }
+    let out: Vec<str> = []
+    let v: blod.Val = blod.Val.parse(lines) ?? .Null
+    if v is .List(all) { for l in all { out.push(line_text(l)) } }
+    blod.sync.quote_all(out)
+}
+
+/// `GET /api/recent_errors`
+priv fn recent_errors(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let d = blod.http.administered(hub, mut c, mut f, r)?
+    let rows = blod.store.query(mut c, "SELECT head FROM (SELECT seq, head FROM fnerrors WHERE dep = $$1 ORDER BY seq DESC LIMIT 100) e ORDER BY seq", [blod.store.int(d.id)])?
+    let out: Vec<str> = []
+    for i in 0..rows.rows.len() { out.push("${blod.store.cell(rows, i, 0)},\"logLines\":[]}") }
+    page(out, 0.0)
+}
+
+/// Whether `path` is a route of this package.
+pub fn is_mine(path: str) -> bool {
+    path.starts_with("/api/app_metrics/") || path == "/api/stream_function_logs" || path == "/api/stream_udf_execution" || path == "/api/recent_errors"
+}
+
+/// Answers a request for one of them. `None` when it has to wait.
+pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, cl: blod.http.Client) -> Option<blod.http.Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let path = r.path()
+    match path {
+        "/api/stream_function_logs" | "/api/app_metrics/stream_function_logs" => stream(hub, mut c, mut f, r, cl.name == "npm-cli" || cl.name == "dashboard", false)?
+        "/api/stream_udf_execution" | "/api/app_metrics/stream_udf_execution" => stream(hub, mut c, mut f, r, false, true)?
+        "/api/recent_errors" => .Some(recent_errors(hub, mut c, mut f, r)?)
+        _ => .Some(metrics(hub, mut c, mut f, r, path["/api/app_metrics/".len()..].clone())?)
+    }
+}

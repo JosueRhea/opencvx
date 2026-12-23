@@ -307,7 +307,7 @@ priv fn Session.call_of(s: Session, a: Ask, kind: blod.UdfKind) -> blod.Call fai
     if a.component != "" && !(s.caller is .Admin) { fail broken() }
     blod.Call {
         dep: s.dep, component: a.component.clone(), path: a.path.clone(), kind, args: a.args.clone(), caller: s.caller.clone(), request_id: ""
-        allow_internal: s.caller is .Admin, journal: a.journal.clone(), from: s.from.clone()
+        allow_internal: s.caller is .Admin, journal: a.journal.clone(), from: s.from.clone(), via: blod.Via { by: "SyncWorker", root: "${s.id}:${a.id}" }
     }
 }
 
@@ -470,7 +470,7 @@ priv fn Session.apply(mut s: Session, mut l: Live, me: str, now: u64) -> Vec<u64
             .Add(ask) => {
                 let call = blod.Call {
                     dep: s.dep, component: ask.component.clone(), path: ask.path.clone(), kind: .Query, args: ask.args.clone(), caller: s.caller.clone(), request_id: ""
-                    allow_internal: s.caller is .Admin, journal: ask.journal.clone()
+                    allow_internal: s.caller is .Admin, journal: ask.journal.clone(), via: blod.Via { by: "SyncWorker" }
                 }
                 let entry = l.watch(s.conn, call, me, now)
                 s.queries.insert(ask.id, Watched { call, entry, told: "" })
@@ -551,12 +551,12 @@ pub fn run_query(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, j
         for conn in hub.live.with({ mut l => l.give_up(j) }) { hub.send(.Close { conn, code: 1011, reason: "InternalServerError" }) }
         fail e
     } }
-    let f = finished_run(o, s.at, s.who)
+    let f = finished_run(o, s.at, s.who, k.last_note())
     perform(hub, hub.live.with({ mut l => l.finish(j, f) }))
 }
 
-priv fn finished_run(o: blod.Outcome, at: u64, who: str) -> Finished needs { std.sys.Clock } {
-    Finished { at, answer: answer_of(o, who), ranges: merge(o.reads), timed: if o.saw_time { .Some(std.sys.Clock.now()) } else { .None } }
+pub fn finished_run(o: blod.Outcome, at: u64, who: str, move note: Option<blod.ops.Note>) -> Finished needs { std.sys.Clock } {
+    Finished { at, answer: answer_of(o, who), ranges: merge(o.reads), timed: if o.saw_time { .Some(std.sys.Clock.now()) } else { .None }, note, now: std.sys.Clock.now() }
 }
 
 pub enum Asked {
@@ -576,7 +576,7 @@ pub fn query(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, call:
     loop {
         if !hub.live.with({ mut l => l.knows(call.dep, since) }) { catch_up(hub, mut c, call.dep)? }
         let now = std.sys.Clock.now()
-        match hub.live.with({ mut l => l.look(call, who, form, now) }) {
+        match hub.live.with({ mut l => l.look(call, who, form, now, .Some(since)) }) {
             .Written(text) => return .Written(text.clone())
             .Known { answer, at, kept } => return .Fresh { outcome: outcome_of(answer, at)?, kept: .Some(kept) }
             // Another thread has just stopped following it.
@@ -586,7 +586,7 @@ pub fn query(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, call:
                     let _ = hub.live.with({ mut l => l.give_up(job) })
                     fail e
                 } }
-                let f = finished_run(o, at, who)
+                let f = finished_run(o, at, who, k.last_note())
                 perform(hub, hub.live.with({ mut l => l.finish(job, f) }))
                 return .Fresh { outcome: o, kept: .None }
             }
@@ -595,7 +595,7 @@ pub fn query(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, call:
 }
 
 /// What a successful run said, read back from what is kept of it.
-priv fn outcome_of(a: Answer, at: u64) -> blod.Outcome fails { blod.StoreError } {
+pub fn outcome_of(a: Answer, at: u64) -> blod.Outcome fails { blod.StoreError } {
     let whole = blod.Val.parse("{${a.body}}") ?? fail blod.StoreError { why: "a kept result cannot be read", unknown: false }
     let logs: Vec<str> = []
     if whole.field("logLines") is .Some(.List(lines)) { for x in lines { if x is .Str(s) { logs.push(s.clone()) } } }
@@ -603,7 +603,7 @@ priv fn outcome_of(a: Answer, at: u64) -> blod.Outcome fails { blod.StoreError }
     blod.Outcome { result: .Ok(value), logs, ts: at, reads: [], journal: .None }
 }
 
-priv fn perform(hub: blod.Hub, todo: Todo) needs { std.sys.Clock } {
+pub fn perform(hub: blod.Hub, todo: Todo) needs { std.sys.Clock } {
     for j in todo.runs { hub.jobs.send(.Query(j)) }
     for r in todo.answers { hub.deliver(r.conn, .Answered(r.clone())) }
     hub.wake_all(todo.wake)
@@ -613,7 +613,7 @@ priv fn perform(hub: blod.Hub, todo: Todo) needs { std.sys.Clock } {
 
 /// The commits after `after`, or `None` when the log no longer reaches back that far. This is the
 /// only place where sync reads the log.
-priv fn news(mut c: blod.store.Db, dep: u64, after: u64) -> Option<Vec<(u64, Vec<u8>)>> needs { blod.store.Io } fails { blod.StoreError } {
+priv fn news(mut c: blod.store.Db, dep: u64, after: u64) -> Option<Vec<blod.store.LogEntry>> needs { blod.store.Io } fails { blod.StoreError } {
     try { .Some(blod.store.log_since(mut c, dep, after)?) } catch { blod.StoreError { why, unknown } => {
         if why.starts_with("the log no longer reaches back") { .None } else { fail blod.StoreError { why, unknown } }
     } }

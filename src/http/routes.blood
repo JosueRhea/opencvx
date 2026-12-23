@@ -42,7 +42,7 @@ priv fn bare(move path: str, move methods: str) -> Route { Route { path, methods
 priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", size: .Site, slow: true, cors: false } }
 
 /// The first that fits counts.
-const ROUTES: [Route; 78] = [
+const ROUTES: [Route; 94] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -118,6 +118,23 @@ const ROUTES: [Route; 78] = [
     api("/api/v1/backups/{}", "GET,HEAD,DELETE", .None, false)
     api("/api/v1/backups/{}/cancel", "POST", .Large, false)
     api("/api/v1/backups/{}/download", "GET,HEAD", .None, false)
+    // ops
+    api("/api/stream_function_logs", "GET,HEAD", .None, false)
+    api("/api/stream_udf_execution", "GET,HEAD", .None, false)
+    api("/api/recent_errors", "GET,HEAD", .None, false)
+    api("/api/app_metrics/stream_function_logs", "GET,HEAD", .None, false)
+    api("/api/app_metrics/stream_udf_execution", "GET,HEAD", .None, false)
+    api("/api/app_metrics/udf_rate", "GET,HEAD", .None, false)
+    api("/api/app_metrics/cache_hit_percentage", "GET,HEAD", .None, false)
+    api("/api/app_metrics/cache_hit_percentage_top_k", "GET,HEAD", .None, false)
+    api("/api/app_metrics/failure_percentage_top_k", "GET,HEAD", .None, false)
+    api("/api/app_metrics/function_call_count_top_k", "GET,HEAD", .None, false)
+    api("/api/app_metrics/subscription_invalidations_top_k", "GET,HEAD", .None, false)
+    api("/api/app_metrics/latency_percentiles", "GET,HEAD", .None, false)
+    api("/api/app_metrics/table_rate", "GET,HEAD", .None, false)
+    api("/api/app_metrics/scheduled_job_lag", "GET,HEAD", .None, false)
+    api("/api/app_metrics/function_concurrency", "GET,HEAD", .None, false)
+    api("/api/app_metrics/active_subscriptions", "GET,HEAD", .None, false)
     // Everything that is not below /api.
     api("/", "GET,HEAD", .None, false)
     api("/api/check_admin_key", "GET,HEAD", .None, false)

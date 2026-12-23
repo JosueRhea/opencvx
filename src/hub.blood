@@ -102,6 +102,8 @@ pub struct Hub {
     pub keys: std.sync.Mutex<blod.auth.Keys>
     /// Deployments seen here, by name: tells whose line a request belongs in before anybody has looked at it.
     pub names: std.sync.Mutex<Map<str, u64>>
+    /// What has run here, on its way to the logs and the metrics.
+    pub book: std.sync.Mutex<blod.ops.Book>
     /// When the database last answered, by this machine's clock.
     pub database_seen: std.sync.Atomic<u64>
     /// This node has been told to stop. Nothing that could wait for another node should begin here.
@@ -120,6 +122,8 @@ pub struct Config {
     pub workers: u64
     /// The deployment served when nothing in the request names one.
     pub deployment: str
+    /// How many bytes a deployment may write in a second, or 0 for any number.
+    pub write_limit: u64
 }
 
 pub fn Hub.send(h: Hub, move o: blod.net.Out) {
@@ -270,7 +274,7 @@ pub fn Slot.push(mut s: Slot, move given: Option<Event>) -> Pushed {
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { jobs, actions, transfers, outs, slots, flows, waker, node, live, late, acts, held, keys, names, .. } = move h
+    let Hub { jobs, actions, transfers, outs, slots, flows, waker, node, live, late, acts, held, keys, names, book, .. } = move h
     jobs.release()
     actions.release()
     transfers.release()
@@ -282,6 +286,7 @@ pub fn Hub.close(move h: Hub) {
     let _ = std.sync.Mutex.into_inner(move held)
     let _ = std.sync.Mutex.into_inner(move keys)
     let _ = std.sync.Mutex.into_inner(move names)
+    let _ = std.sync.Mutex.into_inner(move book)
     waker.release()
     let _ = std.sync.Mutex.into_inner(move acts)
     node.release()

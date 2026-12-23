@@ -134,6 +134,27 @@ pub fn Queue.done(q: Queue, dep: u64, began: u64) needs { std.sys.Clock } {
     if grant { q.ready.release(1) }
 }
 
+/// The lines in which something waits, with the kind of function that the first of them wants. Whoever stands
+/// behind it most likely wants the same.
+pub fn Queue.lengths(q: Queue) -> Vec<(u64, str, u64)> {
+    q.lines.with({ mut all => {
+        let out: Vec<(u64, str, u64)> = []
+        all.of.for_each({ dep, l => {
+            let kind: str = match l.waiting.get(0) {
+                .Some(w) => match w.job {
+                    .Query(_) => "Query"
+                    .SessionMutation { .. } => "Mutation"
+                    .Http(r) => if r.path() == "/api/mutation" { "Mutation" } else if r.path().starts_with("/api/query") { "Query" } else { "" }
+                    _ => ""
+                }
+                .None => ""
+            }
+            if kind != "" { out.push((dep, kind, l.waiting.len())) }
+        } })
+        out
+    } })
+}
+
 /// Jobs that wait or run.
 pub fn Queue.len(q: Queue) -> u64 { q.lines.with({ mut all => { let n = 0u64; all.of.for_each({ _, l => n += l.waiting.len() + l.running }); n } }) }
 

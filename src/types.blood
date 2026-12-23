@@ -37,10 +37,17 @@ pub struct Txn {
     pub reads: Vec<KeyRange>
     pub writes: Vec<DocWrite>
     pub due: Vec<Due> = []
+    /// The function that writes, such as `mod.js:name`. Those who meet its commit are told.
+    pub source: str = ""
 }
 
 /// Two transactions touched the same keys. The caller retries from a new snapshot.
-pub struct Conflict { pub table: str }
+pub struct Conflict {
+    pub table: str
+    /// The document that both had touched, and what wrote it first, as far as that is known.
+    pub id: str = ""
+    pub source: str = ""
+}
 
 /// The database refused or vanished. `unknown` is true when a commit may have happened anyway.
 pub struct StoreError {
@@ -91,6 +98,22 @@ pub struct JobRef {
     pub due: i64 = 0
 }
 
+/// How a call came about, for those who read the logs.
+@derive(Eq)
+pub struct Via {
+    /// Who called: `HttpApi`, `SyncWorker`, `HttpEndpoint`, `Scheduler`, `Cron` or `Action`.
+    pub by: str = "HttpApi"
+    /// Names the run of the action that called.
+    pub parent: str = ""
+    /// Names this run, where somebody has to know before it ends.
+    pub execution: str = ""
+    /// `SESSION:NUMBER` of the client's request, if it came from a session.
+    pub root: str = ""
+    /// `METHOD /path` of a request for an HTTP action, and the same with the path of the route that took it.
+    pub asked: str = ""
+    pub route: str = ""
+}
+
 pub struct Call {
     pub dep: u64
     pub component: str
@@ -106,6 +129,7 @@ pub struct Call {
     pub once: str = ""
     pub from: Origin = Origin {}
     pub job: Option<JobRef> = .None
+    pub via: Via = Via {}
 }
 
 /// The function itself failed. `data` is set for a ConvexError.

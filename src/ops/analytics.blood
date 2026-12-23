@@ -1,0 +1,16 @@
+/// `ctx.analytics.query` in actions. It reads what an S3 export has written, which this server does not do.
+namespace blod.ops
+
+/// The answer to `1.0/actions/analyticsQuery`.
+pub fn analytics(mut c: blod.store.Db, meta: blod.store.Meta, call: blod.Call, at: u64, args: str) -> Result<str, blod.UdfError> needs { blod.store.Io } fails { blod.StoreError } {
+    let a = try { blod.data.raw_json(args)? } catch { blod.BadValue { why } => return .Err(blod.UdfError { message: why, data: .None }) }
+    if call.component != "" { return .Err(blod.UdfError { message: "analytics.query is not available in components", data: .None }) }
+    let readable = (match a.field("sql") { .Some(v) => v is .Str(_), .None => false }) && (match a.field("timeoutMs") { .Some(v) => match v { .Num(x) => x >= 0.0, .Null => true, _ => false }, .None => true })
+    if !readable { return .Err(blod.UdfError { message: "Your request couldn't be completed. Try again later.", data: .None }) }
+    let ready = false
+    for s in sinks_of(mut c, meta, at)? {
+        let f = config_of(s.doc)
+        if blod.store.text_of(f, "type") == "s3Export" && blod.store.text_of(f, "roleArn") != "" { ready = true }
+    }
+    .Err(blod.UdfError { message: if ready { "Analytics is not enabled for this deployment" } else { "Analytics reads this deployment's S3 export. Set one up under Integrations." }, data: .None })
+}

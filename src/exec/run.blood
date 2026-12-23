@@ -5,6 +5,8 @@ namespace blod.exec
 pub struct Caches {
     pub pool: Pool
     metas: Map<u64, blod.store.Meta>
+    /// What has run, for the logs and the metrics. `blod.ops.take` collects it after each job.
+    pub notes: Vec<blod.ops.Note> = []
 }
 
 pub fn Caches.new() -> Caches { Caches { pool: Pool.new(), metas: Map.new() } }
@@ -12,6 +14,8 @@ pub fn Caches.new() -> Caches { Caches { pool: Pool.new(), metas: Map.new() } }
 const QUERY_CPU_MS: u64 = 1000
 const MAX_DEPTH: u64 = 8
 const MAX_ATTEMPTS: u64 = 40
+/// How often a mutation waits for a deployment that has written too much lately.
+const PACE_RETRIES: u64 = 4
 /// A query or mutation keeps this many lines. The last one says that there were more.
 const MAX_LOG_LINES: u64 = 256
 const MAX_RESULT: u64 = 16_777_216
@@ -28,10 +32,15 @@ struct Fault {
 struct Ran {
     result: Result<blod.Val, Fault>
     logs: Vec<str> = []
+    /// The same lines as `blod.ops` keeps them: JSON objects.
+    lines: Vec<str> = []
     saw_identity: bool = false
     saw_time: bool = false
     /// The result as text, if its commit time is still missing in it.
     text: str = ""
+    /// JavaScript began, and spent so many nanoseconds.
+    ran: bool = false
+    user: u64 = 0
 }
 
 /// A function that was found and may be called.
@@ -219,6 +228,12 @@ priv fn ending(ms: [blod.Val]) -> Option<Result<str, Fault>> {
 
 priv fn log_line(m: blod.Val) -> str { "[${blod.store.text_of(m, "level")}] ${blod.store.text_of(m, "text")}" }
 
+/// The same line with its parts apart.
+priv fn structured(m: blod.Val) -> str needs { std.sys.Clock } {
+    let parts: str = match m.field("parts") { .Some(p) => p.json(), .None => "[]" }
+    blod.ops.line(blod.store.text_of(m, "level"), parts, m.field("cut") is .Some(_), wall_ms())
+}
+
 /// The answer to a call, as JavaScript reads it.
 priv fn reply_text(r: Result<str, blod.UdfError>) -> str {
     match r {
@@ -262,6 +277,7 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
     more.push_str(",\"now\":")
     blod.push_num(mut more, f.now)
     push_field(mut more, "seed", f.seed)
+    push_field(mut more, "snapshot", blod.version_text(tx.txn.begin))
     more.push_str(",\"tables\":${table_numbers(tx, meta)},\"admin\":${f.call.caller is .Admin(_)}")
     let made = tables_made(tx)
     let h = pool_take(mut pool)
@@ -269,15 +285,19 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
     let result: Option<Result<str, Fault>> = .None
     let healthy = true
     let noted = false
+    let entered = std.sys.Clock.now()
+    ran.ran = true
     let st = Jsx.begin(h, bundle, init_text(if f.call.kind is .Query { "query" } else { "mutation" }, f.call.args.json(), t, f.call.request_id, more.into_str_lossy()), QUERY_CPU_MS, 0)
     while result is .None {
         if st == OK { st = Jsx.pump(h) }
+        ran.user += std.sys.Clock.now() - entered
         if st != MESSAGES {
             result = .Some(.Err(death(st, h, QUERY_CPU_MS / 1000)))
             healthy = false
             break
         }
         st = OK
+        entered = std.sys.Clock.now()
         let ms = messages(h)
         result = ending(ms)
         for m in ms {
@@ -291,7 +311,10 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
                 note_modules(mut tx, f.call.component, take_out(h))
             }
             note_variables(mut tx, f.call.component, m)
-            if what == "log" { push_log(mut ran.logs, log_line(m), MAX_LOG_LINES) }
+            if what == "log" {
+                if ran.logs.len() + 1 < MAX_LOG_LINES { ran.lines.push(structured(m)) } else if ran.logs.len() < MAX_LOG_LINES { ran.lines.push(own_line("ERROR", overflow(MAX_LOG_LINES))) }
+                push_log(mut ran.logs, log_line(m), MAX_LOG_LINES)
+            }
             // What a function started and did not wait for does not happen.
             if result is .Some(_) || st != OK { continue }
             let id = blod.store.num_of(m, "id")
@@ -328,10 +351,13 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
 }
 
 priv fn push_log(mut logs: Vec<str>, line: str, most: u64) {
-    if logs.len() + 1 < most { logs.push(line.clone()) } else if logs.len() < most {
-        logs.push("[ERROR] Log overflow (maximum $most). Remaining log lines omitted.")
-    }
+    if logs.len() + 1 < most { logs.push(line.clone()) } else if logs.len() < most { logs.push("[ERROR] ${overflow(most)}") }
 }
+
+priv fn overflow(most: u64) -> str { "Log overflow (maximum $most). Remaining log lines omitted." }
+
+/// A line of the server itself.
+priv fn own_line(level: str, text: str) -> str needs { std.sys.Clock } { blod.ops.line(level, "[${blod.sync.quote(text)}]", false, wall_ms()) }
 
 /// Answers a system call of a query or mutation.
 priv fn tx_call(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut tx: blod.data.Tx, f: Frame, mut ran: Ran, op: str, args: str, id: u64) -> str needs { Env } fails { blod.StoreError, blod.UdfError } {
@@ -342,6 +368,14 @@ priv fn tx_call(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut
             identity_json(f.call.caller)
         }
         "1.0/signJwt" | "1.0/getDeploymentJwks" => blod.auth.syscall(mut c, meta, f.call, op, args)? ?? ""
+        // Such an entry goes to log streams that have asked for the topic `custom_audit`, and nobody can: the
+        // reference refuses that to everyone who hosts it. So it is checked and goes nowhere.
+        "1.0/auditLog" => {
+            let a = try { raw_of(args)? } catch { blod.BadValue { why } => fail refusal(why) }
+            if a.field("body") is .None { fail refusal("Invalid arguments for `auditLog`: missing field `body`") }
+            "null"
+        }
+        "1.0/writeDeploymentAuditLog" => fail refusal("writeDeploymentAuditLog is only available in system UDFs")
         "1.0/getRequestMetadata" => if f.call.kind is .Query { fail refusal("Cannot get request metadata in a Query") } else { request_json(f.call) }
         _ => {
             if about_call(meta, f.call, op, args)? is .Some(json) { return json }
@@ -381,6 +415,8 @@ priv fn nested(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut 
         r
     }
     for line in r.logs { push_log(mut ran.logs, line, MAX_LOG_LINES) }
+    let (module, name) = split_path(inner.call.path)
+    for line in r.lines { if ran.lines.len() < MAX_LOG_LINES { ran.lines.push(blod.ops.line_of(line, inner.call.component, "$module:$name")) } }
     ran.saw_identity = ran.saw_identity || r.saw_identity
     ran.saw_time = ran.saw_time || r.saw_time
     match r.result { .Ok(v) => v.json(), .Err(e) => fail e.inner(false) }
@@ -407,7 +443,7 @@ priv fn inner_call(meta: blod.store.Meta, outer: blod.Call, kind: blod.UdfKind, 
         .None => .List([])
     }
     let args = try { value_of(args)? } catch { blod.BadValue { why } => fail refusal("Invalid argument `args` for `$what`: $why") }
-    blod.Call { dep: outer.dep, component, path, kind, args, caller: outer.caller.clone(), request_id: outer.request_id.clone(), allow_internal: true, journal: .None, from: outer.from.clone(), job: part_of(outer.job) }
+    blod.Call { dep: outer.dep, component, path, kind, args, caller: outer.caller.clone(), request_id: outer.request_id.clone(), allow_internal: true, journal: .None, from: outer.from.clone(), job: part_of(outer.job), via: blod.Via { by: "Action", parent: outer.via.execution.clone() } }
 }
 
 /// What `ctx.auth.getUserIdentity()` sees.
@@ -483,6 +519,9 @@ pub fn run_at(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, at: u64, me
 
 priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<u64>, known: Option<u64>) -> Settled needs { Env } fails { blod.StoreError } {
     let tries = 0u64
+    let waits = 0u64
+    let paced = call.kind is .Mutation && !call.path.starts_with("_system/")
+    let source: str = if paced { let (module, name) = split_path(call.path); "$module:$name" } else { "" }
     loop {
         let (begin, meta_ts) = match (at, known) {
             (.Some(ts), .Some(changed)) => (ts, changed)
@@ -493,29 +532,44 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         }
         load_meta(mut k, mut c, call.dep, begin, meta_ts)?
         let .Some(meta) = k.metas.get_view(call.dep) else { fail vanished() }
+        let wall = std.time.wall_ns()
         let now = wall_ms()
+        if paced {
+            try { blod.store.check_pace(mut c, call.dep)? } catch { e => {
+                if waits >= PACE_RETRIES || e.why != blod.store.TOO_MANY_WRITES { fail e }
+                waits += 1
+                std.sys.Clock.sleep(std.time.millis(100))
+                continue
+            } }
+        }
         let tx = new_tx(call, begin, now)
+        tx.txn.source = source.clone()
         if recalled(mut c, mut tx, call)? is .Some(s) { return s }
         let began = std.sys.Clock.now()
         if !enter_job(mut tx, meta, mut c, call)? { return Settled { ran: Ran { result: .Err(refused("")) }, ts: begin, gone: true } }
         let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0 })?
         if ran.result is .Ok(_) { tx.fail_trials(mut c)? }
-        warn(mut ran.logs, tx)
+        warn(mut ran, tx)
         if ran.result is .Ok(v) { leave_job(mut tx, meta, mut c, call, v, ran.logs, began)? }
         let entries = close_tx(mut tx, meta)
         // Written down with the commit's timestamp still missing: the commit fills it in here too.
         if ran.result is .Ok(v) { remember(mut tx, call, if ran.text == "" { v.clone() } else { value_of(raw_of(ran.text) ?? .Null) ?? v.clone() }, ran.logs) }
+        let note = note_of(call, ran, tx, meta, wall, std.sys.Clock.now() - began, tries)
         if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {
+            tell_of(mut k.notes, note)
             return Settled { ran, ts: begin, reads: tx.txn.reads.clone(), journal: journal_of(tx) }
         }
+        let met = blod.Conflict { table: "" }
         let committed: Option<u64> = try { .Some(blod.store.commit(mut c, tx.txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?) } catch {
-            blod.Conflict { .. } => .None
+            blod.Conflict { table, id, source } => { met = blod.Conflict { table, id, source }; .None }
             _ => ?
         }
         if committed is .Some(ts) {
+            tell_of(mut k.notes, note)
             if ran.text != "" { ran.result = .Ok(blod.Val.parse(ran.text.replace(COMMIT_TS, blod.Val.Int(ts.to_i64()).json())) ?? .Null) }
             return Settled { ran, ts }
         }
+        tell_of(mut k.notes, beaten(note, meta, met, tries + 1 < MAX_ATTEMPTS))
         tries += 1
         if tries >= MAX_ATTEMPTS {
             ran.result = .Err(refused("Documents read from or written to the table changed while this mutation was being run and on every subsequent retry."))

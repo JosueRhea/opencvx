@@ -1,0 +1,142 @@
+/// What the metrics are made of: how often something happened in a minute on one node. The database has
+/// one row for each, which its node writes again while the minute lasts, so nothing is counted twice and no
+/// two nodes write the same row.
+namespace blod.ops
+
+/// In nanoseconds.
+const MINUTE: u64 = 60_000_000_000
+/// More names than this in one minute are counted as one, `_other`.
+const MAX_NAMES: u64 = 2000
+
+// What is counted. The names are those of functions, of tables, or of a function and a table.
+const CALLS: str = "calls"
+const ERRORS: str = "errors"
+const HITS: str = "hits"
+const MISSES: str = "misses"
+const SPOILED: str = "spoiled"
+const ROWS_READ: str = "read"
+const ROWS_WRITTEN: str = "written"
+/// How long runs took, as a histogram.
+const LATENCY: str = "latency"
+/// The highest value in the minute, not a sum.
+const GAUGE: str = "gauge"
+
+struct Counts {
+    minute: u64
+    /// By what is counted and the name, with a line break between them.
+    n: Map<str, u64> = Map.new()
+    /// By function, then by `step_of` the duration.
+    took: Map<str, Map<u64, u64>> = Map.new()
+    /// Those that have changed since they were written.
+    fresh: Map<str, bool> = Map.new()
+}
+
+/// Takes the counts of the present minute out of the book. The caller puts them back.
+fn Book.open(mut b: Book, dep: u64, minute: u64) -> Counts {
+    let c = b.counts.remove(dep) ?? Counts { minute }
+    if c.minute == minute { return c }
+    b.past.push((dep, c))
+    Counts { minute }
+}
+
+/// Notes how much of something there is: the highest number in a minute, or the last one if `last`.
+fn Book.gauge(mut b: Book, dep: u64, minute: u64, name: str, n: u64, last: bool) {
+    let c = b.open(dep, minute)
+    c.gauge(name, n, last)
+    b.counts.insert(dep, c)
+}
+
+fn Counts.add(mut c: Counts, what: str, name: str, n: u64) {
+    if n == 0 { return }
+    let key = "$what\n$name"
+    if !c.n.contains(key) && c.n.len() >= MAX_NAMES { key = "$what\n_other" }
+    c.n.insert(key.clone(), (c.n.get_cloned(key) ?? 0).saturating_add(n))
+    c.fresh.insert(key, true)
+}
+
+fn Counts.gauge(mut c: Counts, name: str, n: u64, last: bool) {
+    let key = "$GAUGE\n$name"
+    if c.n.get_cloned(key) is .Some(old) && (old == n || !last && old > n) { return }
+    c.n.insert(key.clone(), n)
+    c.fresh.insert(key, true)
+}
+
+fn Counts.time(mut c: Counts, name: str, took: u64, n: u64) {
+    let name = if !c.took.contains(name) && c.took.len() >= MAX_NAMES / 4 { "_other" } else { name.clone() }
+    let steps = c.took.remove(name) ?? Map.new()
+    let at = step_of(took / 1000)
+    steps.insert(at, (steps.get_cloned(at) ?? 0) + n)
+    c.took.insert(name.clone(), steps)
+    c.fresh.insert("$LATENCY\n$name", true)
+}
+
+fn Counts.count_note(mut c: Counts, n: Note) {
+    // The reference does not count HTTP actions.
+    if n.udf is .HttpAction { return }
+    c.add(CALLS, n.name, 1)
+    if n.error is .Some(_) { c.add(ERRORS, n.name, 1) }
+    if n.udf is .Query { c.add(if n.cached { HITS } else { MISSES }, n.name, 1) }
+    c.time(n.name, n.took, 1)
+    for t in n.touches {
+        c.add(ROWS_READ, t.table, t.gets)
+        c.add(ROWS_WRITTEN, t.table, t.writes)
+    }
+}
+
+/// Uses of a result that was in memory.
+fn Counts.count_hits(mut c: Counts, n: Note, all: u64, took: u64) {
+    c.add(CALLS, n.name, all)
+    c.add(HITS, n.name, all)
+    c.time(n.name, took, all)
+}
+
+/// The step of a histogram that `us` microseconds belong to. Eight steps to each doubling, so what is read
+/// back is off by a sixteenth at most.
+priv fn step_of(us: u64) -> u64 {
+    if us < 8 { return us }
+    let top = 3u64
+    while (us >> top) > 1 { top += 1 }
+    (top - 2) * 8 + ((us >> (top - 3)) & 7)
+}
+
+/// The middle of a step, in seconds.
+priv fn step_seconds(step: u64) -> f64 {
+    if step < 8 { return step.to_f64() / 1_000_000.0 }
+    let top = std.num.min(step / 8 + 2, 60)
+    let low = (8 + step % 8) << (top - 3)
+    (low.to_f64() + (1u64 << (top - 3)).to_f64() / 2.0) / 1_000_000.0
+}
+
+/// A row for each count that has changed.
+struct Rows {
+    deps: Vec<u64> = []
+    what: Vec<Option<str>> = []
+    names: Vec<Option<str>> = []
+    minutes: Vec<u64> = []
+    n: Vec<u64> = []
+    more: Vec<Option<str>> = []
+}
+
+fn Counts.rows(mut c: Counts, dep: u64, mut out: Rows) {
+    for key in c.fresh.keys() {
+        let at = key.find("\n") ?? continue
+        let what: str = key[0..at].clone()
+        let name: str = key[at + 1..].clone()
+        let more = ""
+        if what == LATENCY && c.took.get_view(name) is .Some(steps) {
+            let parts: Vec<str> = []
+            steps.for_each({ step, n => parts.push("$step:$n") })
+            more = std.text.join(parts, " ")
+        }
+        out.deps.push(dep)
+        out.what.push(.Some(what))
+        out.names.push(.Some(plain(name)))
+        out.minutes.push(c.minute)
+        out.n.push(c.n.get_cloned(key) ?? 0)
+        out.more.push(.Some(more))
+    }
+    c.fresh = Map.new()
+}
+
+/// Postgres has no text with a zero byte in it, and clients choose the names of functions that are not there.
+priv fn plain(s: str) -> str { s.replace("\0", "\u{fffd}") }

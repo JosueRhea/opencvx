@@ -47,7 +47,14 @@ const follow = async (t, url, cursor, last, headers = {}) => {
   });
   return { entries: out, cursor };
 };
-const now = async (t) => { await call(t)("query", "ops:quiet", { n: Math.random() }); let c = 0; await until(async () => { const r = await admin(t)("GET", "/api/stream_udf_execution?cursor=0"); c = r.body.newCursor; return r.body.entries.length; }); return c; };
+// The cursor after everything until now. Logs may be some moments late, so it has to stand still.
+const now = async (t) => {
+  await call(t)("query", "ops:quiet", { n: Math.random() });
+  const at = async () => (await admin(t)("GET", "/api/stream_function_logs?cursor=0&sessionId=3f0f4b0e-0000-4000-8000-000000000000&clientRequestCounter=1")).body.newCursor;
+  let c = 0;
+  await until(async () => { const old = c; await sleep(400); c = await at(); return c > 0 && c === old; });
+  return c;
+};
 
 const ends = (id, n = 1) => { let seen = 0; return (e) => e.kind === "Completion" && e.identifier === id && ++seen >= n; };
 
@@ -167,7 +174,7 @@ export const scenarios = {
     await run("mutation", "ops:fails", { how: "second" });
     await run("action", "ops:act", { k: "err", fail: true });
     let r;
-    await until(async () => { r = await req("GET", "/api/recent_errors"); return r.body.entries.some((e) => e.identifier === "ops:act"); });
+    await until(async () => { r = await req("GET", "/api/recent_errors"); const es = r.body.entries; return es.findIndex((e) => e.error?.includes("second")) >= 0 && es.at(-1).identifier === "ops:act"; });
     const n = namer();
     t.rec("cursor", r.body.newCursor);
     r.body.entries.filter((e) => /^ops:(fails|absent|act)$/.test(e.identifier)).slice(-3).forEach((e) => t.rec(`error of ${e.identifier}`, plain(e, n)));

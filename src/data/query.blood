@@ -348,7 +348,8 @@ fn Tx.pull(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, hint: u64) -> Option
         if max_bytes is .Some(m) && s.bytes >= m { fail Stop { message: "Query scanned too much data", limit: true } }
         if s.ready.try_pop() is .Some(row) {
             let size = row.doc.size()
-            tx.charge_read(size)?
+            tx.charge_read(row.tablet, size)?
+            tx.charge_entry(row.tablet, s.fields, row.doc)
             s.position = .Some(.After(row.key.clone()))
             if s.page is .Some(_) { note_key(mut s.page, row.key) }
             if s.desc { tx.saw(s.ix, floor_key(row.key), s.hi)? } else { tx.saw(s.ix, s.lo, seen_to(row.key))? }

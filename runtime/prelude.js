@@ -195,26 +195,38 @@
   // ---- Console -----------------------------------------------------------------------------------
   const MAX_LINE = 32768;
   let lines = 0;
-  const log = (level, text) => {
+  // `parts` are the arguments as text. A line that is too long ends within one of them.
+  const log = (level, parts) => {
     // A query keeps 256 lines; the server says so in the last one.
     if (pure() && ++lines > 300) return;
+    let text = parts.join(" "), cut;
     if (text.length * 3 > MAX_LINE) {
-      const bytes = N.utf8Encode(text);
-      if (bytes.length > MAX_LINE) {
-        const cut = bytes.subarray(0, MAX_LINE);
-        text = N.utf8Decode(cut.subarray(0, N.utf8Valid(cut))) + " (truncated due to length)";
+      let room = MAX_LINE;
+      for (let i = 0; i < parts.length && !cut; i++) {
+        if (i > 0 && room-- === 0) {
+          parts = parts.slice(0, i);
+          cut = true;
+          break;
+        }
+        const bytes = N.utf8Encode(parts[i]);
+        if (bytes.length > room) {
+          const some = bytes.subarray(0, room);
+          parts = [...parts.slice(0, i), N.utf8Decode(some.subarray(0, N.utf8Valid(some)))];
+          cut = true;
+        } else room -= bytes.length;
       }
+      if (cut) text = parts.join(" ") + " (truncated due to length)";
     }
-    post({ t: "log", level, text });
+    post({ t: "log", level, text, parts, cut });
   };
-  const words = (args) => args.map((a) => show(a)).join(" ");
+  const words = (args) => args.map((a) => show(a));
   const clocks = new Map();
   const lap = (label, rest, last) => {
     label = String(label);
     const from = clocks.get(label);
-    if (from === undefined) return log("WARN", `Timer '${label}' does not exist`);
+    if (from === undefined) return log("WARN", [`Timer '${label}' does not exist`]);
     if (last) clocks.delete(label);
-    log("INFO", [`${label}: ${uptime() - from}ms`, ...rest.map((a) => show(a))].join(" "));
+    log("INFO", [`${label}: ${uptime() - from}ms`, ...words(rest)]);
   };
   const console = {
     debug: (...a) => log("DEBUG", words(a)),
@@ -225,11 +237,11 @@
     trace: (...a) => {
       const e = {};
       Error.captureStackTrace(e);
-      log("LOG", [...a.map((x) => show(x)), "\n" + framesOf(e)].join(" "));
+      log("LOG", [...words(a), "\n" + framesOf(e)]);
     },
     time: (label = "default") => {
       label = String(label);
-      if (clocks.has(label)) log("WARN", `Timer '${label}' already exists`);
+      if (clocks.has(label)) log("WARN", [`Timer '${label}' already exists`]);
       else clocks.set(label, uptime());
     },
     timeLog: (label = "default", ...a) => lap(label, a, false),
@@ -3819,6 +3831,13 @@
     const end = `line ${last.length} column ${last.at(-1).length}`;
     if (!text.trim()) wrongJson(`EOF while parsing a value at ${end}`);
     if (/^\s*\{\s*[^\s"}]/.test(text)) wrongJson(`key must be a string at line 1 column ${/^\s*\{\s*/.exec(text)[0].length + 1}`);
+    const word = /^[ \t\r]*([tfn])/.exec(text);
+    if (word) {
+      const want = { t: "true", f: "false", n: "null" }[word[1]], from = word[0].length - 1;
+      for (let i = 1; i < want.length; i++) if (from + i < text.length && text[from + i] !== want[i]) wrongJson(`expected ident at line 1 column ${from + i + 1}`);
+      if (text.length < from + want.length) wrongJson(`EOF while parsing a value at ${end}`);
+      wrongJson(`trailing characters at line 1 column ${from + want.length + 1}`);
+    }
     wrongJson(/^\s*[[{"\dtfn-]/.test(text) ? `EOF while parsing an object at ${end}` : "expected value at line 1 column 1");
   };
   const identifierError = (s) => {
@@ -3861,6 +3880,7 @@
   };
   const OPERATIONS = new Set(["Deploy", "ViewEnvironmentVariables", "WriteEnvironmentVariables", "PauseDeployment", "UnpauseDeployment", "ViewLogs", "ViewMetrics", "ViewIntegrations", "WriteIntegrations", "ViewData", "WriteData", "ViewBackups", "CreateBackups", "DownloadBackups", "DeleteBackups", "ImportBackups", "ActAsUser", "RunInternalQueries", "RunInternalMutations", "RunInternalActions", "RunTestQuery", "ViewAuditLog", "ViewUsageLimits", "WriteUsageLimits", "ViewUsage", "UseAiGateway", "ConfigurePeriodicBackups", "DisablePeriodicBackups", "CreateIntegrationIdentityToken"]);
   const syncOps = {
+    "1.0/getSnapshotTs": () => ({ $integer: init.snapshot }),
     "1.0/requireOperation": (a) => {
       if (Array.isArray(a)) throw new Error("Invalid arguments for `requireOperation`: invalid length 0, expected struct RequireOperationArgs with 1 element");
       const operation = textField(a, "operation", "requireOperation");
@@ -4037,7 +4057,7 @@
     if (!pure()) {
       const names = [...Array.from(calls.values(), (c) => opName(c.op)), ...Array.from(fetches.values(), () => "fetch")];
       if (names.length)
-        log("WARN", `${names.length} unawaited operation${names.length > 1 ? "s" : ""}: [${[...new Set(names)].sort().join(", ")}]. Async operations should be awaited or they might not run. See https://docs.convex.dev/functions/actions#dangling-promises for more information.`);
+        log("WARN", [`${names.length} unawaited operation${names.length > 1 ? "s" : ""}: [${[...new Set(names)].sort().join(", ")}]. Async operations should be awaited or they might not run. See https://docs.convex.dev/functions/actions#dangling-promises for more information.`]);
     }
     post({ t: "done", time: N.looked(), vars: askedFor(), ...result });
   };

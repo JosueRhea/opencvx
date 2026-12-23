@@ -1,0 +1,86 @@
+/// Notes on their way to the database, and requests that wait for the next ones. Each node has one book.
+/// `keep` in `flush.blood` empties it many times a second. What does not fit is counted for the metrics and
+/// left out of the logs, so a deployment that runs more than anybody could read costs what others cost.
+namespace blod.ops
+
+/// What one deployment may bring between two times the book is emptied.
+const MAX_LOUD: u64 = 1000
+const MAX_QUIET: u64 = 200
+const MAX_PAGE_SIZE: u64 = 4_000_000
+/// And all together.
+const MAX_BOOK_SIZE: u64 = 64_000_000
+const MAX_WAITS: u64 = 20_000
+const MAX_WAITS_OF_ONE: u64 = 1000
+/// How long a request for logs waits for something to come.
+const PATIENCE: u64 = 60_000_000_000
+
+struct Page { notes: Vec<Note> = [], size: u64 = 0, loud: u64 = 0, quiet: u64 = 0 }
+
+/// A request that wants what comes after `after`, in microseconds.
+struct Wait { dep: u64, after: u64, until: u64, request: blod.net.Request }
+
+pub struct Book {
+    pages: Map<u64, Page>
+    size: u64
+    waits: Vec<Wait>
+    counts: Map<u64, Counts>
+    /// Counts of minutes that are over.
+    past: Vec<(u64, Counts)>
+    /// By deployment and kind of function, how long all runs since the last look took together.
+    busy: Map<str, u64>
+    /// The present minute, as far as the book knows.
+    newest: u64
+}
+
+pub fn Book.new() -> Book { Book { pages: Map.new(), size: 0, waits: [], counts: Map.new(), past: [], busy: Map.new(), newest: 0 } }
+
+/// Notes runs that have happened here.
+pub fn add(hub: blod.Hub, notes: [Note]) needs { std.sys.Clock } {
+    if notes.len() == 0 { return }
+    let minute = std.time.wall_ns().to_u64() / MINUTE
+    hub.book.with({ mut b => for n in notes {
+        if !n.progress {
+            let c = b.open(n.dep, minute)
+            c.count_note(n)
+            if n.udf is .Query || n.udf is .Mutation {
+                let who = "${n.dep} ${udf_word(n.udf)}"
+                let so_far = b.busy.get_cloned(who) ?? 0
+                b.busy.insert(who, so_far + n.took)
+            }
+            b.counts.insert(n.dep, c)
+        }
+        b.write(n)
+    } })
+}
+
+/// The same for what a thread has collected during one job.
+pub fn take(hub: blod.Hub, mut k: blod.exec.Caches) needs { std.sys.Clock } {
+    if k.notes.len() == 0 { return }
+    add(hub, k.notes)
+    k.notes = []
+}
+
+fn Book.write(mut b: Book, n: Note) {
+    let size = n.size()
+    let quiet = n.lines.len() == 0 && n.error is .None && !n.again
+    if b.size + size > MAX_BOOK_SIZE { return }
+    let p = b.pages.remove(n.dep) ?? Page {}
+    if p.size + size <= MAX_PAGE_SIZE && (if quiet { p.quiet < MAX_QUIET } else { p.loud < MAX_LOUD }) {
+        if quiet { p.quiet += 1 } else { p.loud += 1 }
+        p.size += size
+        b.size += size
+        p.notes.push(n.clone())
+    }
+    b.pages.insert(n.dep, p)
+}
+
+/// Lets a request wait for the log of `dep` to go on after `after`. False if too many wait already.
+priv fn wait_for_more(hub: blod.Hub, dep: u64, after: u64, r: blod.net.Request) -> bool needs { std.sys.Clock } {
+    hub.book.with({ mut b => {
+        let own = 0u64
+        for w in b.waits { if w.dep == dep { own += 1 } }
+        let ok = b.waits.len() < MAX_WAITS && own < MAX_WAITS_OF_ONE
+        if ok { b.waits.push(Wait { dep, after, until: r.at + PATIENCE, request: r.clone() }) }
+        ok
+    } })
+}

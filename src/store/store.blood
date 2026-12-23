@@ -99,8 +99,9 @@ pub fn set_secret(mut c: Db, name: str, secret: [u8]) -> bool needs { Io } fails
 
 /// The newest commit timestamp, and the timestamp of the newest metadata document.
 pub fn latest(mut c: Db, dep: u64) -> (u64, u64) needs { Io } fails { blod.StoreError } {
-    let r = query(mut c, "SELECT last_ts, (SELECT max(ts) FROM docs WHERE dep = $$1 AND tbl = 1 AND id = $$2) FROM deployments WHERE id = $$1", [int(dep), bytea([0u8; 16])])?
+    let r = query(mut c, "SELECT last_ts, (SELECT max(ts) FROM docs WHERE dep = $$1 AND tbl = 1 AND id = $$2), wrote FROM deployments WHERE id = $$1", [int(dep), bytea([0u8; 16])])?
     if r.rows.len() == 0 { fail blod.StoreError { why: NO_DEPLOYMENT, unknown: false } }
+    c.wrote = num(r, 0, 2)
     (num(r, 0, 0), num(r, 0, 1))
 }
 
@@ -180,19 +181,41 @@ pub fn pack_keys(entries: [Entry]) -> Vec<u8> {
 /// Whether a commit's `keys` touch any of `reads`.
 pub fn touches(keys: [u8], reads: [blod.KeyRange]) -> bool { touched_range(keys, reads) is .Some(_) }
 
-/// The index of the first of `keys` that lies in one of `reads`, and for `by_id` also its tablet,
-/// as `ix` or `0:tablet`. `Meta.clash` turns it into the table's name.
-priv fn touched_range(keys: [u8], reads: [blod.KeyRange]) -> Option<str> {
+/// Where a commit with these keys met one that had read `reads`, in the form that `Meta.clash` reads.
+pub fn meeting(keys: [u8], reads: [blod.KeyRange]) -> Option<str> { match touched_range(keys, reads) { .Some(t) => .Some(t.table), .None => .None } }
+
+/// Where two transactions met: the index, and for `by_id` also its tablet, as `ix` or `0:tablet`.
+/// `Meta.clash` turns it into the table's name.
+priv struct Touch { table: str, id: str = "", source: str = "" }
+
+/// What of a commit lies in one of `reads`.
+priv fn touched_by(e: LogEntry, reads: [blod.KeyRange]) -> Option<Touch> {
+    let .Some(t) = touched_range(e.keys, reads) else { return .None }
+    .Some(Touch { source: e.source.clone(), ..t })
+}
+
+/// The document ID at the end of an index key.
+priv fn id_in(key: [u8]) -> str {
+    let n = key.len()
+    if n < 2 || key[n - 1] != 0 { return "" }
+    let i = n - 1
+    while i > 0 && key[i - 1] > 7 { i -= 1 }
+    let id = std.text.from_utf8_lossy(key[i..n - 1])
+    if blod.DocId.decode(id) is .Some(_) { id } else { "" }
+}
+
+/// The first of `keys` that lies in one of `reads`.
+priv fn touched_range(keys: [u8], reads: [blod.KeyRange]) -> Option<Touch> {
     let at = 0u64
     while at + 8 <= keys.len() {
         let ix = std.bytes.load_u32_le(keys, at)
         let n = std.bytes.load_u32_le(keys, at + 4).to_u64()
-        if at + 8 + n > keys.len() { return .Some("") }
+        if at + 8 + n > keys.len() { return .Some(Touch { table: "" }) }
         let key = keys[at + 8..at + 8 + n]
         for r in reads {
             if r.ix == ix && within(key, r) {
-                if ix == IX_BY_ID && key.len() >= 4 { return .Some("0:${std.bytes.load_u32_be(key, 0)}") }
-                return .Some("$ix")
+                if ix == IX_BY_ID && key.len() >= 4 { return .Some(Touch { table: "0:${std.bytes.load_u32_be(key, 0)}", id: id_in(key) }) }
+                return .Some(Touch { table: "$ix", id: id_in(key) })
             }
         }
         at += 8 + n
@@ -200,9 +223,9 @@ priv fn touched_range(keys: [u8], reads: [blod.KeyRange]) -> Option<str> {
     .None
 }
 
-priv fn log_rows(r: pg.QueryResult) -> Vec<LogEntry> {
+priv fn log_rows(r: pg.QueryResult, source: u64) -> Vec<LogEntry> {
     let out: Vec<LogEntry> = []
-    for i in 0..r.rows.len() { out.push(LogEntry { ts: num(r, i, 0), keys: bytes_of(r, i, 1) }) }
+    for i in 0..r.rows.len() { out.push(LogEntry { ts: num(r, i, 0), keys: bytes_of(r, i, 1), source: cell(r, i, source) }) }
     out
 }
 

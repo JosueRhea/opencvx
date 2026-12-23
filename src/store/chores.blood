@@ -357,12 +357,12 @@ const LET_GO: str = "INSERT INTO loose_files SELECT DISTINCT $$1::bigint, substr
 /// says exactly which keys can have old versions, so the cost follows the writes and not the data.
 /// False when there was nothing to do.
 priv fn sweep(mut c: Db, dep: u64, low: u64) -> bool needs { Io } fails { blod.StoreError } {
-    let r = query(mut c, "SELECT ts, keys FROM (SELECT ts, keys, sum(octet_length(keys)) OVER (ORDER BY ts) - octet_length(keys) AS before FROM (SELECT ts, keys FROM commits WHERE dep = $$1 AND ts <= $$2 ORDER BY ts LIMIT $$3) l) w WHERE before < 4000000 ORDER BY ts", [int(dep), int(low), int(SWEEP_COMMITS)])?
+    let r = query(mut c, "SELECT ts, keys, '' FROM (SELECT ts, keys, sum(octet_length(keys)) OVER (ORDER BY ts) - octet_length(keys) AS before FROM (SELECT ts, keys FROM commits WHERE dep = $$1 AND ts <= $$2 ORDER BY ts LIMIT $$3) l) w WHERE before < 4000000 ORDER BY ts", [int(dep), int(low), int(SWEEP_COMMITS)])?
     if r.rows.len() == 0 { return false }
     let keys = Touched.new()
     let docs = Touched.new()
     let once = false
-    for e in log_rows(r) {
+    for e in log_rows(r, 2) {
         let at = 0u64
         while at + 8 <= e.keys.len() {
             let ix = std.bytes.load_u32_le(e.keys, at)
