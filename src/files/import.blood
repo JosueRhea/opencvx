@@ -869,6 +869,7 @@ fn Importer.insert(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.D
         for d in docs { if blod.DocId.decode(blod.store.text_of(d, "_id")) is .Some(id) && id.table == target.number { ids.push((target.tablet, id)) } }
         let there = blod.store.get_many(mut c, x.dep, ids, s.tx.txn.begin)?
         for n in 0..there.len() { if there[n] is .Some(_) { fail hit("Cannot create document with _id ${ids[n].1.encode()} that already exists. Try to update it with `db.patch` or `db.replace`.") } }
+        if blod.store.first_deleted(mut c, x.dep, ids, s.tx.txn.begin)? is .Some(n) { fail hit("Cannot recreate document with _id ${ids[n].1.encode()} that was deleted. Try to insert it without an _id or insert into another table.") }
         s.tx.component = component.clone()
         for d in docs { let _ = try { s.tx.import(s.meta, table, d.clone())? } catch { blod.UdfError { message, .. } => fail hit(message), _ => ? } }
         s.tx.component = ""

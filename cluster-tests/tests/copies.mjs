@@ -58,7 +58,7 @@ export default async (t) => {
             if (!id) continue;
             const doc = JSON.parse(row.slice(6));
             await call(c.url, "mutation", "streaming:drop", { id }).catch(() => {});
-            await send(1, "POST", "/api/import?tableName=notes&format=jsonLines&mode=append", `${JSON.stringify({ ...doc, body: -1 })}\n`, "text/plain").catch((e) => { if (!/already exists/.test(e.message)) throw e; });
+            await send(1, "POST", "/api/import?tableName=notes&format=jsonLines&mode=append", `${JSON.stringify({ ...doc, body: -1 })}\n`, "text/plain").catch((e) => { if (!/already exists|was deleted/.test(e.message)) throw e; });
           }
           total.replaced++;
         }

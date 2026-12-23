@@ -10,8 +10,9 @@ struct Reader {
     path: Vec<str> = []
 }
 
-/// A value is not what was expected. `at` counts the bytes before the reported position.
-struct Wrong { why: str, at: u64 }
+/// A value is not what was expected. `at` counts the bytes before the reported position. With `syntax` it is
+/// no JSON at all in the eyes of the reference.
+struct Wrong { why: str, at: u64, syntax: bool = false }
 
 priv fn wrong(at: u64, why: str) -> Wrong { Wrong { why: why.clone(), at } }
 
@@ -50,7 +51,35 @@ fn Reader.tree(mut r: Reader) -> blod.Val fails { Wrong } {
     let _ = r.peek()
     let from = r.at
     r.pass()
-    try { blod.http.parse_json(r.b[from..r.at])? } catch { blod.BadValue { why } => fail wrong(r.at, why) }
+    try { blod.http.parse_json(r.b[from..r.at])? } catch { blod.BadValue { why } => {
+        r.at = from
+        r.find_far_number()?
+        fail wrong(r.at, why)
+    } }
+}
+
+/// Fails at the first number that is too large for a double, or where the nesting is too deep. That is all that
+/// can be wrong with a value once the body was checked. The path has a part for each level.
+fn Reader.find_far_number(mut r: Reader) fails { Wrong } {
+    let x = r.peek()
+    if (x == '{' || x == '[') && r.path.len() >= blod.http.MAX_DEPTH { fail Wrong { why: "recursion limit exceeded", at: r.at + 1, syntax: true } }
+    match x {
+        '{' => {
+            r.at += 1
+            let inside = false
+            while r.key(mut inside)? is .Some(_) { r.find_far_number()? }
+        }
+        '[' => {
+            r.at += 1
+            let n = 0u64
+            while r.item(mut n) { r.find_far_number()? }
+        }
+        _ => {
+            let from = r.at
+            r.pass()
+            if (try blod.http.parse_json(r.b[from..r.at])) is .Err(_) { fail Wrong { why: "number out of range", at: r.at, syntax: true } }
+        }
+    }
 }
 
 /// The error for a value of the wrong type.
@@ -241,7 +270,7 @@ priv fn misread(r: Reader, w: Wrong) -> blod.ApiError {
             start = i + 1
         }
     }
-    blod.http.bad("BadJsonBody", "Failed to deserialize the JSON body into the target type: $place${w.why} at line $line column ${w.at - start}")
+    blod.http.bad("BadJsonBody", "Failed to ${if w.syntax { "parse the request body as JSON" } else { "deserialize the JSON body into the target type" }}: $place${w.why} at line $line column ${w.at - start}")
 }
 
 /// Fails unless a request brings correct JSON.

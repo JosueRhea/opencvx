@@ -62,7 +62,7 @@ priv fn renamed(v: blod.Val) -> blod.Val fails { blod.ApiError } {
             .List(out)
         }
         .Obj(fields) => {
-            if fields.len() > MOST_FIELDS { fail blod.http.internal() }
+            if fields.len() > MOST_FIELDS { fail blod.http.bad("TooManyFieldsError", "Object has too many fields (${fields.len()} > maximum number $MOST_FIELDS)") }
             let out = blod.Val.empty_obj()
             for f in fields { out.set(free_name(v, f.key)?, .Some(renamed(f.val)?)) }
             out

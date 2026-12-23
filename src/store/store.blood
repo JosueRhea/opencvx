@@ -122,6 +122,19 @@ pub fn get_many(mut c: Db, dep: u64, wanted: [(u32, blod.DocId)], at: u64) -> Ve
     out
 }
 
+/// Which of these was deleted before `at`, so far as it is still known, by its place in `wanted`.
+pub fn first_deleted(mut c: Db, dep: u64, wanted: [(u32, blod.DocId)], at: u64) -> Option<u64> needs { Io } fails { blod.StoreError } {
+    if wanted.len() == 0 { return .None }
+    let tablets: Vec<u64> = []
+    let ids: Vec<Vec<u8>> = []
+    for w in wanted {
+        tablets.push(w.0.to_u64())
+        ids.push(w.1.raw[0..16].to_vec())
+    }
+    let r = query(mut c, "SELECT min(n) FROM ($GET_MANY) x WHERE body IS NULL", [int(dep), pg.Param.text(ints_text(tablets)), pg.Param.text(byteas_text(ids)), int(at)])?
+    if is_null(r, 0, 0) { .None } else { .Some(num(r, 0, 0) - 1) }
+}
+
 const GET_MANY: str = "SELECT u.n, d.body FROM unnest($$2::int[], $$3::bytea[]) WITH ORDINALITY AS u(t, i, n), LATERAL (SELECT body FROM docs WHERE dep = $$1 AND tbl = u.t AND id = u.i AND ts <= $$4 ORDER BY ts DESC LIMIT 1) d"
 
 /// Like `get`, with the commit that wrote the document.

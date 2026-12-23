@@ -573,14 +573,17 @@ export const scenarios = {
   // What a consumer sees when tables and components go away under its cursor.
   async streamingGone(t) {
     const go = admin(t), T = "streamingTemp", K = "streamingTempKeep";
-    const put = async (table, rows, mode = "replace", path) => (await go("POST", `/api/import?tableName=${table}&format=jsonLines&mode=${mode}${path ? `&componentPath=${path}` : ""}`, rows.map((r) => JSON.stringify(r) + "\n").join(""), { headers: { "content-type": "text/plain" } })).status;
+    const put = async (table, rows, mode = "replace", path) => { const r = await go("POST", `/api/import?tableName=${table}&format=jsonLines&mode=${mode}${path ? `&componentPath=${path}` : ""}`, rows.map((r) => JSON.stringify(r) + "\n").join(""), { headers: { "content-type": "text/plain" } }); return r.status === 200 ? 200 : r; };
     const drop = (...tableNames) => settled(() => go("POST", "/api/delete_tables", { tableNames, componentId: null }));
     const mine = { selection: { _other: "excluded", "": { _other: "excluded", [T]: { _other: "included" }, [K]: { _other: "included" } } } };
     const sync = async (label, cursor) => { const r = await go("POST", "/api/v1/data/sync", { ...mine, cursor }); rec(t, label, r.status === 200 ? { status: 200, body: { ...r.body, syncId: "<id>", pagination: "<p>" } } : r); return r.body.pagination?.nextCursor; };
     const start = await now(t);
     t.rec("import", [await put(T, [{ a: 1 }, { a: 2 }]), await put(K, [{ b: 1 }])]);
     let cursor;
-    for (let i = 0; i < 4; i++) cursor = await sync(`sync ${i}`, cursor);
+    // Which table comes first is chance.
+    const both = [];
+    for (let i = 0; i < 3; i++) { const r = await go("POST", "/api/v1/data/sync", { ...mine, cursor }); both.push(...r.body.values.map((v) => ({ table: v.table, a: v.value.a, b: v.value.b }))); cursor = r.body.pagination.nextCursor; }
+    t.rec("both tables", both.sort((x, y) => (JSON.stringify(x) < JSON.stringify(y) ? -1 : 1)));
     const first = await snapshot(t, mine);
     const [doc] = first.values.filter((v) => v._table === T && v.a === 1);
 
@@ -629,21 +632,24 @@ export const scenarios = {
     const s = await snapshot(t, { tableName: "streamingMany" });
     t.rec("in a snapshot", { n: s.values?.length, different: new Set(s.values?.map((v) => v.i)).size });
     await put("too large a row", big(1, 1_100_000));
-    await write(t, ["clear", "streamingMany"]);
+    const empty = () => settled(() => go("PUT", `${at}clear_tables`, { tableNames: ["streamingMany"] }));
+    t.rec("clear the large ones", await empty());
     await put("more rows than a mutation may write", Array.from({ length: 16_500 }, (_, i) => ({ tableName: "streamingMany", data: { i } })));
     t.rec("how many", (await snapshot(t, { tableName: "streamingMany" })).values.length);
-    t.rec("clear", await settled(() => go("PUT", `${at}clear_tables`, { tableNames: ["streamingMany"] })));
+    t.rec("clear", await empty());
     const num = async (label, text) => t.rec(label, await settled(() => go("POST", `${at}import_airbyte_records`, `{"tables":{"streamingRows":{"jsonSchema":{}}},"messages":[{"tableName":"streamingRows","data":{"n":${text}}}]}`)));
     for (const n of ["9007199254740993", "-0", "-0.0", "1e400", "123456789012345678901234567890", "1e-400", '{"a":1,"a":2}']) await num(`number ${n}`, n);
+    for (const depth of [120, 124, 125, 126, 127, 130, 5000]) t.rec(`nested ${depth}`, await settled(() => go("POST", `${at}import_airbyte_records`, `{"tables":{"streamingRows":{"jsonSchema":{}}},"messages":[{"tableName":"streamingRows","data":{"n":${"[".repeat(depth)}1e400${"]".repeat(depth)}}}]}`)));
+    for (const depth of [122, 123, 124, 130]) for (const [open, close] of [["[", "]"], ['{"a":', "}"]]) t.rec(`nested ${open} ${depth}`, await settled(() => go("POST", `${at}import_airbyte_records`, `{"tables":{"streamingRows":{"jsonSchema":{}}},"messages":[{"tableName":"streamingRows","data":{"n":${open.repeat(depth)}1${close.repeat(depth)}}}]}`)));
+    for (const depth of [123, 124, 130]) t.rec(`nested Fivetran ${depth}`, await go("POST", `${at}apply_fivetran_operations`, `[{"table":"streamingRows","operation":"Upsert","row":{"a":${"[".repeat(depth)}1${"]".repeat(depth)}}}]`));
+    const odd = { null: null, number: 5, list: [1], "bad integer": { n: { $integer: "x" } }, "short integer": { n: { $integer: "AA==" } }, "number integer": { n: { $integer: 5 } }, "bad bytes": { n: { $bytes: "*" } }, "bad float": { n: { $float: "AAAAAAAA8D8=" } }, "a set": { n: { $set: [] } }, "a map": { n: { $map: [] } }, "unknown special": { n: { $x: 1 } }, "special name": { $x: 1, y: 2 }, "long list": { n: Array(8193).fill(0) }, "wide row": Object.fromEntries(Array.from({ length: 1025 }, (_, i) => [`f${i}`, i])), "wide object": { n: Object.fromEntries(Array.from({ length: 1025 }, (_, i) => [`f${i}`, i])) }, "long name": { ["n".repeat(1025)]: 1 }, "deep document": { n: JSON.parse("[".repeat(62) + "]".repeat(62)) }, "deeper document": { n: JSON.parse("[".repeat(63) + "]".repeat(63)) }, "a set in a list": { n: [{ $set: [1] }] }, "empty name": { "": 1 }, "name with a control": { "a\u0001": 1 }, "own time": { _creationTime: 5 }, "own id": { _id: "x" } };
+    for (const [label, data] of Object.entries(odd)) {
+      t.rec(`Airbyte ${label}`, await go("POST", `${at}import_airbyte_records`, JSON.stringify({ tables: { streamingRows: { jsonSchema: {} } }, messages: [{ tableName: "streamingRows", data }] })));
+      t.rec(`Fivetran ${label}`, await go("POST", `${at}apply_fivetran_operations`, JSON.stringify([{ table: "streamingRows", operation: "Upsert", row: data }])));
+    }
+    t.rec("a number of Fivetran", await go("POST", `${at}apply_fivetran_operations`, '[{"table":"streamingRows","operation":"Upsert","row":{"a":[1,{"b":-1e400}]}}]'));
     t.rec("numbers", (await t.http.query("streaming:all", { table: "streamingRows" })).map((r) => (Object.is(r.n, -0) ? "-0" : r.n)));
     const cut = (deleteBefore) => settled(() => go("POST", `${at}fivetran_truncate_table`, { tableName: "streamingNever", deleteType: "HardDelete", deleteBefore })).then((r) => t.rec(`cut before ${deleteBefore}`, r));
-    for (const d of ["9999-12-31T23:59:59Z", "0001-01-01T00:00:00Z", "1600-01-01T00:00:00Z", "2025-01-01 00:00:00Z", "2025-01-01t00:00:00z", "2016-12-31T23:59:60Z", "2025-01-01T00:00:00.123456789123Z", "2025-01-01T00:00:00-00:00", "2025-01-01T00:00:00+24:00", "2025-01-01T00:00:00", "2025-13-01T00:00:00Z", "2025-02-30T00:00:00Z", "2025-01-01T25:00:00Z", "2025-01-01T00:00:00Zx", "", " 2025-01-01T00:00:00Z", "2025-1-01T00:00:00Z", "+2025-01-01T00:00:00Z", "2025-01-01T00:00:00.Z"]) await cut(d);
-  },
-  async streamingProbeTables(t) {
-    const go = admin(t), at = "/api/streaming_import/";
-    const names = Array.from({ length: 10_001 }, (_, i) => `probe${i}`);
-    t.rec("clear many", await settled(() => go("PUT", `${at}clear_tables`, { tableNames: names })));
-    t.rec("index many", await settled(() => go("PUT", `${at}add_primary_key_indexes`, { indexes: Object.fromEntries(names.map((n) => [n, [["id"]]])) })));
-    t.rec("one", await t.try("write", () => write(t, ["insert", "streamingRows", { a: 1 }])));
+    for (const d of ["9999-12-31T23:59:59Z", "0001-01-01T00:00:00Z", "1600-01-01T00:00:00Z", "2025-01-01 00:00:00Z", "2025-01-01t00:00:00z", "2016-12-31T23:59:60Z", "2025-01-01T00:00:00.123456789123Z", "2025-01-01T00:00:00-00:00", "2025-01-01T00:00:00+24:00", "2025-01-01T00:00:00", "2025-13-01T00:00:00Z", "2025-02-30T00:00:00Z", "2025-01-01T25:00:00Z", "2025-01-01T00:00:00Zx", "", " 2025-01-01T00:00:00Z", "2025-1-01T00:00:00Z", "+2025-01-01T00:00:00Z", "2025-01-01T00:00:00.Z", "2025-01-01T00:00Z", "2025-01-01", "25-01-01T00:00:00Z", "-0001-01-01T00:00:00Z", "12025-01-01T00:00:00Z", "+12025-01-01T00:00:00Z", "2025-01-1T0:0:0Z", "2025-01-01T 00:00:00Z", "2025-01-01  00:00:00Z", "2025-01-01T00:00:00 Z", "2025-01-01T00:00:00 +01:00", "2025-01-01T00:00:00+0100", "2025-01-01T00:00:00+01", "2025-01-01T00:00:00+1:00", "2025-01-01T00:00:00+01:60", "2025-01-01T00:00:00UTC", "2025-01-01T00:00:00Z ", "2025 -01-01T00:00:00Z", "2025- 01-01T00:00:00Z", "2025-01-01T00:00:60Z", "2025-01-01T00:00:61Z", "2025-01-01T24:00:00Z", "2025-01-01T00:60:00Z", "2025-001-01T00:00:00Z", "2025-01-01X00:00:00Z", "99999999999999999999-01-01T00:00:00Z", "+262142-12-31T00:00:00Z", "+262143-12-31T00:00:00Z", "2025-02-29T00:00:00Z", "2025-00-01T00:00:00Z", "2025-01-00T00:00:00Z", "2025-01-32T00:00:00Z", "yesterday", "2025-01-01T00:00:00−01:00", "2025", "2025-", "2025-01-01T", "2025-01-01T00:00:00", "2025-01-01T00:00:00+", "2025-01-01T00:00:00+0", "2025-01-01T00:00:00.123", "2025-01-01T00:00:00.1x"]) await cut(d);
   },
 };

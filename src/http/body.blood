@@ -103,7 +103,7 @@ priv fn line_and_column(b: [u8], at: u64) -> str {
 }
 
 /// How deep JSON may be.
-const MAX_DEPTH: u64 = 127
+pub const MAX_DEPTH: u64 = 127
 
 /// Reads any JSON as it is written: nothing in it is special. A number without point and exponent is
 /// an `Int` if it fits. Fields stay in the order in which they are written, even several with the same

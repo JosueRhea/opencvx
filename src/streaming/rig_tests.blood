@@ -4,7 +4,7 @@ namespace blod.streaming
 const SERVER: str = "postgres://blod@127.0.0.1:54329/"
 
 @derive(Copy)
-priv enum Case { Syncs, Imports }
+priv enum Case { Syncs, Imports, Tables }
 
 /// Runs a check with a fresh database and deployment, which it drops afterwards.
 priv fn in_rig(what: Case) needs { blod.exec.Env, std.sys.Fs, std.test.Asserts } fails { blod.StoreError } {
@@ -30,6 +30,7 @@ priv fn check_in(name: str, what: Case) needs { blod.exec.Env, std.sys.Fs, std.t
         .Ok(match what {
             .Syncs => check_syncs(mut c, d.id)?
             .Imports => check_imports(mut c, d.id)?
+            .Tables => check_many_tables(mut c, d.id)?
         })
     } catch { blod.ApiError { message, .. } => .Err(blod.StoreError { why: message, unknown: false }), blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
     c.close()

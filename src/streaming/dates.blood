@@ -1,0 +1,110 @@
+/// Dates in requests. The reference reads more than RFC 3339 allows: spaces between the parts, short
+/// numbers, years of any length after a sign, and offsets without a colon.
+namespace blod.streaming
+
+const SHORT: str = "premature end of input"
+const ODD: str = "input contains invalid characters"
+const FAR: str = "input is out of range"
+
+priv fn undated(why: str) -> blod.BadValue { blod.BadValue { why: why.clone() } }
+
+/// The text of a date that is being read.
+struct Dated { b: Vec<u8>, at: u64 = 0 }
+
+fn Dated.now(d: Dated) -> u8 { d.b.get_cloned(d.at) ?? 0 }
+
+fn Dated.space(mut d: Dated) { while std.text.is_ascii_space(d.now()) { d.at += 1 } }
+
+/// A number of up to `most` digits and at least `least`.
+fn Dated.number(mut d: Dated, least: u64, most: u64, limit: i64) -> i64 fails { blod.BadValue } {
+    let n = 0i64
+    let from = d.at
+    while d.at < d.b.len() && d.at - from < most && std.text.is_ascii_digit(d.now()) {
+        n = n * 10 + (d.now() - '0').to_i64()
+        if n > 9_999_999_999 { fail undated(ODD) }
+        d.at += 1
+    }
+    if d.at - from < least { fail undated(if d.at >= d.b.len() { SHORT } else { ODD }) }
+    if n > limit { fail undated(FAR) }
+    n
+}
+
+/// Goes past `x`, with spaces around it.
+fn Dated.sign(mut d: Dated, x: u8) fails { blod.BadValue } {
+    d.space()
+    if d.at >= d.b.len() { fail undated(SHORT) }
+    if d.now() != x { fail undated(ODD) }
+    d.at += 1
+    d.space()
+}
+
+/// Goes past `word`, whose letters may be large or small, if it is next.
+fn Dated.word(mut d: Dated, word: str) -> bool {
+    if d.b.len() - d.at < word.len() { return false }
+    for i in 0..word.len() { if std.text.ascii_lower(d.b.get_cloned(d.at + i) ?? 0) != word.byte(i) { return false } }
+    d.at += word.len()
+    true
+}
+
+/// The minutes that a clock is ahead of UTC.
+fn Dated.offset(mut d: Dated) -> i64 fails { blod.BadValue } {
+    d.space()
+    if d.word("utc") || d.word("z") { return 0 }
+    if d.at >= d.b.len() { fail undated(SHORT) }
+    let west = d.now() == '-'
+    if west || d.now() == '+' { d.at += 1 } else if d.word("\u{2212}") { west = true } else { fail undated(ODD) }
+    let hours = d.number(2, 2, 99)?
+    d.space()
+    if d.now() == ':' { d.at += 1 }
+    d.space()
+    let all = hours * 60 + d.number(2, 2, 59)?
+    if hours > 23 { fail undated(FAR) }
+    if west { -all } else { all }
+}
+
+/// The time that a text names, in milliseconds since 1970.
+priv fn date_ms(text: str) -> i64 fails { blod.BadValue } {
+    let d = Dated { b: std.bytes.of_str(text) }
+    d.space()
+    let before = d.now() == '-'
+    let signed_year = before || d.now() == '+'
+    if signed_year { d.at += 1 }
+    let year = d.number(1, if signed_year { 20 } else { 4 }, 9_999_999_999)?
+    if before { year = -year }
+    d.sign('-')?
+    let month = d.number(1, 2, 12)?
+    if month == 0 { fail undated(FAR) }
+    d.sign('-')?
+    let day = d.number(1, 2, 31)?
+    if day == 0 { fail undated(FAR) }
+    if d.at >= d.b.len() { fail undated(SHORT) }
+    if !d.word("t") && !std.text.is_ascii_space(d.now()) { fail undated(ODD) }
+    d.space()
+    let hour = d.number(1, 2, 23)?
+    d.sign(':')?
+    let minute = d.number(1, 2, 59)?
+    d.sign(':')?
+    // 60 is a leap second, and the same as the first one of the next minute.
+    let second = d.number(1, 2, 60)?
+    let ms = 0i64
+    if d.now() == '.' {
+        d.at += 1
+        let from = d.at
+        while std.text.is_ascii_digit(d.now()) {
+            if d.at - from < 3 { ms = ms * 10 + (d.now() - '0').to_i64() }
+            d.at += 1
+        }
+        if d.at == from { fail undated(if d.at >= d.b.len() { SHORT } else { ODD }) }
+        for _ in std.num.min(d.at - from, 3)..3 { ms *= 10 }
+    }
+    let ahead = d.offset()?
+    d.space()
+    if d.at < d.b.len() { fail undated("trailing input") }
+    if year > 262_142 || year < -262_143 { fail undated(FAR) }
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    if day > (match month { 2 => if leap { 29 } else { 28 }, 4 | 6 | 9 | 11 => 30, _ => 31 }) { fail undated(FAR) }
+    // Days in years that begin in March, so that the odd day is the last.
+    let (y, m) = if month > 2 { (year, month - 3) } else { (year - 1, month + 9) }
+    let days = y * 365 + y.div_floor(4) - y.div_floor(100) + y.div_floor(400) + (m * 153 + 2) / 5 + day - 1 - 719_468
+    (days * 86_400 + hour * 3600 + (minute - ahead) * 60 + second) * 1000 + ms
+}

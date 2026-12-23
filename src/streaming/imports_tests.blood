@@ -95,3 +95,39 @@ priv fn check_imports(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std
 test "imports larger than one transaction" {
     provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Imports)? }
 }
+
+/// Tables by the thousand in one request, and no more than a deployment may have.
+priv fn check_many_tables(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std.test.Asserts } fails { blod.StoreError, blod.ApiError } {
+    let k = blod.exec.Caches.new()
+    let names: Vec<str> = []
+    let wanted: Vec<Wanted> = []
+    for i in 0..blod.store.MAX_TABLES {
+        names.push("t$i")
+        wanted.push(Wanted { table: "u$i", index: AIRBYTE_INDEX, fields: ["id", "_creationTime"] })
+    }
+    let from = std.sys.Clock.now()
+    empty_tables(mut k, mut c, dep, names)?
+    empty_tables(mut k, mut c, dep, names)?
+    assert std.sys.Clock.now() - from < 30_000_000_000
+    let meta = blod.deploy.snapshot(mut k, mut c, dep)?.1
+    assert meta.user_tables() == blod.store.MAX_TABLES
+    let refused = 0u64
+    try { empty_tables(mut k, mut c, dep, ["t1", "one"])? } catch { blod.ApiError { code, .. } => { assert code == "TooManyTables"; refused += 1 }, _ => ? }
+    try { add_indexes(mut k, mut c, dep, wanted)? } catch { blod.ApiError { code, .. } => { assert code == "TooManyTables"; refused += 1 }, _ => ? }
+    assert refused == 2
+}
+
+test "a request cannot make more tables than a deployment may have" {
+    provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Tables)? }
+}
+
+/// The error for the body of a request to Airbyte's or Fivetran's route.
+priv fn far(text: str) -> str {
+    let r = Reader { b: std.bytes.of_str(text) }
+    try { let _ = r.tree()?; "fine" } catch { w => misread(r, w).message }
+}
+
+test "a number that no double can hold is named by its place" {
+    assert far("{\"a\":[1,{\"b\":-1e400}]}") == "Failed to parse the request body as JSON: a[1].b: number out of range at line 1 column 19"
+    assert far("{\"a\":[1,{\"b\":-1e300}]}") == "fine"
+}

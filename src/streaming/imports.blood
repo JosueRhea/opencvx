@@ -223,10 +223,15 @@ priv fn import_airbyte(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blod.ne
     try { r.airbyte(mut keys, mut messages)? } catch { w => fail misread(r, w) }
     let dep = key_of(who)?
     let out = Airbyte { streams: std.BTreeMap.new(), messages: [] }
-    for m in messages {
+    for i in 0..messages.len() {
+        let m = messages[i]
         let made = Message { table: table_named(m.table)?, from: m.from, to: m.to }
         // A row that is wrong is found before anything is written.
-        let _ = airbyte_document(q.body[m.from..m.to])?
+        let _ = try { airbyte_document(q.body[m.from..m.to])? } catch { blod.ApiError { status, code, message } => {
+            let r = Reader { b: q.body, at: m.from, path: ["messages", "[$i]", "data"] }
+            try { r.find_far_number()? } catch { w => fail misread(r, w) }
+            fail blod.ApiError { status, code, message }
+        } }
         out.messages.push(made)
     }
     for name in keys.keys_cloned() {
@@ -292,20 +297,32 @@ priv fn Reader.paths(mut r: Reader) -> Vec<Vec<str>> fails { Wrong } {
 priv fn key_paths(paths: [Vec<str>]) -> Option<Vec<str>> {
     let out: Vec<str> = []
     for p in paths {
-        if p.len() == 0 { return .None }
+        if p.len() == 0 || out.len() == 16 { return .None }
         for f in p { if blod.data.field_name_error(f) is .Some(_) || blod.data.identifier_error(f) is .Some(_) { return .None } }
         let path = std.text.join(p, ".")
         if path == "_id" || out.contains(path) { return .None }
         out.push(path)
     }
-    if out.len() > 16 { .None } else { .Some(out) }
+    .Some(out)
 }
 
 /// A row as it is stored, with what the change capture of a database says about it.
 priv fn airbyte_document(b: [u8]) -> blod.Val fails { blod.ApiError } {
     let raw: blod.Val = blod.http.parse_json(b) ?? fail blod.http.internal()
-    let v: blod.Val = blod.data.to_value(renamed(plain_numbers(raw))?) ?? fail blod.http.internal()
+    let v = try { blod.data.to_value(renamed(plain_numbers(raw))?)? } catch {
+        blod.BadValue { why } => fail too_large(why) ?? blod.http.internal()
+        _ => ?
+    }
     if v is .Obj(_) { v } else { fail blod.http.internal() }
+}
+
+/// The error for a value that is deeper or longer than a value may be. What else is wrong with one is an internal error in
+/// the reference.
+priv fn too_large(why: str) -> Option<blod.ApiError> {
+    for (start, code) in [("Value is too nested ", "TooNestedError"), ("Array length is too long ", "ArrayTooLong")] {
+        if why.starts_with(start) { return .Some(blod.http.bad(code, why)) }
+    }
+    .None
 }
 
 fn Airbyte.row(a: Airbyte, b: [u8], i: u64) -> Row fails { blod.ApiError } {
@@ -477,15 +494,11 @@ priv fn cut_fivetran_table(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blo
     cut_rows(mut k, mut c, dep, table, before, soft)?
 }
 
-/// A time as RFC 3339 has it, in milliseconds.
+/// A time in milliseconds.
 fn Reader.date(mut r: Reader) -> i64 fails { Wrong } {
     if r.peek() != '"' { fail r.unlike("an RFC 3339 formatted date and time string") }
     let text = r.text()?
-    try { (std.time.parse_rfc3339(text)?.ns).div_floor(1_000_000) } catch { std.Malformed { at } => {
-        let b = std.bytes.of_str(text)
-        let x = if at < b.len() { b[at] } else { 0 }
-        fail wrong(r.at, if at >= b.len() { "premature end of input" } else if at > 0 && std.text.is_ascii_digit(x) { "input is out of range" } else { "input contains invalid characters" })
-    } }
+    try { date_ms(text)? } catch { blod.BadValue { why } => fail wrong(r.at, why) }
 }
 
 /// Deletes the rows that were synchronized before a time, or marks them as deleted.
@@ -563,39 +576,45 @@ priv fn index_of(meta: blod.store.Meta, table: str, name: str) -> Option<(str, V
     .None
 }
 
-/// The same with the whole entry in the metadata.
-priv fn index_entry(raw: blod.Val, table: str, name: str) -> Option<(str, blod.Val)> {
-    let indexes = table_entry(raw, table).field("indexes") ?? return .None
+/// The same with the whole entry in the metadata. `tables` are those of the root component.
+priv fn index_entry(tables: blod.Val, table: str, name: str) -> Option<(str, blod.Val)> {
+    let entry = tables.field(table) ?? return .None
+    let indexes = entry.field("indexes") ?? return .None
     for key in ["$name$HIDDEN", name.clone()] { if indexes.field(key) is .Some(x) && blod.store.text_of(x, "type") == "database" { return .Some((key.clone(), x.to_owned())) } }
     .None
 }
 
-/// A table of the root component in the metadata, or `Null`.
-priv fn table_entry(raw: blod.Val, table: str) -> blod.Val {
-    let all = raw.field("components") ?? return .Null
-    let root = all.field("") ?? return .Null
-    let tables = root.field("tables") ?? return .Null
-    let found = tables.field(table) ?? return .Null
-    found.to_owned()
+/// The tables of the root component in the metadata.
+priv fn root_tables(raw: blod.Val) -> blod.Val {
+    if raw.field("components") is .Some(all) && all.field("") is .Some(root) && root.field("tables") is .Some(tables) { tables.to_owned() } else { blod.Val.empty_obj() }
+}
+
+priv fn put_root_tables(mut raw: blod.Val, move tables: blod.Val) { blod.data.with_in(mut raw, ["components", "", "tables"], tables) }
+
+/// The entry of a table that is not there yet. `count` is how many there are.
+priv fn added_table(mut raw: blod.Val, name: str, mut count: u64) -> blod.Val fails { blod.ApiError } {
+    count += 1
+    if count > blod.store.MAX_TABLES { fail blod.http.bad("TooManyTables", blod.store.TOO_MANY_TABLES) }
+    let number = blod.store.take_next(mut raw, "number").to_u32()
+    blod.data.new_table(mut raw, name, number)
 }
 
 struct Wanted { table: str, index: str, fields: Vec<str> }
 
 /// Adds indexes that belong to the system, and the tables they are for. One with other fields is replaced.
-priv fn add_indexes(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, all: [Wanted]) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn add_indexes(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, all: [Wanted]) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     for tries in 0..TRIES {
         let s = blod.files.Step.begin(mut k, mut c, dep, "")?
         let raw = s.meta.raw.clone()
+        let tables = root_tables(raw)
         let changed = false
+        let count = s.meta.user_tables()
         for w in all {
-            let entry = table_entry(raw, w.table)
+            let entry: blod.Val = match tables.field(w.table) { .Some(x) => x.to_owned(), .None => .Null }
             let is_new = entry is .Null
-            if is_new {
-                let number = blod.store.take_next(mut raw, "number").to_u32()
-                entry = blod.data.new_table(mut raw, w.table, number)
-            }
+            if is_new { entry = added_table(mut raw, w.table, mut count)? }
             let indexes: blod.Val = match entry.field("indexes") { .Some(x) => x.to_owned(), .None => blod.Val.empty_obj() }
-            if index_entry(raw, w.table, w.index) is .Some(old) {
+            if index_entry(tables, w.table, w.index) is .Some(old) {
                 if blod.store.strings(old.1, "fields") == w.fields { continue }
                 indexes.set(old.0, .None)
             }
@@ -606,9 +625,10 @@ priv fn add_indexes(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, all
             if !is_new { index.set("state", .Some(text("backfilling"))) }
             indexes.set("${w.index}$HIDDEN", .Some(index))
             entry.set("indexes", .Some(indexes))
-            blod.data.with_in(mut raw, ["components", "", "tables", w.table.clone()], entry)
+            tables.set(w.table, .Some(entry))
             changed = true
         }
+        if changed { put_root_tables(mut raw, tables) }
         if !changed || s.commit_with(mut c, tries, .Some(raw))? { return }
     }
     fail too_busy()
@@ -625,8 +645,9 @@ priv fn are_ready(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, table
 
 priv fn all_ready(meta: blod.store.Meta, tables: [str], name: str) -> bool fails { blod.ApiError } {
     let ready = true
+    let entries = root_tables(meta.raw)
     for t in tables {
-        let x = index_entry(meta.raw, t, name) ?? fail blod.http.bad("MissingIndex", "Missing index: $t.$name")
+        let x = index_entry(entries, t, name) ?? fail blod.http.bad("MissingIndex", "Missing index: $t.$name")
         if blod.store.text_of(x.1, "state") == "backfilling" { ready = false }
     }
     ready
@@ -680,7 +701,9 @@ priv fn key_indexes_ready(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blod
     let tables: Vec<str> = []
     for n in names { tables.push(table_named(n)?) }
     tables.sort()
-    blod.http.json_text("{\"indexesReady\":${are_ready(mut k, mut c, dep, tables, AIRBYTE_INDEX)?}}")
+    let different: Vec<str> = []
+    for t in tables { if different.len() == 0 || different[different.len() - 1] != t { different.push(t.clone()) } }
+    blod.http.json_text("{\"indexesReady\":${are_ready(mut k, mut c, dep, different, AIRBYTE_INDEX)?}}")
 }
 
 /// The strings in the only field of a body.
@@ -703,25 +726,26 @@ priv fn clear_tables(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blod.net.
     let dep = key_of(who)?
     let tables: Vec<str> = []
     for n in names { tables.push(table_named(n)?) }
-    for i in 0..tables.len() { if tables[i + 1..].any({ t => t == tables[i] }) {
-        fail blod.http.bad("TableConflict", "New table `${tables[i]}` has IDs that conflict with existing table `${tables[i]}`. To delete all existing tables, import with `npx convex import --replace-all`.")
+    let times: std.BTreeMap<str, u64> = std.BTreeMap.new()
+    for t in tables { times.insert(t.clone(), (times.get_cloned(t) ?? 0) + 1) }
+    for t in tables { if (times.get_cloned(t) ?? 0) > 1 {
+        fail blod.http.bad("TableConflict", "New table `$t` has IDs that conflict with existing table `$t`. To delete all existing tables, import with `npx convex import --replace-all`.")
     } }
     empty_tables(mut k, mut c, dep, tables)?
 }
 
 /// Puts empty tables with the same indexes in the place of these. The store removes what was in them.
-priv fn empty_tables(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, tables: [str]) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn empty_tables(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, tables: [str]) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     if tables.len() == 0 { return }
     for tries in 0..TRIES {
         let s = blod.files.Step.begin(mut k, mut c, dep, "")?
         let raw = s.meta.raw.clone()
+        let entries = root_tables(raw)
+        let count = s.meta.user_tables()
         for name in tables {
-            let old = table_entry(raw, name)
+            let old: blod.Val = match entries.field(name) { .Some(x) => x.to_owned(), .None => .Null }
             let entry: blod.Val = .Null
-            if old is .Null {
-                let number = blod.store.take_next(mut raw, "number").to_u32()
-                entry = blod.data.new_table(mut raw, name, number)
-            } else {
+            if old is .Null { entry = added_table(mut raw, name, mut count)? } else {
                 entry = old.clone()
                 entry.set("tablet", .Some(.Num(blod.store.take_next(mut raw, "tablet").to_f64())))
                 let indexes = blod.Val.empty_obj()
@@ -735,8 +759,9 @@ priv fn empty_tables(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ta
                 }
                 entry.set("indexes", .Some(indexes))
             }
-            blod.data.with_in(mut raw, ["components", "", "tables", name.clone()], entry)
+            entries.set(name, .Some(entry))
         }
+        put_root_tables(mut raw, entries)
         if s.commit_with(mut c, tries, .Some(raw))? { return }
     }
     fail too_busy()
