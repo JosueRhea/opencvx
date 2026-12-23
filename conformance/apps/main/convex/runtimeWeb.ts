@@ -146,7 +146,7 @@ const body: Probes = {
     return out;
   },
   requestObject: () => { const r = new Request({ toString: () => "http://o/" } as any); return r.url; },
-  requestClone: async () => { const a = new Request("http://a", { method: "PUT", body: "q" }); const b = a.clone(); const out: any[] = [await a.text(), await b.text()]; out.push(catchName(() => a.clone())); return out; },
+  requestClone: async () => { const a = new Request("http://a", { method: "PUT", body: "q" }); const b = a.clone(); const out: any[] = [await a.text(), await b.text()]; out.push(catchName(() => a.clone() instanceof Request)); return out; },
   requestInspect: () => [String(new Request("http://a")), JSON.stringify(new Request("http://a"))],
   contentTypes: () => ["s", new URLSearchParams("a=1"), new Blob(["x"], { type: "A/B" }), new Blob(["x"]), new Uint8Array(1), new ArrayBuffer(1)].map((b: any) => [...new Response(b).headers]).concat([[...new Response("s", { headers: { "content-type": "mine" } }).headers]] as any),
   bodyKinds: async () => Promise.all(["s", new URLSearchParams("a=1&b=é"), new Blob(["x", "y"]), new Uint8Array([65, 66]), new Uint8Array([67]).buffer, new DataView(new Uint8Array([68]).buffer), 5, { a: 1 }, null, undefined, true].map(async (b: any) => { try { return await new Response(b).text(); } catch (e: any) { return `${e.name}: ${e.message}`; } })),
@@ -166,8 +166,8 @@ const body: Probes = {
   responseStatusText: () => [catchName(() => new Response(null, { statusText: "Fine" }).statusText), catchName(() => new Response(null, { statusText: "a\nb" }).statusText), catchName(() => new Response(null, 5 as any).status), catchName(() => new Response(null, null as any).status)],
   responseError: () => { const r: any = Response.error(); return [r.status, r.type, r.ok]; },
   responseRedirect: () => [catchName(() => { const r = Response.redirect("http://b/x"); return [r.status, [...r.headers]]; }), catchName(() => Response.redirect("http://b", 301).status), catchName(() => Response.redirect("http://b", 200)), catchName(() => Response.redirect("/rel"))],
-  responseJson: async () => { const r = Response.json({ a: 1 }, { status: 201, headers: { q: "1" } }); return [r.status, [...r.headers], await r.text(), catchName(() => Response.json(undefined)), catchName(() => Response.json(() => 1)), catchName(() => Response.json(1n as any))]; },
-  responseClone: async () => { const r = new Response("abc", { status: 202, headers: { a: "1" } }); const c = r.clone(); const out: any[] = [c.status, [...c.headers], await c.text(), await r.text()]; out.push(catchName(() => r.clone())); return out; },
+  responseJson: async () => { const r = Response.json({ a: 1 }, { status: 201, headers: { q: "1" } }); return [r.status, [...r.headers], await r.text(), catchName(() => Response.json(undefined)), catchName(() => Response.json(() => 1).status), catchName(() => Response.json(1n as any))]; },
+  responseClone: async () => { const r = new Response("abc", { status: 202, headers: { a: "1" } }); const c = r.clone(); const out: any[] = [c.status, [...c.headers], await c.text(), await r.text()]; out.push(catchName(() => r.clone() instanceof Response)); return out; },
   streamBody: async () => {
     const mk = () => new ReadableStream({ start(c) { c.enqueue(enc("ab")); c.enqueue(enc("c")); c.close(); } });
     const r = new Response(mk());

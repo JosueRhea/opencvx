@@ -229,7 +229,8 @@
 
   // ---- Environment and time ----------------------------------------------------------------------
   let vars = {};
-  const env = new Proxy({}, { get: (own, k) => (hasOwn(own, k) || typeof k !== "string" ? own[k] : hasOwn(vars, k) ? vars[k] : undefined) });
+  // What an app assigns to a variable is kept, but never read back.
+  const env = new Proxy({}, { get: (own, k) => (typeof k !== "string" ? own[k] : hasOwn(vars, k) ? vars[k] : undefined) });
   const process = { env };
   const now = Date.now;
   let began = 0;
@@ -256,8 +257,8 @@
   const setTimer = (name, every) =>
     ({
       [name](f, ms, ...args) {
-        if (pure()) fatal(`Uncaught Error: Can't use ${name} ${ACTION}`);
         if (typeof f === "string") unsupported(`code string argument for ${name}`);
+        if (pure()) fatal(`Uncaught Error: Can't use ${name} ${ACTION}`);
         const id = ++timerId;
         const wait = Number(ms) || 0;
         timers.set(id, { f, wait, args, every, context: N.getContext() });
@@ -498,6 +499,8 @@
     const bad = (why) => new DOMException(`Failed to execute 'atob': ${why}`, "InvalidCharacterError");
     s = s.replace(/[\t\n\f\r ]/g, "");
     if (s.length % 4 === 0) s = s.replace(/={1,2}$/, "");
+    else if (s.length % 4 === 3) s = s.replace(/=$/, "");
+    if (s.length % 4 === 1) throw bad("Encoded text cannot have a 6-bit remainder.");
     const out = new Uint8Array(Math.floor((s.length * 3) / 4));
     let acc = 0, bits = 0, n = 0;
     for (let i = 0; i < s.length; i++) {
@@ -507,7 +510,6 @@
       bits += 6;
       if (bits >= 8) out[n++] = acc >> (bits -= 8);
     }
-    if (s.length % 4 === 1) throw bad("Encoded text cannot have a 6-bit remainder.");
     return out;
   };
   const atob = (input) => {
@@ -588,7 +590,9 @@
       get encoding() { return this.#kind[0]; }
       get fatal() { return this.#fatal; }
       get ignoreBOM() { return this.#keepBom; }
-      decode(input = new Uint8Array(0), options = {}) {
+      decode(input, options = {}) {
+        // Even the end of a stream is missed this way: what was cut short stays, and is not reported.
+        if (input === undefined) return "";
         const more = !!options?.stream;
         // Anything that is not bytes has a length of undefined, and counts as empty.
         const fresh = input.byteLength ? view(input) : new Uint8Array(0);
@@ -1383,9 +1387,9 @@
       forgetRequest(c.request);
       c.request = null;
     };
+    const viewOf = (d) => d.make(d.buffer, d.offset, Math.floor(d.filled / d.size));
     const finishInto = (c, d) => {
-      const whole = d.filled - (d.filled % d.size);
-      const v = d.make(d.buffer, d.offset, whole / d.size);
+      const v = viewOf(d);
       if (c.stream.state === "closed") d.w.close(v);
       else d.w.chunk(v);
     };
@@ -1563,7 +1567,7 @@
         if (!c.into.length && c.size > 0) {
           if (fill(c, d)) {
             settleClose(c);
-            return finishInto(c, d);
+            return w.chunk(viewOf(d));
           }
           if (c.closing) {
             const e = new TypeError("Insufficient bytes to fill elements in the given buffer");
@@ -1680,7 +1684,9 @@
           chunk: (x) =>
             queueTask(() => {
               again = false;
-              ctl.forEach((c, i) => gone[i] || c.enqueue(bytes && i ? x.slice() : x));
+              // Before the first branch takes the bytes away.
+              const copy = bytes ? x.slice() : x;
+              ctl.forEach((c, i) => gone[i] || c.enqueue(i ? copy : x));
               reading = false;
               if (again) pull();
             }),
@@ -2583,11 +2589,13 @@
       }
       static error() { return new Response(null, { status: 500 }); }
       static json(data, options = {}) {
-        let text;
+        let text, bad = data === undefined;
         try {
           text = stringify(data);
-        } catch {}
-        if (text === undefined) throw new TypeError("Failed to execute 'json' on 'Response': The data is not JSON serializable");
+        } catch {
+          bad = true;
+        }
+        if (bad) throw new TypeError("Failed to execute 'json' on 'Response': The data is not JSON serializable");
         const headers = new Headers(options?.headers);
         if (!headers.has("content-type")) headers.append("content-type", "application/json");
         return new Response(text, { ...options, headers });
@@ -2739,13 +2747,14 @@
   };
   const MAX_REDIRECTS = 20;
   async function fetch(input, options) {
+    const never = importing;
     const request = new L.Request(input, options);
     const { requestState, responseState, headersOf } = L.$bodies;
     const { signal, redirect } = requestState(request);
     let { url, method, body, headers } = requestState(request);
     // Whatever goes wrong from here on is not the calling line's doing.
     await undefined;
-    if (importing) return new Promise(noop);
+    if (never) return new Promise(noop);
     const refuse = (why) => new TypeError(`fetch to ${url.href} failed: ${why}`);
     if (pure()) throw refuse(`Can't use fetch() ${ACTION}`);
     if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(method)) throw refuse("Invalid arguments for `fetch`: invalid HTTP method");
@@ -3395,7 +3404,8 @@
     };
     const SIGN = ["HMAC", "ECDSA", "Ed25519", "RSASSA-PKCS1-v1_5", "RSA-PSS", ...DSA];
     const readSign = (alg) => {
-      const name = nameOf(alg, SIGN);
+      // Any other name is no algorithm of the key, whatever it is.
+      const name = typeof alg === "string" && !NAMES.some((x) => x.toLowerCase() === alg.toLowerCase()) ? null : nameOf(alg, SIGN);
       const p = { name, hash: "", salt: -1, context: null };
       if (name === "ECDSA") p.hash = hashOf(alg);
       if (name === "RSA-PSS") p.salt = count(alg, "saltLength");
@@ -3791,10 +3801,11 @@
   };
   const Convex = {
     syscall(op, args) {
+      const a = readArgs(args);
       const f = pure() && hasOwn(syncOps, op) ? syncOps[op] : null;
       if (!f) throw new Error(`Unknown operation ${op}`);
       if (importing) throw new Error("Can't use database at import time");
-      return stringify(f(readArgs(args), args));
+      return stringify(f(a, args));
     },
     asyncSyscall(op, args) {
       readArgs(args);
@@ -3916,6 +3927,7 @@
     defineProperty(G, k, { ...d, configurable: true, enumerable });
   }
   delete G.Atomics;
+  for (const k of ["SuspendError", "Suspending", "promising"]) delete WebAssembly[k];
   for (const k of ["input", "$_", "lastMatch", "$&", "lastParen", "$+", "leftContext", "$`", "rightContext", "$'", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9"]) delete RegExp[k];
   Object.setPrototypeOf(G, Window.prototype);
 

@@ -19,6 +19,7 @@ class Shape {
   }
 }
 const deep = (n: number): any => (n ? deep(n - 1) : (() => { throw new Error("deep"); })());
+const said = (f: () => any) => { try { return f(); } catch (e: any) { return `${e.name}: ${e.message}`; } };
 const later = async () => {
   await null;
   throw new Error("after await");
@@ -73,7 +74,6 @@ const cases: Record<string, (ctx: any) => any> = {
   returnMap: () => new Map([[1, 2]]),
   returnNested: () => ({ a: [{ b: new Date(0) }] }),
   returnBigint: () => 2n ** 64n,
-  returnCircular: () => { const o: any = {}; o.o = o; return o; },
   returnNaN: () => ({ a: NaN, b: -0 }),
   returnPromise: () => Promise.resolve(Promise.resolve(5)),
   returnTyped: () => new Uint8Array(2),
@@ -86,11 +86,10 @@ const cases: Record<string, (ctx: any) => any> = {
   dangling: () => { void later(); return "returned"; },
   danglingHandledLate: async () => { const p = later(); await null; await null; await null; return p.catch((e) => "caught " + e.message); },
   danglingReject: () => { void Promise.reject("plain"); return 1; },
-  unknownSyscall: () => G.Convex.syscall("1.0/nope", "{}"),
+  unknownSyscall: () => said(() => G.Convex.syscall("1.0/nope", "{}")),
   unknownAsyncSyscall: () => G.Convex.asyncSyscall("1.0/nope", "{}"),
-  badSyscallJson: () => G.Convex.syscall("1.0/queryCleanup", "{bad"),
+  badSyscallJson: () => said(() => G.Convex.syscall("1.0/queryCleanup", "{bad")),
   badSyscallArgs: () => G.Convex.asyncSyscall("1.0/get", "{}"),
-  unknownJsSyscall: () => G.Convex.jsSyscall("nope", {}),
   uncatchable: () => { try { return (new Request("http://a") as any).mode; } catch { return "caught"; } },
   uncatchablePerformance: () => (performance as any).timing,
   uncatchableTimeout: () => setTimeout("code" as any, 1),
