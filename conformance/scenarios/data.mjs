@@ -303,6 +303,11 @@ export const scenarios = {
     await q("size of all", "frontend/tableSize:sizeOfAllTables", {}, (n) => typeof n);
     await q("watch for the CLI", "cli/queryTable:default", { tableName: "dataBoard" }, (n) => typeof n);
     await q("mapping", "frontend/getTableMapping:default", {}, (map) => ["dataBoard", "messages", "_storage", "_file_storage", "_scheduled_jobs", "_tables"].map((n) => Object.values(map).filter((x) => x === n).length));
+    const all = { numItems: 100, cursor: null };
+    await q("tables for the CLI", "cli/tables:default", { paginationOpts: all }, (r) => ({ ...r, page: r.page.filter((x) => ["dataBoard", "dataDocs", "never_seen", "_storage", "_tables"].includes(x.name)).map((x) => x.name).sort() }));
+    for (const order of ["asc", "desc"]) await q("data for the CLI", "cli/tableData:default", { table: "dataBoard", order, paginationOpts: { ...all, numItems: 2 } });
+    await q("system data for the CLI", "cli/tableData:default", { table: "_scheduled_functions", order: "asc", paginationOpts: all }, (r) => r.isDone);
+    await q("bad order for the CLI", "cli/tableData:default", { table: "dataBoard", order: "up", paginationOpts: all });
     const enc = (f) => (f === null ? null : Buffer.from(J(f)).toString("base64"));
     const page = (label, filters, table = "dataBoard") => t.try(`page ${label}`, () => a.query("_system/frontend/paginatedTableDocuments:default", { table, filters: enc(filters), paginationOpts: { numItems: 2, cursor: null } }));
     await page("plain", null);
