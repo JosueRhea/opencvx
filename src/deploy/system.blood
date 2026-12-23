@@ -94,6 +94,12 @@ priv fn component_named(meta: blod.store.Meta, id: blod.Val) -> blod.Field fails
     fail refusal("Component $wanted not found")
 }
 
+/// The path of the component with this ID.
+pub fn component_with_id(meta: blod.store.Meta, id: str) -> Option<str> {
+    for x in fields(meta.raw, "components") { if id != "" && text(x.val, "id") == id { return .Some(x.key.clone()) } }
+    .None
+}
+
 // ---- Variables --------------------------------------------------------------------------------
 
 priv fn variable_documents(meta: blod.store.Meta, cli: bool) -> blod.Val {

@@ -224,13 +224,15 @@ priv fn run_test_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.st
     let d = f.find(hub, mut c, r, .Some(key.clone()))?
     check_key(d, key)?
     let format = format_of(opt_text_at(got, 3), .Clean)?
-    // Components in tests of queries are not implemented.
-    if opt_text_at(got, 4) is .Some(_) { fail internal() }
     let module: Vec<Got> = if got.get_cloned(1) is .Some(b) && b is .Struct(fields) { fields.clone() } else { [] }
     let path = text_at(module, 0)
     if bad_module(path) is .Some(why) { fail bad("BadConvexModuleIdentifier", "Invalid module path '$path': $why") }
     if opt_text_at(module, 3) is .Some(e) && e != "isolate" { fail bad("InvalidTestQueryEnvironment", "Test queries must use the Convex runtime.") }
     let args = try { read_args(text_at(got, 2))? } catch { blod.BadValue { why } => fail bad("InvalidArguments", why) }
-    let call = blod.Call { dep: d.id, component: "", path, kind: .Query, args, caller: .Admin(.None), request_id: new_request_id(), allow_internal: true, journal: .None }
+    let component = match opt_text_at(got, 4) {
+        .Some(id) => blod.deploy.component_with_id(blod.exec.current_meta(mut k, mut c, d.id)?, id) ?? fail internal()
+        .None => ""
+    }
+    let call = blod.Call { dep: d.id, component, path, kind: .Query, args, caller: .Admin(.None), request_id: new_request_id(), allow_internal: true, journal: .None }
     outcome_answer(blod.exec.run_source(mut k, mut c, call, text_at(module, 1), opt_text_at(module, 2))?, format)
 }

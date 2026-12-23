@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 // What the first wave left open.
 const call = (t) => async (kind, path, args = {}, key = t.target.adminKey, more = {}) => {
   const r = await t.fetch(`/api/${kind}`, { method: "POST", headers: { "content-type": "application/json", ...(key ? { authorization: `Convex ${key}` } : {}) }, body: JSON.stringify({ path, args, format: "json", ...more }) });
@@ -42,11 +44,12 @@ export const list = Object.assign((x) => x, { isQuery: true, isPublic: true, exp
   return { db, go, start, wait, finish, whole, evaluate };
 };
 // What the CLI says about indexes on their way depends on how long they take.
-const restore = async (t) => {
+const quiet = async (t, f) => {
   const { rec } = t;
   t.rec = (label, value) => rec(label, value.code);
-  try { await t.cli("restore the app", ["deploy", "--typecheck", "disable", "--codegen", "disable", "-y"]); } finally { t.rec = rec; }
+  try { await f(); } finally { t.rec = rec; }
 };
+const restore = (t) => quiet(t, () => t.cli("restore the app", ["deploy", "--typecheck", "disable", "--codegen", "disable", "-y"]));
 
 export const scenarios = {
   // Validators that are only tried, while another one is enforced.
@@ -216,6 +219,31 @@ export const scenarios = {
     const proof = { fits: obj({ a: "string", n: "number", o: [any, true] }), loose: obj({ a: any, n: any, o: [any, true] }), missing: obj({ a: "string", n: "number" }), "wrong type": obj({ a: "number", n: "number", o: [any, true] }) };
     for (const [label, doc] of Object.entries(proof)) await t.try(`evaluate ${label}`, async () => { const r = await evaluate([table("finShapeFew", doc), table("finShapeMany", doc)]); return r.tables ? r.tables.map((x) => [x.name, x.outcome, x.numDocs]) : r; });
     await t.try("unknown component", () => go("GET", "/api/shapes2?component=nope"));
+  },
+  // Queries that are not deployed, run inside a component.
+  async finishLoose(t) {
+    const { go } = pusher(t);
+    const run = (source, componentId) => go("POST", "/api/run_test_function", { adminKey: t.target.adminKey, bundle: { path: "testQuery.js", source: `import { query } from "convex:/_system/repl/wrappers.js"; export default query({ handler: async (ctx, args) => { ${source} } });` }, args: {}, format: "convex_clean_json", componentId });
+    await go("POST", "/api/update_environment_variables", { changes: [{ name: "SHARED", value: "from the app" }] });
+    const source = path.join(import.meta.dirname, "../apps/components");
+    fs.cpSync(source, t.tmp("convex"), { recursive: true });
+    await quiet(t, () => t.cli("mount", ["deploy", "--typecheck", "disable", "-y"]));
+    const list = async () => Object.fromEntries((await call(t)("query", "_system/frontend/components:list")).body.value.map((c) => [c.path, c.id]));
+    const ids = await list();
+    await go("POST", "/api/function", { path: "lib:add", args: { n: 5 }, format: "json", componentPath: "first" });
+    const counts = 'return (await ctx.db.query("counts").collect()).map(({ _id, _creationTime, ...d }) => d);';
+    for (const [name, id] of [["root", undefined], ["null", null], ["first", ids.first], ["inner", ids["first/inner"]], ["second", ids.second], ["nonsense", "zz"], ["empty", ""]]) {
+      await t.try(`${name}: tables`, () => run(counts, id));
+      await t.try(`${name}: variables`, () => run("return [process.env.SHARED ?? null, process.env.MODE ?? null, typeof process.env.CONVEX_CLOUD_URL, typeof process.env.CONVEX_SITE_URL];", id));
+    }
+    await t.try("id of a document", async () => run(counts, (await call(t)("mutation", "finish:askM", { op: "1.0/insert", args: { table: "finishNotes", value: {} } })).body.value._id));
+    await t.try("throws", () => run('throw new Error("inside")', ids.first));
+    for (const f of fs.readdirSync(source)) fs.rmSync(path.join(t.tmp("convex"), f), { recursive: true });
+    await restore(t);
+    await t.try("unmounted", () => run(counts, ids.first));
+    for (const p of ["second", "first"]) await t.try(`delete ${p}`, () => go("POST", "/api/delete_component", { componentId: ids[p] }));
+    await t.try("deleted", () => run(counts, ids.first));
+    await go("POST", "/api/update_environment_variables", { changes: [{ name: "SHARED", value: null }] });
   },
   // What counts as a query of the database: the reference reads modules, components and variables.
   async finishBooks(t) {
