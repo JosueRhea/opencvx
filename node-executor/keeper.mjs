@@ -12,23 +12,28 @@
 // variables. When it is idle it is stopped, so what an action has left behind cannot work on.
 import { spawn, spawnSync, execFile } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createGunzip } from "node:zlib";
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
+import { pipeline } from "node:stream";
 
 const { root, port, open } = JSON.parse(process.argv[2]);
 const MEGA = 1048576;
 const MOST = Math.min(256, Math.max(8, Math.floor(os.totalmem() / (128 * MEGA))));
 const MOST_OF_ONE = Math.min(64, Math.floor(MOST / 2));
 const MOST_MEMORY = os.totalmem() / 2;
-const IDLE_MS = 60_000, PATIENCE_MS = 5_000, GRACE_MS = 5_000, UNUSED_MS = 600_000;
+const IDLE_MS = 60_000, PATIENCE_MS = 5_000, GRACE_MS = 5_000, UNUSED_MS = 600_000, UNPACK_MS = 120_000;
 const MAX_LINE = 64 * MEGA, MAX_LOGS = 8 * MEGA;
 const MAX_UNPACKED = 240 * MEGA, MAX_ARCHIVE = 128 * MEGA;
 const MAX_WAITING = 10_000;
+// What a process may write in the course of a task. Every message counts for something, however short.
+const MAX_HEARD = 128 * MEGA, MESSAGE = 256;
 const HUNG = "Function execution unexpectedly timed out. Check your function for infinite loops or other long-running operations.";
 const FIT = ["22", "24", "26"].includes(process.versions.node.split(".")[0]);
 
+process.umask(0o022);
 const blod = new net.Socket({ fd: 3, readable: true, writable: true });
 const tasks = new Map();
 const workers = new Set();
@@ -65,14 +70,19 @@ const lines = (stream, take, tooLong) => {
 
 // ---- What lies on the disk ---------------------------------------------------------------------
 
+// A deployment may pass through these directories and not change them: otherwise it could put a link where
+// this process, which may be root, is about to write.
 const home = (dep) => {
   const dir = path.join(root, String(dep));
   if (!fs.existsSync(dir)) for (const d of [dir, path.join(dir, "work")]) {
-    fs.mkdirSync(d, { mode: 0o700 });
-    if (separate()) fs.chownSync(d, user(dep), user(dep));
+    fs.mkdirSync(d, { mode: separate ? 0o750 : 0o700 });
+    if (separate) fs.chownSync(d, 0, user(dep));
   }
   return dir;
 };
+const hand = (dir, dep) => { if (separate) fs.chownSync(dir, user(dep), user(dep)); };
+// `rm` never follows a link that somebody puts there while it works; Node.js does not promise that.
+const remove = async (dir) => { if (separate) await command("/bin/rm", ["-rf", "--", dir]); else await fs.promises.rm(dir, { recursive: true, force: true }); };
 
 // Bundles and packages of this node, by directory. Each is asked for once, from the task that came first.
 const stored = new Map();
@@ -103,7 +113,7 @@ const deliver = async (task, what, write) => {
   // It appears under its name only when it is whole.
   const half = `${s.dir}.half`;
   try {
-    fs.rmSync(half, { recursive: true, force: true });
+    await remove(half);
     fs.mkdirSync(half, { recursive: true, mode: 0o755 });
     await write(half);
     fs.renameSync(half, s.dir);
@@ -137,26 +147,78 @@ const dropUnused = () => {
   for (const s of stored.values()) {
     if (used.has(s.dir) || Date.now() - s.used < UNUSED_MS || s.waiters.length || s.busy) continue;
     stored.delete(s.dir);
-    fs.rm(s.dir, { recursive: true, force: true }, () => {});
+    remove(s.dir).catch(() => {});
   }
 };
 
-// ---- Walls between deployments -------------------------------------------------------------------
+// ---- Walls ---------------------------------------------------------------------------------------
+// Between deployments, and around the server and its network. docs/deploy.md tells operators about them.
+// Linux, if blod is root: each deployment is a user of its own, and the kernel's firewall keeps these users
+// away from private addresses. Whoever is not root needs `bwrap`, which shows a process nothing but the system
+// and its own files; it helps root too, where it works. With neither, nothing of a deployment runs here.
 // macOS: a sandbox profile keeps a process away from the files of others, from the user's home, from
-// signals to others and from servers on this machine. It cannot name other networks, so an action can
-// reach what this machine reaches. /tmp belongs to everybody and is closed; os.tmpdir() is the action's own.
-// Linux: `bwrap` if it is there and works. Otherwise, if blod is root, each deployment is a user of its own.
-// Without either there is nothing but separate processes, and blod says so when it starts.
+// signals to others and from servers on this machine. It cannot name other networks.
+// Everywhere: GUARD, in the process itself. It stops accidents and simple attempts, and is no wall.
 
-const which = (name) => (process.env.PATH ?? "").split(":").map((d) => path.join(d, name)).find((f) => f.startsWith("/") && fs.existsSync(f));
-// In most containers `bwrap` may not do its work, even as root.
-const works = (file) => file && spawnSync(file, ["--ro-bind", "/", "/", "--unshare-pid", "--unshare-ipc", "--dev", "/dev", "--proc", "/proc", process.execPath, "--version"], { stdio: "ignore", timeout: 5000 }).status === 0;
-const found = process.platform === "linux" ? which("bwrap") : undefined, bwrap = works(found) ? found : undefined;
+const linux = process.platform === "linux";
+const FIRST_USER = 100_000_000, USERS = 1_000_000_000;
+const user = (dep) => FIRST_USER + (Number(dep) % USERS);
+const which = (name) => [...(process.env.PATH ?? "").split(":"), "/usr/sbin", "/sbin"].map((d) => path.join(d, name)).find((f) => f.startsWith("/") && fs.existsSync(f));
+const runs = (file, args, options) => spawnSync(file, args, { stdio: "ignore", timeout: 5000, ...options }).status === 0;
 const seatbelt = process.platform === "darwin" && fs.existsSync("/usr/bin/sandbox-exec");
-const separate = () => process.platform === "linux" && !bwrap && process.getuid() === 0;
-const user = (dep) => 100_000_000 + (Number(dep) % 1_000_000_000);
-if (separate()) fs.chmodSync(root, 0o711);
-if (!bwrap && !seatbelt && !separate()) process.stderr.write("blod: actions in Node.js of different deployments are not kept apart: install bubblewrap, or run as root\n");
+// Root in a container may lack the right to become somebody else.
+const separate = linux && process.getuid() === 0 && runs("/bin/true", [], { uid: user(0), gid: user(0) });
+
+// What a process sees of the system inside `bwrap`. The rest of /etc may have secrets.
+const SYSTEM = ["/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64"].filter((d) => fs.existsSync(d)).flatMap((d) => (fs.lstatSync(d).isSymbolicLink() ? ["--symlink", fs.readlinkSync(d), d] : ["--ro-bind", d, d]));
+const ETC = ["resolv.conf", "hosts", "host.conf", "nsswitch.conf", "gai.conf", "services", "protocols", "passwd", "group", "localtime", "os-release", "ld.so.cache", "ld.so.conf", "ld.so.conf.d", "alternatives", "ssl", "ca-certificates", "pki", "fonts"].flatMap((f) => ["--ro-bind-try", `/etc/${f}`, `/etc/${f}`]);
+const INSIDE = [...SYSTEM, ...ETC, "--dev", "/dev", "--proc", "/proc", "--unshare-pid", "--unshare-ipc", "--die-with-parent"];
+// In most containers it may not do its work.
+const works = (file) => file && runs(file, [...INSIDE, "/bin/true"], separate ? { uid: user(0), gid: user(0) } : {});
+const found = linux ? which("bwrap") : undefined, bwrap = works(found) ? found : undefined;
+const walled = seatbelt || bwrap || separate || open;
+const NO_WALLS = "Actions in Node.js are turned off on this server, because nothing would keep them away from the server's secrets and from other deployments. Its operator has to start it as root or install bubblewrap: see docs/deploy.md.";
+
+if (separate) fs.chmodSync(root, 0o711);
+fs.chmodSync(path.join(root, "worker.mjs"), 0o644);
+
+// Addresses that lead back inside: this machine, its network, and the cloud's metadata service. They are
+// those that `fetch` in the other runtime refuses (native/jsx.cpp).
+const PRIVATE = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4"].map((n) => n.split("/"));
+const PRIVATE6 = [["::", 96], ["64:ff9b:1::", 48], ["2002::", 16], ["fc00::", 7], ["fe80::", 9], ["ff00::", 8], ...PRIVATE.map(([net, bits]) => [`64:ff9b::${net}`, 96 + +bits])];
+const listed = (nets) => `{ ${nets.map((n) => n.join("/")).join(", ")} }`;
+
+// The firewall, in a table of its own. Several nodes on one machine share it, each with its port. The names of
+// hosts still have to be asked for.
+const firewall = () => {
+  const servers = [...fs.readFileSync("/etc/resolv.conf", "latin1").matchAll(/^\s*nameserver\s+([0-9a-fA-F.:]+)/gm)].map((m) => m[1]);
+  const names = [["ip", 4], ["ip6", 6]].flatMap(([family, v]) => { const of = servers.filter((s) => net.isIP(s) === v); return of.length ? [`add rule inet blod walls ${family} daddr { ${[...new Set(of)].join(", ")} } meta l4proto { tcp, udp } th dport 53 accept`] : []; });
+  // Before the address of a server is translated (-100), as Docker does with that for names.
+  const rules = ["add table inet blod", "add set inet blod ports { type inet_service; }", `add element inet blod ports { ${port} }`, "add chain inet blod walls", "add chain inet blod out { type filter hook output priority -150; policy accept; }",
+    "flush chain inet blod walls", "flush chain inet blod out", `add rule inet blod out meta skuid ${FIRST_USER}-${FIRST_USER + USERS - 1} jump walls`,
+    "add rule inet blod walls ip daddr 127.0.0.1 tcp dport @ports accept", ...names, `add rule inet blod walls ip daddr ${listed(PRIVATE)} reject`, `add rule inet blod walls ip6 daddr ${listed(PRIVATE6)} reject`];
+  return runs(which("nft") ?? "nft", ["-f", "-"], { input: rules.join("\n"), stdio: ["pipe", "ignore", "ignore"] });
+};
+if (linux && walled && !open && !(separate && firewall())) process.stderr.write("blod: only a guard inside their processes keeps actions in Node.js away from private networks: see docs/deploy.md\n");
+
+// Runs first in every process and thread of Node.js there. All connections go through these functions, with an
+// address and no longer with a name.
+const GUARD = `const { BlockList } = process.getBuiltinModule("node:net"), own = process.cwd() + "/";
+const shut = new BlockList(), refused = -process.getBuiltinModule("node:os").constants.errno.EACCES;
+for (const [net, bits] of ${JSON.stringify(PRIVATE)}) shut.addSubnet(net, +bits, "ipv4");
+for (const [net, bits] of ${JSON.stringify(PRIVATE6)}) shut.addSubnet(net, bits, "ipv6");
+const may = (host, port, family) => { try { return host === "127.0.0.1" && port === ${port} || !shut.check(String(host).split("%")[0], family); } catch { return false; } };
+const wrap = (what, name, good) => { const f = what.prototype[name]; what.prototype[name] = function (...a) { return good(a) ? Reflect.apply(f, this, a) : refused; }; };
+const { TCP } = process.binding("tcp_wrap"), { UDP } = process.binding("udp_wrap"), { Pipe } = process.binding("pipe_wrap"), { ChannelWrap } = process.binding("cares_wrap");
+wrap(TCP, "connect", ([, host, port]) => may(host, port, "ipv4"));
+wrap(TCP, "connect6", ([, host, port]) => may(host, port, "ipv6"));
+wrap(UDP, "connect", ([host]) => may(host, 0, "ipv4"));
+wrap(UDP, "connect6", ([host]) => may(host, 0, "ipv6"));
+wrap(UDP, "send", (a) => a.length < 6 || may(a[4], 0, "ipv4"));
+wrap(UDP, "send6", (a) => a.length < 6 || may(a[4], 0, "ipv6"));
+wrap(Pipe, "connect", ([, name]) => String(name).startsWith(own));
+wrap(ChannelWrap, "setServers", ([all]) => all.every(([family, host]) => may(host, 0, family === 6 ? "ipv6" : "ipv4")));`;
+const guard = open ? [] : [`--import=data:text/javascript,${encodeURIComponent(GUARD)}`];
 
 // The installation of Node.js, which may be in somebody's home.
 const node = fs.realpathSync(process.execPath);
@@ -165,6 +227,7 @@ const installation = path.dirname(path.dirname(node));
 const quoted = (s) => `"${s.replace(/["\\]/g, "\\$&")}"`;
 // To find out where it is, a process reads the directories above. That shows it their names and no more.
 const above = (dir) => (dir === "/" ? "" : `${above(path.dirname(dir))} (literal ${quoted(path.dirname(dir))})`);
+// The rules about ports come last: with others behind them, macOS refuses some ports, such as 3211, whatever they say.
 const profile = (own, readable) => `(version 1)
 (allow default)
 (deny file-write*)
@@ -177,24 +240,27 @@ const profile = (own, readable) => `(version 1)
 (deny process-info*)
 (allow process-info* (target same-sandbox))
 (deny mach-priv-task-port)
-${open ? "" : `(deny network-outbound (remote ip "localhost:*"))
-(allow network-outbound (remote ip "localhost:${port}"))
-(deny network-inbound)`}
+${open ? "" : `(deny network-inbound)`}
 (deny network-outbound (remote unix-socket))
 (allow network-outbound (remote unix-socket (subpath ${quoted(own)})) (literal "/private/var/run/mDNSResponder"))
+${open ? "" : `(deny network-outbound (remote ip "localhost:*"))
+(allow network-outbound (remote ip "localhost:${port}"))`}
 `;
 
+// So that a deployment cannot use up the processes of the machine, and cannot gain rights from any program.
+const LIMITS = separate && !bwrap ? [["setpriv", "--no-new-privs"], ["prlimit", "--nproc=4096", "--core=0"]].flatMap(([name, ...args]) => { const file = which(name); return file ? [file, ...args] : []; }) : [];
+
 const launch = (dep, own, readable, file, args, env, stdio) => {
-  const options = { cwd: own, env, stdio, detached: true };
+  const options = { cwd: own, env, stdio, detached: true, ...(separate && { uid: user(dep), gid: user(dep) }) };
   if (seatbelt) return spawn("/usr/bin/sandbox-exec", ["-p", profile(own, readable), file, ...args], options);
   if (bwrap) {
     const mounts = [...readable, path.join(root, "worker.mjs"), installation].flatMap((d) => ["--ro-bind", d, d]);
-    return spawn(bwrap, ["--ro-bind", "/", "/", "--dev", "/dev", "--tmpfs", "/root", "--tmpfs", "/home", "--tmpfs", path.dirname(root), "--unshare-pid", "--unshare-ipc", "--proc", "/proc", "--bind", own, "/tmp", ...mounts, "--bind", own, own, "--die-with-parent", "--chdir", own, file, ...args], options);
+    return spawn(bwrap, [...INSIDE, "--bind", own, "/tmp", ...mounts, "--bind", own, own, "--chdir", own, file, ...args], options);
   }
-  if (separate()) Object.assign(options, { uid: user(dep), gid: user(dep) });
+  const [first, ...rest] = [...LIMITS, file, ...args];
   // Without `bwrap`, /tmp belongs to everybody. At least nobody can read there what another has written.
   const mask = process.umask(0o077);
-  try { return spawn(file, args, options); } finally { process.umask(mask); }
+  try { return spawn(first, rest, options); } finally { process.umask(mask); }
 };
 
 // Nothing of blod's own environment, which holds the way to the database.
@@ -206,20 +272,25 @@ let made = 0;
 const begin = (task) => {
   const own = path.join(home(task.dep), "work", String(++made));
   fs.mkdirSync(own, { mode: 0o700 });
-  if (separate()) fs.chownSync(own, user(task.dep), user(task.dep));
   const w = { key: task.key, dep: task.dep, own, dirs: task.dirs, task: null, memory: task.memory, held: 0, strays: new Map(), since: Date.now(), gone: false };
-  workers.add(w);
   const installs = task.op === "install";
   if (installs) fs.writeFileSync(path.join(own, "package.json"), JSON.stringify({ name: "packages", version: "0.0.0", dependencies: Object.fromEntries(task.packages.map((p) => [p.name, p.version])) }), { mode: 0o644 });
-  const env = installs ? { ...bare(), HOME: own, npm_config_cache: path.join(own, ".npm"), npm_config_update_notifier: "false" } : bare();
+  hand(own, task.dep);
+  // Without all of these it would inherit descriptor 3, the way to blod.
   w.process = installs
-    ? launch(task.dep, own, [], path.join(path.dirname(process.execPath), "npm"), ["install"], env, ["ignore", "ignore", "pipe"])
-    : launch(task.dep, own, task.dirs, node, [`--max-old-space-size=${task.memory}`, "--disable-warning=ExperimentalWarning", path.join(root, "worker.mjs")], env, ["ignore", "ignore", "ignore", "pipe", "pipe"]);
-  let said = "";
+    ? launch(task.dep, own, [], "/bin/sh", ["-c", INSTALL, "sh", path.join(path.dirname(process.execPath), "npm"), node, SIZE], { ...bare(), HOME: own, NODE_OPTIONS: guard.join(" "), npm_config_cache: path.join(own, ".npm"), npm_config_update_notifier: "false", npm_config_fetch_retry_mintimeout: "1000" }, ["ignore", "pipe", "pipe", "ignore", "pipe"])
+    : launch(task.dep, own, task.dirs, node, [`--max-old-space-size=${task.memory}`, "--disable-warning=ExperimentalWarning", ...guard, path.join(root, "worker.mjs")], bare(), ["ignore", "ignore", "ignore", "pipe", "pipe"]);
   w.process.on("error", (e) => over(w, e.message));
+  // When the machine has no more descriptors there is not even an attempt.
+  if (!w.process.stdio) throw new Error("This machine has no room for another process");
+  workers.add(w);
   if (installs) {
+    const parts = [];
+    let said = "", size = "", length = 0;
+    w.process.stdout.on("data", (b) => { length += b.length; if (length <= MAX_ARCHIVE) parts.push(b); else parts.length = 0; });
     w.process.stderr.on("data", (b) => { if (said.length < MEGA) said += b; });
-    w.process.on("close", (code) => { w.closed = true; void installed(w, code, said); });
+    w.process.stdio[4].on("data", (b) => { if (size.length < 32) size += b; });
+    w.process.on("close", (code) => { w.closed = true; installed(w, code, said, Number(size) || 0, length > MAX_ARCHIVE ? null : Buffer.concat(parts)); });
     return w;
   }
   // The end of the process may be known before its last words have been read.
@@ -233,18 +304,25 @@ const begin = (task) => {
   return w;
 };
 
+// What a process says may be a lie, but only about its own action: it goes on in our words, so that it
+// cannot say what only we say.
+const text = (x) => (typeof x === "string" ? x : "");
+const errorIn = (e) => ({ text: text(e.text) || "Uncaught Error", frames: text(e.frames), ...(typeof e.data === "string" && { data: e.data }), ...(Array.isArray(e.logs) && { logs: e.logs.map(text) }) });
 const heard = (w, line) => {
   const task = w.task;
   if (!task) return;
-  // The code of a deployment could write this. It can only lie about its own action.
-  const kind = line.subarray(0, 11).toString();
-  if (kind === '{"t":"log",') {
+  task.heard += line.length + MESSAGE;
+  if (task.heard > MAX_HEARD) return over(w, "The action sent too many messages.");
+  let m;
+  try { m = JSON.parse(line); } catch { return; }
+  if (m?.t === "log") {
     task.logged += line.length;
-    if (task.logged <= MAX_LOGS && tasks.has(task.id)) blod.write(Buffer.concat([Buffer.from(`${task.id} `), line, Buffer.from("\n")]));
-  } else if (kind === '{"t":"done"') {
-    if (tasks.delete(task.id)) blod.write(Buffer.concat([Buffer.from(`${task.id} `), line, Buffer.from("\n")]));
-    if (task.op !== "run" || line.subarray(0, 24).toString() === '{"t":"done","last":true,') over(w);
-    else rest(w);
+    if (task.logged <= MAX_LOGS) answer(task, { t: "log", level: text(m.level), text: text(m.text), parts: Array.isArray(m.parts) ? m.parts.map(text) : [] });
+  } else if (m?.t === "done") {
+    try {
+      answer(task, { t: "done", ...(m.err ? { err: errorIn(m.err) } : task.op === "run" ? { ok: text(m.ok) } : { modules: m.modules ?? null }) });
+    } catch { return over(w); }
+    if (task.op !== "run" || m.last) over(w); else rest(w);
   }
 };
 
@@ -269,7 +347,7 @@ const over = (w, why) => {
   w.task = null;
   const clean = () => {
     workers.delete(w);
-    fs.rm(w.own, { recursive: true, force: true }, () => {});
+    remove(w.own).catch(() => {});
     next();
   };
   if (w.closed || !w.process.pid) clean(); else w.process.once("exit", clean);
@@ -312,36 +390,42 @@ const attempt = (task) => {
 
 // ---- Packages ------------------------------------------------------------------------------------
 
-const sizeOf = (dir) => {
-  let n = 0;
-  for (const e of fs.readdirSync(dir, { withFileTypes: true })) n += e.isDirectory() ? sizeOf(path.join(dir, e.name)) : e.isFile() ? fs.lstatSync(path.join(dir, e.name)).size : 0;
-  return n;
-};
+// All of this happens inside the walls, also the packing: scripts of packages run here, and what they leave
+// behind may be links to anywhere. The numbers with which it ends are those that npm does not use.
+const INSTALL = '"$1" install >/dev/null || exit 1; [ -e node_modules ] || exit 80; "$2" -e "$3" >&4 || exit 81; exec tar -czf - node_modules';
+const SIZE = `const fs = require("fs"), path = require("path");
+const sizeOf = (dir) => fs.readdirSync(dir, { withFileTypes: true }).reduce((n, e) => n + (e.isDirectory() ? sizeOf(path.join(dir, e.name)) : e.isFile() ? fs.lstatSync(path.join(dir, e.name)).size : 0), 0);
+const size = sizeOf("node_modules");
+console.log(size);
+if (size > ${MAX_UNPACKED}) process.exitCode = 1;`;
 
-const installed = async (w, code, said) => {
+const installed = (w, code, said, size, archive) => {
   const task = w.task;
   if (!task || w.gone) return;
-  try {
-    const from = path.join(w.own, "node_modules");
-    if (code !== 0) return failed(task, `Command failed: npm install\n${said}`);
-    if (!fs.existsSync(from)) return failed(task, "Failed to generate node_modules");
-    const size = sizeOf(from), file = path.join(w.own, "archive");
-    if (size > MAX_UNPACKED) return answer(task, { t: "done", large: size });
-    await command("/usr/bin/tar", ["-czf", file, "-C", w.own, "node_modules"]);
-    if (fs.statSync(file).size > MAX_ARCHIVE) return answer(task, { t: "done", large: size });
-    answer(task, { t: "done", size, archive: fs.readFileSync(file).toString("base64") });
-  } catch (e) {
-    failed(task, e.message);
-  } finally {
-    over(w);
-  }
+  if (code === 80) failed(task, "Failed to generate node_modules");
+  else if (size > MAX_UNPACKED || !archive) answer(task, { t: "done", large: size });
+  else if (code !== 0) failed(task, `Command failed: npm install\n${said}`);
+  else answer(task, { t: "done", size, archive: archive.toString("base64") });
+  over(w);
 };
 
-const unpack = async (dir, archive) => {
-  const file = `${dir}.tar`;
-  fs.writeFileSync(file, Buffer.from(archive, "base64"), { mode: 0o600 });
-  try { await command("/usr/bin/tar", ["-xzf", file, "-C", dir, "--no-same-owner"]); } finally { fs.rmSync(file, { force: true }); }
-};
+// The archive is what such scripts have made of it, so it is unpacked behind the same walls.
+const unpack = (dep, dir, archive) => new Promise((ok, no) => {
+  hand(dir, dep);
+  const p = launch(dep, dir, [], "/usr/bin/tar", ["-xf", "-"], bare(), ["pipe", "ignore", "pipe", "ignore"]);
+  let said = "", size = 0;
+  const end = (e) => { clearTimeout(clock); try { process.kill(-p.pid, "SIGKILL"); } catch {} if (e) no(e); else ok(); };
+  const clock = setTimeout(() => end(new Error("The packages took too long to unpack")), UNPACK_MS);
+  p.on("error", end);
+  if (!p.stdio) return;
+  p.stderr.on("data", (b) => { if (said.length < 1000) said += b; });
+  p.on("close", (code) => end(code === 0 ? undefined : new Error(`The packages could not be unpacked: ${said}`)));
+  const unzip = createGunzip();
+  // Files have headers, so this is more than what counts as their size.
+  unzip.on("data", (b) => { if ((size += b.length) > 2 * MAX_UNPACKED) unzip.destroy(new Error("The packages are too large")); });
+  pipeline(unzip, p.stdin, (e) => { if (e && e.code !== "EPIPE" && e.code !== "ERR_STREAM_PREMATURE_CLOSE") end(e); });
+  unzip.end(Buffer.from(archive, "base64"));
+});
 
 // ---- Tasks ---------------------------------------------------------------------------------------
 
@@ -361,10 +445,11 @@ const accept = async (id, m) => {
     return;
   }
   if (m.op === "bundle") return known && deliver(known, "code", (dir) => writeModules(dir, known.packages, m.modules));
-  if (m.op === "packages") return known && deliver(known, "packages", (dir) => unpack(dir, m.archive));
-  const task = { ...m, id, logged: 0, memory: m.memory || 512 };
+  if (m.op === "packages") return known && deliver(known, "packages", (dir) => unpack(known.dep, dir, m.archive));
+  const task = { ...m, id, logged: 0, heard: 0, memory: m.memory || 512 };
   tasks.set(id, task);
   if (!FIT) return answer(task, { t: "unfit" });
+  if (!walled) return failed(task, NO_WALLS);
   try {
     if (m.op !== "install") await prepare(task);
     // Only what is equal in all of this may share a process.
@@ -443,9 +528,11 @@ setInterval(() => {
 // blod is gone, or wants this to end.
 const leave = () => {
   for (const w of workers) signal(w, "SIGKILL");
-  try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
+  if (separate) spawnSync("/bin/rm", ["-rf", "--", root]); else try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
   process.exit(0);
 };
+// Whatever goes wrong here, no process may be left without a keeper. blod starts another one.
+process.on("uncaughtException", (e) => { process.stderr.write(`blod: ${e.stack}\n`); leave(); });
 blod.on("end", leave);
 blod.on("close", leave);
 blod.on("error", leave);

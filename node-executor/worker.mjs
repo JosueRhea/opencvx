@@ -4,6 +4,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import http from "node:http";
 import { SourceMap, createRequire, syncBuiltinESMExports } from "node:module";
 import net from "node:net";
 import os from "node:os";
@@ -11,7 +12,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { Console } from "node:console";
 import { inspect } from "node:util";
-import { Writable } from "node:stream";
+import { Readable, Writable, pipeline } from "node:stream";
 
 const { stringify, parse } = JSON;
 const { writeSync } = fs;
@@ -219,6 +220,21 @@ const read = (run, json, what, shape, own = true) => {
 const FUNCTION = { name: may(isText), reference: may(isText), functionHandle: may(isText), args: isRecord };
 const FILE = { storageId: isText };
 
+// Asks for a file, or stores one. The public address of the deployment may lead back into the network of this
+// machine, where actions may not go, and the server beside us has the same files. It finds the deployment by the
+// host, which `fetch` does not let us name.
+const atHome = (run, url, { method = "GET", headers = {}, body } = {}) => new Promise((ok, no) => {
+  const { origin, host, pathname, search } = new URL(url), { signal } = run.end;
+  if (!run.cloud || origin !== new URL(run.cloud).origin) return void globalThis.fetch(url, { method, headers, body, signal }).then(ok, no);
+  const to = new URL(run.url);
+  const q = http.request({ host: to.hostname, port: to.port, path: pathname + search, method, headers: { ...headers, Host: host, ...(body && { "Content-Length": body.size }) }, signal });
+  q.on("error", no).on("response", (r) => {
+    const given = Object.entries(r.headers).filter(([, v]) => typeof v === "string");
+    ok(new Response(Readable.toWeb(r), { status: r.statusCode, headers: given }));
+  });
+  if (body) pipeline(Readable.fromWeb(body.stream()), q, () => {}); else q.end();
+});
+
 const calls = (kind) => async (run, json) => {
   const { version, name, reference, functionHandle, args } = read(run, json, kind, FUNCTION);
   const body = { path: name, reference, functionHandle, args };
@@ -289,8 +305,7 @@ const BLOBS = {
     if (!(a.blob instanceof Blob)) throw new Error("store() expects a Blob. If you are trying to store a Request, `await request.blob()` will give you the correct input.");
     const headers = { "Content-Type": a.blob.type };
     if (a.options?.sha256 !== undefined) headers.Digest = `sha-256=${a.options.sha256}`;
-    const url = await uploadUrl(run, a.version);
-    const r = await globalThis.fetch(url, { method: "POST", body: a.blob, headers, signal: run.end.signal });
+    const r = await atHome(run, await uploadUrl(run, a.version), { method: "POST", body: a.blob, headers });
     if (!r.ok) throw new Error(`Error uploading file: ${await r.text()}`);
     const { storageId } = await r.json();
     if (storageId === undefined) throw new Error("Did not get a storageId in store blob response");
@@ -299,7 +314,7 @@ const BLOBS = {
   "storage/getBlob": async (run, a) => {
     blobArgs(run, a, ["requestId", "storageId", "version"], "getBlob");
     const url = await fileUrl(run, stringify({ requestId: a.requestId, version: a.version, storageId: a.storageId }));
-    return url === null ? null : await (await globalThis.fetch(url, { signal: run.end.signal })).blob();
+    return url === null ? null : await (await atHome(run, url)).blob();
   },
 };
 
@@ -487,7 +502,7 @@ const work = async (task) => {
     running = null;
     return;
   }
-  const run = { id: task.id, url: task.url, headers: task.headers, identity: task.identity, meta: task.meta, session: randomUUID(), mutations: 0, open: new Map(), end: new AbortController() };
+  const run = { id: task.id, url: task.url, cloud: task.env.CONVEX_CLOUD_URL, headers: task.headers, identity: task.identity, meta: task.meta, session: randomUUID(), mutations: 0, open: new Map(), end: new AbortController() };
   running = { loading: true };
   const mine = running;
   const store = { run, log: newLog((line) => { if (running === mine) say({ t: "log", ...line }); }) };

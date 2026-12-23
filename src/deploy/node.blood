@@ -133,7 +133,8 @@ priv fn by_position(a: blod.Val, b: blod.Val) -> std.Ordering {
 priv fn place_in(f: blod.Val) -> (u64, u64) {
     if !is_set(f, "pos") { return (0, 0) }
     let p = at(f, ["pos"])
-    (1 + blod.store.num_of(p, "start_lineno"), blod.store.num_of(p, "start_col"))
+    // The deployment's own process has written them, so they may be anything.
+    (1 + std.num.min(blod.store.num_of(p, "start_lineno"), 0xffff_ffff), blod.store.num_of(p, "start_col"))
 }
 
 /// The name of stored packages, as `start_push` tells it.
