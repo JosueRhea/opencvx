@@ -27,11 +27,11 @@ client library or a new dashboard. The CLI is used in its self-hosted mode.
 |---|---|
 | Conformance harness | Works; the full gate takes about two minutes. Official backend against itself: identical |
 | Surface exercised by the scenarios | **All 275 items** |
-| Checks equal to the official backend | **8656 of 8658** when the machine is quiet. The two left are OpenAPI documents whose licence is unclear. Under load the reference itself runs into its limits, and a scenario may differ: run it alone |
+| Checks equal to the official backend | **8655 of 8657**, on macOS and on Linux (arm64). The two left are OpenAPI documents whose licence is unclear. What differs is run again on servers of its own, because the reference meets its limits under load; `ONCE` tells what that settled |
 | The same checks against three nodes | As right as one node, apart from the order of log entries and what each node remembers itself |
 | Waves 1 to 3 | Merged and reviewed by others than their authors |
 | Node failure | 3,000 scheduled mutations ran exactly once while nodes were killed. Histories of concurrent transactions on several nodes are serializable |
-| Tenants | Quiet tenant next to a flooding one: p99 17 to 61 ms. 10,000 idle deployments cost nothing measurable |
+| Tenants | Quiet tenant next to a flooding one: p99 18 to 95 ms. 10,000 idle deployments cost nothing measurable |
 | Query speed, one node | A repeated query 64,000 a second, a new one 5,600; p50 0.55 ms |
 | One deployment's writes | 740 to 3,300 commits a second with a real flush, depending on the number of workers |
 | Three nodes instead of one | 1.9 to 3.2 times the queries, all on one laptop. **The target of 2.5 is not proven**: that needs separate machines |

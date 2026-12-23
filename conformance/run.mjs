@@ -163,6 +163,8 @@ if (odd.length && odd.length <= 12 && !flag("once") && !flag("sabotage") && !a.f
   const p = await freePorts(6);
   const first = Object.fromEntries(odd.map(([n]) => [n, apart(n)]));
   const again = await Promise.all([runAll(odd, startOracle, echo, p.slice(0, 3), "reference"), runAll(odd, candidate, echo, p.slice(3, 6), "candidate")]);
+  fs.mkdirSync(path.resolve(opt("out") ?? path.join(ROOT, ".out")), { recursive: true });
+  fs.writeFileSync(path.join(path.resolve(opt("out") ?? path.join(ROOT, ".out")), "first.json"), JSON.stringify(Object.fromEntries(odd.map(([n]) => [n, { reference: a.out[n], candidate: b.out[n] }])), null, 1));
   for (const [n] of odd) { a.out[n] = again[0].out[n]; b.out[n] = again[1].out[n]; }
   for (const [n] of odd) if (!apart(n).length) console.log(`ONCE  ${n}: differed the first time only: ${first[n].slice(0, 4).join("; ")}`);
 }
