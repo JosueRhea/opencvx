@@ -99,7 +99,7 @@ const jobs = {
       const { state, value } = await load(path);
       if (awaits(state, value)) refuse(`Failed to analyze ${path}: ${AWAITS}\n`);
       if (state === 2) refuse(`Failed to analyze ${path}: ${uncaught(value)}`);
-      modules[path] = { functions: functionsOf(path, value), httpRoutes: path === "http.js" ? routesOf(path, value) : null, crons: path === "crons.js" ? cronsOf(value) : null };
+      modules[path] = { functions: functionsOf(path, value), httpRoutes: path === "http.js" ? routesOf(path, value) : null, crons: path === "crons.js" ? cronsOf(value) : null, reuse: value.experimental_reuseContext === true };
     }
     return { modules };
   },
@@ -229,7 +229,9 @@ priv fn analyze_modules(mut k: blod.exec.Caches, modules: [Module], paths: [str]
             f.set("returns", .Some(read_exported(f, "returns", "${m.key}:$name.exportReturns", false)?))
         }
         let crons: blod.Val = if is_set(m.val, "crons") { read_crons(text(m.val, "crons"))? } else { .Null }
-        out.set(m.key, .Some(jo([("functions", .List(functions)), ("httpRoutes", at(m.val, ["httpRoutes"])), ("cronSpecs", crons), ("sourceMapped", .Null)])))
+        let entry = jo([("functions", .List(functions)), ("httpRoutes", at(m.val, ["httpRoutes"])), ("cronSpecs", crons), ("sourceMapped", .Null)])
+        if blod.store.flag_of(m.val, "reuse") { entry.set("reuseContext", .Some(.Bool(true))) }
+        out.set(m.key, .Some(entry))
     }
     out
 }

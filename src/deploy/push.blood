@@ -496,6 +496,8 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
             let next = next_component(old, analysis, n, text(bundles, n.definition), at(contents, [n.definition.clone()]), id)
             let .Some(tables) = settle_tables(old, schema) else { fail bad("SchemaAlreadyOverwritten", "Schema has already been overwritten.") }
             if n.path == "" { run_in_node(mut next, node, in_node) }
+            // The time that modules see while they are loaded.
+            next.set("pushed", .Some(.Num((std.time.wall_ns() / 1_000_000).to_f64())))
             next.set("tables", .Some(tables))
             next.set("staged", .Some(if id == "" { .Null } else if id == text(old, "schemaId") { at(old, ["staged"]) } else { at(old, ["pending", "staged"]) }))
             note_trials(mut next)
@@ -564,9 +566,11 @@ priv fn next_component(old: blod.Val, analysis: blod.Val, n: Installed, bundle: 
     let routes: blod.Val = .Null
     for m in fields(analysis, "functions") {
         for f in items(m.val, "functions") {
-            functions.set("${m.key}:${text(f, "name")}", .Some(jo([
+            let entry = jo([
                 ("kind", at(f, ["udfType"])), ("public", .Bool(text(at(f, ["visibility"]), "kind") == "public")), ("args", at(f, ["args"])), ("returns", at(f, ["returns"])), ("pos", at(f, ["pos"]))
-            ])))
+            ])
+            if blod.store.flag_of(m.val, "reuseContext") { entry.set("reuse", .Some(.Bool(true))) }
+            functions.set("${m.key}:${text(f, "name")}", .Some(entry))
         }
         if m.key == "crons.js" && is_set(m.val, "cronSpecs") { crons = at(m.val, ["cronSpecs"]) }
         if m.key == "http.js" { routes = at(m.val, ["httpRoutes"]) }

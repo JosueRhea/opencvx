@@ -1,6 +1,6 @@
 // V8 embedding for blod. A small C ABI driven by Blood with a step protocol:
 //
-//   jsx_begin(h, init)          fresh context, runs the runtime prelude, hands it `init`
+//   jsx_begin(h, init)          fresh context, runs the runtime prelude, hands it `init`. Runs with a name may share one
 //   jsx_pump(h)                 runs JS on what has arrived, until it posts messages or has nothing to do
 //   jsx_event(h, kind, id, ..)  answers posted messages
 //
@@ -196,6 +196,16 @@ struct Rejection {
   Global<Value> value;
 };
 
+// A context whose modules have run already, for apps that ask for it. The name says for what it is right.
+struct Kept {
+  std::string name;
+  Global<Context> ctx;
+  Global<Object> api;
+  std::shared_ptr<Bundle> bundle;
+  std::unordered_map<std::string, Global<Module>> modules;
+  std::unordered_multimap<int, std::string> module_names;
+};
+
 struct Runner {
   Isolate* iso = nullptr;
   std::unique_ptr<Buffers> alloc;
@@ -204,6 +214,13 @@ struct Runner {
   std::shared_ptr<Bundle> bundle;
   std::unordered_map<std::string, Global<Module>> modules;
   std::unordered_multimap<int, std::string> module_names;
+  // Under what name this run may leave its context, and what others have left: all of one deployment, the newest last.
+  std::string name;
+  std::vector<Kept> kept;
+  // What was in use after the last full collection.
+  size_t live_heap = 0;
+  // The heap was made larger, once, so that a run did not suffer for what others have left.
+  bool relieved = false;
   // Sources that this isolate has seen and not collected yet. V8 finds the compiled code of the same string at once.
   std::unordered_map<Module_*, Global<String>> sources;
   std::vector<std::string> out_msgs;
@@ -351,8 +368,16 @@ struct Entered {
   }
 };
 
+// How much of a heap may belong to contexts that wait for another run.
+constexpr size_t kMaxKeptHeap = 32u << 20;
+
 size_t near_heap_limit(void* data, size_t current, size_t) {
   auto* r = static_cast<Runner*>(data);
+  if (!r->kept.empty() && !r->relieved) {
+    r->kept.clear();
+    r->relieved = true;
+    return current + kMaxKeptHeap;
+  }
   r->oom = true;
   r->iso->TerminateExecution();
   // Room to unwind, even from a builtin that is copying the longest possible string: running out
@@ -2037,12 +2062,32 @@ void reset_run(Runner* r) {
   r->api.Reset();
   r->ctx.Reset();
   r->bundle.reset();
+  r->name.clear();
   r->deadline_ns = 0;
   r->may_import = false;
   r->clock = std::numeric_limits<double>::quiet_NaN();
   r->looked = false;
   r->queued = 0;
 }
+
+// Contexts that an isolate keeps have to leave a run the room that it may use, and an app may collect things in them.
+constexpr size_t kMaxKept = 16, kMaxKeptBuffers = 16u << 20;
+
+void keep_context(Runner* r) {
+  if (r->name.empty() || r->ctx.IsEmpty() || r->relieved) return;
+  // What the last full collection has left is all that is known for nothing. The older half goes, and the next one tells.
+  if (r->live_heap > kMaxKeptHeap || r->alloc->used > kMaxKeptBuffers) {
+    bool alone = r->kept.empty();
+    r->kept.erase(r->kept.begin(), r->kept.begin() + static_cast<long>((r->kept.size() + 1) / 2));
+    r->live_heap = 0;
+    if (alone || r->alloc->used > kMaxKeptBuffers) return;
+  }
+  if (r->kept.size() == kMaxKept) r->kept.erase(r->kept.begin());
+  r->kept.push_back({std::move(r->name), std::move(r->ctx), std::move(r->api), std::move(r->bundle), std::move(r->modules), std::move(r->module_names)});
+}
+
+// Names of runs and of bundles begin with their deployment.
+std::string_view owner_of(std::string_view name) { return name.substr(0, name.find('/')); }
 
 void take_messages(Runner* r) {
   r->out = "[";
@@ -2411,6 +2456,11 @@ int64_t jsx_new(uint64_t heap_mb) {
   r->iso = Isolate::New(p);
   prepare_isolate(r);
   r->iso->AddNearHeapLimitCallback(near_heap_limit, r);
+  r->iso->AddGCEpilogueCallback([](Isolate* iso, GCType, GCCallbackFlags, void* data) {
+    HeapStatistics s;
+    iso->GetHeapStatistics(&s);
+    static_cast<Runner*>(data)->live_heap = s.used_heap_size();
+  }, r, kGCTypeMarkSweepCompact);
   std::lock_guard<std::mutex> l(g_watch_mu);
   g_watched.push_back(r);
   return reinterpret_cast<int64_t>(r);
@@ -2425,6 +2475,7 @@ void jsx_free(int64_t h) {
   {
     Entered in(r->iso);
     reset_run(r);
+    r->kept.clear();
     r->sources.clear();
   }
   r->iso->Dispose();
@@ -2439,15 +2490,25 @@ int32_t jsx_room() { return g_code < kMaxCode; }
 
 // Whether its thread keeps an isolate that has ended: 2 if it is a warm one, 1 if there is plenty of room.
 // Idle ones that count with the waiting actions would take their room for ever.
-int32_t jsx_keep(int64_t h) { return reinterpret_cast<Runner*>(h)->warm ? 2 : g_memory < max_memory() / 4; }
+int32_t jsx_keep(int64_t h) { return reinterpret_cast<Runner*>(h)->relieved ? 0 : reinterpret_cast<Runner*>(h)->warm ? 2 : g_memory < max_memory() / 4; }
 
 // The bytes an isolate holds. Without one: 1 if those that count together hold so much that no more may
 // begin, 2 if one has to go.
 uint64_t jsx_held(int64_t h) { return h ? reinterpret_cast<Runner*>(h)->memory : (g_memory >= max_memory()) + (g_memory >= max_memory() / 10 * 11); }
 
-// Starts a run in a fresh context. `cpu_ms` is the JavaScript CPU budget of the whole run. `tag`,
+// What an isolate has for a run called `name`: 3 if it can go on in it, 2 if its deployment has left others, 1 if another
+// deployment has, and 0 if there is nothing.
+int32_t jsx_kept(int64_t h, const char* name, size_t n) {
+  auto* r = reinterpret_cast<Runner*>(h);
+  std::string_view want(name, n);
+  if (r->kept.empty()) return 0;
+  for (auto& k : r->kept) if (k.name == want) return 3;
+  return owner_of(r->kept[0].name) == owner_of(want) ? 2 : 1;
+}
+
+// Starts a run in a fresh context, or in the one that the last run called `name` has left. `cpu_ms` is the JavaScript CPU budget of the whole run. `tag`,
 // unless 0, is what jsx_ready reports when something arrives for it.
-int32_t jsx_begin(int64_t h, const char* bundle, size_t bn, const char* init, size_t in, uint64_t cpu_ms, uint64_t tag) {
+int32_t jsx_begin(int64_t h, const char* bundle, size_t bn, const char* init, size_t in, uint64_t cpu_ms, uint64_t tag, const char* name, size_t nn) {
   auto* r = reinterpret_cast<Runner*>(h);
   Isolate* iso = r->iso;
   Entered entered(iso);
@@ -2470,6 +2531,21 @@ int32_t jsx_begin(int64_t h, const char* bundle, size_t bn, const char* init, si
     }
     r->bundle = it->second;
   }
+  // One that may wait for long holds no more than its own.
+  if (!r->kept.empty() && (tag || owner_of(r->kept[0].name) != owner_of({bundle, bn}))) r->kept.clear();
+  auto left = std::find_if(r->kept.begin(), r->kept.end(), [&](const Kept& k) { return k.name == std::string_view(name, nn); });
+  if (nn && left != r->kept.end()) {
+    Kept k = std::move(*left);
+    r->kept.erase(left);
+    r->name = std::move(k.name);
+    r->ctx = std::move(k.ctx);
+    r->api = std::move(k.api);
+    r->bundle = std::move(k.bundle);
+    r->modules = std::move(k.modules);
+    r->module_names = std::move(k.module_names);
+    return enter(r, "again", 0, 0, std::string(init, in), nullptr);
+  }
+  r->name.assign(name, nn);
   {
     HandleScope hs(iso);
     if (!new_context(r)) return kBroken;
@@ -2514,11 +2590,14 @@ void jsx_loaded(int64_t h) {
   for (auto& [path, m] : r->modules) r->out += path + '\n';
 }
 
-// Drops the context and cancels whatever the run left in flight.
-void jsx_end(int64_t h) {
+// Cancels whatever the run left in flight, and drops the context unless the run was called something and went well.
+void jsx_end(int64_t h, int32_t well) {
   auto* r = reinterpret_cast<Runner*>(h);
   Entered entered(r->iso);
-  if (!death(r)) keep_code(r);
+  if (!death(r)) {
+    keep_code(r);
+    if (well) keep_context(r);
+  }
   reset_run(r);
   if (!r->warm) set_warm(r, true, true);
 }

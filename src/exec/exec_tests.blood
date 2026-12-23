@@ -56,8 +56,28 @@ priv fn value(mut k: Caches, expression: str) -> str needs { Env } {
     match evaluate(mut k, pack_of("export const run = { async invokeAction() { return String($expression); } };"), "f.js", "", "{}", 1000) { .Ok(s) => s, .Err(e) => "! $e" }
 }
 
+/// Runs the query of the module in `bundle` as `name`, on an isolate of `pool`.
+priv fn ask(mut pool: Pool, bundle: str, name: str, args: str) -> str needs { Env } {
+    let h = pool_take(mut pool, name)
+    let t = Target { path: "f.js", name: "q", bundle: bundle.clone(), env: "{\"A\":\"1\"}", pushed: 5.0, about: .Null }
+    let st = Jsx.begin(h, bundle, init_text("query", args, t, "", ""), 1000, 0, name)
+    let out: Option<Result<str, Fault>> = .None
+    let asked = ""
+    while out is .None {
+        if st == OK { st = Jsx.pump(h) }
+        if st != MESSAGES { out = .Some(.Err(death(st, h, 1))); break }
+        let ms = messages(h)
+        for m in ms { if m.field("vars") is .Some(v) { asked = v.json() } }
+        out = ending(ms)
+        st = OK
+    }
+    let healthy = st == OK
+    pool_give(mut pool, h, healthy, out is .Some(.Ok(_)))
+    match out { .Some(.Ok(v)) => "$v$asked", .Some(.Err(f)) => "! ${f.text}", .None => "" }
+}
+
 @derive(Copy)
-priv enum Check { Hostile, Values, Limits, Leaks, Garbage, Waiting, Warm, Litter, Letters, Positions }
+priv enum Check { Hostile, Values, Limits, Leaks, Garbage, Waiting, Warm, Litter, Letters, Reuse, Positions }
 
 priv fn check(what: Check) needs { Env, std.test.Asserts } {
     Jsx.init(0)
@@ -101,14 +121,14 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
                 let junk: Vec<u8> = []
                 for _i in 0..(round % 40) { r = (r * 1103515245 + 12345) & 0xffff_ffff; junk.push(((r >> 16) & 255).to_u8()) }
                 let _ = Jsx.bundle_put("junk/$round", junk)
-                let _ = Jsx.begin(h, "junk/$round", if round % 3 == 0 { std.bytes.of_str("{\"kind\":\"action\",\"path\":\"f.js\"}") } else { junk }, 50, 0)
+                let _ = Jsx.begin(h, "junk/$round", if round % 3 == 0 { std.bytes.of_str("{\"kind\":\"action\",\"path\":\"f.js\"}") } else { junk }, 50, 0, "")
                 for kind in 0..12i32 {
                     let _ = Jsx.event(h, kind, (r % 5).to_i64() - 1, junk, junk)
                     let _ = Jsx.pump(h)
                     let _ = take_out(h)
                 }
                 assert Jsx.blob_len(h, r) == 0
-                Jsx.end(h)
+                Jsx.end(h, 0)
             }
             Jsx.free(h)
             assert value(mut k, "2") == "2"
@@ -122,7 +142,7 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             let began = std.sys.Clock.now()
             for i in 0..200u64 {
                 let h = Jsx.new(HEAP_MB)
-                assert Jsx.begin(h, "waiting", init_text("action", "[]", t, "", ""), 1000, i + 1) == OK
+                assert Jsx.begin(h, "waiting", init_text("action", "[]", t, "", ""), 1000, i + 1, "") == OK
                 assert Jsx.pump(h) == WAITING
                 hs.push(h)
             }
@@ -134,7 +154,7 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
                 }
             }
             assert late == 200
-            for h in hs { Jsx.end(h); Jsx.free(h) }
+            for h in hs { Jsx.end(h, 0); Jsx.free(h) }
         }
         .Warm => {
             // A thread has three, for functions that call others. What may wait counts with all that does.
@@ -144,25 +164,25 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             let hs: Vec<i64> = []
             for _i in 0..4 {
                 let h = Jsx.new(HEAP_MB)
-                let _ = Jsx.begin(h, "warm", init_text("query", "[]", t, "", ""), 1000, 0)
+                let _ = Jsx.begin(h, "warm", init_text("query", "[]", t, "", ""), 1000, 0, "")
                 hs.push(h)
             }
             let (a, b, c, d) = (hs[0], hs[1], hs[2], hs[3])
             assert Jsx.keep(a) == 2 && Jsx.keep(b) == 2 && Jsx.keep(c) == 2 && Jsx.keep(d) != 2
-            Jsx.end(d)
+            Jsx.end(d, 0)
             assert Jsx.keep(d) != 2
-            let _ = Jsx.begin(a, "warm", init_text("action", "[]", t, "", ""), 1000, 7)
+            let _ = Jsx.begin(a, "warm", init_text("action", "[]", t, "", ""), 1000, 7, "")
             assert Jsx.keep(a) != 2
-            Jsx.end(d)
+            Jsx.end(d, 0)
             assert Jsx.keep(d) == 2
-            Jsx.end(a)
+            Jsx.end(a, 0)
             assert Jsx.keep(a) != 2
             let pool = Pool.new()
             pool_give(mut pool, d, true)
             pool_give(mut pool, a, true)
             // What an action leaves behind does not take the place of a warm one.
-            assert pool_take(mut pool) == d
-            assert pool_take(mut pool) == a
+            assert pool_take(mut pool, "") == d
+            assert pool_take(mut pool, "") == a
             for h in hs { Jsx.free(h) }
         }
         .Litter => {
@@ -173,13 +193,13 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             let hs: Vec<i64> = []
             for i in 0..60u64 {
                 let h = Jsx.new(HEAP_MB)
-                assert Jsx.begin(h, "garbage", init_text("action", "[]", t, "", ""), 10_000, i + 1) == OK
+                assert Jsx.begin(h, "garbage", init_text("action", "[]", t, "", ""), 10_000, i + 1, "") == OK
                 assert Jsx.pump(h) == WAITING
                 hs.push(h)
             }
             let all = 0u64
             for h in hs { all += Jsx.held(h) }
-            for h in hs { Jsx.end(h); Jsx.free(h) }
+            for h in hs { Jsx.end(h, 0); Jsx.free(h) }
             assert all < 1_000_000_000
         }
         .Letters => {
@@ -189,6 +209,46 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
                 let word: str = ["plain", "caf\u{e9}", "\u{2713} \u{1f600}"][i % 3].clone()
                 assert value(mut k, "'$word $i' + (function named() { return '$word'; }).toString().length") == "$word $i${31 + [5u64, 4, 4][i % 3]}"
             }
+        }
+        .Reuse => {
+            let pool = Pool.new()
+            let source = "let n = 0; const a = process.env.A; const kept = []; export const q = { async invokeQuery(args) { const [how, x] = JSON.parse(args); if (how === 'leak') kept.push(new Array(2e5).fill(0).map((_, i) => i + 0.5)); if (how === 'fail') { n = 100; throw new Error('no'); } if (how === 'need') return String(new Array(x).fill(0).map((_, i) => i + 0.5).length); return String(++n); } };"
+            for b in ["1/b", "1/c", "2/b"] { assert Jsx.bundle_put(b, pack_of(source)) == 0 }
+            // The variable that loading the module has read is reported each time.
+            assert ask(mut pool, "1/b", "1/b/x", "[]") == "1[\"A\"]"
+            assert ask(mut pool, "1/b", "1/b/x", "[]") == "2[\"A\"]"
+            // Another name, as after a push, and none.
+            assert ask(mut pool, "1/c", "1/c/x", "[]") == "1[\"A\"]"
+            assert ask(mut pool, "1/b", "", "[]") == "1[\"A\"]"
+            assert ask(mut pool, "1/b", "", "[]") == "1[\"A\"]"
+            assert ask(mut pool, "1/b", "1/b/x", "[]") == "3[\"A\"]"
+            // What failed has left nothing.
+            assert ask(mut pool, "1/b", "1/b/x", "[\"fail\"]") == "! Uncaught Error: no"
+            assert ask(mut pool, "1/b", "1/b/x", "[]") == "1[\"A\"]"
+            // One isolate never holds contexts of two deployments, and has room for a run that needs what it may use.
+            for h in pool.idle { Jsx.free(h) }
+            let h = Jsx.new(HEAP_MB)
+            pool.idle = [h]
+            for i in 0..40u64 { let _ = ask(mut pool, "1/b", "1/b/$i", "[\"leak\"]") }
+            assert pool.idle.len() == 1 && Jsx.kept(h, "1/b/39") == 3 && Jsx.kept(h, "1/b/new") == 2 && Jsx.kept(h, "2/b/39") == 1
+            assert ask(mut pool, "1/b", "1/b/39", "[\"need\",5000000]").starts_with("5000000")
+            for h in pool.idle { Jsx.free(h) }
+            let h = Jsx.new(HEAP_MB)
+            let t = Target { path: "f.js", name: "q", bundle: "2/b", env: "{}", pushed: 5.0, about: .Null }
+            pool.idle = [h]
+            assert ask(mut pool, "1/b", "1/b/x", "[]").starts_with("1")
+            let _ = Jsx.begin(h, "2/b", init_text("query", "[]", t, "", ""), 1000, 0, "2/b/x")
+            Jsx.end(h, 1)
+            assert Jsx.kept(h, "1/b/x") == 1 && Jsx.kept(h, "2/b/x") == 3
+            // An app that collects things for ever begins anew from time to time, and never runs out of memory.
+            let most = 0u64
+            for i in 0..150u64 {
+                let said = ask(mut pool, "1/b", "1/b/leak", "[\"leak\"]")
+                assert !said.starts_with("!")
+                if said.starts_with("9[") { most += 1 }
+            }
+            assert most > 1
+            for h in pool.idle { Jsx.free(h) }
         }
         .Positions => {
             let source = "export const run = { async invokeAction() { return JSON.stringify(globalThis.__position(run.invokeAction, 'f.js') ?? null); } };"
@@ -215,6 +275,7 @@ test "waiting costs no thread" { provide { std.sys.Host, blod.exec.Jsx } { check
 test "a thread keeps a few isolates warm" { provide { std.sys.Host, blod.exec.Jsx } { check(.Warm) } }
 test "actions that wait do not keep their garbage" { provide { std.sys.Host, blod.exec.Jsx } { check(.Litter) } }
 test "code may be in any alphabet" { provide { std.sys.Host, blod.exec.Jsx } { check(.Letters) } }
+test "modules that allow it stay loaded" { provide { std.sys.Host, blod.exec.Jsx } { check(.Reuse) } }
 test "positions come from source maps" { provide { std.sys.Host, blod.exec.Jsx } { check(.Positions) } }
 
 test "paths of functions" {

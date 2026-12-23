@@ -3,6 +3,8 @@
 //
 //   node lib/large-load.mjs             blod
 //   node lib/large-load.mjs --reference the official backend, for comparison
+//   --reuse     the modules ask for `experimental_reuseContext`
+//   --flat      no function calls another one
 //   node lib/large-load.mjs --url URL ADMIN_KEY [N]    a cluster that runs already, N calls at once (64). It replaces the app there
 import fs from "node:fs";
 import os from "node:os";
@@ -34,7 +36,9 @@ fs.writeFileSync(path.join(app, "lib/all.js"), `${Array.from({ length: 24 }, (_,
 for (let i = 0; i < 6; i++) fs.writeFileSync(path.join(app, `f${i}.ts`), `import { queryGeneric as query, makeFunctionReference as ref } from "convex/server";
 import { all } from "./lib/all.js";
 export const inner = query({ args: {}, handler: async () => all.length });
-export const outer = query({ handler: async (ctx, a: any) => ({ n: await ctx.runQuery(ref<"query">("f${i}:inner"), {}), said: all[${i}].thing${i}_3.describe(0), x: a.x }) });`);
+export const outer = query({ handler: async (ctx, a: any) => ({ n: await ctx.runQuery(ref<"query">("f${i}:inner"), {}), said: all[${i}].thing${i}_3.describe(0), x: a.x }) });
+export const flat = query({ handler: async (_, a: any) => ({ n: all.length, x: a.x }) });
+${process.argv.includes("--reuse") ? "export const experimental_reuseContext = true;" : ""}`);
 
 const reference = process.argv.includes("--reference");
 const [port, sitePort] = await freePorts(2);
@@ -52,7 +56,7 @@ try {
   let n = 0;
   const ask = async () => {
     const i = n++, t0 = performance.now();
-    const r = await (await fetch(`${target.url}/api/query`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: `f${i % 6}:outer`, args: { x: i }, format: "json" }) })).json();
+    const r = await (await fetch(`${target.url}/api/query`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: `f${i % 6}:${process.argv.includes("--flat") ? "flat" : "outer"}`, args: { x: i }, format: "json" }) })).json();
     if (r.value?.x !== i || r.value.n !== 24) throw new Error(JSON.stringify(r).slice(0, 500));
     return performance.now() - t0;
   };

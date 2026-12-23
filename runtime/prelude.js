@@ -1,6 +1,6 @@
 // The JavaScript side of a function run. It evaluates to a function that native/jsx.cpp calls once
 // per fresh context, with the native primitives as `N`, before any user module. What it returns are
-// the entry points: `start(init)`, `event(kind, id, text, bytes)`, `unhandled(value)` and `stack`.
+// the entry points: `start(init)`, `again(init)` for a later run in the same context, `event(kind, id, text, bytes)`, `unhandled(value)` and `stack`.
 //
 // Messages to src/exec: {"t":"sys","id","op","args"}  {"t":"stream","id","args"}  {"t":"cleanup","id"}
 //   {"t":"log","level","text"}  {"t":"done","ok"|"err"}  {"t":"head","status","headers"}
@@ -4081,6 +4081,18 @@
     defineProperty(G, "WebAssembly", { enumerable: false });
     for (const k of ["SuspendError", "Suspending", "promising"]) delete WebAssembly[k];
   };
+  // What the app does once its modules are there.
+  const go = (module) => {
+    N.clock(pure() ? init.now : null);
+    N.seed(pure() ? init.seed : "");
+    left = 0;
+    N.mayImport(!pure());
+    began = now();
+    N.looked();
+    Promise.resolve(invoke[init.kind](module)).then((ok) => settle({ ok: String(ok) }), failed);
+  };
+  // The variables that the modules have asked for while they were loaded. Later runs depend on them too.
+  let loadedWith = [];
   const start = (kind, id, text) => {
     tidyWebAssembly();
     init = parse(text);
@@ -4100,13 +4112,27 @@
       importing = init.kind !== "analyze";
       const module = N.load(init.path);
       importing = false;
-      N.clock(pure() ? init.now : null);
-      N.seed(pure() ? init.seed : "");
-      left = 0;
-      N.mayImport(!pure());
-      began = now();
-      N.looked();
-      Promise.resolve(invoke[init.kind](module)).then((ok) => settle({ ok: String(ok) }), failed);
+      loadedWith = [...asked];
+      go(module);
+    } catch (e) {
+      failed(e);
+    }
+  };
+  // Only queries and mutations come back, and only after one that went well. The app finds what it has left in its
+  // modules and globals; what belongs to a run is new. Numbers of calls go on, so that those of old runs stay unknown.
+  const again = (kind, id, text) => {
+    init = parse(text);
+    vars = init.env ?? {};
+    N.setContext(undefined);
+    finished = false;
+    response = null;
+    lines = 0;
+    newTables = {};
+    for (const m of [broken, clocks, calls, open, known]) m.clear();
+    for (const k of loadedWith) known.add(k);
+    asked = [...loadedWith];
+    try {
+      go(N.load(init.path));
     } catch (e) {
       failed(e);
     }
@@ -4129,5 +4155,5 @@
     finished = false;
     failed(value);
   };
-  return { start, event, unhandled, stack };
+  return { start, again, event, unhandled, stack };
 };

@@ -56,6 +56,9 @@ struct Target {
     pushed: f64
     /// The function's metadata, with its validators.
     about: blod.Val
+    /// For a module that lets its next call go on in the same context: a name that is another one as soon as
+    /// loading it could give anything else, or belongs to somebody else. Otherwise empty.
+    shared: str = ""
 }
 
 priv fn refused(text: str) -> Fault { Fault { text: text.clone() } }
@@ -119,7 +122,10 @@ priv fn resolve(m: blod.store.Meta, call: blod.Call) -> Target fails { Fault } {
     }
     let pushed = blod.store.num_of(component, "pushed")
     if pushed == 0 { pushed = m.ts / 1_000_000 }
-    Target { path, name, bundle: blod.store.text_of(component, "bundle"), env: environment(m, call.component), pushed: pushed.to_f64(), about }
+    let bundle = blod.store.text_of(component, "bundle")
+    let env = environment(m, call.component)
+    let shared = if blod.store.flag_of(about, "reuse") && (call.kind is .Query || call.kind is .Mutation) { "${m.dep}/$bundle/$pushed/${call.component}/$path/$env" } else { "" }
+    Target { path, name, bundle, env, pushed: pushed.to_f64(), about, shared }
 }
 
 /// Puts a component's modules into V8's shared cache, and gives the name they have there.
@@ -282,14 +288,14 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
     push_field(mut more, "snapshot", blod.version_text(tx.txn.begin))
     more.push_str(",\"tables\":${table_numbers(tx, meta)},\"admin\":${f.call.caller is .Admin(_)}")
     let made = tables_made(tx)
-    let h = pool_take(mut pool)
+    let h = pool_take(mut pool, t.shared)
     let ran = Ran { result: .Err(refused("")) }
     let result: Option<Result<str, Fault>> = .None
     let healthy = true
     let noted = false
     let entered = std.sys.Clock.now()
     ran.ran = true
-    let st = Jsx.begin(h, bundle, init_text(if f.call.kind is .Query { "query" } else { "mutation" }, f.call.args.json(), t, f.call.request_id, more.into_str_lossy()), QUERY_CPU_MS, 0)
+    let st = Jsx.begin(h, bundle, init_text(if f.call.kind is .Query { "query" } else { "mutation" }, f.call.args.json(), t, f.call.request_id, more.into_str_lossy()), QUERY_CPU_MS, 0, t.shared)
     while result is .None {
         if st == OK { st = Jsx.pump(h) }
         ran.user += std.sys.Clock.now() - entered
@@ -342,7 +348,7 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
             }
         }
     }
-    pool_give(mut pool, h, healthy)
+    pool_give(mut pool, h, healthy, result is .Some(.Ok(_)))
     if !healthy { ran.saw_time = true }
     ran.take(t, result ?? .Err(refused("no result")))
     if ran.result is .Ok(v) {

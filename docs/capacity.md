@@ -42,6 +42,23 @@ On a rented server (16 virtual cores), three runs of blod before and after isola
 The speed of that server changed from minute to minute, so compare columns, not single numbers. About two thirds of what is left is the app's
 own code at the top level of its modules. **To make a large app faster, import less** in the modules of the functions that are called most.
 
+**Or let its modules stay loaded.** Convex has an experimental option for that, and blod has it too. In a module with queries or mutations:
+
+```ts
+export const experimental_reuseContext = true;
+```
+
+After a call that went well, the next one may go on where it ended, with everything loaded. The same app on a laptop, 8 calls at once:
+
+| Processor time per call | Convex | blod |
+|---|---|---|
+| without the option | 10.3 ms | 5.9 ms |
+| with it | 0.9 ms | 0.4 ms |
+
+**The price:** variables at the top level of the module, and globals, keep what earlier calls put there, also calls by other users of the app. Use it only
+where nothing about a caller is kept in them. Whether a call finds anything there is chance. Actions always begin anew, and so does everything
+after a call that failed, a push or a changed environment variable. Contexts of two deployments are never in one isolate.
+
 ## Connections to Postgres
 
 A node has **`workers` + 22** connections at rest, all open all the time. Uploads, downloads, exports and streams add up to 64.
