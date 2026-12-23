@@ -35,7 +35,7 @@ export async function balancer(targets, port = 0) {
       if (at < 0) return end();
       const s = net.connect({ port: targets[at], host: "127.0.0.1", allowHalfOpen: true });
       let open = false;
-      s.setNoDelay(true);
+      s.setNoDelay(true).setMaxListeners(0);
       s.on("connect", () => ((open = true), (s.node = at), pass(s, first)));
       s.on("data", (d) => {
         if (s !== up) return;

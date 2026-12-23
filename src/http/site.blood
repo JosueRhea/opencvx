@@ -21,7 +21,7 @@ priv fn run_action(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
     let t: Token = try { token_of(r)? } catch { blod.ApiError { .. } => .None }
     let d = f.find(hub, mut c, r, .None)?
     let caller: blod.Caller = try { caller_of(d, t)? } catch { blod.ApiError { .. } => .Anonymous }
-    let url = url_of(r, hub.config.port) ?? fail internal()
+    let url = url_of(r, authority(hub.config.url)) ?? fail internal()
     match r.fault {
         .TooLarge => fail blod.ApiError { status: 413, code: "RequestTooLarge", message: "The request body is too large (maximum: $MAX_SITE bytes)" }
         .Broken => fail bad("BadBody", "The request body is broken")
@@ -32,14 +32,14 @@ priv fn run_action(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
     blod.exec.http_action(hub, mut k, mut c, d.id, call)?
 }
 
-/// The URL of a request, as far as anybody behind a proxy can know it. `port` is the node's own, for
+/// The URL of a request, as far as anybody behind a proxy can know it. `own` is ours, for
 /// clients that do not say whom they are talking to. `None` if there is no such URL.
-priv fn url_of(r: blod.net.Request, port: u16) -> Option<str> {
+priv fn url_of(r: blod.net.Request, own: str) -> Option<str> {
     let scheme: str = match r.header("x-forwarded-proto") { .Some(p) => p.to_owned(), .None => forwarded(r, "proto") ?? "http" }
     let host = forwarded(r, "host")
     if host is .None && r.header("x-forwarded-host") is .Some(h) { host = .Some(h.to_owned()) }
     if host is .None && r.header("host") is .Some(h) { host = .Some(h.to_owned()) }
-    if host is .None && r.site { host = .Some("127.0.0.1:$port") }
+    if host is .None && r.site { host = .Some(own.clone()) }
     let target: str = if r.site { r.target.clone() } else { r.target["/http".len()..].clone() }
     let text = "$scheme://${host ?? return .None}$target"
     .Some((std.url.parse(text) ?? return .None).href())

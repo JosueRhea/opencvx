@@ -43,7 +43,7 @@ export async function startCluster({ nodes = 3, workers = 3, deployments = ["mai
     const node = {
       port, sitePort: ports[nodes + i], url: `http://127.0.0.1:${port}`, log: path.join(logs, `${database}_${i}.log`), up: false,
       async start(wait = true) {
-        node.p = track(spawn(BIN, ["serve", "--db", db, "--port", `${port}`, "--site-port", `${node.sitePort}`, "--site-url", `http://127.0.0.1:${siteLb.port}`, "--deployment", deployments[0], "--domain", "localhost", "--workers", `${workers}`, ...args], { env: { ...process.env, BLOD_ALLOW_PRIVATE_FETCH: "1", ...env }, stdio: ["ignore", "pipe", "pipe"] }), node.log);
+        node.p = track(spawn(BIN, ["serve", "--db", db, "--port", `${port}`, "--site-port", `${node.sitePort}`, "--url", `http://{}.localhost:${lb.port}`, "--site-url", `http://{}.localhost:${siteLb.port}`, "--deployment", deployments[0], "--workers", `${workers}`, ...args], { env: { ...process.env, BLOD_ALLOW_PRIVATE_FETCH: "1", ...env }, stdio: ["ignore", "pipe", "pipe"] }), node.log);
         node.up = true;
         if (wait) await waitFor(`${node.url}/version`, 20000, node.p.status);
       },
@@ -69,6 +69,7 @@ export async function startCluster({ nodes = 3, workers = 3, deployments = ["mai
     siteUrl: `http://127.0.0.1:${siteLb.port}`,
     // The address of a deployment, whichever node answers.
     of: (d, port = lb.port) => `http://${d}.localhost:${port}`,
+    siteOf: (d) => `http://${d}.localhost:${siteLb.port}`,
     async sql(text, params) {
       const c = new pg.Client(db);
       await c.connect();

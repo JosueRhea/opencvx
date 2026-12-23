@@ -29,7 +29,7 @@ priv fn canonical_urls(meta: blod.store.Meta) -> blod.Val {
 }
 
 /// `POST /api/update_canonical_url`. Without `url` the deployment goes back to its own address.
-priv fn set_canonical_url(mut k: blod.exec.Caches, mut c: blod.store.Db, hub: blod.Hub, dep: u64, body: blod.Val) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn set_canonical_url(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Val, dep: u64, body: blod.Val) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let which = if text(body, "requestDestination") == "convexCloud" { "cloud" } else { "site" }
     for _attempt in 0..MAX_ATTEMPTS {
         let (begin, meta) = snapshot(mut k, mut c, dep)?
@@ -37,7 +37,7 @@ priv fn set_canonical_url(mut k: blod.exec.Caches, mut c: blod.store.Db, hub: bl
         let urls: blod.Val = match raw.field("urls") { .Some(u) => u.to_owned(), .None => blod.Val.empty_obj() }
         urls.set(which, if is_set(body, "url") { .Some(at(body, ["url"])) } else { .None })
         raw.set("urls", .Some(urls))
-        if !is_set(raw, "origin") { raw.set("origin", .Some(origin_of(hub))) }
+        if !is_set(raw, "origin") { raw.set("origin", .Some(home.clone())) }
         if raw == meta.raw { return }
         refresh_auth(mut k, mut c, meta, mut raw)?
         if put_meta(mut c, meta, begin, raw, [], [])? is .Some(_) { return }

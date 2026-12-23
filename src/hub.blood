@@ -76,12 +76,13 @@ pub struct Config {
     pub host: u32
     pub port: u16
     pub site_port: u16
+    /// The addresses that clients use, for the API and for HTTP actions. `{}` in the host stands for the
+    /// name of the deployment. A host that fits names the deployment a request is for.
+    pub url: str
     pub site_url: str
     pub workers: u64
     /// The deployment served when nothing in the request names one.
     pub deployment: str
-    /// `NAME.DOMAIN` is the host of deployment `NAME`. Empty if deployments have no hosts of their own.
-    pub domain: str
 }
 
 pub fn Hub.send(h: Hub, move o: blod.net.Out) {

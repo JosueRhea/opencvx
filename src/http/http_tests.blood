@@ -99,14 +99,15 @@ test "a key works for its own deployment only" {
 }
 
 test "the host names the deployment" {
-    let of = request("GET", "/", [("host", "Happy-Cat.Blod.dev:443")])
-    assert name_in_host(of, "blod.dev") == .Some("happy-cat")
-    assert name_in_host(of, "other.dev") is .None && name_in_host(of, "") is .None
-    assert name_in_host(request("GET", "/", [("host", "blod.dev")]), "blod.dev") is .None
-    assert name_in_host(request("GET", "/", [("host", ".blod.dev")]), "blod.dev") is .None
+    let of = "Happy-Cat.Blod.dev:443"
+    assert name_in_host(of, "https://{}.blod.dev") == .Some("happy-cat")
+    assert name_in_host(of, "http://{}.BLOD.dev:80/x") == .Some("happy-cat")
+    assert name_in_host("api-a.b", "http://api-{}.b") == .Some("a")
+    assert name_in_host(of, "https://{}.other.dev") is .None && name_in_host(of, "") is .None && name_in_host(of, "https://blod.dev") is .None
+    assert name_in_host("blod.dev", "https://{}.blod.dev") is .None && name_in_host(".blod.dev", "https://{}.blod.dev") is .None
 }
 
-priv fn url(target: str, headers: [(str, str)]) -> str { url_of(request("GET", target, headers), 80) ?? "none" }
+priv fn url(target: str, headers: [(str, str)]) -> str { url_of(request("GET", target, headers), "own:80") ?? "none" }
 
 test "the URL an HTTP action sees" {
     assert url("/http/x?a=%20", [("host", "A.b:80")]) == "http://a.b/x?a=%20"
@@ -148,9 +149,9 @@ test "nothing a client writes traps a reader" (seed: u64) {
         let _ = try { check_path(s)?.len() } catch { blod.ApiError { .. } => 0 }
         let r = request("GET", "/$s", [("convex-client", s.clone()), ("host", s.clone()), ("forwarded", s.clone())])
         let _ = try { client_of(r, .Some(s.clone()))?.age() is .None } catch { blod.ApiError { .. } => false }
-        let _ = url_of(request("GET", "/http/$s", [("host", s.clone())]), 1)
+        let _ = url_of(request("GET", "/http/$s", [("host", s.clone())]), s)
         let _ = plan(r)
-        let _ = name_in_host(r, "a")
+        let _ = name_in_host(s, "http://a{}b")
         let _ = try { query_by_get(r)?.body.len() } catch { blod.ApiError { .. } => 0 }
     }
 }

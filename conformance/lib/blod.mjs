@@ -1,9 +1,12 @@
-// Starts blod with a deployment in a database of its own, on the development Postgres.
+// Starts blod with a deployment in a database of its own, on the development Postgres. With
+// BLOD_NODES=3 it is three nodes, and each request goes to the next one.
 import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import pg from "pg";
 import { ROOT, track, waitFor } from "./targets.mjs";
+import { freePorts } from "./proxy.mjs";
+import { balancer } from "../../cluster-tests/lib/balancer.mjs";
 
 const repo = path.resolve(ROOT, "..");
 const bin = process.env.BLOD_BIN ?? path.join(repo, "bin/blod");
@@ -26,19 +29,23 @@ export async function startBlod({ port, sitePort, log = "blod" }) {
   const db = `${server}/${database}?sslmode=disable`;
   const adminKey = execFileSync(bin, ["deployment", "create", name, "--db", db]).toString().trim();
   const siteUrl = `http://127.0.0.1:${sitePort}`;
-  const args = ["serve", "--db", db, "--port", `${port}`, "--site-port", `${sitePort}`, "--site-url", siteUrl, "--deployment", name];
+  const count = +(process.env.BLOD_NODES ?? 1);
+  const ports = count > 1 ? await freePorts(2 * count) : [port, sitePort];
+  const args = ["serve", "--db", db, "--url", `http://127.0.0.1:${port}`, "--site-url", siteUrl, "--deployment", name, ...(count > 1 ? ["--workers", "4"] : [])];
   fs.mkdirSync(path.join(ROOT, ".oracle"), { recursive: true });
-  const p = track(spawn(bin, args, { env: { ...process.env, BLOD_ALLOW_PRIVATE_FETCH: "1" }, stdio: ["ignore", "pipe", "pipe"] }), path.join(ROOT, `.oracle/${log}.log`));
-  await waitFor(`http://127.0.0.1:${port}/version`, 20000, p.status);
+  const nodes = Array.from({ length: count }, (_, i) => track(spawn(bin, [...args, "--port", `${ports[i]}`, "--site-port", `${ports[count + i]}`], { env: { ...process.env, BLOD_ALLOW_PRIVATE_FETCH: "1" }, stdio: ["ignore", "pipe", "pipe"] }), path.join(ROOT, `.oracle/${log}${i ? `-${i}` : ""}.log`)));
+  await Promise.all(nodes.map((p, i) => waitFor(`http://127.0.0.1:${ports[i]}/version`, 20000, p.status)));
+  const balancers = count > 1 ? [await balancer(ports.slice(0, count), port), await balancer(ports.slice(count), sitePort)] : [];
   return {
     name: "blod",
     url: `http://127.0.0.1:${port}`,
     siteUrl,
     adminKey,
-    log: p.log,
-    status: p.status,
+    log: nodes[0].log,
+    status: () => nodes.map((p) => p.status()).find(Boolean) ?? null,
     stop() {
-      p.child.kill("SIGKILL");
+      for (const b of balancers) b.stop();
+      for (const p of nodes) p.child.kill("SIGKILL");
       return sql(`DROP DATABASE ${database} WITH (FORCE)`);
     },
   };

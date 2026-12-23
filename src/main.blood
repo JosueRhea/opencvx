@@ -1,7 +1,7 @@
 /// `blod serve` runs a node; `blod deployment create NAME` prints a new deployment's admin key.
 namespace blod
 
-const USAGE: str = "usage: blod serve [--db URL] [--port N] [--site-port N] [--site-url URL] [--workers N] [--deployment NAME] [--domain DOMAIN]\n       blod deployment create NAME [--db URL]\n"
+const USAGE: str = "usage: blod serve [--db URL] [--port N] [--site-port N] [--url URL] [--site-url URL] [--workers N] [--deployment NAME]\n       blod deployment create NAME [--db URL]\n"
 
 /// The value after `--name`.
 priv fn option(name: str, otherwise: str) -> str needs { std.sys.Env } {
@@ -24,8 +24,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns
                 let port = std.num.parse_u64(option("--port", "3210")) ?? 3210
                 let site = std.num.parse_u64(option("--site-port", "3211")) ?? 3211
                 let config = Config {
-                    db, host: 0x7f000001, port: port.to_u16(), site_port: site.to_u16(), site_url: option("--site-url", "http://127.0.0.1:$site")
-                    workers: std.num.parse_u64(option("--workers", "10")) ?? 10, deployment: option("--deployment", ""), domain: option("--domain", "")
+                    db, host: 0x7f000001, port: port.to_u16(), site_port: site.to_u16(), url: option("--url", "http://127.0.0.1:$port"), site_url: option("--site-url", "http://127.0.0.1:$site")
+                    workers: std.num.parse_u64(option("--workers", "10")) ?? 10, deployment: option("--deployment", "")
                 }
                 provide { std.tasks.PoolTasks } { serve(move config)? }
                 0

@@ -28,20 +28,35 @@ pub fn Finder.named(mut f: Finder, mut c: blod.store.Db, name: str) -> Option<bl
     found
 }
 
-/// `NAME` if the request went to `NAME.DOMAIN`.
-priv fn name_in_host(r: blod.net.Request, domain: str) -> Option<str> {
-    if domain == "" { return .None }
-    let host = (r.header("host") ?? return .None).to_owned().ascii_lower_str()
-    if (try host.rfind(":")).ok() is .Some(at) { host = host[0..at].clone() }
-    let tail = ".${domain.ascii_lower_str()}"
-    if host.len() <= tail.len() || !host.ends_with(tail) { return .None }
-    .Some(host[0..host.len() - tail.len()].clone())
+/// What stands for `{}` of `url`, such as `https://{}.example.com`, in the host of a request.
+priv fn name_in_host(host: str, url: str) -> Option<str> {
+    let pattern = host_of(authority(url))
+    let hole = pattern.find("{}") ?? return .None
+    let name = host_of(host)
+    let head: str = pattern[0..hole].clone()
+    let tail: str = pattern[hole + 2..].clone()
+    if name.len() <= head.len() + tail.len() || !name.starts_with(head) || !name.ends_with(tail) { return .None }
+    .Some(name[head.len()..name.len() - tail.len()].clone())
+}
+
+/// `HOST:PORT` of a URL.
+priv fn authority(url: str) -> str {
+    let from = if (try url.find("://")).ok() is .Some(at) { at + 3 } else { 0 }
+    let end = url.find_from("/", from) ?? url.len()
+    url[from..end].clone()
+}
+
+/// The host of `HOST:PORT`.
+priv fn host_of(s: str) -> str {
+    let host: str = s.clone().ascii_lower_str()
+    let port = host.rfind(":") ?? return host
+    host[0..port].clone()
 }
 
 /// The deployment `r` is for: the one its host names, else the one its admin key names, else the
 /// node's own. The key proves nothing yet.
 pub fn Finder.find(mut f: Finder, hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request, key: Option<str>) -> blod.store.Deployment needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
-    if name_in_host(r, hub.config.domain) is .Some(name) {
+    if name_in_host((r.header("host") ?? "").to_owned(), if r.site { hub.config.site_url } else { hub.config.url }) is .Some(name) {
         return f.named(mut c, name)? ?? fail no_instance()
     }
     if key is .Some(k) && (try k.find("|")).ok() is .Some(bar) {
