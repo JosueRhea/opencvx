@@ -211,3 +211,11 @@ priv fn push_floats(mut out: std.bytes.Bytes, v: blod.Val) {
         other => out.push_str(other.json())
     }
 }
+
+/// The answer to `1.0/actions/vectorSearch` as of `at`.
+priv fn vector_search(mut c: blod.store.Db, meta: blod.store.Meta, call: blod.Call, at: u64, args: str) -> Result<str, blod.UdfError> needs { Env } fails { blod.StoreError } {
+    try { .Ok(blod.data.nearest(mut c, meta, call.dep, call.component, at, args)?) } catch {
+        blod.UdfError { message, data } => .Err(blod.UdfError { message, data })
+        _ => ?
+    }
+}

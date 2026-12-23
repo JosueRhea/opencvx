@@ -96,6 +96,9 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
         "/api/run/*" => .Some(call_by_path(hub, mut k, mut c, mut f, r)?)
         "/api/run_test_function" => .Some(run_test_function(hub, mut k, mut c, mut f, r)?)
         "/api/shapes2" => .Some(shapes(hub, mut k, mut c, mut f, r)?)
+        // Only actions in Node.js call this, with a token. Until those exist nobody has one, and without one
+        // the reference answers like this whatever the request is. `blod.data.nearest` does the work.
+        "/api/actions/vector_search" => fail internal()
         "/api/delete_tables" => {
             let d = administered(hub, mut c, mut f, r)?
             blod.data.delete_tables(mut k, mut c, d.id, unpacked(r)?)?

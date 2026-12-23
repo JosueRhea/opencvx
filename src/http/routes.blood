@@ -41,7 +41,7 @@ priv fn bare(move path: str, move methods: str) -> Route { Route { path, methods
 priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", size: .Site, slow: true, cors: false } }
 
 /// The first that fits counts.
-const ROUTES: [Route; 45] = [
+const ROUTES: [Route; 46] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -56,6 +56,8 @@ const ROUTES: [Route; 45] = [
     api("/api/shapes2", "GET,HEAD", .None, false)
     api("/api/public_openapi.json", "GET,HEAD", .None, false)
     api("/api/dashboard_openapi.json", "GET,HEAD", .None, false)
+    // search
+    api("/api/actions/vector_search", "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", .Small, true)
     // deploy
     api("/api/get_config_hashes", "POST", .Large, false)
     api("/api/deploy2/evaluate_schema", "POST", .Push, true)

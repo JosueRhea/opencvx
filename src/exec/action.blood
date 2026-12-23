@@ -413,6 +413,7 @@ priv fn action_call(mut k: Caches, mut c: blod.store.Db, call: blod.Call, ask: A
         "1.0/actions/query" => (.Query, "runQuery")
         "1.0/actions/mutation" => (.Mutation, "runMutation")
         "1.0/actions/action" => (.Action, "runAction")
+        "1.0/actions/vectorSearch" => return .Now(vector_search(mut c, meta, call, last, ask.args)?)
         "1.0/getUserIdentity" => return .Now(.Ok(identity_json(call.caller)))
         "1.0/getRequestMetadata" => return .Now(.Ok(request_json(call)))
         _ => return .Now(try { about_call(meta, call, ask.op, ask.args)?.ok_or(refusal("Unknown async operation ${ask.op}")) } catch { e => .Err(e) })

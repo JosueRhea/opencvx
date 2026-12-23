@@ -1,0 +1,104 @@
+/// `ctx.vectorSearch`, which only actions have. It belongs to no transaction and sees what is committed.
+namespace blod.data
+
+/// What the reference says when a request makes no sense to it.
+const NO_ANSWER: str = "Your request couldn't be completed. Try again later."
+const NEAREST: u64 = 10
+
+/// `q.eq(field, value)`.
+priv struct Condition { field: str, value: Option<blod.Val> }
+
+/// Answers `1.0/actions/vectorSearch`, called with `args` in `component`, as of `at`.
+pub fn nearest(mut c: blod.store.Db, meta: blod.store.Meta, dep: u64, component: str, at: u64, args: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let raw = try { raw_json(args)? } catch { blod.BadValue { .. } => fail refuse(NO_ANSWER) }
+    let q = match raw.field("query") { .Some(q) => q.to_owned(), .None => fail refuse(NO_ANSWER) }
+    let numbers = read_numbers(q)?
+    let limit: Option<u64> = match q.field("limit") {
+        .Some(v) => if v is .Null { .None } else { try { .Some(json_count(v)?) } catch { Mistyped { .. } => fail refuse(NO_ANSWER) } }
+        .None => .None
+    }
+    if limit is .Some(n) && n > 0xffff_ffff { fail refuse(NO_ANSWER) }
+    let name = try { text_or(wanted(q, "indexName")?)? } catch { blod.BadValue { .. } => fail refuse(NO_ANSWER) }
+    let filter: Option<Expr> = match q.field("expressions") { .Some(e) => if e is .Null { .None } else { .Some(read_filter(e)?) }, .None => .None }
+    let (table, index) = try { index_name(name)? } catch { blod.BadValue { why } => fail refuse(why) }
+    let conditions: Vec<Condition> = []
+    if filter is .Some(e) { gather(e, mut conditions)? }
+    // A number too large for the index becomes a null on the reference's way to it.
+    if numbers.any({ n => !std.f32.is_finite(n) }) { fail refuse("invalid type: null, expected f32") }
+
+    let (ix, def, number) = match search_index(meta, component, table, index, .Vector)? {
+        .NoTable => return "{\"results\":[]}"
+        .Other => fail refuse(NO_ANSWER)
+        .Ready { index: x, number, .. } => (x.ix, x.def.clone(), number)
+    }
+    if numbers.len() > blod.search.MAX_SIZE { fail refuse("Expected a vector with dimensions ${blod.search.MAX_SIZE}, received ${numbers.len()}.") }
+    let most = limit ?? NEAREST
+    if most > blod.search.MAX_NEAREST { fail refuse("Vector queries can fetch at most ${blod.search.MAX_NEAREST} results, requested $most.") }
+    let filters: Vec<u64> = []
+    let unknown: Option<str> = .None
+    for x in conditions {
+        let .Some(i) = def.filters.find_index({ f => f == x.field }) else {
+            if match unknown { .Some(u) => x.field < u, .None => true } { unknown = .Some(x.field.clone()) }
+            continue
+        }
+        let hash = value_hash(i, x.value)
+        if !filters.contains(hash) { filters.push(hash) }
+    }
+    if unknown is .Some(f) { fail refuse("Vector query against $name contains a filter on ${quoted(f)} but that field isn't indexed for filtering in `filterFields`.") }
+    if filters.len() > blod.search.MAX_VALUES { fail refuse("Vector query against $name has too many conditions. Max: ${blod.search.MAX_VALUES} Actual: ${filters.len()}") }
+    if numbers.len() != def.size.to_u64() { fail refuse("Expected a vector with dimensions ${def.size}, received ${numbers.len()}.") }
+
+    let found = blod.store.search(mut c, blod.store.Search { dep, ix, at, what: .Vector { q: blod.search.VectorQuery { numbers, limit: most, filters } } })?
+    let out = "{\"results\":["
+    for i in 0..found.near.len() {
+        let n = found.near[i]
+        if i > 0 { out.push(",") }
+        out.push("{\"_id\":\"${blod.DocId { table: number, raw: n.id.raw() }.encode()}\",\"_score\":")
+        if std.f32.is_finite(n.score) { out.push_f64_shortest(n.score.to_f64()) } else { out.push("null") }
+        out.push("}")
+    }
+    out.push("]}")
+    out
+}
+
+priv fn read_numbers(q: blod.Val) -> Vec<f32> fails { blod.UdfError } {
+    let out: Vec<f32> = []
+    let .Some(v) = q.field("vector") else { fail refuse(NO_ANSWER) }
+    let .List(items) = v else { fail refuse(NO_ANSWER) }
+    for x in items { if x is .Num(n) { out.push(n.to_f32()) } else { fail refuse(NO_ANSWER) } }
+    out
+}
+
+/// Reads the filter. The reference tells only of a bad field path, and only if the rest makes sense.
+priv fn read_filter(v: blod.Val) -> Expr fails { blod.UdfError } {
+    try { read_expr(v)? } catch { blod.BadValue { why } => fail refuse(if bad_field(v) is .Some(p) && p == why { why } else { NO_ANSWER }) }
+}
+
+/// What is wrong with the first bad field path in a filter.
+priv fn bad_field(v: blod.Val) -> Option<str> {
+    match v {
+        .List(items) => { for x in items { if bad_field(x) is .Some(why) { return .Some(why) } } }
+        .Obj(fields) => { for f in fields {
+            if f.key == "$$literal" { continue }
+            if f.key == "$$field" && f.val is .Str(path) { return path_error(path) }
+            if bad_field(f.val) is .Some(why) { return .Some(why) }
+        } }
+        _ => ()
+    }
+    .None
+}
+
+/// Takes apart `q.or` and `q.eq`. A document has to meet any one of the conditions.
+priv fn gather(e: Expr, mut into: Vec<Condition>) fails { blod.UdfError } {
+    match e {
+        .Op { op, args } => match op {
+            .Or => { for a in args { gather(a, mut into)? } }
+            .Eq => {
+                if args[0] is .Field(f) && args[1] is .Literal(v) { into.push(Condition { field: f.clone(), value: v.clone() }) }
+                else { fail refuse("`q.eq` must take a field path as its first argument and a value as its second") }
+            }
+            _ => fail refuse("Filters should be a combination of `q.eq` and `q.or`.")
+        }
+        _ => fail refuse("Filters should be a combination of `q.eq` and `q.or`.")
+    }
+}
