@@ -43,7 +43,7 @@ are not enough, nodes keep trying for 20 seconds, and then requests fail.
 - A fresh node has 45 MB, and grows by about **20 MB per worker** as they get to work.
 - Functions can need much more: each may use 96 MB of JavaScript heap at a time, and a worker keeps up to 8 warm contexts. A search
   index is kept in memory too, up to 1 GB for all of them. During the conformance suite, with many apps and large values, a node
-  reached 2 GB.
+  with 10 workers reached 2.9 GB on Linux. Running the same load again and again, it levels off: these are caches, not a leak.
 - So give a node **2 GB plus 100 MB per worker**, and an alarm before that. A node that the kernel kills loses no acknowledged write, but every
   client has to reconnect.
 
