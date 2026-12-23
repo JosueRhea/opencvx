@@ -59,8 +59,9 @@
       where = `${at[0]}:${at[1]}:${at[2]}`;
     }
     const fn = s.getFunctionName(), found = s.getMethodName();
-    // The reference's engine finds a method only under the function's own name.
-    const method = fn?.replace(/^[gs]et /, "") === found ? found : null;
+    // The reference's engine finds a method only under the function's own name, or the end of one that it made
+    // up, such as `e.invoke`.
+    const method = fn?.replace(/^([gs]et |.*\.)/, "") === found ? found : null;
     const what = s.isConstructor() ? `new ${fn || "<anonymous>"}` : s.isToplevel() ? fn || "<anonymous>" : fn ? (method && !fn.endsWith("<computed>") ? `${fn} [as ${method}]` : fn) : "<anonymous>";
     return `${s.isAsync() ? "async " : ""}${what} (${where})`;
   };
