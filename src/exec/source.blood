@@ -24,7 +24,7 @@ priv fn push_module(mut pack: Vec<u8>, path: str, source: str) {
 
 /// Runs the default export of `source`, a query, as if it were deployed as module `call.path`.
 /// What it reads is current, and nothing is cached or written.
-pub fn run_source(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, source: str, source_map: Option<str>) -> blod.Outcome needs { Env } fails { blod.StoreError, blod.ApiError } {
+pub fn run_source(mut k: Caches, mut c: blod.store.Db, home: blod.Val, asked: blod.Call, source: str, source_map: Option<str>) -> blod.Outcome needs { Env } fails { blod.StoreError, blod.ApiError } {
     let call = with_request_id(asked)?
     let (path, _) = split_path(call.path)
     if source.len() > MAX_SOURCE { fail wrong_source("InvalidModules", "The module is too large") }
@@ -37,6 +37,8 @@ pub fn run_source(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, source:
     let (begin, meta_ts) = blod.store.latest(mut c, call.dep)?
     load_meta(mut k, mut c, call.dep, begin, meta_ts)?
     let meta: blod.store.Meta = match k.metas.get_view(call.dep) { .Some(m) => m.to_owned(), .None => fail vanished() }
+    meta = blod.deploy.with_origin(meta, home)
+    if standstill(meta) is .Some(why) { return Settled { ran: Ran { result: .Err(refused(why)) }, ts: begin }.outcome(call) }
     let env = environment(meta, call.component)
     let about = about_source(mut k, pack, path, env)?
     // The hash of the code is its name, so equal code of two deployments must not share one.

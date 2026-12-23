@@ -124,13 +124,17 @@ priv fn start_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Val
     start_definitions(mut k, mut c, meta, mut all, read_node_wish(body)?, blod.store.flag_of(body, "forCodegen"), only_evaluate || blod.store.flag_of(body, "dryRun"), only_evaluate)?
 }
 
-/// The metadata, with the addresses that a deployment lacks before its first push.
 priv fn settled(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Val, dep: u64) -> (u64, blod.store.Meta) needs { blod.exec.Env } fails { blod.StoreError } {
     let (begin, meta) = snapshot(mut k, mut c, dep)?
-    if is_set(meta.raw, "origin") { return (begin, meta) }
+    (begin, with_origin(meta, home))
+}
+
+/// The metadata, with the addresses that a deployment lacks before its first push.
+pub fn with_origin(meta: blod.store.Meta, home: blod.Val) -> blod.store.Meta {
+    if is_set(meta.raw, "origin") { return meta.clone() }
     let raw = meta.raw.clone()
     raw.set("origin", .Some(home.clone()))
-    (begin, blod.store.Meta.read(dep, raw, meta.ts))
+    blod.store.Meta.read(meta.dep, raw, meta.ts)
 }
 
 priv fn start_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, meta: blod.store.Meta, mut all: Vec<Definition>, wish: NodeWish, codegen: bool, dry: bool, only_evaluate: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {

@@ -319,5 +319,5 @@ priv fn run_test_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.st
         .None => ""
     }
     let call = blod.Call { dep: d.id, component, path, kind: .Query, args, caller: .Admin(.None), request_id: new_request_id(), allow_internal: true, journal: .None, via: blod.Via { by: "Tester" } }
-    outcome_answer(blod.exec.run_source(mut k, mut c, call, text_at(module, 1), opt_text_at(module, 2))?, format)
+    outcome_answer(blod.exec.run_source(mut k, mut c, blod.deploy.origin_of(hub, d.name), call, text_at(module, 1), opt_text_at(module, 2))?, format)
 }
