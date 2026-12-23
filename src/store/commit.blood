@@ -16,7 +16,6 @@ priv struct Request {
     dep: u64
     begin: u64
     reads: Vec<blod.KeyRange>
-    wall: u64
     token: [u8; 16]
     /// What the log will say was touched.
     keys: Vec<u8>
@@ -64,7 +63,7 @@ priv struct Trouble { why: str, sent: bool, again: bool }
 
 priv fn array_inside(p: str) -> str { p[1..p.len() - 1].clone() }
 
-priv fn request(txn: blod.Txn, entries: [Entry], wall: u64, token: [u8; 16]) -> Request {
+priv fn request(txn: blod.Txn, entries: [Entry], token: [u8; 16]) -> Request {
     let tablets: Vec<u64> = []
     let ids: Vec<Vec<u8>> = []
     let bodies: Vec<Option<str>> = []
@@ -122,7 +121,6 @@ priv fn request(txn: blod.Txn, entries: [Entry], wall: u64, token: [u8; 16]) -> 
         dep: txn.dep
         begin: txn.begin
         reads: txn.reads.clone()
-        wall
         token
         keys: pack_keys(entries)
         docs: tablets.len()
@@ -162,7 +160,7 @@ priv fn stamped(d: Draft, r: Request, ts: u64) -> Request {
         let .Some(remake) = def else { continue }
         for w in txn.writes { if w.id == e.id && w.new is .Some(v) { e.search = .Some(SearchRow { body: remake.body(v), remake: .None }) } }
     }
-    request(txn, entries, r.wall, r.token)
+    request(txn, entries, r.token)
 }
 
 /// What a document adds to its table: one, and its size.
@@ -172,9 +170,9 @@ priv fn weight(d: Option<blod.Val>) -> (i64, i64) {
 
 /// Validates and writes `txn`, returning its commit timestamp. Any node may call this at any time:
 /// the deployment's row lock is what orders commits. It rides out restarts and lost connections.
-/// When it fails with `unknown`, even a long search could not find out whether it happened.
-pub fn commit(mut c: Db, txn: blod.Txn, entries: [Entry], wall_ns: u64, token: [u8; 16]) -> u64 needs { Io } fails { blod.StoreError, blod.Conflict } {
-    let r = request(txn, entries, wall_ns, token)
+/// The caller's idea of the time counts for nothing. When it fails with `unknown`, even a long search could not find out whether it happened.
+pub fn commit(mut c: Db, txn: blod.Txn, entries: [Entry], _wall_ns: u64, token: [u8; 16]) -> u64 needs { Io } fails { blod.StoreError, blod.Conflict } {
+    let r = request(txn, entries, token)
     let fate = commit_grouped(mut c, move r)
     match fate {
         .Done(ts) => ts
@@ -246,10 +244,14 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
     add(mut first, LOG_AFTER, [int(dep), int(after), int(MAX_LOG_ROWS)])
     add(mut first, FLOOR, [int(dep), bytea([0u8; 16])])
     add(mut first, CURRENT_META, [int(dep), bytea([0u8; 16])])
+    // One node whose clock is ahead would push everybody's timestamps into the future, and what one that
+    // is behind writes could be older than the window at once.
+    add(mut first, "SELECT clock_ns()", [])
     let seen = before_commit(mut c, move first)?
     if seen[1].rows.len() == 0 { roll_back(mut c); fail Trouble { why: NO_DEPLOYMENT, sent: false, again: false } }
     let last = num(seen[1], 0, 0)
     let low = num(seen[3], 0, 0)
+    let now = num(seen[5], 0, 0)
     let log = log_rows(seen[2])
     let upto = if log.len() == 0 { last } else { log[log.len() - 1].ts }
     learn(c.node, dep, std.num.max(after, low), upto, move log)
@@ -267,7 +269,7 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
             fates.push(.Conflict(table.clone()))
             continue
         }
-        ts = std.num.max(ts + 1, rs[i].wall)
+        ts = std.num.max(ts + 1, now)
         if rs[i].draft is .Some(d) {
             let r = stamped(d, rs[i], ts)
             group.add(r, ts)
