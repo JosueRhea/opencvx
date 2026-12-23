@@ -111,11 +111,14 @@ async function runAll(list, start, echo, [port, sitePort, proxyPort], log, tampe
         write: (p, s) => fs.writeFileSync(p, s),
         zipList: (p) => { const b = fs.readFileSync(p); const names = []; for (let i = 0; (i = b.indexOf("PK\x01\x02", i, "latin1")) >= 0; i += 4) names.push(b.toString("utf8", i + 46, i + 46 + b.readUInt16LE(i + 28))); return names.sort(); },
       };
+      // Whoever waits for a server that is gone, killed for want of memory for example, would wait for ever.
+      let watch;
+      const over = new Promise((_, no) => (watch = setInterval(() => { if (target.status()) no(new Error("the backend died")); else if (Date.now() - t0 > 300_000) no(new Error("took more than five minutes")); }, 500)));
       try {
-        await fn(t);
+        await Promise.race([fn(t), over]);
       } catch (e) {
         lines.push(["scenario aborted", String(e?.message ?? e).slice(0, 400)]);
-      }
+      } finally { clearInterval(watch); }
       if (target.status()) lines.push(["backend died", target.status()]);
       out[name] = lines;
       timing[name] = Date.now() - t0;
