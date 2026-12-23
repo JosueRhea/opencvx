@@ -1,0 +1,118 @@
+namespace blod.store
+
+/// One write of the test: of document `k` in one of two tables, or its deletion.
+priv fn past_write(mut c: Db, meta: Meta, begin: u64, k: u64, value: Option<u64>) -> blod.DocWrite needs { Io } fails { blod.StoreError } {
+    let tablet = T + (k % 2).to_u32()
+    let old = get(mut c, meta.dep, tablet, doc_id(k).raw, begin)?
+    blod.DocWrite { tablet, id: doc_id(k), old, new: match value { .Some(n) => .Some(a_doc(k, k % 7, n)), .None => .None } }
+}
+
+priv fn told(v: Version) -> str { "${v.ts} ${v.tablet} ${v.id.encode()} ${match v.doc { .Some(d) => d.json(), .None => "gone" }}" }
+
+/// Follows the log in stretches of `most` documents or `bytes`.
+priv fn followed(mut c: Db, dep: u64, from: u64, most: u64, bytes: u64) -> Vec<str> needs { Io, std.test.Asserts } fails { blod.StoreError, Gone } {
+    let out: Vec<str> = []
+    let at = from
+    let upto = latest(mut c, dep)?.0
+    let tablets: Set<u32> = Set.new()
+    let _ = tablets.insert(T)
+    loop {
+        let s = changes(mut c, dep, at, upto, tablets, most, bytes)?
+        assert s.through > at || !s.more
+        for v in s.rows {
+            assert v.ts > at && v.ts <= s.through
+            out.push(told(v))
+        }
+        at = s.through
+        if !s.more { break }
+    }
+    assert at == upto
+    out
+}
+
+priv fn check_past(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError, Gone } {
+    let _ = push_meta(mut c, dep, meta_text(PLAIN))?
+    let meta = current(mut c, dep)?
+    // The second table is not in the metadata, but its rows are in the log as well.
+    let raw = meta.raw.clone()
+    raw = parse_doc(meta.raw.json().replace("\"t\":{", "\"u\":{\"tablet\":17,\"number\":10001,\"indexes\":{}},\"t\":{"))?
+    let _ = push_meta(mut c, dep, raw.json())?
+    meta = current(mut c, dep)?
+    let start = latest(mut c, dep)?.0
+    let want: Vec<Vec<str>> = []
+    let alive: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    let middle = 0u64
+    let then: std.BTreeMap<u64, u64> = std.BTreeMap.new()
+    for round in 0..60u64 {
+        let begin = latest(mut c, dep)?.0
+        let writes: Vec<blod.DocWrite> = []
+        let n = if round % 9 == 0 { 40 } else { round % 5 + 1 }
+        for i in 0..n {
+            let k = (round * 13 + i * 3) % 101
+            if writes.any({ w => w.id == doc_id(k) }) { continue }
+            let value: Option<u64> = if (round + i) % 4 == 3 { .None } else { .Some(round * 1000 + i) }
+            let w = past_write(mut c, meta, begin, k, value)?
+            if w.old is .None && w.new is .None { continue }
+            writes.push(w)
+            if k % 2 == 0 { if value is .Some(v) { alive.insert(k, v) } else { let _ = alive.remove(k) } }
+        }
+        let ts = try { put_all(mut c, meta, begin, [meta_range()], writes)? } catch { blod.Conflict { .. } => fail blod.StoreError { why: "a conflict", unknown: false }, _ => ? }
+        let rows: Vec<Version> = []
+        for w in writes { if w.tablet == T { rows.push(Version { ts, tablet: T, id: w.id, doc: w.new.clone() }) } }
+        rows.sort_by({ a, b => blod.cmp_bytes(a.id.raw, b.id.raw) })
+        want.push([])
+        for v in rows { want[want.len() - 1].push(told(v)) }
+        if round == 30 {
+            middle = ts
+            for k in 0..101u64 { if alive.get_cloned(k) is .Some(v) { then.insert(k, v) } }
+        }
+    }
+    let all: Vec<str> = []
+    for w in want { for x in w { all.push(x.clone()) } }
+    for limit in [(1u64, 1_000_000u64), (7, 1_000_000), (128, 1_000_000), (100_000, 1_000_000), (100_000, 1), (100_000, 700), (30, 300)] {
+        assert followed(mut c, dep, start, limit.0, limit.1)? == all
+    }
+    // A table as it was, whatever the pages.
+    for limit in [(1u64, 1_000_000u64), (3, 1_000_000), (1000, 1_000_000), (1000, 1), (1000, 200)] {
+        for when in [(middle, true), (latest(mut c, dep)?.0, false)] {
+            let seen: Vec<u64> = []
+            let after: Option<blod.DocId> = .None
+            loop {
+                let (rows, more) = table_page(mut c, dep, T, 10001, after, when.0, limit.0, limit.1)?
+                for v in rows {
+                    assert v.ts <= when.0
+                    let d = v.doc ?? .Null
+                    let k = v.id.raw[0].to_u64()
+                    assert num_of(d, "n") == ((if when.1 { then.get_cloned(k) } else { alive.get_cloned(k) }) ?? 0)
+                    seen.push(k)
+                    after = .Some(v.id)
+                }
+                if !more { break }
+            }
+            assert seen.len() == (if when.1 { then.len() } else { alive.len() })
+            for i in 1..seen.len() { assert seen[i - 1] < seen[i] }
+        }
+    }
+    // What is kept for a follower stays, and what is swept is not passed over in silence.
+    follow_from(mut c, dep, middle)?
+    follow_from(mut c, dep, middle + 1)?
+    assert tally(mut c, "docs WHERE tbl = 3 AND body LIKE '%pin%'")? == 1
+    while !housekeep(mut c, dep, 0, std.sys.Clock.now() + 60_000_000_000)? {}
+    assert floor(mut c, dep)? == middle
+    let _ = followed(mut c, dep, middle, 7, 1_000_000)?
+    let early = try { let _ = followed(mut c, dep, start, 7, 1_000_000)?; false } catch { Gone {} => true, _ => ? }
+    assert early
+    let old = try { let _ = table_page(mut c, dep, T, 10001, .None, middle - 1, 7, 1000)?; false } catch { Gone {} => true, _ => ? }
+    assert old
+}
+
+test "the log and old tables are read without gaps, in pages of any size" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let url = rig()?
+        let c = connect(url)?
+        let r: Result<(), blod.StoreError> = try { .Ok(check_past(mut c, create_deployment(mut c, "d", [1], first_meta())?.id)?) } catch { Gone {} => .Err(blod.StoreError { why: "gone", unknown: false }), blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+        c.close()
+        drop_rig(url)?
+        r?
+    }
+}

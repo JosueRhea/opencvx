@@ -1,0 +1,265 @@
+/// The bodies of requests. They are read piece by piece from the text, because an import can be
+/// large, and because errors name the place where something is wrong.
+namespace blod.streaming
+
+/// Goes through JSON that is known to be correct.
+struct Reader {
+    b: [u8]
+    at: u64 = 0
+    /// Where in the value the reader is, for errors.
+    path: Vec<str> = []
+}
+
+/// A value is not what was expected. `at` counts the bytes before the reported position.
+struct Wrong { why: str, at: u64 }
+
+priv fn wrong(at: u64, why: str) -> Wrong { Wrong { why: why.clone(), at } }
+
+/// Whether a byte belongs to a number, `true`, `false` or `null`.
+priv fn is_plain(x: u8) -> bool { x != ',' && x != '}' && x != ']' && x > ' ' }
+
+/// The first byte of the next value or sign, or 0 at the end.
+fn Reader.peek(mut r: Reader) -> u8 {
+    while r.at < r.b.len() && r.b[r.at] <= ' ' { r.at += 1 }
+    if r.at < r.b.len() { r.b[r.at] } else { 0 }
+}
+
+/// Goes past one value. It counts brackets, so depth costs no stack.
+fn Reader.pass(mut r: Reader) {
+    let open = 0u64
+    loop {
+        let x = r.peek()
+        match x {
+            0 => return
+            '"' => {
+                r.at += 1
+                while r.at < r.b.len() && r.b[r.at] != '"' { r.at += if r.b[r.at] == '\\' { 2 } else { 1 } }
+                r.at = std.num.min(r.at + 1, r.b.len())
+            }
+            '{' | '[' => { open += 1; r.at += 1 }
+            '}' | ']' => { open -= std.num.min(open, 1); r.at += 1 }
+            ',' | ':' => r.at += 1
+            _ => while r.at < r.b.len() && is_plain(r.b[r.at]) { r.at += 1 }
+        }
+        if open == 0 { return }
+    }
+}
+
+/// The next value, whole.
+fn Reader.tree(mut r: Reader) -> blod.Val fails { Wrong } {
+    let _ = r.peek()
+    let from = r.at
+    r.pass()
+    try { blod.http.parse_json(r.b[from..r.at])? } catch { blod.BadValue { why } => fail wrong(r.at, why) }
+}
+
+/// The error for a value of the wrong type.
+fn Reader.unlike(mut r: Reader, expected: str) -> Wrong {
+    let x = r.peek()
+    let from = r.at
+    if x == '{' { return wrong(from, "invalid type: map, expected $expected") }
+    if x == '[' { return wrong(from, "invalid type: sequence, expected $expected") }
+    let v: blod.Val = r.tree() ?? .Null
+    let text = std.text.from_utf8_lossy(r.b[from..r.at])
+    let what = match v {
+        .Null => "null"
+        .Bool(b) => "boolean `$b`"
+        .Str(s) => "string ${blod.http.debug(s)}"
+        .Int(_) => "integer `$text`"
+        .Num(n) => if is_natural(text) { "integer `$text`" } else { "floating point `${blod.http.number_text(n)}`" }
+        _ => ""
+    }
+    wrong(r.at, "invalid type: $what, expected $expected")
+}
+
+/// Whether the text is a number that is whole, not negative, and fits into 64 bits.
+priv fn is_natural(text: str) -> bool { (try std.num.parse_u64(text)).ok() is .Some(_) }
+
+fn Reader.text(mut r: Reader) -> str fails { Wrong } {
+    if r.peek() != '"' { fail r.unlike("a string") }
+    if r.tree()? is .Str(s) { s.clone() } else { "" }
+}
+
+/// Null, or what `Reader.text` reads.
+fn Reader.maybe_text(mut r: Reader) -> Option<str> fails { Wrong } { if r.is_null() { .None } else { .Some(r.text()?) } }
+
+/// Goes past `null` if it is next.
+fn Reader.is_null(mut r: Reader) -> bool {
+    if r.peek() != 'n' { return false }
+    r.pass()
+    true
+}
+
+fn Reader.integer(mut r: Reader) -> i64 fails { Wrong } {
+    let _ = r.peek()
+    let from = r.at
+    let bad = r.unlike("i64")
+    if bad.why.starts_with("invalid type: integer") {
+        let text = std.text.from_utf8_lossy(r.b[from..r.at])
+        return std.num.parse_i64(text) ?? fail wrong(r.at, "invalid value: integer `$text`, expected i64")
+    }
+    fail bad
+}
+
+/// One of a few words.
+fn Reader.choice(mut r: Reader, names: [str]) -> str fails { Wrong } {
+    if r.peek() != '"' { fail wrong(std.num.min(r.at + 1, r.b.len()), "expected value") }
+    let given = r.text()?
+    if !names.any({ n => n == given }) {
+        let why = blod.http.unknown_variant(given, names)
+        fail wrong(r.at, if names.len() == 2 { why.replace("one of ", "").replace("`, `${names[1]}", "` or `${names[1]}") } else { why })
+    }
+    given
+}
+
+/// An object that is being read.
+struct Fields {
+    name: str
+    names: Vec<str>
+    /// Whether it is written as a list of its fields in order, which is as good.
+    list: bool
+    seen: Vec<bool>
+    n: u64 = 0
+    inside: bool = false
+}
+
+/// Goes into an object with the fields `names`. Others in it are passed over.
+fn Reader.object(mut r: Reader, name: str, names: [str]) -> Fields fails { Wrong } {
+    let x = r.peek()
+    if x != '{' && x != '[' {
+        let expected = "struct $name"
+        fail r.unlike(expected)
+    }
+    r.at += 1
+    let seen: Vec<bool> = []
+    for _ in names { seen.push(false) }
+    Fields { name: name.clone(), names: names.to_vec(), list: x == '[', seen }
+}
+
+/// Goes to the value of the next field and says which one it is, or `None` after the last.
+fn Reader.next(mut r: Reader, mut o: Fields) -> Option<u64> fails { Wrong } {
+    if o.list {
+        if !r.item(mut o.n) {
+            if o.n < o.names.len() { fail wrong(r.at, "invalid length ${o.n}, expected struct ${o.name} with ${o.names.len()} element${if o.names.len() == 1 { "" } else { "s" }}") }
+            return .None
+        }
+        if o.n > o.names.len() { fail wrong(std.num.min(r.at + 1, r.b.len()), "trailing characters") }
+        o.seen[o.n - 1] = true
+        return .Some(o.n - 1)
+    }
+    loop {
+        let .Some(key) = r.key(mut o.inside)? else { return .None }
+        let at = o.names.find_index({ n => n == key })
+        if at is .Some(i) {
+            if o.seen[i] {
+                r.leave()
+                fail wrong(r.key_end(), "duplicate field `$key`")
+            }
+            o.seen[i] = true
+            return .Some(i)
+        }
+        r.pass()
+    }
+}
+
+/// Where the key before this value ended.
+fn Reader.key_end(r: Reader) -> u64 {
+    let at = r.at
+    while at > 0 && r.b[at - 1] != '"' { at -= 1 }
+    at
+}
+
+priv fn Reader.leave(mut r: Reader) { let _ = r.path.try_pop() }
+
+/// Goes to the value of the next key of an object and returns the key, or `None` after the last.
+fn Reader.key(mut r: Reader, mut inside: bool) -> Option<str> fails { Wrong } {
+    if inside { r.leave() }
+    if r.peek() == ',' { r.at += 1 }
+    if r.peek() != '"' {
+        r.at = std.num.min(r.at + 1, r.b.len())
+        inside = false
+        return .None
+    }
+    inside = true
+    let key = r.text()?
+    if r.peek() == ':' { r.at += 1 }
+    let _ = r.peek()
+    r.path.push(key.clone())
+    .Some(key)
+}
+
+/// Goes to the next item of a list of which `n` have been read. False after the last.
+fn Reader.item(mut r: Reader, mut n: u64) -> bool {
+    if n > 0 { r.leave() }
+    if r.peek() == ',' { r.at += 1 }
+    let x = r.peek()
+    if x == ']' || x == 0 {
+        r.at = std.num.min(r.at + 1, r.b.len())
+        return false
+    }
+    r.path.push("[$n]")
+    n += 1
+    true
+}
+
+/// Goes into a list. Call `item` then.
+fn Reader.list(mut r: Reader) fails { Wrong } {
+    if r.peek() != '[' { fail r.unlike("a sequence") }
+    r.at += 1
+}
+
+/// Goes into an object whose keys mean something themselves. Call `key` then.
+fn Reader.map(mut r: Reader) fails { Wrong } {
+    if r.peek() != '{' { fail r.unlike("a map") }
+    r.at += 1
+}
+
+fn Reader.texts(mut r: Reader) -> Vec<str> fails { Wrong } {
+    r.list()?
+    let out: Vec<str> = []
+    let n = 0u64
+    while r.item(mut n) { out.push(r.text()?) }
+    out
+}
+
+/// Fails if the field number `i` was not there. Call it after the last field.
+fn Reader.need(r: Reader, o: Fields, i: u64) fails { Wrong } { if !o.seen[i] { fail wrong(r.at, "missing field `${o.names[i]}`") } }
+
+/// The answer to a request whose body is not what it should be.
+priv fn misread(r: Reader, w: Wrong) -> blod.ApiError {
+    let place = ""
+    for i in 0..r.path.len() {
+        if i > 0 && !r.path[i].starts_with("[") { place.push(".") }
+        place.push(r.path[i])
+    }
+    if place != "" { place.push(": ") }
+    let line = 1u64
+    let start = 0u64
+    for i in 0..std.num.min(w.at, r.b.len()) {
+        if r.b[i] == '\n' {
+            line += 1
+            start = i + 1
+        }
+    }
+    blod.http.bad("BadJsonBody", "Failed to deserialize the JSON body into the target type: $place${w.why} at line $line column ${w.at - start}")
+}
+
+/// Fails unless a request brings correct JSON.
+priv fn check_json(q: blod.net.Request) fails { blod.ApiError } {
+    let r = Reader { b: q.body }
+    if r.peek() == '{' || q.fault != .None || !blod.http.is_json(q.header("content-type") ?? "") {
+        let _ = blod.http.read_body(q, "", [])?
+        return
+    }
+    // As the value of a field it is only passed over, not kept.
+    let whole = std.bytes.Bytes.with_capacity(q.body.len() + 6)
+    whole.push_str("{\"\":")
+    whole.push_bytes(q.body)
+    whole.push_byte('}')
+    let fine = try { let _ = blod.http.read_json(whole, "", [])?; true } catch { blod.ApiError { .. } => false }
+    r.pass()
+    // `1,"a":2` makes two fields of it.
+    if fine && r.peek() == 0 { return }
+    let _ = try { blod.http.parse_json(q.body)? } catch { blod.BadValue { why } => fail blod.http.bad("BadJsonBody", "Failed to parse the request body as JSON: $why") }
+    fail blod.http.internal()
+}

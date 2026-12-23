@@ -1,0 +1,405 @@
+/// Data syncs: pages that lead a consumer to a copy of the selected tables and then keep it up to date,
+/// whatever happens to the tables meanwhile.
+///
+/// The cursor says what the consumer has: every document as of one time from the tables that are done,
+/// and from the one in progress those up to some ID. A page either reads on in that table as of the same
+/// time, or moves the time forward along the log and tells of changes to what the consumer has. Nothing
+/// about a sync is kept here except a note of how far it is, for people to look at.
+namespace blod.streaming
+
+/// The documents and bytes of one page. The commit that goes over them is still whole.
+const PAGE: u64 = 20000
+const PAGE_BYTES: u64 = 16_000_000
+/// How many documents are in memory at once while a table is read.
+const PIECE: u64 = 1024
+/// If the consumer's time is further behind, it is moved first. Old versions do not stay forever.
+const FRESH_NS: u64 = 30_000_000_000
+
+struct Progress {
+    /// Everything the consumer has is as of this time.
+    ts: u64
+    /// The tables that it has whole.
+    done: std.BTreeMap<u32, bool>
+    /// The table in progress, if any, and up to which document the consumer has it.
+    tablet: Option<u32> = .None
+    id: Option<blod.DocId> = .None
+    /// How many documents of that table it has been told of, and of all.
+    here: u64 = 0
+    count: u64 = 0
+    /// What the sync is called.
+    name: str
+}
+
+// ---- Cursors ----------------------------------------------------------------------------------
+
+/// `text` signed for one purpose, so that only we can have made it.
+priv fn signed(secret: [u8], purpose: str, text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str(text)
+    out.push_bytes(std.crypto.hmac_sha256(std.crypto.hmac_sha256(secret, std.bytes.of_str(purpose)), std.bytes.of_str(text)))
+    std.enc.hex_str(out)
+}
+
+priv fn verified(secret: [u8], purpose: str, token: str) -> Option<str> {
+    let raw = std.enc.hex_decode_vec(token) ?? return .None
+    if raw.len() < 32 { return .None }
+    let n = raw.len() - 32
+    if !std.crypto.ct_eq(raw[n..], std.crypto.hmac_sha256(std.crypto.hmac_sha256(secret, std.bytes.of_str(purpose)), raw[0..n])) { return .None }
+    .Some(std.text.from_utf8_lossy(raw[0..n]))
+}
+
+const CURSOR: str = "a data sync"
+const LIST_CURSOR: str = "the list of data syncs"
+
+fn Progress.cursor(p: Progress, secret: [u8]) -> str {
+    let done: Vec<str> = []
+    for t in p.done.keys_cloned() { done.push("$t") }
+    let parts: Vec<str> = ["1", "${p.ts}", std.text.join(done, ","), match p.tablet { .Some(t) => "$t", .None => "" }, match p.id { .Some(id) => id.encode(), .None => "" }, "${p.here}", "${p.count}", p.name.clone()]
+    signed(secret, CURSOR, std.text.join(parts, " "))
+}
+
+priv fn progress_of(secret: [u8], token: str) -> Option<Progress> {
+    let text = verified(secret, CURSOR, token) ?? return .None
+    let parts = text.split(" ")
+    if parts.len() != 8 || parts[0] != "1" { return .None }
+    let out = Progress { ts: std.num.parse_u64(parts[1]) ?? return .None, done: std.BTreeMap.new(), here: std.num.parse_u64(parts[5]) ?? return .None, count: std.num.parse_u64(parts[6]) ?? return .None, name: parts[7].clone() }
+    if parts[2] != "" { for t in parts[2].split(",") { out.done.insert(tablet_in(t)?, true) } }
+    if parts[3] != "" { out.tablet = .Some(tablet_in(parts[3])?) }
+    if parts[4] != "" { out.id = .Some(blod.DocId.decode(parts[4])?) }
+    .Some(out)
+}
+
+priv fn tablet_in(text: str) -> Option<u32> {
+    let n = std.num.parse_u64(text) ?? return .None
+    if n > 0xffff_ffff { .None } else { .Some(n.to_u32()) }
+}
+
+// ---- What the consumer has --------------------------------------------------------------------
+
+/// Goes on to the first table that is not done, if there is one.
+fn Progress.advance(mut p: Progress, targets: [Target]) {
+    p.tablet = .None
+    p.id = .None
+    p.here = 0
+    for t in targets { if p.done.get_cloned(t.tablet) is .None { p.tablet = .Some(t.tablet); return } }
+}
+
+/// Forgets the tables that are not wanted any more, and begins with one that is new if none is in progress.
+fn Progress.reconcile(mut p: Progress, targets: [Target]) {
+    for t in p.done.keys_cloned() { if !targets.any({ x => x.tablet == t }) { let _ = p.done.remove(t) } }
+    let stays = match p.tablet { .Some(t) => targets.any({ x => x.tablet == t }), .None => false }
+    if !stays { p.advance(targets) }
+}
+
+/// Whether the consumer has been told of this document, or that it is not there.
+fn Progress.has(p: Progress, tablet: u32, id: blod.DocId) -> bool {
+    if p.done.get_cloned(tablet) is .Some(_) { return true }
+    let is_current = p.tablet is .Some(t) && t == tablet
+    is_current && p.id is .Some(last) && !(blod.cmp_bytes(last.raw, id.raw) is .Less)
+}
+
+// ---- The page ---------------------------------------------------------------------------------
+
+struct SyncAsk { cursor: Option<str> = .None, selection: Selection }
+
+priv fn sync_ask(q: blod.net.Request) -> SyncAsk fails { blod.ApiError } {
+    check_json(q)?
+    let out = SyncAsk { selection: everything() }
+    let r = Reader { b: q.body }
+    try {
+        let o = r.object("DataSyncArgs", ["cursor", "selection"])?
+        while r.next(mut o)? is .Some(i) { if i == 0 { out.cursor = r.maybe_text()? } else { out.selection = r.selection()? } }
+    } catch { w => fail misread(r, w) }
+    out
+}
+
+priv fn check_selection(s: Selection) fails { blod.ApiError } {
+    if s.trouble() is .Some(why) { fail blod.http.bad("InvalidDataSyncSelection", "Invalid selection: $why") }
+}
+
+priv fn expired() -> blod.ApiError { blod.http.bad("DataSyncCursorExpired", "The cursor is outside the deployment's data retention window and can no longer be resumed. Restart the sync from scratch by calling /data/sync without a cursor.") }
+
+/// The name of a new sync, which tells whose it is.
+priv fn new_name(client: str) -> str needs { std.sys.Random } fails { blod.StoreError } {
+    let front = match client { "fivetran-export" | "fivetran-import" => "fivetran-", "airbyte-export" => "airbyte-", _ => "" }
+    let id = std.Uuid.v4() ?? fail blod.StoreError { why: "no entropy", unknown: false }
+    "$front${id.text()}"
+}
+
+/// `POST /api/v1/data/sync`, with up to `most` documents in the page.
+priv fn data_sync(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ask: SyncAsk, client: str, most: u64) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let secret = blod.store.secret(mut c, dep)?
+    let given: Option<Progress> = match ask.cursor { .Some(token) => .Some(progress_of(secret, token) ?? fail blod.http.bad("InvalidDataSyncCursor", "Could not parse the data sync cursor")), .None => .None }
+    check_selection(ask.selection)?
+    let (last, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
+    let targets = ask.selection.targets(meta)
+    let (_, places) = placed(targets)
+    let known: std.BTreeMap<u32, bool> = std.BTreeMap.new()
+    let p = Progress { ts: last, done: std.BTreeMap.new(), name: "" }
+    match move given {
+        .Some(g) => {
+            p = g
+            for t in p.done.keys_cloned() { known.insert(t, true) }
+            if p.tablet is .Some(t) { known.insert(t, true) }
+        }
+        .None => p.name = new_name(client)?
+    }
+    if p.ts > last { fail blod.http.bad("InvalidDataSyncCursor", "data sync cursor is ahead of the deployment's latest timestamp") }
+    p.reconcile(targets)
+    let out = std.bytes.Bytes.new()
+    let is_read = p.tablet is .Some(_) && last - p.ts < FRESH_NS
+    if is_read { is_read = read_on(mut c, dep, mut p, targets, most, mut out)? }
+    // The old versions are gone, or the time is too far behind for them to stay.
+    if !is_read {
+        if targets.len() == 0 { p.ts = last } else { move_on(mut c, dep, mut p, last, targets, places, most, mut out)? }
+    }
+    blod.store.follow_from(mut c, dep, p.ts)?
+    let state = state_of(mut c, meta, p, last, targets)?
+    note_progress(mut k, mut c, dep, p.name, state)?
+    let body = std.bytes.Bytes.new()
+    body.push_str("{\"values\":[")
+    body.push_bytes(out)
+    body.push_str("],\"truncates\":[")
+    let first = true
+    for t in targets {
+        let is_current = p.tablet is .Some(x) && x == t.tablet
+        if known.get_cloned(t.tablet) is .Some(_) || !is_current && p.done.get_cloned(t.tablet) is .None { continue }
+        if !first { body.push_byte(',') }
+        first = false
+        push_place(mut body, t)
+        body.push_byte('}')
+    }
+    body.push_str("],\"syncId\":\"${p.name}\",\"status\":{\"type\":\"${blod.store.text_of(state, "type")}\"")
+    if state.field("syncedTs") is .Some(_) { body.push_str(",\"snapshotTs\":${p.ts}") }
+    // There is always a next page: that of later changes.
+    body.push_str("},\"pagination\":{\"hasMore\":true,\"nextCursor\":\"${p.cursor(secret)}\"}}")
+    blod.http.json_text(body.into_str_lossy())
+}
+
+priv fn push_place(mut out: std.bytes.Bytes, t: Target) {
+    out.push_str("{\"component\":")
+    std.json.push_str(mut out, t.component)
+    out.push_str(",\"table\":\"${t.table}\"")
+}
+
+priv fn push_change(mut out: std.bytes.Bytes, t: Target, v: blod.store.Version) {
+    if out.len() > 0 { out.push_byte(',') }
+    push_place(mut out, t)
+    out.push_str(",\"ts\":${v.ts},\"deleted\":${v.doc is .None},\"value\":{")
+    match v.doc { .Some(doc) => { let _ = push_fields(mut out, doc, t.columns, .Exported) }, .None => out.push_str("\"_id\":\"${v.id.encode()}\"") }
+    out.push_str("}}")
+}
+
+/// Reads on in the table in progress. False, with nothing changed, if its old versions are gone.
+priv fn read_on(mut c: blod.store.Db, dep: u64, mut p: Progress, targets: [Target], most: u64, mut out: std.bytes.Bytes) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+    let at = targets.find_index({ t => p.tablet is .Some(x) && x == t.tablet }) ?? return false
+    let t = targets[at]
+    let n = 0u64
+    let id = p.id
+    let more = true
+    while more && n < most && out.len() < PAGE_BYTES {
+        let page: Option<(Vec<blod.store.Version>, bool)> = try { .Some(blod.store.table_page(mut c, dep, t.tablet, t.number, id, p.ts, std.num.min(PIECE, most - n), PAGE_BYTES - out.len())?) } catch { blod.store.Gone {} => .None, _ => ? }
+        let .Some(page) = page else {
+            out.clear()
+            return false
+        }
+        for v in page.0 {
+            push_change(mut out, t, v)
+            id = .Some(v.id)
+            n += 1
+        }
+        more = page.1
+    }
+    p.id = id
+    p.here += n
+    p.count += n
+    if !more {
+        p.done.insert(t.tablet, true)
+        p.advance(targets)
+    }
+    true
+}
+
+/// Moves the time forward and tells of the changes to what the consumer has.
+priv fn move_on(mut c: blod.store.Db, dep: u64, mut p: Progress, last: u64, targets: [Target], places: Map<u32, u64>, most: u64, mut out: std.bytes.Bytes) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    if p.ts == last { return }
+    let tablets: Set<u32> = Set.new()
+    for t in p.done.keys_cloned() { let _ = tablets.insert(t) }
+    if p.tablet is .Some(t) && p.id is .Some(_) { let _ = tablets.insert(t) }
+    let found = try { blod.store.changes(mut c, dep, p.ts, last, tablets, most, DELTA_BYTES)? } catch { blod.store.Gone {} => fail expired(), _ => ? }
+    for v in found.rows {
+        if !p.has(v.tablet, v.id) { continue }
+        let at = places.get_cloned(v.tablet) ?? continue
+        push_change(mut out, targets[at], v)
+        p.count += 1
+    }
+    p.ts = found.through
+}
+
+// ---- How far it is ----------------------------------------------------------------------------
+
+/// The state of a sync after a page, as it is noted and shown.
+priv fn state_of(mut c: blod.store.Db, meta: blod.store.Meta, p: Progress, last: u64, targets: [Target]) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError } {
+    let done = p.done.keys_cloned().len()
+    if p.tablet is .None && !changed_since(mut c, meta, p.ts, targets)? {
+        return object([("type", text(if p.ts == last { "upToDate" } else { "stale" })), ("totalTables", .Num(done.to_f64())), ("numDocumentsSynced", .Num(p.count.to_f64())), ("syncedTs", .Int(p.ts.to_i64()))])
+    }
+    let sizes: Map<u32, u64> = Map.new()
+    for s in blod.store.table_sizes(mut c, meta.dep)? { sizes.insert(s.tablet, s.docs) }
+    let at = targets.find_index({ t => p.tablet is .Some(x) && x == t.tablet }) ?? 0
+    if at >= targets.len() { fail blod.StoreError { why: "a data sync has no table to go on with", unknown: false } }
+    let current = targets[at]
+    let here = sizes.get_cloned(current.tablet) ?? 0
+    let total = 0u64
+    let synced = std.num.min(p.here, here)
+    for t in targets {
+        let n = sizes.get_cloned(t.tablet) ?? 0
+        total += n
+        if p.done.get_cloned(t.tablet) is .Some(_) { synced += n }
+    }
+    object([
+        ("type", text("snapshotting")), ("numTablesSynced", .Num(done.to_f64())), ("totalTables", .Num(targets.len().to_f64())), ("currentComponent", text(current.component)), ("currentTable", text(current.table))
+        ("numDocumentsInCurrentTable", .Num(p.here.to_f64())), ("totalDocumentsInCurrentTable", .Num(here.to_f64())), ("numDocumentsSynced", .Num(synced.to_f64())), ("totalDocuments", .Num(total.to_f64()))
+    ])
+}
+
+/// Whether other tables were selected at `ts` than now. Then what the consumer has is not how things
+/// were at that time, even though no table is left to read.
+priv fn changed_since(mut c: blod.store.Db, meta: blod.store.Meta, ts: u64, targets: [Target]) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+    if targets.len() == 0 || ts >= meta.ts { return false }
+    let .Some(old) = meta_at(mut c, meta.dep, ts)? else { return true }
+    for t in targets {
+        let there = match old.component(t.component) { .Some(x) => match x.table(t.table) { .Some(o) => o.tablet == t.tablet, .None => false }, .None => false }
+        if !there { return true }
+    }
+    false
+}
+
+const SYNCS: str = "_data_sync_progress"
+/// While a sync goes on it is noted this often.
+const NOTE_MS: u64 = 5000
+/// How long a sync is listed after its last page.
+const ACTIVE_MS: u64 = 259_200_000
+
+priv fn wall_ms() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1_000_000).to_u64() }
+
+/// Notes how far a sync is. The first note must be made; later ones may fail, as they are only for show.
+priv fn note_progress(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, name: str, state: blod.Val) needs { blod.exec.Env } fails { blod.StoreError } {
+    for tries in 0..TRIES {
+        let is_new = true
+        let done = try {
+            let s = blod.files.Step.begin(mut k, mut c, dep, "")?
+            let found = s.tx.select(s.meta, mut c, SYNCS, "by_sync_id$HIDDEN", .Some(text(name)), false, 1)?
+            let old = found.try_pop()
+            let row = object([("syncId", text(name)), ("lastUpdatedMs", .Num(wall_ms().to_f64())), ("state", state.clone())])
+            match old {
+                .None => { let _ = s.tx.insert_system(s.meta, SYNCS, row)? }
+                .Some(o) => {
+                    is_new = false
+                    let was = part(o, "state")
+                    let kind = blod.store.text_of(state, "type")
+                    let counted = blod.store.num_of(state, "numDocumentsSynced") != blod.store.num_of(was, "numDocumentsSynced")
+                    let is_due = wall_ms() >= blod.store.num_of(o, "lastUpdatedMs") + NOTE_MS
+                    if !is_due && kind == blod.store.text_of(was, "type") && !(kind == "upToDate" && counted) { return }
+                    let id = blod.DocId.decode(blod.store.text_of(o, "_id")) ?? return
+                    let _ = s.tx.write(s.meta, mut c, id, .Some(row))?
+                }
+            }
+            s.commit(mut c, tries)?
+        } catch {
+            blod.UdfError { message, .. } => fail blod.StoreError { why: message, unknown: false }
+            blod.StoreError { why, unknown } => {
+                if is_new { fail blod.StoreError { why, unknown } }
+                std.sys.Stdio.eprintln("blod: the progress of a data sync was not noted: $why")
+                true
+            }
+        }
+        if done || !is_new { return }
+    }
+    fail too_busy()
+}
+
+/// A noted sync as the API shows it.
+priv fn shown_sync(row: blod.Val) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"syncId\":")
+    std.json.push_str(mut out, blod.store.text_of(row, "syncId"))
+    out.push_str(",\"lastUpdated\":${blod.store.num_of(row, "lastUpdatedMs")},\"status\":")
+    let state = part(row, "state")
+    let ts = part(state, "syncedTs")
+    state.set("syncedTs", .None)
+    let body = state.json()
+    if ts is .Int(n) {
+        out.push_str(body[0..body.len() - 1])
+        out.push_str(",\"syncedTs\":$n}")
+    } else { out.push_str(body) }
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+/// `GET /api/v1/data/sync/ID`.
+priv fn one_sync(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, name: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let s = blod.files.Step.begin(mut k, mut c, dep, "")?
+    let found = try { s.tx.select(s.meta, mut c, SYNCS, "by_sync_id$HIDDEN", .Some(text(name)), false, 1)? } catch { blod.UdfError { message, .. } => fail refusal(message), _ => ? }
+    if found.try_pop() is .Some(r) && blod.store.num_of(r, "lastUpdatedMs") + ACTIVE_MS >= wall_ms() { return blod.http.json_text(shown_sync(r)) }
+    fail blod.ApiError { status: 404, code: "DataSyncNotFound", message: "No active data sync with id $name. A data sync is active for 3 days after its most recent page." }
+}
+
+/// `GET /api/v1/data/list_active_syncs`: the syncs that are active, the latest first.
+priv fn list_syncs(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, limit: u64, cursor: Option<str>) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    if limit == 0 || limit > 100 { fail blod.http.bad("LimitOutOfRange", "The limit for listing active syncs must be between 1 and 100") }
+    let secret = blod.store.secret(mut c, dep)?
+    let after: Option<blod.Val> = match cursor {
+        .Some(token) => .Some(blod.Val.parse(verified(secret, LIST_CURSOR, token) ?? fail bad_cursor()) ?? fail bad_cursor())
+        .None => .None
+    }
+    let s = blod.files.Step.begin(mut k, mut c, dep, "")?
+    let rows: Vec<blod.Val> = []
+    if s.meta.component("") is .Some(root) && root.table(SYNCS) is .Some(_) {
+        rows = try { s.tx.matching(s.meta, mut c, SYNCS, "by_last_updated$HIDDEN", [], .None, after, true, limit)? } catch { blod.UdfError { message, .. } => fail refusal(message), _ => ? }
+    }
+    let full = rows.len() == limit
+    let shown: Vec<str> = []
+    for r in rows {
+        if blod.store.num_of(r, "lastUpdatedMs") + ACTIVE_MS < wall_ms() { full = false; break }
+        shown.push(shown_sync(r))
+    }
+    let next = "null"
+    if full {
+        let r = rows[rows.len() - 1]
+        next = "\"${signed(secret, LIST_CURSOR, object([("lastUpdatedMs", part(r, "lastUpdatedMs")), ("_id", part(r, "_id"))]).json())}\""
+    }
+    blod.http.json_text("{\"syncs\":[${std.text.join(shown, ",")}],\"pagination\":{\"hasMore\":$full,\"nextCursor\":$next}}")
+}
+
+priv fn bad_cursor() -> blod.ApiError { blod.http.bad("InvalidCursor", "Failed to parse cursor") }
+
+// ---- From the older protocol ------------------------------------------------------------------
+
+/// `POST /api/data_sync_cursor_from_deltas`: a consumer that has followed `document_deltas` up to a time
+/// has all tables as of then, except those that did not exist yet.
+priv fn cursor_from_deltas(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blod.net.Request, who: Result<blod.store.Deployment, blod.ApiError>, client: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    check_json(q)?
+    let ts = 0i64
+    let selection = everything()
+    let r = Reader { b: q.body }
+    try {
+        let o = r.object("DataSyncCursorFromDeltasArgs", ["cursor", "selection"])?
+        while r.next(mut o)? is .Some(i) { if i == 0 { ts = r.integer()? } else { selection = r.selection()? } }
+        r.need(o, 0)?
+    } catch { w => fail misread(r, w) }
+    let dep = key_of(who)?
+    if ts < 0 { fail blod.http.bad("InvalidDataSyncCursor", "The document_deltas cursor is not a valid timestamp") }
+    check_selection(selection)?
+    let at = ts.to_u64()
+    let (last, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
+    if at > last { fail blod.http.bad("InvalidDataSyncCursor", "document_deltas cursor is ahead of the deployment's latest timestamp") }
+    let old = if at >= meta.ts { meta } else { meta_at(mut c, dep, at)? ?? fail expired() }
+    if at < blod.store.floor(mut c, dep)? { fail expired() }
+    let p = Progress { ts: at, done: std.BTreeMap.new(), name: new_name(client)? }
+    let then = selection.targets(old)
+    for t in selection.targets(meta) { if then.any({ o => o.tablet == t.tablet }) { p.done.insert(t.tablet, true) } }
+    blod.store.follow_from(mut c, dep, at)?
+    let secret = blod.store.secret(mut c, dep)?
+    blod.http.json_text("{\"cursor\":\"${p.cursor(secret)}\"}")
+}

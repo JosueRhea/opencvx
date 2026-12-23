@@ -1,0 +1,250 @@
+/// What tables look like, as JSON Schema or as lists of columns. It is found out by looking at every
+/// document.
+namespace blod.streaming
+
+/// What was asked for with `/api/json_schemas`.
+struct SchemaAsk { delta: bool, by_component: bool, sizes: bool, format: Option<str> }
+
+priv fn schema_ask(q: blod.net.Request) -> SchemaAsk fails { blod.ApiError } {
+    let names = ["deltaSchema", "byComponent", "includeExportSizes", "format"]
+    let got = blod.http.parameters(q.query(), names)?
+    let flags: Vec<bool> = []
+    for i in 0..3u64 {
+        flags.push(match got.get_cloned(i) ?? .None {
+            .None | .Some("false") => false
+            .Some("true") => true
+            _ => fail bad_query(names[i], "provided string was not `true` or `false`")
+        })
+    }
+    SchemaAsk { delta: flags[0], by_component: flags[1], sizes: flags[2], format: got.get_cloned(3) ?? .None }
+}
+
+/// Everything in the documents of a table as of `at`.
+priv fn shape_of(mut c: blod.store.Db, dep: u64, t: blod.store.Table, at: u64) -> blod.deploy.Shape needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let shape = blod.deploy.Shape {}
+    let after: Option<blod.DocId> = .None
+    loop {
+        let (rows, more) = try { blod.store.table_page(mut c, dep, t.tablet, t.number, after, at, SNAPSHOT, DELTA_BYTES)? } catch {
+            // It took so long that what it looks at is gone.
+            blod.store.Gone {} => fail blod.http.internal()
+            _ => ?
+        }
+        for r in rows { if r.doc is .Some(d) { shape.add(d) } }
+        if !more || rows.len() == 0 { return shape }
+        after = .Some(rows[rows.len() - 1].id)
+    }
+}
+
+/// `/api/get_table_column_names`.
+priv fn table_columns(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let (at, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
+    let _ = blod.store.pin(mut c, dep, SHAPES, at, SHAPES_S)?
+    let all = blod.Val.empty_obj()
+    for part in meta.components {
+        let tables: Vec<blod.Val> = []
+        for t in part.tables {
+            if t.name.starts_with("_") { continue }
+            let shape = shape_of(mut c, dep, t, at)?
+            let names: Vec<str> = []
+            for f in shape.fields { names.push(f.name.clone()) }
+            if names.len() == 0 { names = ["_creationTime", "_id"] }
+            names.sort()
+            tables.push(object([("name", text(t.name)), ("columns", texts(names))]))
+        }
+        if tables.len() > 0 { all.set(part.path, .Some(.List(tables))) }
+    }
+    blod.http.json(object([("byComponent", all)]))
+}
+
+/// Documents stay readable while all of them are being looked at, if that does not take longer.
+const SHAPES: str = "shapes"
+const SHAPES_S: u64 = 600
+
+/// `/api/json_schemas`.
+priv fn json_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ask: SchemaAsk) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let format = format_named(ask.format)?
+    let (at, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
+    let _ = blod.store.pin(mut c, dep, SHAPES, at, SHAPES_S)?
+    let sizes = if ask.sizes { blod.store.table_sizes(mut c, dep)? } else { [] }
+    let out = blod.Val.empty_obj()
+    if ask.by_component { out.set("", .Some(blod.Val.empty_obj())) }
+    for part in meta.components {
+        let tables = blod.Val.empty_obj()
+        for t in part.tables {
+            if t.name.starts_with("_") { continue }
+            let shape = shape_of(mut c, dep, t, at)?
+            let schema = if shape.record { from_schema(meta, part.path, t.name, format)? } else if shape.objects == 0 { object_of(own_fields(t.name)) } else { from_shape(shape.show(part), format) }
+            schema.set("$$schema", .Some(.Str("http://json-schema.org/draft-07/schema#")))
+            if ask.delta {
+                let properties = match schema.field("properties") { .Some(p) => p.to_owned(), .None => blod.Val.empty_obj() }
+                for x in [("_table", "string"), ("_component", "string"), ("_ts", "integer"), ("_deleted", "boolean")] { properties.set(x.0, .Some(simple(x.1))) }
+                schema.set("properties", .Some(properties))
+            }
+            if ask.sizes {
+                let (docs, bytes) = match sizes.find_index({ s => s.tablet == t.tablet }) { .Some(i) => (sizes[i].docs, sizes[i].bytes), .None => (0u64, 0u64) }
+                schema.set("documentCount", .Some(.Num(docs.to_f64())))
+                schema.set("documentSizeBytes", .Some(.Num(bytes.to_f64())))
+            }
+            if ask.by_component { tables.set(t.name, .Some(schema)) } else { out.set(t.name, .Some(schema)) }
+        }
+        if ask.by_component { out.set(part.path, .Some(tables)) }
+    }
+    blod.http.json(out)
+}
+
+priv fn text(s: str) -> blod.Val { .Str(s.clone()) }
+priv fn texts(xs: [str]) -> blod.Val {
+    let out: Vec<blod.Val> = []
+    for x in xs { out.push(text(x)) }
+    .List(out)
+}
+priv fn object(fields: [(str, blod.Val)]) -> blod.Val {
+    let out = blod.Val.empty_obj()
+    for f in fields { out.set(f.0, .Some(f.1.clone())) }
+    out
+}
+/// The value of a field, or null.
+priv fn part(v: blod.Val, key: str) -> blod.Val { match v.field(key) { .Some(x) => x.to_owned(), .None => .Null } }
+priv fn parts(v: blod.Val, key: str) -> Vec<blod.Val> { match v.field(key) { .Some(x) => match x { .List(xs) => xs.clone(), _ => [] }, .None => [] } }
+
+// ---- JSON Schema ------------------------------------------------------------------------------
+
+priv fn simple(kind: str) -> blod.Val { object([("type", text(kind))]) }
+priv fn described(what: str, kind: str) -> blod.Val { object([("$$description", text(what)), ("type", text(kind))]) }
+priv fn id_of(table: str) -> blod.Val { described("Id($table)", "string") }
+
+/// An object with one field that stands for a value which JSON lacks.
+priv fn encoded(what: str, key: str, inner: blod.Val) -> blod.Val { object([("$$description", text(what)), ("type", text("object")), ("properties", object([(key.clone(), inner.clone())]))]) }
+
+priv fn float64(special: bool, f: Format) -> blod.Val {
+    if !special { return simple("number") }
+    let other = match f {
+        .Clean => described("-inf, inf, or NaN", "string")
+        _ => encoded(if f == Format.Encoded { "-0, -inf, inf, or NaN" } else { "-inf, inf, or NaN" }, "$$float", described("float64 -> little-endian -> base64", "string"))
+    }
+    object([("$$description", text("float64")), ("anyOf", .List([simple("number"), other]))])
+}
+
+priv fn int64(f: Format) -> blod.Val {
+    match f {
+        .Clean => described("int64 represented as base10 string", "string")
+        .Encoded => encoded("int64", "$$integer", described("int64 -> little-endian -> base64", "string"))
+        .Exported => described("int64", "number")
+    }
+}
+
+priv fn bytes(f: Format) -> blod.Val { if f == Format.Clean { described("base64 bytes", "string") } else { encoded("base64 bytes", "$$bytes", simple("string")) } }
+
+/// An object with these fields, by name, and whether each may be missing.
+priv fn object_of(fields: [(str, blod.Val, bool)]) -> blod.Val {
+    let properties = blod.Val.empty_obj()
+    let required: Vec<str> = []
+    for f in fields {
+        properties.set(f.0, .Some(f.1.clone()))
+        if !f.2 { required.push(f.0.clone()) }
+    }
+    required.sort()
+    object([("type", text("object")), ("properties", properties), ("additionalProperties", .Bool(false)), ("required", texts(required))])
+}
+
+/// The fields that every document has.
+priv fn own_fields(table: str) -> Vec<(str, blod.Val, bool)> { [("_id", id_of(table), false), ("_creationTime", simple("number"), false)] }
+
+priv fn from_shape(s: blod.Val, f: Format) -> blod.Val {
+    match blod.store.text_of(s, "type") {
+        "Never" => .Bool(false)
+        "Id" => id_of(blod.store.text_of(s, "tableName"))
+        "Null" => simple("null")
+        "Int64" => int64(f)
+        "Float64" => float64(blod.store.flag_of(part(s, "float64Range"), "hasSpecialValues"), f)
+        "Boolean" => simple("boolean")
+        "String" => simple("string")
+        "Bytes" => bytes(f)
+        "Object" => {
+            let fields: Vec<(str, blod.Val, bool)> = []
+            for x in parts(s, "fields") { fields.push((blod.store.text_of(x, "fieldName"), from_shape(part(x, "shape"), f), blod.store.flag_of(x, "optional"))) }
+            object_of(fields)
+        }
+        "Array" => object([("type", text("array")), ("items", from_shape(part(s, "shape"), f))])
+        "Union" => {
+            let all: Vec<blod.Val> = []
+            for x in parts(s, "shapes") { all.push(from_shape(x, f)) }
+            object([("anyOf", .List(all))])
+        }
+        _ => blod.Val.empty_obj()
+    }
+}
+
+/// A table whose documents have too many different fields for a shape is described by the schema.
+priv fn from_schema(meta: blod.store.Meta, component: str, table: str, f: Format) -> blod.Val fails { blod.ApiError } {
+    let schema = match meta.raw_component(component) { .Some(c) => part(c, "schema"), .None => blod.Val.Null }
+    if schema is .Null { fail blod.http.bad("NoSchemaForExport", "There is no active schema, which is needed for streaming export.") }
+    for t in parts(schema, "tables") {
+        if blod.store.text_of(t, "tableName") != table { continue }
+        let is = part(t, "documentType")
+        let fields = own_fields(table)
+        match blod.store.text_of(is, "type") {
+            "any" => return object_of(fields)
+            "union" => fail blod.http.bad("UnsupportedSchemaForExport", "Schema for table \"$table\" contains a union of object types, which is unsupported for streaming export")
+            "object" => {
+                if has_union_of_objects(is) { fail blod.http.bad("UnsupportedSchemaForExport", "Schema contains a union of objects, which is not supported for export") }
+                fields.append_move(fields_in(is, f))
+                return object_of(fields)
+            }
+            _ => ()
+        }
+    }
+    fail blod.http.bad("NoTableDefinitionForExport", "The table \"$table\" does not have a schema, which is needed for streaming export.")
+}
+
+/// Whether a value can be one of several kinds of objects. Nobody looks into records.
+priv fn has_union_of_objects(is: blod.Val) -> bool {
+    match blod.store.text_of(is, "type") {
+        "array" => has_union_of_objects(part(is, "value"))
+        "object" => {
+            if part(is, "value") is .Obj(own) { for x in own { if has_union_of_objects(part(x.val, "fieldType")) { return true } } }
+            false
+        }
+        "union" => {
+            let objects = 0u64
+            for x in parts(is, "value") {
+                if blod.store.text_of(x, "type") == "object" { objects += 1 }
+                if has_union_of_objects(x) { return true }
+            }
+            objects > 1
+        }
+        _ => false
+    }
+}
+
+priv fn fields_in(is: blod.Val, f: Format) -> Vec<(str, blod.Val, bool)> {
+    let out: Vec<(str, blod.Val, bool)> = []
+    if part(is, "value") is .Obj(own) { for x in own { out.push((x.key.clone(), from_validator(part(x.val, "fieldType"), f), blod.store.flag_of(x.val, "optional"))) } }
+    out
+}
+
+priv fn from_validator(is: blod.Val, f: Format) -> blod.Val {
+    let kind = blod.store.text_of(is, "type")
+    if kind == "literal" { kind = match part(is, "value") { .Str(_) => "string", .Bool(_) => "boolean", .Int(_) | .Obj(_) => "bigint", _ => "number" } }
+    match kind {
+        "null" => simple("null")
+        "number" => float64(true, f)
+        "bigint" | "commitTs" => int64(f)
+        "boolean" => simple("boolean")
+        "string" | "function" => simple("string")
+        "bytes" => bytes(f)
+        "id" => id_of(blod.store.text_of(is, "tableName"))
+        "array" => object([("type", text("array")), ("items", from_validator(part(is, "value"), f))])
+        "record" => object([
+            ("type", text("object")), ("$$description", text("Record with keys of type ${blod.deploy.show_validator(part(is, "keys"))}"))
+            ("additionalProperties", object([("type", from_validator(part(part(is, "values"), "fieldType"), f))]))
+        ])
+        "object" => object_of(fields_in(is, f))
+        "union" => {
+            let all: Vec<blod.Val> = []
+            for x in parts(is, "value") { all.push(from_validator(x, f)) }
+            object([("anyOf", .List(all))])
+        }
+        _ => blod.Val.empty_obj()
+    }
+}

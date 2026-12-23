@@ -65,3 +65,19 @@ test "what is seen in two parts is what is seen at once" {
     for m in more { all.push(m.clone()) }
     assert whole.show(sample_component()).json() == seen(all).show(sample_component()).json()
 }
+
+test "a check goes on in the same table only" {
+    let range = table_range(16)
+    let first = range.lo.clone()
+    go_on(mut range, "")
+    assert range.lo == first
+    // The place is in the table that was here before.
+    let other = table_range(15).lo.clone()
+    other.push(7)
+    go_on(mut range, std.enc.hex_str(other))
+    assert range.lo == first
+    let same = first.clone()
+    same.push(7)
+    go_on(mut range, std.enc.hex_str(same))
+    assert range.lo == same
+}

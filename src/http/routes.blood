@@ -42,7 +42,7 @@ priv fn bare(move path: str, move methods: str) -> Route { Route { path, methods
 priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", size: .Site, slow: true, cors: false } }
 
 /// The first that fits counts.
-const ROUTES: [Route; 78] = [
+const ROUTES: [Route; 96] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -118,6 +118,25 @@ const ROUTES: [Route; 78] = [
     api("/api/v1/backups/{}", "GET,HEAD,DELETE", .None, false)
     api("/api/v1/backups/{}/cancel", "POST", .Large, false)
     api("/api/v1/backups/{}/download", "GET,HEAD", .None, false)
+    // streaming
+    api("/api/document_deltas", "GET,HEAD,POST", .Large, true)
+    api("/api/list_snapshot", "GET,HEAD,POST", .Large, true)
+    api("/api/json_schemas", "GET,HEAD", .None, true)
+    api("/api/get_table_column_names", "GET,HEAD", .None, true)
+    api("/api/test_streaming_export_connection", "GET,HEAD", .None, false)
+    api("/api/data_sync_cursor_from_deltas", "POST", .Large, false)
+    api("/api/v1/data/list_active_syncs", "GET,HEAD", .None, false)
+    api("/api/v1/data/sync", "POST", .Large, true)
+    api("/api/v1/data/sync/{}", "GET,HEAD", .None, false)
+    api("/api/streaming_import/get_schema", "GET,HEAD", .None, false)
+    api("/api/streaming_import/primary_key_indexes_ready", "GET,HEAD", .Large, false)
+    api("/api/streaming_import/add_primary_key_indexes", "PUT", .Large, false)
+    api("/api/streaming_import/clear_tables", "PUT", .Large, false)
+    api("/api/streaming_import/replace_tables", "POST", .Large, false)
+    api("/api/streaming_import/import_airbyte_records", "POST", .Large, true)
+    api("/api/streaming_import/apply_fivetran_operations", "POST", .Large, true)
+    api("/api/streaming_import/fivetran_create_table", "POST", .Large, true)
+    api("/api/streaming_import/fivetran_truncate_table", "POST", .Large, true)
     // Everything that is not below /api.
     api("/", "GET,HEAD", .None, false)
     api("/api/check_admin_key", "GET,HEAD", .None, false)

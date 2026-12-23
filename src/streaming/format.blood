@@ -1,0 +1,77 @@
+/// How documents are written for others.
+namespace blod.streaming
+
+@derive(Copy, Eq)
+enum Format {
+    /// Nothing but plain JSON, in which values that JSON lacks become strings.
+    Clean
+    /// `{"$integer":..}` and the like, as clients of Convex read it.
+    Encoded
+    /// Whole numbers for bigints, and numbers with a point for the others.
+    Exported
+}
+
+/// The format of that name, or the usual one without a name.
+priv fn format_named(name: Option<str>) -> Format fails { blod.ApiError } {
+    match name ?? "json" {
+        "json" | "convex_clean_json" => .Clean
+        "convex_json" | "convex_encoded_json" => .Encoded
+        "export_json" => .Exported
+        other => fail blod.http.bad("BadFormat", "format param must be one of [`json`]. Got $other")
+    }
+}
+
+priv fn push_value(mut out: std.bytes.Bytes, v: blod.Val, f: Format) {
+    match v {
+        .List(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                push_value(mut out, items[i], f)
+            }
+            out.push_byte(']')
+        }
+        .Obj(fields) => {
+            out.push_byte('{')
+            for i in 0..fields.len() {
+                if i > 0 { out.push_byte(',') }
+                push_name(mut out, fields[i].key)
+                push_value(mut out, fields[i].val, f)
+            }
+            out.push_byte('}')
+        }
+        .Int(n) => match f {
+            .Clean => out.push_str("\"$n\"")
+            .Encoded => v.push_json(mut out)
+            .Exported => out.push_i64(n)
+        }
+        .Num(n) => {
+            let finite = n - n == 0.0
+            if finite && !(f == Format.Encoded && n == 0.0 && n.to_bits() != 0) { out.push_str(blod.http.number_text(n)) }
+            else if f == Format.Clean { out.push_str(if n.is_nan() { "\"NaN\"" } else if n > 0.0 { "\"Infinity\"" } else { "\"-Infinity\"" }) }
+            else { v.push_json(mut out) }
+        }
+        .Bin(b) => if f == Format.Clean { out.push_str("\"${std.enc.base64_str(b, .Standard)}\"") } else { v.push_json(mut out) }
+        _ => v.push_json(mut out)
+    }
+}
+
+/// The name of a field, and the sign after it.
+priv fn push_name(mut out: std.bytes.Bytes, name: str) {
+    std.json.push_str(mut out, name)
+    out.push_byte(':')
+}
+
+/// The wanted fields of a document, one after another. True if there were any.
+priv fn push_fields(mut out: std.bytes.Bytes, doc: blod.Val, columns: Columns, f: Format) -> bool {
+    let .Obj(fields) = doc else { return false }
+    let any = false
+    for x in fields {
+        if !columns.has(x.key) { continue }
+        if any { out.push_byte(',') }
+        push_name(mut out, x.key)
+        push_value(mut out, x.val, f)
+        any = true
+    }
+    any
+}

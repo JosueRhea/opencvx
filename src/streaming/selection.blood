@@ -1,0 +1,126 @@
+/// Which components, tables and columns somebody wants.
+namespace blod.streaming
+
+/// Those that are named, and whether the others are wanted too.
+struct Columns { named: std.BTreeMap<str, bool>, other: bool }
+/// A table or component without its parts is not wanted at all.
+struct Tables { named: std.BTreeMap<str, Option<Columns>>, other: bool }
+struct Selection { named: std.BTreeMap<str, Option<Tables>>, other: bool }
+
+priv fn all_columns() -> Columns { Columns { named: std.BTreeMap.new(), other: true } }
+priv fn some_tables(other: bool) -> Tables { Tables { named: std.BTreeMap.new(), other } }
+
+/// Everything there is.
+priv fn everything() -> Selection { Selection { named: std.BTreeMap.new(), other: true } }
+
+/// One component, or one table of it.
+priv fn one_part(component: str, table: Option<str>) -> Selection {
+    let tables = some_tables(table is .None)
+    if table is .Some(name) { tables.named.insert(name.clone(), .Some(all_columns())) }
+    let s = Selection { named: std.BTreeMap.new(), other: false }
+    s.named.insert(component.clone(), .Some(tables))
+    s
+}
+
+const WORDS: [str; 4] = ["excl", "excluded", "incl", "included"]
+
+/// Whether a word says that something is wanted, or `None` for other values.
+priv fn wanted(v: blod.Val) -> Option<bool> {
+    match v { .Str("excl") | .Str("excluded") => .Some(false), .Str("incl") | .Str("included") => .Some(true), _ => .None }
+}
+
+/// Reads a selection. Its insides are read as a whole, so an error there names no place in them.
+fn Reader.selection(mut r: Reader) -> Selection fails { Wrong } {
+    if r.peek() != '{' { fail r.unlike("struct Selection") }
+    r.at += 1
+    let parts: Vec<(str, blod.Val)> = []
+    let other: Option<bool> = .None
+    let inside = false
+    while r.key(mut inside)? is .Some(key) {
+        if key == "_other" {
+            if other is .Some(_) { fail wrong(r.key_end(), "duplicate field `_other`") }
+            other = wanted(.Str(r.choice(WORDS)?))
+        } else { parts.push((key, r.tree()?)) }
+    }
+    let s = Selection { named: std.BTreeMap.new(), other: other ?? fail wrong(r.at, "missing field `_other`") }
+    for p in parts { s.named.insert(p.0.clone(), tables_in(p.1) ?? fail wrong(r.at, "data did not match any variant of untagged enum ComponentSelection")) }
+    s
+}
+
+/// What a value says about the tables of a component, or `None` if it does not say anything.
+priv fn tables_in(v: blod.Val) -> Option<Option<Tables>> {
+    if wanted(v) is .Some(w) { return if w { .None } else { .Some(.None) } }
+    let out = some_tables(other_in(v)?)
+    let .Obj(fields) = v else { return .None }
+    for f in fields { if f.key != "_other" { out.named.insert(f.key.clone(), columns_in(f.val)?) } }
+    .Some(.Some(out))
+}
+
+priv fn columns_in(v: blod.Val) -> Option<Option<Columns>> {
+    if wanted(v) is .Some(w) { return if w { .None } else { .Some(.None) } }
+    let out = Columns { named: std.BTreeMap.new(), other: other_in(v)? }
+    let .Obj(fields) = v else { return .None }
+    for f in fields { if f.key != "_other" { out.named.insert(f.key.clone(), wanted(f.val)?) } }
+    .Some(.Some(out))
+}
+
+priv fn other_in(v: blod.Val) -> Option<bool> {
+    let .Some(x) = v.field("_other") else { return .None }
+    wanted(x)
+}
+
+/// Why a selection cannot be meant, if it cannot.
+fn Selection.trouble(s: Selection) -> Option<str> {
+    for c in s.named.keys_cloned() {
+        if component_trouble(c) is .Some(why) { return .Some(why) }
+        let .Some(.Some(tables)) = s.named.get_view(c) else { continue }
+        for t in tables.named.keys_cloned() {
+            if blod.data.identifier_error(t) is .Some(why) { return .Some(why) }
+            let .Some(.Some(columns)) = tables.named.get_view(t) else { continue }
+            for name in columns.named.keys_cloned() { if blod.data.field_name_error(name) is .Some(why) { return .Some(why) } }
+            if !columns.has("_id") { return .Some("`_id` must be included in the column selection") }
+        }
+    }
+    .None
+}
+
+priv fn component_trouble(path: str) -> Option<str> {
+    if path == "" { return .None }
+    for name in path.split("/") { if blod.data.identifier_error(name) is .Some(why) { return .Some(why) } }
+    .None
+}
+
+fn Columns.has(c: Columns, name: str) -> bool { c.named.get_cloned(name) ?? c.other }
+
+/// Whether anything of a component is wanted.
+fn Selection.has(s: Selection, component: str) -> bool {
+    match s.named.get_view(component) { .Some(x) => x is .Some(_), .None => s.other }
+}
+
+/// The columns that are wanted of a table, or `None` if the table is not. Tables of the system never are.
+fn Selection.columns(s: Selection, component: str, table: str) -> Option<Columns> {
+    if table.starts_with("_") { return .None }
+    let named = s.named.get_view(component)
+    let .Some(tables) = named else { return if s.other { .Some(all_columns()) } else { .None } }
+    let .Some(tables) = tables else { return .None }
+    match tables.named.get_view(table) {
+        .Some(x) => match x { .Some(c) => .Some(c.clone()), .None => .None }
+        .None => if tables.other { .Some(all_columns()) } else { .None }
+    }
+}
+
+/// A table that is wanted, as it stands in some metadata.
+struct Target { component: str, table: str, tablet: u32, number: u32, columns: Columns }
+
+/// The tables that `meta` has and somebody wants, in the order of their tablets.
+fn Selection.targets(s: Selection, meta: blod.store.Meta) -> Vec<Target> {
+    let out: Vec<Target> = []
+    for c in meta.components {
+        if !s.has(c.path) { continue }
+        for t in c.tables {
+            if s.columns(c.path, t.name) is .Some(columns) { out.push(Target { component: c.path.clone(), table: t.name.clone(), tablet: t.tablet, number: t.number, columns }) }
+        }
+    }
+    out.sort_by({ a, b => a.tablet.cmp(b.tablet) })
+    out
+}

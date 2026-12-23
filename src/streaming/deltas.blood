@@ -1,0 +1,214 @@
+/// `document_deltas`, which reads what has changed since a time, and `list_snapshot`, which reads
+/// everything as it was at one. A consumer takes a snapshot page by page and then follows the changes
+/// from its time on.
+namespace blod.streaming
+
+/// The documents of a page of changes. The commit that reaches this number is still whole.
+const DELTAS: u64 = 128
+const DELTA_BYTES: u64 = 8_000_000
+const SNAPSHOT: u64 = 1024
+const SNAPSHOT_BYTES: u64 = 16_000_000
+
+/// What a request for a page asks for.
+struct Ask {
+    /// The time after which changes are wanted, or that of the snapshot.
+    ts: Option<i64> = .None
+    /// Where the page before ended, for snapshots.
+    cursor: Option<str> = .None
+    format: Option<str> = .None
+    selection: Selection
+}
+
+/// The ways to say what is selected. Those that make no sense are passed over without a word.
+struct Said { exact: Option<Selection> = .None, table: blod.Val = .Null, table_too: blod.Val = .Null, component: blod.Val = .Null, tables: u64 = 0 }
+
+fn Said.selection(s: Said) -> Selection {
+    if s.exact is .Some(x) { return x.clone() }
+    let table = if s.table is .Null { s.table_too } else { s.table }
+    if s.tables == 1 && table is .Str(name) {
+        match s.component { .Str(c) => return one_part(c, .Some(name.clone())), .Null => return one_part("", .Some(name.clone())), _ => () }
+    }
+    if s.component is .Str(c) { return one_part(c, .None) }
+    everything()
+}
+
+priv fn asked(q: blod.net.Request, deltas: bool) -> Ask fails { blod.ApiError } {
+    let first = if deltas { "cursor" } else { "snapshot" }
+    let names = [first.clone(), if deltas { "" } else { "cursor" }, "format", "tableName", "table_name", "component", "selection"]
+    let said = Said {}
+    let out = Ask { selection: everything() }
+    if q.method != "POST" {
+        let got = blod.http.parameters(q.query(), names[0..6])?
+        if (got.get_cloned(0) ?? .None) is .Some(text) { out.ts = .Some(query_integer(first, text, 9_223_372_036_854_775_807)?) }
+        if !deltas { out.cursor = got.get_cloned(1) ?? .None }
+        out.format = got.get_cloned(2) ?? .None
+        if (got.get_cloned(3) ?? .None) is .Some(x) { said.table = .Str(x); said.tables += 1 }
+        if (got.get_cloned(4) ?? .None) is .Some(x) { said.table_too = .Str(x); said.tables += 1 }
+        if (got.get_cloned(5) ?? .None) is .Some(x) { said.component = .Str(x) }
+        out.selection = said.selection()
+        return out
+    }
+    check_json(q)?
+    let r = Reader { b: q.body }
+    try { r.ask(mut out, mut said, if deltas { "DocumentDeltasArgs" } else { "ListSnapshotArgs" }, names)? } catch { w => fail misread(r, w) }
+    out.selection = said.selection()
+    out
+}
+
+priv fn Reader.ask(mut r: Reader, mut out: Ask, mut said: Said, name: str, names: [str]) fails { Wrong } {
+    if r.peek() == '[' {
+        let expected = "struct $name"
+        fail r.unlike(expected)
+    }
+    let o = r.object(name, names)?
+    while r.next(mut o)? is .Some(i) {
+        match i {
+            0 => if !r.is_null() { out.ts = .Some(r.integer()?) }
+            1 => if names[1] == "" { r.pass() } else { out.cursor = r.maybe_text()? }
+            2 => out.format = r.maybe_text()?
+            3 => { said.table = r.tree()?; said.tables += 1 }
+            4 => { said.table_too = r.tree()?; said.tables += 1 }
+            5 => said.component = r.tree()?
+            _ => {
+                let (from, depth) = (r.at, r.path.len())
+                said.exact = try { .Some(r.selection()?) } catch { Wrong { .. } => .None }
+                r.path.truncate(depth)
+                r.at = from
+                r.pass()
+            }
+        }
+    }
+}
+
+/// An integer in a query, up to `most`.
+priv fn query_integer(name: str, text: str, most: u64) -> i64 fails { blod.ApiError } {
+    let digits = if text.starts_with("-") || text.starts_with("+") { text[1..].clone() } else { text.clone() }
+    let why = if text == "" { "cannot parse integer from empty string" } else { "invalid digit found in string" }
+    if digits == "" { fail bad_query(name, why) }
+    for x in std.bytes.of_str(digits) { if !std.text.is_ascii_digit(x) { fail bad_query(name, why) } }
+    if (try std.num.parse_i64(if text.starts_with("+") { digits } else { text })).ok() is .Some(n) && (n < 0 || n.to_u64() <= most) { return n }
+    fail bad_query(name, "number too ${if text.starts_with("-") { "small" } else { "large" }} to fit in target type")
+}
+
+priv fn bad_query(name: str, why: str) -> blod.ApiError { blod.http.bad("BadQueryArgs", "Failed to deserialize query string: $name: $why") }
+
+/// A time that somebody was given, as we keep it.
+priv fn time_of(ts: i64) -> u64 fails { blod.ApiError } { if ts < 0 { fail blod.http.internal() } else { ts.to_u64() } }
+
+/// `/api/document_deltas`.
+priv fn document_deltas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ask: Ask) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let after = time_of(ask.ts ?? fail blod.http.bad("DocumentDeltasCursorRequired", "/api/document_deltas requires a cursor"))?
+    if ask.selection.trouble() is .Some(_) { fail blod.http.internal() }
+    let (last, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
+    let targets = ask.selection.targets(meta)
+    let (tablets, places) = placed(targets)
+    let found = if after >= last { blod.store.Stretch { rows: [], through: last, read: 0, more: false } } else {
+        try { blod.store.changes(mut c, dep, after, last, tablets, DELTAS, DELTA_BYTES)? } catch { blod.store.Gone {} => fail too_late(after), _ => ? }
+    }
+    let format = format_named(ask.format)?
+    blod.store.follow_from(mut c, dep, found.through)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"values\":[")
+    for i in 0..found.rows.len() {
+        let v = found.rows[i]
+        let Some(at) = places.get_cloned(v.tablet) else { continue }
+        let t = targets[at]
+        if i > 0 { out.push_byte(',') }
+        push_label(mut out, t, v.ts)
+        match v.doc {
+            .Some(doc) => {
+                out.push_str(",\"_deleted\":false,")
+                let _ = push_fields(mut out, doc, t.columns, format)
+            }
+            .None => out.push_str(",\"_deleted\":true,\"_id\":\"${v.id.encode()}\"")
+        }
+        out.push_byte('}')
+    }
+    out.push_str("],\"cursor\":${found.through},\"hasMore\":${found.more}}")
+    blod.http.json_text(out.into_str_lossy())
+}
+
+/// The tablets of `targets`, and the place of each.
+priv fn placed(targets: [Target]) -> (Set<u32>, Map<u32, u64>) {
+    let all: Set<u32> = Set.new()
+    let places: Map<u32, u64> = Map.new()
+    for i in 0..targets.len() {
+        let _ = all.insert(targets[i].tablet)
+        places.insert(targets[i].tablet, i)
+    }
+    (all, places)
+}
+
+/// The fields that say where a document is from, without the end of the object.
+priv fn push_label(mut out: std.bytes.Bytes, t: Target, ts: u64) {
+    out.push_str("{\"_component\":")
+    std.json.push_str(mut out, t.component)
+    out.push_str(",\"_table\":\"${t.table}\",\"_ts\":$ts")
+}
+
+priv fn too_late(after: u64) -> blod.ApiError {
+    blod.http.bad("InvalidWindowToReadDocuments", "Trying to synchronize from timestamp ${after + 1}, which is older than the database’s retention window. This may happen if you paused your Fivetran or Airbyte connector for a long period of time. Please perform a full sync of the connector. See https://fivetran.com/docs/connectors/troubleshooting/trigger-historical-re-syncs or https://docs.airbyte.com/platform/operator-guides/refreshes")
+}
+
+/// `/api/list_snapshot`. A page has documents of one table only.
+priv fn list_snapshot(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ask: Ask) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let wanted: Option<u64> = match ask.ts { .Some(ts) => .Some(time_of(ts)?), .None => .None }
+    let from: Option<(u32, blod.DocId)> = match ask.cursor { .Some(text) => .Some(place_in(text) ?? fail blod.http.bad("InvalidListSnapshotCursor", "Invalid value for the `cursor` argument of list_snapshot. Use a `cursor` returned by a previous list_snapshot call, and treat it as an opaque value.")), .None => .None }
+    if ask.selection.trouble() is .Some(_) { fail blod.http.internal() }
+    let (last, now) = blod.deploy.snapshot(mut k, mut c, dep)?
+    let at = wanted ?? last
+    if at > last { fail blod.http.bad("SnapshotTooNew", "Snapshot value $at is in the future.") }
+    let meta = if at >= now.ts { now } else { meta_at(mut c, dep, at)? ?? fail too_old(at) }
+    let targets = ask.selection.targets(meta)
+    if from is .Some(f) { targets.retain({ t => t.tablet >= f.0 }) }
+    let next: Option<(u32, blod.DocId)> = .None
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"values\":[")
+    let format = Format.Clean
+    if targets.len() == 0 {
+        if at < blod.store.floor(mut c, dep)? { fail too_old(at) }
+        format = format_named(ask.format)?
+    } else {
+        let t = targets[0]
+        let after: Option<blod.DocId> = match from { .Some(f) => if f.0 == t.tablet { .Some(f.1) } else { .None }, .None => .None }
+        let (rows, more) = try { blod.store.table_page(mut c, dep, t.tablet, t.number, after, at, SNAPSHOT, SNAPSHOT_BYTES)? } catch { blod.store.Gone {} => fail too_old(at), _ => ? }
+        format = format_named(ask.format)?
+        for i in 0..rows.len() {
+            let doc = rows[i].doc ?? continue
+            if i > 0 { out.push_byte(',') }
+            push_label(mut out, t, rows[i].ts)
+            out.push_byte(',')
+            let _ = push_fields(mut out, doc, t.columns, format)
+            out.push_byte('}')
+        }
+        if more && rows.len() > 0 { next = .Some((t.tablet, rows[rows.len() - 1].id)) }
+        else if targets.len() > 1 { next = .Some((targets[1].tablet, blod.DocId { table: targets[1].number, raw: [0u8; 16] })) }
+    }
+    blod.store.follow_from(mut c, dep, at)?
+    out.push_str("],\"snapshot\":$at,\"cursor\":")
+    match next {
+        .Some(n) => std.json.push_str(mut out, "{\"tablet\":\"${n.0}\",\"id\":\"${n.1.encode()}\"}")
+        .None => out.push_str("null")
+    }
+    out.push_str(",\"hasMore\":${next is .Some(_)}}")
+    blod.http.json_text(out.into_str_lossy())
+}
+
+priv fn too_old(at: u64) -> blod.ApiError { blod.http.bad("SnapshotTooOld", "Snapshot value $at is too far in the past.") }
+
+/// The tablet and document that a cursor of `list_snapshot` names.
+priv fn place_in(cursor: str) -> Option<(u32, blod.DocId)> {
+    let v: blod.Val = blod.http.parse_json(std.bytes.of_str(cursor)) ?? return .None
+    let tablet: Option<u64> = (try std.num.parse_u64(blod.store.text_of(v, "tablet"))).ok()
+    let id = blod.DocId.decode(blod.store.text_of(v, "id"))
+    if tablet is .Some(t) && t <= 0xffff_ffff && id is .Some(id) { return .Some((t.to_u32(), id)) }
+    .None
+}
+
+/// The metadata as they were at `at`, or `None` if they are not kept any more.
+priv fn meta_at(mut c: blod.store.Db, dep: u64, at: u64) -> Option<blod.store.Meta> needs { blod.store.Io } fails { blod.StoreError } {
+    let found = blod.store.get_version(mut c, dep, blod.store.META_TABLET, blod.store.meta_id().raw, at)?
+    if at < blod.store.floor(mut c, dep)? { return .None }
+    let .Some(v) = found else { return .None }
+    .Some(blod.store.Meta.read(dep, v.1, v.0))
+}

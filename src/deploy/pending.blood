@@ -161,6 +161,13 @@ priv fn table_range(tablet: u32) -> blod.KeyRange {
     blod.KeyRange { ix: blod.store.IX_BY_ID, lo: blod.store.id_prefix(tablet).into_vec(), hi: .Some(blod.store.id_prefix(tablet + 1).into_vec()) }
 }
 
+/// Leaves out of a table's range what is before `cursor`. Another table may have taken the place of the
+/// one that the cursor is from. That one is read from its beginning.
+priv fn go_on(mut range: blod.KeyRange, cursor: str) {
+    let key = pg.decode_bytea_hex("\\x$cursor") ?? return
+    if key.len() > range.lo.len() && key[0..range.lo.len()] == range.lo { range.lo = key }
+}
+
 /// The error of the first of `rows` that does not fit.
 priv fn first_misfit(rows: [blod.store.Row], table: str, document: blod.Val, component: blod.store.Component) -> Option<str> {
     for r in rows {
@@ -196,7 +203,7 @@ priv fn step(mut c: blod.store.Db, meta: blod.store.Meta, component: blod.store.
     let rows: Vec<blod.store.Row> = []
     if component.table(name) is .Some(t) {
         let range = table_range(t.tablet)
-        if r.cursor != "" { range.lo = pg.decode_bytea_hex("\\x${r.cursor}") ?? range.lo.clone() }
+        go_on(mut range, r.cursor)
         rows = blod.store.scan(mut c, meta.dep, range, begin, false, PAGE_ROWS)?
         for x in t.trials {
             if x.run != r.id { continue }

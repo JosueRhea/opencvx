@@ -1,0 +1,145 @@
+/// What happened, in the order in which it happened: for exports that follow a deployment, and for
+/// those that read whole tables as they were.
+namespace blod.store
+
+/// One version of a document. Without `doc` it is the deletion.
+pub struct Version {
+    pub ts: u64
+    pub tablet: u32
+    pub id: blod.DocId
+    pub doc: Option<blod.Val>
+}
+
+/// The history is not kept that far back any more.
+@derive(Copy)
+pub struct Gone {}
+
+/// A stretch of the log.
+pub struct Stretch {
+    /// In the order of commits, and within one in that of tablets and IDs.
+    pub rows: Vec<Version>
+    /// Everything up to and including this commit is in `rows` or was not asked for.
+    pub through: u64
+    /// Documents that were written in this stretch, whether asked for or not.
+    pub read: u64
+    /// There are later commits up to where the reader wanted to go.
+    pub more: bool
+}
+
+const LOG_STRETCH: u64 = 256
+const LOG_STRETCH_BYTES: u64 = 4_000_000
+const LOG_BETWEEN: str = "SELECT ts, keys FROM (SELECT ts, keys, sum(octet_length(keys)) OVER (ORDER BY ts) - octet_length(keys) AS before FROM (SELECT ts, keys FROM commits WHERE dep = $$1 AND ts > $$2 AND ts <= $$3 ORDER BY ts LIMIT $$4) l) w WHERE before < $LOG_STRETCH_BYTES ORDER BY ts"
+/// `before` is the size of the commits before, so a commit is never cut.
+const VERSIONS: str = "SELECT n, there, body FROM (SELECT u.n, d.body, d.ts IS NOT NULL AS there, coalesce(sum(octet_length(d.body)) OVER (ORDER BY u.s), 0) - coalesce(sum(octet_length(d.body)) OVER (PARTITION BY u.s), 0) AS before FROM unnest($$2::int[], $$3::bytea[], $$4::bigint[]) WITH ORDINALITY AS u(t, i, s, n) LEFT JOIN LATERAL (SELECT ts, body FROM docs WHERE dep = $$1 AND tbl = u.t AND id = u.i AND ts = u.s) d ON true) w WHERE before < $$5 ORDER BY n"
+
+/// What was written to `tablets` after `after`, up to `upto`: whole commits, until they have written
+/// `most` documents or those asked for are `bytes` long. `upto` must not be later than the last commit.
+pub fn changes(mut c: Db, dep: u64, after: u64, upto: u64, tablets: Set<u32>, most: u64, bytes: u64) -> Stretch needs { Io } fails { blod.StoreError, Gone } {
+    let out = Stretch { rows: [], through: after, read: 0, more: true }
+    let wanted: Vec<Version> = []
+    while out.more && out.read < most {
+        let r = query(mut c, LOG_BETWEEN, [int(dep), int(out.through), int(std.num.max(upto, after)), int(LOG_STRETCH)])?
+        if r.rows.len() == 0 {
+            out.more = false
+            out.through = std.num.max(upto, after)
+        }
+        for e in log_rows(r) {
+            if out.read >= most { break }
+            out.read += add_written(e, tablets, mut wanted)
+            out.through = e.ts
+        }
+    }
+    // The last page ends with the last commit, not one before it.
+    if out.more && num(query(mut c, "SELECT EXISTS (SELECT 1 FROM commits WHERE dep = $$1 AND ts > $$2 AND ts <= $$3)::int", [int(dep), int(out.through), int(upto)])?, 0, 0) == 0 {
+        out.more = false
+        out.through = upto
+    }
+    wanted.sort_by({ a, b => match a.ts.cmp(b.ts) { .Equal => match a.tablet.cmp(b.tablet) { .Equal => blod.cmp_bytes(a.id.raw, b.id.raw), o => o }, o => o } })
+    let lost = false
+    let i = 0u64
+    let taken = 0u64
+    while i < wanted.len() && !lost {
+        // A stretch can be long and hold little that is wanted, or the other way round.
+        let to = i
+        while to < wanted.len() && (to < i + LOG_STRETCH || wanted[to].ts == wanted[to - 1].ts) { to += 1 }
+        let (tbls, ids, at) = (Vec<u64>.new(), Vec<Vec<u8>>.new(), Vec<u64>.new())
+        for w in wanted[i..to] {
+            tbls.push(w.tablet.to_u64())
+            ids.push(w.id.raw[0..16].to_vec())
+            at.push(w.ts)
+        }
+        let r = query(mut c, VERSIONS, [int(dep), pg.Param.text(ints_text(tbls)), pg.Param.text(byteas_text(ids)), pg.Param.text(ints_text(at)), int(bytes - std.num.min(taken, bytes - 1))])?
+        for n in 0..r.rows.len() {
+            if cell(r, n, 1) != "t" { lost = true; break }
+            let w = wanted[i + n]
+            let doc: Option<blod.Val> = if is_null(r, n, 2) { .None } else {
+                let text = cell(r, n, 2)
+                taken += text.len()
+                .Some(parse_doc(text)?)
+            }
+            out.rows.push(Version { ts: w.ts, tablet: w.tablet, id: w.id, doc })
+        }
+        i += r.rows.len()
+        if i < wanted.len() && !lost && (i < to || taken >= bytes) {
+            out.through = wanted[i].ts - 1
+            out.more = true
+            break
+        }
+    }
+    if lost || after < floor(mut c, dep)? { fail Gone {} }
+    out
+}
+
+/// Adds the documents of `tablets` that a commit wrote, and returns how many it wrote in all.
+priv fn add_written(e: LogEntry, tablets: Set<u32>, mut out: Vec<Version>) -> u64 {
+    let n = 0u64
+    let at = 0u64
+    while at + 8 <= e.keys.len() {
+        let ix = std.bytes.load_u32_le(e.keys, at)
+        let len = std.bytes.load_u32_le(e.keys, at + 4).to_u64()
+        if at + 8 + len > e.keys.len() { break }
+        // `id_key`: the tablet, a tag, the ID as text, a zero.
+        if ix == IX_BY_ID && len > 6 {
+            n += 1
+            let key = e.keys.view_of()[at + 8..at + 8 + len]
+            let tablet = std.bytes.load_u32_be(key, 0)
+            if tablets.contains(tablet) && blod.DocId.decode(std.text.from_utf8_lossy(key[5..len - 1])) is .Some(id) { out.push(Version { ts: e.ts, tablet, id, doc: .None }) }
+        }
+        at += 8 + len
+    }
+    // Changes of the metadata and the like are written too.
+    std.num.max(n, 1)
+}
+
+const TABLE_PAGE: str = "SELECT id, ts, body, total FROM (SELECT id, ts, body, count(*) OVER () AS total, coalesce(sum(octet_length(body)) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS before FROM (SELECT * FROM (SELECT DISTINCT ON (id) id, ts, body FROM docs WHERE dep = $$1 AND tbl = $$2 AND id > $$3 AND ts <= $$4 ORDER BY id, ts DESC) v WHERE body IS NOT NULL LIMIT $$5) s) w WHERE before < $$6 ORDER BY id"
+
+/// The documents of a table as of `at` whose ID comes after `after`, in the order of IDs: at most `most`, and no more once
+/// they are `bytes` long. Also says whether something stopped it before the end of the table. `number`
+/// is that of the table.
+pub fn table_page(mut c: Db, dep: u64, tablet: u32, number: u32, after: Option<blod.DocId>, at: u64, most: u64, bytes: u64) -> (Vec<Version>, bool) needs { Io } fails { blod.StoreError, Gone } {
+    let from: Vec<u8> = match after { .Some(id) => id.raw[0..16].to_vec(), .None => [] }
+    let r = query(mut c, TABLE_PAGE, [int(dep), int(tablet.to_u64()), bytea(from), int(at), int(most), int(bytes)])?
+    let out: Vec<Version> = []
+    for i in 0..r.rows.len() {
+        let raw = bytes_of(r, i, 0)
+        if raw.len() != 16 { fail blod.StoreError { why: "corrupt document ID", unknown: false } }
+        let id = blod.DocId { table: number, raw: [0u8; 16] }
+        for n in 0..16u64 { id.raw[n] = raw[n] }
+        out.push(Version { ts: num(r, i, 1), tablet, id, doc: .Some(parse_doc(cell(r, i, 2))?) })
+    }
+    if at < floor(mut c, dep)? { fail Gone {} }
+    let stopped = out.len() == most || out.len() > 0 && out.len() < num(r, 0, 3)
+    (out, stopped)
+}
+
+/// How long the history stays for somebody who follows it, after they were last here. Those that come
+/// once a day must find their place.
+const FOLLOW_S: u64 = 90_000
+const FOLLOW: str = "follow"
+
+/// Keeps everything after `ts` for some time. One such promise serves everybody who comes within an hour.
+pub fn follow_from(mut c: Db, dep: u64, ts: u64) needs { Io } fails { blod.StoreError } {
+    let hour = 3_600_000_000_000u64
+    let r = query(mut c, "SELECT 1 FROM docs WHERE dep = $$1 AND tbl = 3 AND id = $$2 AND ts <= $$3 AND ts > $$4 AND (body::json->>'until')::numeric > (extract(epoch FROM clock_timestamp()) + $$5::bigint) * 1000 LIMIT 1", [int(dep), bytea(chore_id("pin", FOLLOW)), int(ts), int(ts - std.num.min(ts, hour)), int(FOLLOW_S - 3600)])?
+    if r.rows.len() == 0 { let _ = pin(mut c, dep, FOLLOW, ts, FOLLOW_S)? }
+}
