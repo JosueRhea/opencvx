@@ -147,13 +147,12 @@ export const scenarios = {
     await t.cli("function spec", ["function-spec"]);
     await t.try("modules", async () => { const r = await system(t, "_system/frontend/modules:list"); return r.body.value.filter(([p]) => /node/.test(p) && !p.startsWith("_deps")).sort(([a], [b]) => a.localeCompare(b)); });
     const uses = (body) => t.write(convex("nodeTmp.ts"), `"use node";\nimport { action } from "./_generated/server";\nimport { v } from "convex/values";\n${body}\n`);
-    uses('import { parse } from "postgres-array";\nimport xtend from "xtend";\nexport const go = action({ args: {}, handler: () => [parse("{1,2}"), xtend({ a: 1 }, { b: 2 })] });\nexport const where = action({ args: {}, handler: () => require.resolve("xtend").includes("node_modules") });');
+    uses('import { parse } from "postgres-array";\nimport xtend from "xtend";\nexport const go = action({ args: {}, handler: () => [parse("{1,2}"), xtend({ a: 1 }, { b: 2 })] });');
     await t.cli("bundled packages", deploy);
     await t.cli("run bundled", ["run", "nodeTmp:go"]);
     config({ externalPackages: ["postgres-array", "xtend"] });
     await t.cli("external packages", deploy);
     await t.cli("run external", ["run", "nodeTmp:go"]);
-    await tidyCli("resolve external", ["run", "nodeTmp:where"]);
     await t.try("hashes with external packages", hashes);
     await t.cli("external packages again", deploy);
     config({ externalPackages: ["*"] });

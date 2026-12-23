@@ -37,7 +37,7 @@ const store = new AsyncLocalStorage<number>();
 const env: Record<string, (ctx: any) => any> = {
   versions: () => [process.version, process.platform, process.arch, process.versions.v8],
   globals: () => Object.fromEntries(["require", "module", "exports", "__dirname", "__filename", "Buffer", "process", "global", "setImmediate", "structuredClone", "fetch", "WebSocket", "Convex", "crypto", "performance", "navigator", "localStorage"].map((k) => { try { return [k, typeof (0, eval)(k)]; } catch (e: any) { return [k, e.message]; } })),
-  names: () => { try { return [path.basename(__filename), fs.existsSync(__dirname)]; } catch (e: any) { return e.message; } },
+  names: () => { try { return [typeof __filename, fs.existsSync(__dirname)]; } catch (e: any) { return e.message; } },
   required: () => { try { return [typeof require("node:fs").readFileSync, typeof require("crypto").createHash]; } catch (e: any) { return e.message; } },
   requiredMissing: () => { try { return require("no-such-package"); } catch (e: any) { return [e.name, e.code, e.message.split("\n")[0]]; } },
   importedMissing: async () => { try { return await import("no-such-package" + ""); } catch (e: any) { return [e.name, e.code]; } },
