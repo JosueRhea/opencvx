@@ -1,0 +1,113 @@
+/// Exports and imports take long, so they are jobs that some node works on. If it dies, another one
+/// takes over.
+///
+/// What there is to do stands in a document of `_exports` or `_snapshot_imports`. A row of
+/// `file_jobs` says when somebody must look at the document next. While somebody works on it, that
+/// time is a lease: it lies a little ahead and is put off again and again.
+namespace blod.files
+
+const LEASE_MS: u64 = 30_000
+/// A job that failed for a reason of ours is tried again after a second, then two, and so on.
+const MAX_PAUSE_MS: u64 = 900_000
+/// So often may a job have no document. It is announced before its document is committed.
+const MISSING: u64 = 8
+/// How many jobs a node works on at once.
+pub const WORKERS: u64 = 3
+const POLL_MS: i64 = 200
+
+/// A job that this node works on.
+@derive(Copy)
+struct Job {
+    dep: u64
+    id: blod.DocId
+    due: u64
+    tries: u64
+    /// When it was last put off.
+    renewed: u64
+}
+
+/// When somebody must look at a document next.
+@derive(Copy)
+enum Next {
+    Never
+    After { ms: u64 }
+    /// There is no such document, or not yet.
+    Missing
+    /// It did not work.
+    Again
+}
+
+/// Asks for somebody to look at the document `id` in `ms` milliseconds, if not sooner. Do this
+/// before the change of the document is committed, so that it cannot be forgotten, and once more
+/// with 0 afterwards, so that it is not done too early.
+priv fn announce(mut c: blod.store.Db, dep: u64, id: blod.DocId, ms: u64) needs { blod.store.Io } fails { blod.StoreError } {
+    let _ = blod.store.query(mut c, "INSERT INTO file_jobs VALUES ($$1, $$2, $NOW_MS + $$3) ON CONFLICT (dep, id) DO UPDATE SET due = LEAST(file_jobs.due, excluded.due)", [blod.store.int(dep), pg.Param.text(id.encode()), blod.store.int(ms)])?
+}
+
+const TAKE: str = "UPDATE file_jobs j SET due = $NOW_MS + $$1, tries = tries + 1 FROM (SELECT dep, id FROM file_jobs WHERE due <= $NOW_MS ORDER BY due LIMIT 1 FOR UPDATE SKIP LOCKED) d WHERE j.dep = d.dep AND j.id = d.id RETURNING j.dep, j.id, j.due, j.tries"
+
+priv fn take(mut c: blod.store.Db) -> Option<Job> needs { blod.store.Io } fails { blod.StoreError } {
+    let r = blod.store.query(mut c, TAKE, [blod.store.int(LEASE_MS)])?
+    if r.rows.len() == 0 { return .None }
+    let id = blod.DocId.decode(blod.store.cell(r, 0, 1)) ?? fail trouble("a job without an ID")
+    .Some(Job { dep: blod.store.num(r, 0, 0), id, due: blod.store.num(r, 0, 2), tries: blod.store.num(r, 0, 3), renewed: std.sys.Clock.now() })
+}
+
+/// Keeps the job for this node. Call it often. It fails if somebody wants the document to be looked at
+/// again, or if this node was so slow that another one has the job now.
+fn Job.renew(mut j: Job, mut c: blod.store.Db) needs { blod.store.Io } fails { blod.StoreError } {
+    if std.sys.Clock.now() - j.renewed < LEASE_MS * 1_000_000 / 6 { return }
+    let r = blod.store.query(mut c, "UPDATE file_jobs SET due = $NOW_MS + $$4 WHERE dep = $$1 AND id = $$2 AND due = $$3 RETURNING due", [blod.store.int(j.dep), pg.Param.text(j.id.encode()), blod.store.int(j.due), blod.store.int(LEASE_MS)])?
+    if r.rows.len() == 0 { fail trouble("a job has to be looked at again") }
+    j.due = blod.store.num(r, 0, 0)
+    j.renewed = std.sys.Clock.now()
+}
+
+/// Ends this node's work, unless somebody has asked for a look at the document since.
+fn Job.settle(j: Job, mut c: blod.store.Db, next: Next) needs { blod.store.Io } fails { blod.StoreError } {
+    let which: Vec<pg.Param> = [blod.store.int(j.dep), pg.Param.text(j.id.encode()), blod.store.int(j.due)]
+    let gone = match next { .Never => true, .Missing => j.tries >= MISSING, .After(_) | .Again => false }
+    if gone {
+        let _ = blod.store.query(mut c, "DELETE FROM file_jobs WHERE dep = $$1 AND id = $$2 AND due = $$3", which)?
+        return
+    }
+    let (ms, tries) = match next { .After(ms) => (ms, 0u64), _ => (pause(j.tries), j.tries) }
+    which.push(blod.store.int(ms))
+    which.push(blod.store.int(tries))
+    let _ = blod.store.query(mut c, "UPDATE file_jobs SET due = $NOW_MS + $$4, tries = $$5 WHERE dep = $$1 AND id = $$2 AND due = $$3", which)?
+}
+
+priv fn pause(tries: u64) -> u64 { std.num.min(500u64 << std.num.min(tries, 12).to_u32(), MAX_PAUSE_MS) }
+
+/// Works on jobs until the node stops.
+pub fn work_on_jobs(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
+    let k = blod.exec.Caches.new()
+    while !hub.jobs.is_closed() {
+        let worked = try { work_once(mut k, mut c)? } catch { e => {
+            std.sys.Stdio.eprintln("blod: ${e.why}")
+            false
+        } }
+        if !worked { std.sys.Clock.sleep(std.time.millis(POLL_MS)) }
+    }
+}
+
+/// Works on one job. False if there is none.
+priv fn work_once(mut k: blod.exec.Caches, mut c: blod.store.Db) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+    let .Some(j) = take(mut c)? else { return false }
+    let next = try { do_job(mut k, mut c, mut j)? } catch { e => {
+        std.sys.Stdio.eprintln("blod: an export or import is tried again: ${e.why}")
+        Next.Again
+    } }
+    j.settle(mut c, next)?
+    true
+}
+
+priv fn do_job(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) -> Next needs { blod.exec.Env } fails { blod.StoreError } {
+    let s = Step.begin(mut k, mut c, j.dep, "")?
+    let app = s.meta.component("") ?? return .Missing
+    let table = match app.table_of(j.id.table) { .Some(t) => t.name.clone(), .None => return .Missing }
+    match table {
+        "_exports" => work_on_export(mut k, mut c, mut j)?
+        _ => .Missing
+    }
+}

@@ -77,6 +77,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
         for i in 0..hub.config.workers { tasks.push_linear(fork { work(hub, hub.jobs) }) }
         for i in 0..16 { tasks.push_linear(fork { work(hub, hub.actions) }) }
         for i in 0..TRANSFERS { tasks.push_linear(fork { transfer(hub) }) }
+        for i in 0..blod.files.WORKERS { tasks.push_linear(fork { work_on_files(hub) }) }
         tasks.push_linear(fork { sort(hub, arrived) })
         tasks.push_linear(fork { tail(hub) })
         tasks.push_linear(fork { watch(hub) })
@@ -129,6 +130,13 @@ priv fn background(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
         if failed is .Some(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }
         std.sys.Clock.sleep(std.time.seconds(1))
     }
+    c.close()
+}
+
+/// Exports and imports of any deployment.
+priv fn work_on_files(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
+    let .Some(c) = connect_or_say(hub) else { return }
+    blod.files.work_on_jobs(hub, mut c)
     c.close()
 }
 

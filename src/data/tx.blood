@@ -194,7 +194,8 @@ priv fn indexes_of(name: str) -> Vec<(str, str)> {
     let out = [("by_creation_time", "_creationTime")]
     match name {
         "_storage" => out.push(("by_uuid#system", "$$uuid"))
-        "_exports" | "_snapshot_imports" => out.push(("by_state#system", "state.state"))
+        "_exports" => { out.push(("by_state#system", "state")); out.push(("by_start#system", "start_ts")) }
+        "_snapshot_imports" => out.push(("by_state#system", "state.state"))
         _ => ()
     }
     out

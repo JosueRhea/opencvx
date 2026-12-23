@@ -189,7 +189,7 @@ const TRIES: u64 = 100
 priv fn too_busy() -> blod.StoreError { trouble("a change of files met with other changes too often") }
 
 /// A transaction of the server's own.
-priv struct Step {
+struct Step {
     tx: blod.data.Tx
     meta: blod.store.Meta
 }

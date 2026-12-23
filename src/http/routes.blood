@@ -42,7 +42,7 @@ priv fn bare(move path: str, move methods: str) -> Route { Route { path, methods
 priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", size: .Site, slow: true, cors: false } }
 
 /// The first that fits counts.
-const ROUTES: [Route; 47] = [
+const ROUTES: [Route; 53] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -87,6 +87,12 @@ const ROUTES: [Route; 47] = [
     // files
     api("/api/storage/upload", "POST", .Stream, true)
     api("/api/storage/{}", "GET,HEAD", .None, false)
+    api("/api/export/request/zip", "POST", .Large, false)
+    api("/api/export/zip/{}", "GET,HEAD", .None, false)
+    api("/api/export/zip/{}/token", "POST", .Large, false)
+    api("/api/export/set_expiration/{}", "POST", .Large, false)
+    api("/api/export/delete/{}", "POST", .Large, false)
+    api("/api/export/cancel/{}", "POST", .Large, false)
     // Everything that is not below /api.
     api("/", "GET,HEAD", .None, false)
     api("/instance_name", "GET,HEAD", .None, false)
