@@ -18,7 +18,7 @@ priv fn edit_meta(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, key: 
 }
 
 /// `POST /api/v1/pause_deployment` and its opposite.
-priv fn set_paused(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, paused: bool) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+pub fn set_paused(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, paused: bool) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let (_, meta) = snapshot(mut k, mut c, dep)?
     if !paused && !is_paused(meta) { fail bad("UnpauseDeploymentFailed", "Deployment is not currently paused.") }
     edit_meta(mut k, mut c, dep, "state", if paused { js("paused") } else { .Null })?

@@ -553,7 +553,14 @@ pub fn follow_all(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io, st
     let now = std.sys.Clock.now()
     // One question for all of them: most have nothing new.
     let watched = hub.live.with({ mut l => l.followed(now) })
+    let there: Map<u64, bool> = Map.new()
     for (dep, last) in blod.store.follow(mut c, watched)? {
+        there.insert(dep, true)
         if last > (hub.live.with({ mut l => l.through(dep) }) ?? 0) { catch_up(hub, mut c, dep)? }
     }
+    if there.len() == watched.len() { return }
+    // The rest was deleted. Whoever comes back is told that it does not exist.
+    let lost: Vec<u64> = []
+    hub.slots.with({ mut slots => slots.for_each({ conn, slot => if watched.contains(slot.dep) && !there.contains(slot.dep) { lost.push(conn) } }) })
+    for conn in lost { hub.send(.Close { conn, code: 1001, reason: "" }) }
 }

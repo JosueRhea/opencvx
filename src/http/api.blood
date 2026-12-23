@@ -74,9 +74,19 @@ pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
     }
     let a: Option<Answer> = .None
     if lists_word(route.methods, r.method) {
-        a = try { answer_for(hub, mut k, mut c, mut f, r, route, cl, done)? } catch {
-            blod.ApiError { status, code, message } => .Some(failure(blod.ApiError { status, code, message }))
-            blod.StoreError { why, .. } => .Some(failure(internal_error("store: $why")))
+        for again in [true, false] {
+            a = try { answer_for(hub, mut k, mut c, mut f, r, route, cl, done)? } catch {
+                blod.ApiError { status, code, message } => .Some(failure(blod.ApiError { status, code, message }))
+                blod.StoreError { why, .. } => {
+                    // It was deleted a moment ago. There may be a new one of that name.
+                    if again && why == blod.store.NO_DEPLOYMENT {
+                        f = Finder.new()
+                        continue
+                    }
+                    .Some(failure(internal_error("store: $why")))
+                }
+            }
+            break
         }
     } else if r.method == "OPTIONS" && route.cors { a = .Some(preflight(r, route.methods)) } else {
         let refused = none(405)

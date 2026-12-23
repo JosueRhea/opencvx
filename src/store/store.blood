@@ -1,6 +1,8 @@
 /// The versioned store on Postgres: snapshots, index scans and the leaderless commit.
 namespace blod.store
 
+/// Why nothing can be done for a deployment that was deleted.
+pub const NO_DEPLOYMENT: str = "no such deployment"
 pub const IX_BY_ID: u32 = 0
 /// Index keys longer than this keep their first bytes and end in a hash, because Postgres
 /// refuses btree entries above 2704 bytes.
@@ -76,7 +78,7 @@ pub fn deployment(mut c: Db, name: str) -> Option<Deployment> needs { Io } fails
 /// The newest commit timestamp, and the timestamp of the newest metadata document.
 pub fn latest(mut c: Db, dep: u64) -> (u64, u64) needs { Io } fails { blod.StoreError } {
     let r = query(mut c, "SELECT last_ts, (SELECT max(ts) FROM docs WHERE dep = $$1 AND tbl = 1 AND id = $$2) FROM deployments WHERE id = $$1", [int(dep), bytea([0u8; 16])])?
-    if r.rows.len() == 0 { fail blod.StoreError { why: "no such deployment", unknown: false } }
+    if r.rows.len() == 0 { fail blod.StoreError { why: NO_DEPLOYMENT, unknown: false } }
     (num(r, 0, 0), num(r, 0, 1))
 }
 
@@ -214,6 +216,6 @@ pub fn count(mut c: Db, dep: u64, range: blod.KeyRange, at: u64) -> u64 needs { 
 /// The secret of a deployment, from which keys for one purpose each are derived.
 pub fn secret(mut c: Db, dep: u64) -> Vec<u8> needs { Io } fails { blod.StoreError } {
     let r = query(mut c, "SELECT secret FROM deployments WHERE id = $$1", [int(dep)])?
-    if r.rows.len() == 0 { fail blod.StoreError { why: "no such deployment", unknown: false } }
+    if r.rows.len() == 0 { fail blod.StoreError { why: NO_DEPLOYMENT, unknown: false } }
     bytes_of(r, 0, 0)
 }

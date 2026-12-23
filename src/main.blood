@@ -1,7 +1,7 @@
-/// `blod serve` runs a node; `blod deployment create NAME` prints a new deployment's admin key.
+/// `blod serve` runs a node; `blod deployment` manages the deployments of a database.
 namespace blod
 
-const USAGE: str = "usage: blod serve [--db URL] [--port N] [--site-port N] [--url URL] [--site-url URL] [--workers N] [--deployment NAME]\n       blod deployment create NAME [--db URL]\n"
+const USAGE: str = "usage: blod serve [--db URL] [--port N] [--site-port N] [--url URL] [--site-url URL] [--workers N] [--deployment NAME]\n       blod deployment create NAME [--db URL]   prints its admin key, also when it exists\n       blod deployment pause|resume|delete NAME [--db URL]\n       blod deployment list [--db URL]\n"
 
 const ACTION_THREADS: u64 = 16
 
@@ -31,12 +31,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns
                 }
                 provide { std.tasks.PoolTasks } { serve(move config)? }
                 0
-            } else if verb == "deployment" && (std.sys.Env.arg(1) ?? "") == "create" {
+            } else if verb == "deployment" {
                 let c = blod.store.connect(db)?
-                let r = create(mut c, std.sys.Env.arg(2) ?? "")
+                let r = manage(mut c, std.sys.Env.arg(1) ?? "", std.sys.Env.arg(2) ?? "")
                 c.close()
-                std.sys.Stdio.write_out("${r?}\n")?
-                0
+                r?
             } else {
                 std.sys.Stdio.eprintln(USAGE)
                 2
@@ -48,13 +47,45 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns
     }
 }
 
-priv fn create(mut c: blod.store.Db, name: str) -> Result<str, StoreError> needs { blod.exec.Env } {
+/// `blod deployment WHAT NAME`. Returns the exit code.
+priv fn manage(mut c: blod.store.Db, what: str, name: str) -> Result<u8, StoreError> needs { blod.exec.Env, std.sys.Stdio } {
     try {
         blod.store.prepare(mut c, blod.exec.schema_sql())?
-        let secret = std.sys.Random.bytes(32) ?? fail StoreError { why: "no entropy", unknown: false }
-        .Ok(blod.http.admin_key(blod.store.create_deployment(mut c, name, secret, blod.store.first_meta())?))
+        if what == "list" {
+            let after = ""
+            loop {
+                let page = blod.cluster.list(mut c, after)?
+                if page.len() == 0 { return .Ok(0) }
+                for (name, paused) in page {
+                    say("$name${if paused { "\tpaused" } else { "" }}")
+                    after = name.clone()
+                }
+            }
+        }
+        if what == "create" {
+            if !blod.cluster.valid_name(name) { return .Ok(complain("a name has up to 63 lowercase letters, digits and hyphens, and neither begins nor ends with a hyphen")) }
+            let secret = std.sys.Random.bytes(32) ?? fail StoreError { why: "no entropy", unknown: false }
+            say(blod.http.admin_key(blod.store.create_deployment(mut c, name, secret, blod.store.first_meta())?))
+            return .Ok(0)
+        }
+        if what != "delete" && what != "pause" && what != "resume" { return .Ok(complain(USAGE)) }
+        let .Some(d) = blod.store.deployment(mut c, name)? else { return .Ok(complain("no deployment is called $name")) }
+        if what == "delete" {
+            let _ = blod.cluster.doom(mut c, name)?
+            let _ = blod.cluster.reap(mut c, std.u64.MAX)?
+            return .Ok(0)
+        }
+        let k = blod.exec.Caches.new()
+        try { blod.deploy.set_paused(mut k, mut c, d.id, what == "pause")? } catch {
+            ApiError { message, .. } => return .Ok(complain(message))
+            e => fail e
+        }
+        .Ok(0)
     } catch { e => .Err(e) }
 }
+
+priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("blod: $why"); 1 }
 
 /// Makes the database ready. False when a signal came first.
 priv fn await_database(db: str, signals: std.sys.SignalWatcher) -> bool needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
@@ -160,7 +191,7 @@ priv fn connect(hub: Hub) -> Option<blod.store.Db> needs { blod.store.Io, std.sy
 priv fn background(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
     let .Some(c) = connect(hub) else { return }
     while !hub.jobs.is_closed() {
-        let failed: Option<StoreError> = try { blod.store.tick(mut c)?; .None } catch { e => .Some(e) }
+        let failed: Option<StoreError> = try { blod.store.tick(mut c)?; let _ = blod.cluster.reap(mut c, std.sys.Clock.now() + 300_000_000)?; .None } catch { e => .Some(e) }
         if failed is .Some(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }
         std.sys.Clock.sleep(std.time.seconds(1))
     }
