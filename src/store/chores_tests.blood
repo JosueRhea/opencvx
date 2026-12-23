@@ -199,7 +199,7 @@ test "table sizes follow every write" {
 priv fn check_bundles(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
     let hash = std.crypto.sha256("pack")
     let hex = std.enc.hex_str(hash)
-    let with_bundle = "{\"components\":{\"\":{\"bundle\":\"$hex\",\"tables\":{}}}}"
+    let with_bundle = "{\"components\":{\"\":{\"bundle\":\"\\\\x$hex\",\"tables\":{}}}}"
     let early = try { let _ = push_meta(mut c, dep, with_bundle)?; false } catch { blod.StoreError { unknown, .. } => !unknown }
     assert early
     put_bundle(mut c, dep, hash, [1, 2, 3])?

@@ -62,7 +62,8 @@ priv fn uses_of(raw: blod.Val) -> Uses {
     let .Some(cs) = raw.field("components") else { return out }
     let .Obj(cs) = cs else { return out }
     for c in cs {
-        let bundle = text_of(c.val, "bundle")
+        // Metadata writes a hash the way Postgres does, as `\x` and hexadecimal digits.
+        let bundle = text_of(c.val, "bundle").replace("\\x", "")
         if bundle != "" { out.bundles.push(bundle) }
         let .Some(ts) = c.val.field("tables") else { continue }
         let .Obj(ts) = ts else { continue }
