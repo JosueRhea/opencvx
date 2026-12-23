@@ -30,6 +30,7 @@ export default defineSchema({
   ),
   imported: defineTable({ name: v.string(), value: v.number() }),
   counters: defineTable({ name: v.string(), value: v.number() }).index("by_name", ["name"]),
+  syncItems: defineTable({ box: v.string(), item: v.any() }).index("by_box", ["box"]),
   vectors: defineTable({ tag: v.string(), e: v.array(v.float64()) }).vectorIndex("by_e", {
     vectorField: "e",
     dimensions: 3,
