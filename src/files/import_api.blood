@@ -1,0 +1,541 @@
+/// The requests that begin, confirm and cancel imports, and bring their files.
+///
+/// A file comes in parts, or at once in the body of a request or in a form. However it came, documents
+/// of `_snapshot_import_parts` own its bytes.
+namespace blod.files
+
+const MAX_PART: u64 = 67_108_864
+/// Every part but the last must have as many bytes. Only the documented API insists on it.
+const MIN_PART: u64 = 5_242_880
+/// How long the parts of an upload that nobody finishes are kept.
+const HOLD_MS: u64 = 86_400_000
+/// The fields of a form, apart from the file.
+const MAX_FORM_TEXT: u64 = 65_536
+
+const FORMATS: [str; 4] = ["csv", "jsonLines", "jsonArray", "zip"]
+const MODES: [str; 4] = ["append", "replace", "replaceAll", "requireEmpty"]
+
+/// What a request says about an import.
+struct Asked { table: Option<str>, component: Option<str>, format: Option<str>, mode: Option<str> }
+
+priv fn words(xs: [str]) -> Vec<str> { xs.to_vec() }
+
+/// The slots of the reference's `ImportQueryArgs`.
+priv fn import_slots() -> Vec<blod.http.Slot> {
+    [blod.http.may("tableName", .Text), blod.http.may("componentPath", .Text), blod.http.need("format", .Choice(words(FORMATS))), blod.http.may("mode", .Choice(words(MODES)))]
+}
+
+priv fn asked_in(got: Vec<blod.http.Got>) -> Asked {
+    Asked { table: blod.http.opt_text_at(got, 0), component: blod.http.opt_text_at(got, 1), format: blod.http.opt_text_at(got, 2), mode: blod.http.opt_text_at(got, 3) }
+}
+
+/// Checks the names.
+fn Asked.checked(a: Asked) -> Options fails { blod.ApiError } {
+    let format = a.format ?? ""
+    if a.table is .Some(t) && blod.data.identifier_error(t) is .Some(why) { fail blod.http.bad("ImportInvalidName", "invalid table name $t: $why") }
+    if format == "zip" { if a.table is .Some(_) { fail blod.http.bad("InvalidName", "ZIP import cannot have table name") } } else if a.table is .None {
+        fail blod.http.bad("InvalidName", "${match format { "csv" => "CSV", "jsonArray" => "JSON", _ => "JSONL" }} import requires table name")
+    }
+    let component = a.component ?? ""
+    if component != "" { for name in component.split("/") { if blod.data.identifier_error(name) is .Some(why) { fail blod.http.bad("InvalidComponentPath", why) } } }
+    Options {
+        format: match format { "jsonLines" => "jsonl", "jsonArray" => "json_array", _ => format.clone() }
+        mode: match a.mode ?? "requireEmpty" { "append" => "Append", "replace" => "Replace", "replaceAll" => "ReplaceAll", _ => "RequireEmpty" }
+        table: (a.table ?? "").clone(), component: component.clone()
+    }
+}
+
+/// The deployment, or the error that the request has no key. The reference looks at the rest of the
+/// request before it complains about that, but not if the key is wrong.
+priv fn asking(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> Result<blod.store.Deployment, blod.ApiError> needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    try { .Ok(blod.http.administered(hub, mut c, mut f, r)?) } catch {
+        blod.ApiError { status, code, message } => {
+            if status != 403 { fail blod.ApiError { status, code, message } }
+            .Err(blod.ApiError { status, code, message })
+        }
+        _ => ?
+    }
+}
+
+/// `/api/import...`, `/api/perform_import`, `/api/cancel_import` and `/api/v1/imports...`.
+pub fn imports(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let path = r.path()
+    match path {
+        "/api/import" => import_at_once(hub, mut k, mut c, mut f, r)?
+        "/api/import/start_upload" => {
+            let d = blod.http.administered(hub, mut c, mut f, r)?
+            let id = std.enc.hex_str(std.sys.Random.bytes(16) ?? fail trouble("no entropy"))
+            blod.http.json(fields_of([("uploadToken", .Str(token(d.secret, IMPORT, id)?))]))
+        }
+        "/api/import/upload_part" => upload_part(hub, mut c, mut f, r)?
+        "/api/import/finish_upload" => finish_upload(hub, mut k, mut c, mut f, r)?
+        "/api/perform_import" | "/api/cancel_import" => {
+            let who = asking(hub, mut c, mut f, r)?
+            let given = blod.http.text_at(blod.http.read_body(r, if path == "/api/perform_import" { "PerformImportArgs" } else { "CancelImportArgs" }, [blod.http.need("importId", .Text)])?, 0)
+            let id = blod.DocId.decode(given) ?? fail blod.http.bad("InvalidImport", "invalid import id $given")
+            let d = who?
+            move_on(mut k, mut c, d.id, id, path == "/api/perform_import")?
+            blod.http.empty(200)
+        }
+        "/api/v1/imports" => create_import(hub, mut k, mut c, mut f, r)?
+        _ => about_import(hub, mut k, mut c, mut f, r, path)?
+    }
+}
+
+/// `/api/v1/imports/ID...`.
+priv fn about_import(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, path: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let who = asking(hub, mut c, mut f, r)?
+    let what = named(path, 5)
+    let number = 0u64
+    if what == "parts" {
+        let given = named(path, 6)
+        let n: Option<u64> = try std.num.parse_u64(given)
+        number = n ?? 65_536
+        if number > 65_535 { fail blod.http.bad("BadPathArgs", "Cannot parse value at index 1 with value `$given` to a `u16`") }
+    }
+    let d = who?
+    if what == "parts" && (number == 0 || number > MAX_PARTS) { fail blod.http.bad("InvalidImportPartNumber", "Part number must be between 1 and $MAX_PARTS.") }
+    let id = blod.DocId.decode(named(path, 4)) ?? fail export_error(404, "ImportNotFound", "Import job not found")
+    match what {
+        "" => return blod.http.json(shown_import(must_get(mut k, mut c, d.id, id)?, id))
+        "confirm" => move_on(mut k, mut c, d.id, id, true)?
+        "cancel" => move_on(mut k, mut c, d.id, id, false)?
+        "parts" => {
+            if stage_of(must_get(mut k, mut c, d.id, id)?) != "uploading" { fail not_uploading() }
+            let content = receive(hub, mut c, r, d.id, MAX_PART, part_too_large())?
+            keep_part(mut k, mut c, d.id, id, number, content)?
+        }
+        _ => {
+            let got = blod.http.read_body(r, "CompleteImportUploadArgs", [blod.http.need("partCount", .Short), blod.http.need("totalBytes", .Whole)])?
+            complete_upload(mut k, mut c, d.id, id, blod.http.whole_at(got, 0) ?? 0, blod.http.whole_at(got, 1) ?? 0)?
+        }
+    }
+    blod.http.empty(200)
+}
+
+priv fn bad_query(why: str) -> blod.ApiError { blod.http.bad("BadQueryArgs", "Failed to deserialize query string: $why") }
+priv fn bad_option(why: str) -> blod.ApiError { blod.http.bad("InvalidImportOptions", why) }
+priv fn not_uploading() -> blod.ApiError { export_error(409, "ImportNotUploading", "Import job is not uploading") }
+priv fn part_too_large() -> blod.ApiError { blod.http.bad("ImportPartTooLarge", "Import upload parts must be at most $MAX_PART bytes.") }
+priv fn import_not_found(id: blod.DocId) -> blod.ApiError { export_error(404, "ImportNotFound", "import ${id.encode()} not found") }
+
+fn Step.import_doc(mut s: Step, mut c: blod.store.Db, id: blod.DocId) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    if !s.is_in(IMPORTS, id) { fail import_not_found(id) }
+    s.doc(mut c, id)? ?? fail import_not_found(id)
+}
+
+priv fn must_get(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let s = Step.begin(mut k, mut c, dep, "")?
+    s.import_doc(mut c, id)?
+}
+
+/// Confirms or cancels an import.
+priv fn move_on(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, confirm: bool) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    for tries in 0..TRIES {
+        let s = Step.begin(mut k, mut c, dep, "")?
+        let doc = s.import_doc(mut c, id)?
+        let stage = stage_of(doc)
+        if confirm {
+            match stage {
+                "waiting_for_confirmation" => ()
+                "in_progress" | "completed" => return
+                _ => fail export_error(409, "CannotConfirmImport", "Cannot confirm an import that ${match stage { "uploading" => "is still uploading", "uploaded" => "is still preparing", _ => "has failed" }}")
+            }
+        } else {
+            if stage == "failed" { return }
+            if stage == "completed" { fail export_error(409, "CannotCancelImport", "Cannot cancel an import that has completed") }
+        }
+        s.put(mut c, id, .Some(if confirm { staged(doc, "in_progress", [("progress_message", .Str("Importing")), ("checkpoint_messages", .List([]))]) } else { failed_with(doc, "Import canceled") }))?
+        announce(mut c, dep, id, LEASE_MS)?
+        if s.commit(mut c, tries)? {
+            announce(mut c, dep, id, 0)?
+            return
+        }
+    }
+    fail too_busy()
+}
+
+/// An import as the documented API shows it.
+priv fn shown_import(doc: blod.Val, id: blod.DocId) -> blod.Val {
+    let state = field(doc, "state")
+    let more: (str, str, blod.Val) = match stage_of(doc) {
+        "uploading" => ("uploading", "", .Null)
+        "uploaded" => ("preparing", "", .Null)
+        "waiting_for_confirmation" => {
+            let tables: Vec<blod.Val> = []
+            for p in items_in(doc, "checkpoints") {
+                tables.push(fields_of([
+                    ("componentPath", field(p, "component_path")), ("tableName", field(p, "display_table_name")), ("existingDocuments", count_in(p, "existing_rows_in_table"))
+                    ("documentsToAdd", count_in(p, "total_num_rows_to_write")), ("documentsToDelete", count_in(p, "existing_rows_to_delete"))
+                ]))
+            }
+            ("awaiting_confirmation", "plan", fields_of([("tables", .List(tables))]))
+        }
+        "in_progress" => ("running", "progress", fields_of([("message", field(state, "progress_message"))]))
+        "completed" => ("completed", "result", fields_of([("documentsWritten", .Num(time_of(state, "num_rows_written").to_f64()))]))
+        _ => ("failed", "error", fields_of([("message", field(state, "error_message"))]))
+    }
+    let made: f64 = match doc.field("_creationTime") { .Some(.Num(t)) => t, _ => 0.0 }
+    let out = fields_of([("importId", .Str(id.encode())), ("createdAt", .Str(date_of(made))), ("state", .Str(more.0))])
+    if more.1 != "" { out.set(more.1, .Some(more.2)) }
+    out
+}
+
+priv fn count_in(v: blod.Val, key: str) -> blod.Val { .Num(time_of(v, key).to_f64()) }
+
+/// A time in ISO 8601, with 0, 3 or 6 digits after the second.
+priv fn date_of(ms: f64) -> str {
+    let us = std.f64.round(std.f64.min(std.f64.max(ms, 0.0), 9.0e12) * 1000.0).to_i64()
+    let part = us % 1_000_000
+    let whole = std.time.format_rfc3339(std.time.Timestamp { ns: (us - part) * 1000 })
+    if part == 0 { return whole }
+    let digits = "${1_000_000 + part}"
+    let text: str = if part % 1000 == 0 { digits[1..4].clone() } else { digits[1..7].clone() }
+    "${whole[0..whole.len() - 1]}.${text}Z"
+}
+
+// ---- Uploads in parts -------------------------------------------------------------------------
+
+const IMPORT: str = "upload an import"
+const PART_OF: str = "a part of an import"
+
+/// `POST /api/import/upload_part`. The answer is a token that names the bytes.
+priv fn upload_part(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let who = asking(hub, mut c, mut f, r)?
+    let given = blod.http.parameters(r.query(), ["uploadToken", "partNumber"])?
+    let (upload, number) = (given.get_cloned(0) ?? .None, given.get_cloned(1) ?? .None)
+    if number is .Some(n) && number_fault(n) is .Some(why) { fail bad_query("partNumber: $why") }
+    let upload = upload ?? fail bad_query("missing field `uploadToken`")
+    let number = number ?? fail bad_query("missing field `partNumber`")
+    let d = who?
+    let .Some((_, id)) = open_token(d.secret, IMPORT, upload) else { fail blod.http.internal() }
+    let n = std.num.parse_u64(number) ?? 0
+    if n == 0 || n > MAX_PARTS { fail blod.http.internal() }
+    let content = receive(hub, mut c, r, d.id, MAX_PART, part_too_large())?
+    hold(mut c, d.id, content.key, HOLD_MS)?
+    let text: blod.Val = .Str(token(d.secret, PART_OF, "$id $n ${content.key} ${content.size}")?)
+    blod.http.json(text)
+}
+
+/// Why Rust would not read a `u16` from this.
+priv fn number_fault(s: str) -> Option<str> {
+    if s == "" { return .Some("cannot parse integer from empty string") }
+    let digits: str = if s.starts_with("+") && s.len() > 1 { s[1..].clone() } else { s.clone() }
+    for i in 0..digits.len() { if !std.text.is_ascii_digit(digits.byte(i)) { return .Some("invalid digit found in string") } }
+    let n: Option<u64> = try std.num.parse_u64(digits)
+    if (n ?? 65_536) > 65_535 { .Some("number too large to fit in target type") } else { .None }
+}
+
+/// The bytes of one part.
+struct Piece { number: u64, key: str, size: u64 }
+
+/// `POST /api/import/finish_upload`.
+priv fn finish_upload(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let who = asking(hub, mut c, mut f, r)?
+    let got = blod.http.read_body(r, "ImportFinishUploadArgs", [blod.http.need("import", .Struct { name: "ImportQueryArgs", fields: import_slots() }), blod.http.need("uploadToken", .Text), blod.http.need("partTokens", .Texts)])?
+    let asked = match got.get_view(0) { .Some(.Struct(fields)) => asked_in(fields), _ => fail blod.http.internal() }
+    let want = asked.checked()?
+    let d = who?
+    let .Some((_, id)) = open_token(d.secret, IMPORT, blod.http.text_at(got, 1)) else { fail blod.http.internal() }
+    let pieces: Vec<(u64, Piece)> = []
+    if got.get_view(2) is .Some(.Each(items)) {
+        if items.len() > MAX_PARTS { fail blod.http.internal() }
+        for x in items {
+            let .Some((made, text)) = open_token(d.secret, PART_OF, blod.http.text_at(x, 0)) else { fail blod.http.internal() }
+            let p: Vec<str> = []
+            for w in text.split(" ") { p.push(w.clone()) }
+            if p.len() != 4 || p[0] != id { fail blod.http.internal() }
+            pieces.push((made, Piece { number: std.num.parse_u64(p[1]) ?? 0, key: p[2].clone(), size: std.num.parse_u64(p[3]) ?? 0 }))
+        }
+    }
+    // The order of the tokens does not matter. Of several for the same part the newest counts.
+    let last: Vec<Piece> = []
+    pieces.sort_by({ a, b => match a.1.number.cmp(b.1.number) { .Equal => b.0.cmp(a.0), o => o } })
+    for p in move pieces { if last.len() == 0 || last[last.len() - 1].number != p.1.number { last.push(p.1) } }
+    let import = add_import(mut k, mut c, d.id, want, last, true)?
+    blod.http.json(fields_of([("importId", .Str(import.encode()))]))
+}
+
+/// Makes the document of an import. With `whole` its file is complete.
+priv fn add_import(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, want: Options, pieces: [Piece], whole: bool) -> blod.DocId needs { blod.exec.Env } fails { blod.StoreError } {
+    let doc = new_import(want, fields_of([("state", .Str(if whole { "uploaded" } else { "uploading" }))]))
+    if whole { doc.set("fq_object_key", .Some(object_key(pieces))) }
+    for tries in 0..TRIES {
+        let s = Step.begin(mut k, mut c, dep, "")?
+        let id = s.add(IMPORTS, doc.clone())?
+        for p in pieces { let _ = s.add(PARTS, part_doc(id, p))? }
+        announce(mut c, dep, id, LEASE_MS)?
+        if s.commit(mut c, tries)? {
+            announce(mut c, dep, id, 0)?
+            return id
+        }
+    }
+    fail too_busy()
+}
+
+/// Something that names the file. Users see it, and nobody else needs it.
+priv fn object_key(pieces: [Piece]) -> blod.Val { .Str("snapshot_import/${if pieces.len() > 0 { pieces[0].key.clone() } else { "empty" }}") }
+
+priv fn slot_of(id: blod.DocId, number: u64) -> str { "${id.encode()}:$number" }
+
+priv fn part_doc(id: blod.DocId, p: Piece) -> blod.Val {
+    fields_of([("$$file", .Str(p.key.clone())), ("import", .Str(id.encode())), ("number", .Num(p.number.to_f64())), ("size", .Num(p.size.to_f64())), ("slot", .Str(slot_of(id, p.number)))])
+}
+
+/// Makes a content a part of an import that is still uploading. It replaces the one with the same number.
+priv fn keep_part(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, number: u64, content: Content) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    for tries in 0..TRIES {
+        let s = Step.begin(mut k, mut c, dep, "")?
+        if stage_of(s.import_doc(mut c, id)?) != "uploading" {
+            discard(mut c, dep, content.key)?
+            fail not_uploading()
+        }
+        for old in s.list(mut c, PARTS, "by_slot#system", .Some(.Str(slot_of(id, number))), 1)? { if blod.DocId.decode(blod.store.text_of(old, "_id")) is .Some(o) { s.put(mut c, o, .None)? } }
+        let _ = s.add(PARTS, part_doc(id, Piece { number, key: content.key.clone(), size: content.size }))?
+        if s.commit(mut c, tries)? { return }
+    }
+    fail too_busy()
+}
+
+priv fn complete_upload(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, count: u64, size: u64) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    for tries in 0..TRIES {
+        let s = Step.begin(mut k, mut c, dep, "")?
+        let doc = s.import_doc(mut c, id)?
+        if stage_of(doc) != "uploading" { return }
+        if count == 0 || count > MAX_PARTS { fail blod.http.bad("InvalidImportPartCount", "Part count must be between 1 and $MAX_PARTS.") }
+        let pieces: Vec<Piece> = []
+        for p in s.list(mut c, PARTS, "by_import#system", .Some(.Str(id.encode())), MAX_PARTS)? { pieces.push(Piece { number: blod.store.num_of(p, "number"), key: blod.store.text_of(p, "$$file"), size: blod.store.num_of(p, "size") }) }
+        pieces.sort_by({ a, b => a.number.cmp(b.number) })
+        let total = 0u64
+        let whole = pieces.len() == count
+        for i in 0..pieces.len() {
+            if pieces[i].number != i + 1 { whole = false }
+            total += pieces[i].size
+        }
+        if !whole { fail blod.http.bad("InvalidImportParts", "Expected exactly parts 1 through $count.") }
+        if total != size { fail blod.http.bad("InvalidImportUploadSize", "Uploaded parts do not add up to totalBytes.") }
+        for p in pieces { if p.number != count && p.size < MIN_PART { fail blod.http.bad("ImportPartTooSmall", "Every part except the last must be at least 5 MiB.") } }
+        let new = staged(doc, "uploaded", [])
+        new.set("fq_object_key", .Some(object_key(pieces)))
+        s.put(mut c, id, .Some(new))?
+        announce(mut c, dep, id, LEASE_MS)?
+        if s.commit(mut c, tries)? {
+            announce(mut c, dep, id, 0)?
+            return
+        }
+    }
+    fail too_busy()
+}
+
+// ---- Files at once ----------------------------------------------------------------------------
+
+/// `POST /api/import`: the whole import in one request, which waits for its end.
+priv fn import_at_once(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let who = asking(hub, mut c, mut f, r)?
+    let given = blod.http.parameters(r.query(), ["tableName", "componentPath", "format", "mode"])?
+    let a = Asked { table: given.get_cloned(0) ?? .None, component: given.get_cloned(1) ?? .None, format: given.get_cloned(2) ?? .None, mode: given.get_cloned(3) ?? .None }
+    if a.format is .Some(x) && !words(FORMATS).contains(x) { fail bad_query("format: ${blod.http.unknown_variant(x, words(FORMATS))}") }
+    if a.mode is .Some(x) && !words(MODES).contains(x) { fail bad_query("mode: ${blod.http.unknown_variant(x, words(MODES))}") }
+    if a.format is .None { fail bad_query("missing field `format`") }
+    let d = who?
+    let want = a.checked()?
+    let content = receive(hub, mut c, r, d.id, 0xffff_ffff_ffff_ffff, blod.ApiError { status: 413, code: "RequestTooLarge", message: "length limit exceeded" })?
+    let id = add_import(mut k, mut c, d.id, want, [Piece { number: 1, key: content.key, size: content.size }], true)?
+    let _ = outcome(hub, mut k, mut c, r, d.id, id, "waiting_for_confirmation")?
+    move_on(mut k, mut c, d.id, id, true)?
+    let done = outcome(hub, mut k, mut c, r, d.id, id, "completed")?
+    blod.http.json(fields_of([("numWritten", .Num(time_of(field(done, "state"), "num_rows_written").to_f64()))]))
+}
+
+/// Waits until an import is at `stage`. If the client goes away, nobody waits.
+priv fn outcome(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request, dep: u64, id: blod.DocId, stage: str) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let pause = 10i64
+    loop {
+        let doc = must_get(mut k, mut c, dep, id)?
+        let at = stage_of(doc)
+        if at == stage { return doc }
+        if at == "failed" { fail blod.http.bad("ImportFailed", blod.store.text_of(field(doc, "state"), "error_message")) }
+        let gone = hub.flows.with({ mut all => match all.get_view(r.conn) { .Some(flow) => flow.gone, .None => false } })
+        if gone { fail blod.http.internal() }
+        std.sys.Clock.sleep(std.time.millis(pause))
+        pause = std.num.min(pause * 2, 250)
+    }
+}
+
+/// `POST /api/v1/imports`, with options in JSON, or in a form with the file.
+priv fn create_import(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let kind: str = (r.header("content-type") ?? "").to_owned()
+    let who = asking(hub, mut c, mut f, r)?
+    let id = if blod.http.is_json(kind) {
+        let d = who?
+        let body = std.bytes.Bytes.new()
+        while r.has_body() {
+            match hub.read_body(r.conn) {
+                .Data(bytes) => {
+                    if body.len() + bytes.len() > MAX_FORM_TEXT * 4 { fail blod.http.bad("BadJsonBody", "Failed to buffer the request body: length limit exceeded") }
+                    body.push_bytes(bytes)
+                }
+                .End => break
+                _ => fail blod.http.bad("BadJsonBody", "Failed to buffer the request body: error reading a body from connection")
+            }
+        }
+        add_import(mut k, mut c, d.id, asked_in(blod.http.read_json(body, "ImportQueryArgs", import_slots())?).checked()?, [], false)?
+    } else {
+        let .Some(boundary) = boundary_of(kind) else { return blod.http.answer(400, "text/plain; charset=utf-8", "Invalid `boundary` for `multipart/form-data` request") }
+        let d = who?
+        let (want, content) = read_form(hub, mut c, r, d.id, boundary)?
+        add_import(mut k, mut c, d.id, want, [Piece { number: 1, key: content.key, size: content.size }], true)?
+    }
+    blod.http.json(fields_of([("importId", .Str(id.encode()))]))
+}
+
+/// What separates the fields of a form.
+priv fn boundary_of(content_type: str) -> Option<str> {
+    let first = true
+    for piece in content_type.split(";") {
+        let p: str = piece.trim()
+        if first {
+            if p.ascii_lower_str() != "multipart/form-data" { return .None }
+            first = false
+        } else if p.ascii_lower_str().starts_with("boundary=") {
+            let b: str = unquoted(p, 9)
+            return if b == "" || b.len() > 200 { .None } else { .Some(b) }
+        }
+    }
+    .None
+}
+
+/// What follows the first `n` bytes, without quotes.
+priv fn unquoted(s: str, n: u64) -> str {
+    let rest: str = s[n..].clone()
+    rest.trim_matches("\"")
+}
+
+/// A form that is read while it arrives.
+struct Form {
+    conn: u64
+    /// What comes before each field: a new line, two dashes and the boundary.
+    mark: Vec<u8>
+    buf: Vec<u8>
+    used: u64
+    size: u64
+}
+
+priv fn bad_form(why: str) -> blod.ApiError { blod.http.bad("InvalidImportForm", why) }
+priv fn incomplete() -> blod.ApiError { bad_form("incomplete multipart stream") }
+
+fn Form.fill(mut f: Form, hub: blod.Hub) needs { std.sys.Clock } fails { blod.ApiError } {
+    let too_large = blod.http.bad("ImportRequestTooLarge", "Import requests must be at most $MAX_PART bytes.")
+    match hub.read_body(f.conn) {
+        .Data(bytes) => {
+            f.size += bytes.len()
+            if f.size > MAX_PART { fail too_large }
+            let rest = std.bytes.Bytes.with_capacity(f.buf.len() - f.used + bytes.len())
+            rest.push_bytes(f.buf[f.used..])
+            rest.push_bytes(bytes)
+            f.buf = rest.into_vec()
+            f.used = 0
+        }
+        .End => fail incomplete()
+        .Failed(fault) => fail if fault == .TooLarge { too_large } else { incomplete() }
+        .Gone => fail incomplete()
+    }
+}
+
+/// More of the field that is being read. `None` at its end.
+fn Form.chunk(mut f: Form, hub: blod.Hub) -> Option<Vec<u8>> needs { std.sys.Clock } fails { blod.ApiError } {
+    loop {
+        let to = f.buf.len()
+        let at = std.bytes.find(f.buf, f.used, to, f.mark)
+        if at < to && at == f.used { return .None }
+        // The end of what is there may be the beginning of a mark.
+        let safe = if at < to { at } else if to - f.used >= f.mark.len() { to - f.mark.len() + 1 } else { f.used }
+        if safe > f.used {
+            let out = f.buf[f.used..safe].to_vec()
+            f.used = safe
+            return .Some(out)
+        }
+        f.fill(hub)?
+    }
+}
+
+/// Goes on to the next field and returns its name. `None` if there is none.
+fn Form.next(mut f: Form, hub: blod.Hub) -> Option<str> needs { std.sys.Clock } fails { blod.ApiError } {
+    while f.chunk(hub)? is .Some(_) {}
+    f.used += f.mark.len()
+    while f.buf.len() - f.used < 2 { f.fill(hub)? }
+    if f.buf[f.used] == '-' && f.buf[f.used + 1] == '-' { return .None }
+    let end = std.bytes.of_str("\r\n\r\n")
+    loop {
+        let at = std.bytes.find(f.buf, f.used, f.buf.len(), end)
+        if at < f.buf.len() {
+            let head = std.text.from_utf8_lossy(f.buf[f.used..at])
+            f.used = at + 4
+            return .Some(field_name(head))
+        }
+        if f.buf.len() - f.used > MAX_FORM_TEXT { fail bad_form("field headers are too long") }
+        f.fill(hub)?
+    }
+}
+
+/// The name in the headers of a field. Without one it is empty.
+priv fn field_name(head: str) -> str {
+    for line in head.split("\r\n") {
+        if !line.ascii_lower_str().starts_with("content-disposition:") { continue }
+        for piece in line.split(";") {
+            let p: str = piece.trim()
+            if p.starts_with("name=") { return unquoted(p, 5) }
+        }
+    }
+    ""
+}
+
+/// Reads a form and stores its file, which must be the last field.
+priv fn read_form(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request, dep: u64, boundary: str) -> (Options, Content) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    if !r.has_body() { fail incomplete() }
+    // The first mark needs no new line before it.
+    let f = Form { conn: r.conn, mark: std.bytes.of_str("\r\n--$boundary"), buf: std.bytes.of_str("\r\n"), used: 0, size: 0 }
+    let given: Vec<(str, str)> = []
+    loop {
+        let name = f.next(hub)? ?? fail blod.http.bad("ImportFileMissing", "The multipart form must include a `file` field.")
+        if name == "file" { break }
+        if !(name == "format" || name == "mode" || name == "tableName" || name == "componentPath") { continue }
+        let text = std.bytes.Bytes.new()
+        while f.chunk(hub)? is .Some(b) {
+            if text.len() + b.len() > MAX_FORM_TEXT { fail bad_form("field `$name` is too long") }
+            text.push_bytes(b)
+        }
+        if given.len() < 100 { given.push((name, std.text.from_utf8_lossy(text))) }
+    }
+    let a = Asked { table: .None, component: .None, format: .None, mode: .None }
+    for g in given {
+        let old: Option<str> = match g.0 { "format" => a.format.clone(), "mode" => a.mode.clone(), "tableName" => a.table.clone(), _ => a.component.clone() }
+        if old is .Some(_) { fail bad_option("duplicate field `${g.0}`") }
+        match g.0 {
+            "format" => {
+                if !words(FORMATS).contains(g.1) { fail bad_option(blod.http.unknown_variant(g.1, words(FORMATS))) }
+                a.format = .Some(g.1.clone())
+            }
+            "mode" => {
+                if !words(MODES).contains(g.1) { fail bad_option(blod.http.unknown_variant(g.1, words(MODES))) }
+                a.mode = .Some(g.1.clone())
+            }
+            "tableName" => a.table = .Some(g.1.clone())
+            _ => a.component = .Some(g.1.clone())
+        }
+    }
+    if a.format is .None { fail bad_option("missing field `format`") }
+    let want = a.checked()?
+    let w = Writer.open(mut c, dep)?
+    try {
+        while f.chunk(hub)? is .Some(b) { w.push(mut c, b)? }
+        if f.next(hub)? is .Some(_) { fail blod.http.bad("ImportFileNotLast", "The `file` field must be last.") }
+    } catch {
+        blod.ApiError { status, code, message } => {
+            discard(mut c, dep, w.key)?
+            fail blod.ApiError { status, code, message }
+        }
+        _ => ?
+    }
+    (want, w.finish(mut c)?)
+}

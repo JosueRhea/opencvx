@@ -1,0 +1,376 @@
+/// ZIP files. They are written while nobody knows how large they get, and read piece by piece, so
+/// neither needs memory for more than their directory.
+///
+/// Every number in a file that is read may be a lie. Sizes are only believed after counting, and
+/// parts that lie outside of the file or on top of each other are refused.
+namespace blod.files
+
+const LOCAL: u32 = 0x04034b50
+const AFTER: u32 = 0x08074b50
+const CENTRAL: u32 = 0x02014b50
+const END: u32 = 0x06054b50
+const END64: u32 = 0x06064b50
+const FIND64: u32 = 0x07064b50
+/// Sizes follow the content, and names are UTF-8.
+const FLAGS: u16 = 0x0808
+const VERSION: u16 = 45
+const FULL: u64 = 0xffff_ffff
+const OUT: u64 = 65_536
+
+/// A ZIP file that is being written. Call `release` at last, whatever happens.
+pub struct Zipper {
+    w: Writer
+    directory: std.bytes.Bytes
+    count: u64
+    /// The time in the format of MS-DOS.
+    when: u32
+    // The file being packed.
+    z: i64
+    name: str
+    at: u64
+    raw: u64
+    crc: u32
+}
+
+fn Zipper.new(move w: Writer) -> Zipper needs { std.sys.Clock } {
+    let s = std.time.wall_ns() / 1_000_000_000
+    let d = std.time.civil_from_days(std.num.clamp(s / 86400, 3652, 50000))
+    let of_day = (s % 86400).to_u32()
+    let date = (d.year - 1980).to_u32() << 9 | d.month.to_u32() << 5 | d.day.to_u32()
+    Zipper { w, directory: std.bytes.Bytes.new(), count: 0, when: date << 16 | of_day / 3600 << 11 | of_day / 60 % 60 << 5 | of_day % 60 / 2, z: 0, name: "", at: 0, raw: 0, crc: 0 }
+}
+
+/// Begins a file. The one before has ended.
+fn Zipper.begin(mut p: Zipper, mut c: blod.store.Db, name: str) needs { blod.exec.Env } fails { blod.StoreError } {
+    p.z = blod.exec.Jsx.z_new(1)
+    if p.z == 0 { fail trouble("no memory to pack") }
+    p.name = name.clone()
+    p.at = p.w.size
+    p.raw = 0
+    p.crc = 0
+    let h = std.bytes.Bytes.new()
+    h.push_u32_le(LOCAL)
+    h.push_u16_le(VERSION)
+    h.push_u16_le(FLAGS)
+    h.push_u16_le(8)
+    h.push_u32_le(p.when)
+    h.push_u32_le(0)
+    h.push_u32_le(FULL.to_u32())
+    h.push_u32_le(FULL.to_u32())
+    h.push_u16_le(name.len().to_u16())
+    // The extra field says that the sizes after the content have 64 bits.
+    h.push_u16_le(20)
+    h.push_str(name)
+    h.push_u16_le(1)
+    h.push_u16_le(16)
+    h.push_u64_le(0)
+    h.push_u64_le(0)
+    p.w.push(mut c, h)?
+}
+
+fn Zipper.write(mut p: Zipper, mut c: blod.store.Db, bytes: [u8]) needs { blod.exec.Env } fails { blod.StoreError } {
+    p.raw += bytes.len()
+    p.crc = std.hash.crc32_from(p.crc, bytes)
+    p.pack(mut c, bytes, false)?
+}
+
+fn Zipper.pack(mut p: Zipper, mut c: blod.store.Db, bytes: [u8], last: bool) needs { blod.exec.Env } fails { blod.StoreError } {
+    let out: Vec<u8> = Vec.filled(OUT, 0u8)
+    let at = 0u64
+    loop {
+        let r = blod.exec.Jsx.z_step(p.z, bytes[at..], if last { 1 } else { 0 }, mut out)
+        if r < 0 { fail trouble("packing failed") }
+        at += r.to_u64() >> 32
+        let n = r.to_u64() & FULL
+        if n > 0 { p.w.push(mut c, out[0..n])? }
+        // A full buffer means that there may be more.
+        if at >= bytes.len() && n < OUT && (!last || blod.exec.Jsx.z_ended(p.z) != 0) { return }
+    }
+}
+
+fn Zipper.end(mut p: Zipper, mut c: blod.store.Db) needs { blod.exec.Env } fails { blod.StoreError } {
+    p.pack(mut c, [], true)?
+    p.release()
+    let packed = p.w.size - p.at - 50 - p.name.len()
+    let t = std.bytes.Bytes.new()
+    t.push_u32_le(AFTER)
+    t.push_u32_le(p.crc)
+    t.push_u64_le(packed)
+    t.push_u64_le(p.raw)
+    p.w.push(mut c, t)?
+    // What does not fit in 32 bits goes to the extra field.
+    let extra = std.bytes.Bytes.new()
+    for n in [p.raw, packed, p.at] { if n >= FULL { extra.push_u64_le(n) } }
+    p.directory.push_u32_le(CENTRAL)
+    // Made on Unix, which is what gives the permissions their meaning.
+    p.directory.push_u16_le(3 << 8 | VERSION)
+    p.directory.push_u16_le(VERSION)
+    p.directory.push_u16_le(FLAGS)
+    p.directory.push_u16_le(8)
+    p.directory.push_u32_le(p.when)
+    p.directory.push_u32_le(p.crc)
+    p.directory.push_u32_le(std.num.min(packed, FULL).to_u32())
+    p.directory.push_u32_le(std.num.min(p.raw, FULL).to_u32())
+    p.directory.push_u16_le(p.name.len().to_u16())
+    p.directory.push_u16_le(if extra.len() > 0 { (extra.len() + 4).to_u16() } else { 0 })
+    p.directory.push_u16_le(0)
+    p.directory.push_u16_le(0)
+    p.directory.push_u16_le(0)
+    p.directory.push_u32_le(0o644u32 << 16)
+    p.directory.push_u32_le(std.num.min(p.at, FULL).to_u32())
+    p.directory.push_str(p.name)
+    if extra.len() > 0 {
+        p.directory.push_u16_le(1)
+        p.directory.push_u16_le(extra.len().to_u16())
+        p.directory.push_bytes(extra)
+    }
+    p.count += 1
+}
+
+/// Writes the directory, and the ZIP file is complete.
+fn Zipper.finish(mut p: Zipper, mut c: blod.store.Db) -> Content needs { blod.exec.Env } fails { blod.StoreError } {
+    let start = p.w.size
+    let size = p.directory.len()
+    let t = std.bytes.Bytes.new()
+    t.push_u32_le(END64)
+    t.push_u64_le(44)
+    t.push_u16_le(3 << 8 | VERSION)
+    t.push_u16_le(VERSION)
+    t.push_u32_le(0)
+    t.push_u32_le(0)
+    t.push_u64_le(p.count)
+    t.push_u64_le(p.count)
+    t.push_u64_le(size)
+    t.push_u64_le(start)
+    t.push_u32_le(FIND64)
+    t.push_u32_le(0)
+    t.push_u64_le(start + size)
+    t.push_u32_le(1)
+    t.push_u32_le(END)
+    t.push_u16_le(0)
+    t.push_u16_le(0)
+    t.push_u16_le(std.num.min(p.count, 0xffff).to_u16())
+    t.push_u16_le(std.num.min(p.count, 0xffff).to_u16())
+    t.push_u32_le(std.num.min(size, FULL).to_u32())
+    t.push_u32_le(std.num.min(start, FULL).to_u32())
+    t.push_u16_le(0)
+    p.w.push(mut c, p.directory)?
+    p.w.push(mut c, t)?
+    p.w.finish(mut c)?
+}
+
+fn Zipper.release(mut p: Zipper) needs { blod.exec.Jsx } {
+    if p.z != 0 { blod.exec.Jsx.z_free(p.z) }
+    p.z = 0
+}
+
+// ---- Reading ----------------------------------------------------------------------------------
+
+/// The file is not a ZIP file, or a damaged one.
+@derive(Copy)
+pub struct NotZip {}
+
+/// More would be a directory that does not fit into memory.
+const MAX_DIRECTORY: u64 = 268_435_456
+const MAX_ENTRIES: u64 = 2_000_000
+/// What a ZIP file may hold altogether, unpacked.
+const MAX_UNPACKED: u64 = 1_099_511_627_776
+
+/// A file in a ZIP file, as the directory describes it.
+pub struct Packed {
+    pub name: str
+    pub raw: u64
+    packed: u64
+    at: u64
+    crc: u32
+    method: u16
+}
+
+pub struct Zip {
+    src: Source
+    /// Where the directory begins, and so where the files end.
+    end: u64
+    pub files: Vec<Packed>
+}
+
+priv fn u16_at(b: [u8], at: u64) -> u64 fails { NotZip } {
+    if at + 2 > b.len() { fail NotZip {} }
+    std.bytes.load_u16_le(b, at).to_u64()
+}
+priv fn u32_at(b: [u8], at: u64) -> u64 fails { NotZip } {
+    if at + 4 > b.len() { fail NotZip {} }
+    std.bytes.load_u32_le(b, at).to_u64()
+}
+priv fn u64_at(b: [u8], at: u64) -> u64 fails { NotZip } {
+    if at + 8 > b.len() { fail NotZip {} }
+    std.bytes.load_u64_le(b, at)
+}
+
+/// Reads the directory of a stored ZIP file.
+pub fn open_zip(mut c: blod.store.Db, move src: Source) -> Zip needs { blod.exec.Env } fails { NotZip, blod.StoreError } {
+    let size = src.size
+    // The end is at the end, unless a comment follows.
+    let tail_at = if size > 66_000 { size - 66_000 } else { 0 }
+    let tail = src.exact(mut c, tail_at, size - tail_at)?
+    let e = end_in(tail) ?? fail NotZip {}
+    let end = tail_at + e
+    let count = u16_at(tail, e + 10)?
+    let length = u32_at(tail, e + 12)?
+    let start = u32_at(tail, e + 16)?
+    // The place where the directory should end.
+    let border = end
+    if e >= 76 && u32_at(tail, e - 20)? == FIND64.to_u64() {
+        // The numbers with 64 bits. They stand right before, except if somebody extended them.
+        let at = if u32_at(tail, e - 76)? == END64.to_u64() { end - 76 } else { u64_at(tail, e - 12)? }
+        if at > end - 76 { fail NotZip {} }
+        let b = src.exact(mut c, at, 56)?
+        if u32_at(b, 0)? != END64.to_u64() { fail NotZip {} }
+        count = u64_at(b, 32)?
+        length = u64_at(b, 40)?
+        start = u64_at(b, 48)?
+        border = at
+    }
+    if count > MAX_ENTRIES || length > MAX_DIRECTORY || length > border || start > border - length { fail NotZip {} }
+    // Something may stand in front of the ZIP file, and then every place in it is off by that much.
+    let shift = border - length - start
+    let files = read_directory(mut c, src, start + shift, length, count, shift)?
+    let zip = Zip { src, end: start + shift, files }
+    zip.check()?
+    zip
+}
+
+/// Where the record at the end begins.
+priv fn end_in(tail: [u8]) -> Option<u64> {
+    if tail.len() < 22 { return .None }
+    let at = tail.len() - 22
+    loop {
+        let comment = std.bytes.load_u16_le(tail, at + 20).to_u64()
+        if std.bytes.load_u32_le(tail, at) == END && at + 22 + comment == tail.len() { return .Some(at) }
+        if at == 0 { return .None }
+        at -= 1
+    }
+}
+
+priv fn read_directory(mut c: blod.store.Db, src: Source, start: u64, length: u64, count: u64, shift: u64) -> Vec<Packed> needs { blod.exec.Env } fails { NotZip, blod.StoreError } {
+    let out: Vec<Packed> = []
+    let b = src.exact(mut c, start, length)?
+    let at = 0u64
+    let total = 0u64
+    for _ in 0..count {
+        if u32_at(b, at)? != CENTRAL.to_u64() { fail NotZip {} }
+        let (n, m, k) = (u16_at(b, at + 28)?, u16_at(b, at + 30)?, u16_at(b, at + 32)?)
+        let f = Packed { name: "", raw: u32_at(b, at + 24)?, packed: u32_at(b, at + 20)?, at: u32_at(b, at + 42)?, crc: std.bytes.load_u32_le(b, at + 16), method: std.bytes.load_u16_le(b, at + 10) }
+        let encrypted = u16_at(b, at + 8)? % 2 == 1
+        at += 46
+        if at + n + m + k > b.len() || encrypted { fail NotZip {} }
+        f.name = std.text.from_utf8_lossy(b[at..at + n])
+        read_extra(mut f, b[at + n..at + n + m])?
+        at += n + m + k
+        if f.raw > MAX_UNPACKED || f.packed > MAX_UNPACKED || f.at > MAX_UNPACKED { fail NotZip {} }
+        total += f.raw
+        if total > MAX_UNPACKED { fail NotZip {} }
+        f.at += shift
+        out.push(f)
+    }
+    out
+}
+
+/// Takes the numbers that do not fit in 32 bits from the extra field.
+priv fn read_extra(mut f: Packed, b: [u8]) fails { NotZip } {
+    let at = 0u64
+    while at + 4 <= b.len() {
+        let (id, n) = (u16_at(b, at)?, u16_at(b, at + 2)?)
+        at += 4
+        if at + n > b.len() { return }
+        if id == 1 {
+            let i = at
+            if f.raw == FULL { f.raw = u64_at(b, i)?; i += 8 }
+            if f.packed == FULL { f.packed = u64_at(b, i)?; i += 8 }
+            if f.at == FULL { f.at = u64_at(b, i)? }
+            return
+        }
+        at += n
+    }
+}
+
+/// Refuses files that lie outside or on top of each other, with which a small ZIP file could
+/// claim to be a huge one. The reference fails here as if it were its own fault, so we do too.
+fn Zip.check(z: Zip) fails { blod.StoreError } {
+    let places: Vec<(u64, u64)> = []
+    for f in z.files { places.push((f.at, f.at + 30 + f.packed)) }
+    places.sort_by({ a, b => a.0.cmp(b.0) })
+    for i in 0..places.len() {
+        let next = if i + 1 < places.len() { places[i + 1].0 } else { z.end }
+        if places[i].1 > next { fail trouble("a ZIP file has parts outside of it or on top of each other") }
+    }
+}
+
+/// A file that is being unpacked. Call `release` at last, whatever happens.
+pub struct Unpacking {
+    src: Source
+    /// The packed bytes that were not read yet.
+    from: u64
+    to: u64
+    input: Vec<u8>
+    used: u64
+    z: i64
+    stored: bool
+    crc: u32
+    raw: u64
+    want_crc: u32
+    want_raw: u64
+}
+
+pub fn Zip.unpack(zip: Zip, mut c: blod.store.Db, f: Packed) -> Unpacking needs { blod.exec.Env } fails { NotZip, blod.StoreError } {
+    if f.method != 0 && f.method != 8 { fail NotZip {} }
+    let h = zip.src.exact(mut c, f.at, 30)?
+    if u32_at(h, 0)? != LOCAL.to_u64() { fail NotZip {} }
+    let from = f.at + 30 + u16_at(h, 26)? + u16_at(h, 28)?
+    if from + f.packed > zip.end { fail NotZip {} }
+    let z = if f.method == 8 { blod.exec.Jsx.z_new(0) } else { 0 }
+    if f.method == 8 && z == 0 { fail trouble("no memory to unpack") }
+    Unpacking { src: zip.src.clone(), from, to: from + f.packed, input: [], used: 0, z, stored: f.method == 0, crc: 0, raw: 0, want_crc: f.crc, want_raw: f.raw }
+}
+
+const AT_A_TIME: u64 = 1_048_576
+
+/// The next piece, or `None` at the end, which only comes if the size and the checksum are right.
+pub fn Unpacking.next(mut u: Unpacking, mut c: blod.store.Db) -> Option<Vec<u8>> needs { blod.exec.Env } fails { NotZip, blod.StoreError } {
+    loop {
+        if u.used == u.input.len() && u.from < u.to {
+            u.input = u.src.read(mut c, u.from, std.num.min(AT_A_TIME, u.to - u.from))?
+            if u.input.len() == 0 { fail trouble("a stored content is incomplete") }
+            u.from += u.input.len()
+            u.used = 0
+        }
+        let out: Vec<u8> = []
+        let over = false
+        if u.stored {
+            over = u.input.len() == u.used
+            out = std.mem.replace(mut u.input, [])
+            u.used = 0
+        } else {
+            out = Vec.filled(OUT * 4, 0u8)
+            let r = blod.exec.Jsx.z_step(u.z, u.input[u.used..], 0, mut out)
+            if r < 0 { fail NotZip {} }
+            u.used += r.to_u64() >> 32
+            out.truncate(r.to_u64() & FULL)
+            over = blod.exec.Jsx.z_ended(u.z) != 0 && out.len() == 0
+            // The packed data stops in the middle.
+            if out.len() == 0 && !over && r == 0 && u.from == u.to && u.used == u.input.len() { fail NotZip {} }
+        }
+        if over {
+            if u.raw != u.want_raw || u.crc != u.want_crc { fail NotZip {} }
+            return .None
+        }
+        u.raw += out.len()
+        if u.raw > u.want_raw { fail NotZip {} }
+        u.crc = std.hash.crc32_from(u.crc, out)
+        if out.len() > 0 { return .Some(out) }
+    }
+}
+
+pub fn Unpacking.release(mut u: Unpacking) needs { blod.exec.Jsx } {
+    if u.z != 0 { blod.exec.Jsx.z_free(u.z) }
+    u.z = 0
+}

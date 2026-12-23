@@ -220,7 +220,7 @@ priv fn installed(component: blod.Val) -> Vec<Ix> {
         // The server's own tables are in no schema.
         if t.key.starts_with("_") { continue }
         for x in fields(t.val, "indexes") {
-            if x.key == "by_creation_time" { continue }
+            if x.key == "by_creation_time" || x.key.ends_with("#system") { continue }
             let def = x.val.clone()
             for extra in ["ix", "fresh", "state", "staged"] { def.set(extra, .None) }
             let mark = x.key.find("#") ?? x.key.len()

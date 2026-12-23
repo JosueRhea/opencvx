@@ -30,3 +30,9 @@ test "index changes" {
     for c in compare(want, have) { fates.push(c.fate) }
     assert fates == [Fate.Same, Fate.Enabled, Fate.Disabled, Fate.Added, Fate.Dropped]
 }
+
+test "a push does not see the tables of an import" {
+    let component = blod.Val.parse("{\"tables\":{\"_importing:x:0\":{\"indexes\":{\"by_k\":{\"type\":\"database\",\"fields\":[\"k\"],\"ix\":9}}},\"a\":{\"indexes\":{\"by_k\":{\"type\":\"database\",\"fields\":[\"k\"],\"ix\":8}}}}}")?
+    let all = installed(component)
+    assert all.len() == 1 && all[0].table == "a"
+}

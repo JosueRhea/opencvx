@@ -16,8 +16,8 @@ const NUMBER: str = "{\"type\":\"number\"}"
 const ANY: str = "{\"type\":\"any\"}"
 const STRING_OR_NULL: str = "{\"type\":\"union\",\"value\":[{\"type\":\"string\"},{\"type\":\"null\"}]}"
 
-priv fn list_type(of: str) -> str { "{\"type\":\"array\",\"value\":$of}" }
-priv fn object_type(fields: [(str, str)]) -> str {
+pub fn list_type(of: str) -> str { "{\"type\":\"array\",\"value\":$of}" }
+pub fn object_type(fields: [(str, str)]) -> str {
     let out: Vec<str> = []
     for f in fields {
         // A question mark after the name makes the field optional.
@@ -52,7 +52,7 @@ priv fn described(name: str) -> Option<(blod.UdfKind, str)> {
         "frontend/paginatedScheduledJobs.js:default" => .Some((.Query, object_type([within, ("paginationOpts", page), ("udfPath?", STRING)])))
         "frontend/scheduler.js:getArgs" => .Some((.Query, object_type([("argsId", "{\"type\":\"id\",\"tableName\":\"_scheduled_job_args\"}"), within])))
         "frontend/replaceDocument.js:default" => .Some((.Mutation, object_type([("id", STRING), ("document", ANY), within])))
-        _ => .None
+        _ => blod.files.described(name)
     }
 }
 
@@ -169,7 +169,10 @@ priv fn answer(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: st
             let _ = try { op(mut tx, meta, mut c, "replace", [("id", id), ("value", value)])? } catch { blod.UdfError { message, .. } => fail told(message), _ => ? }
             successful().json()
         }
-        _ => match blod.sched.view_of(mut tx, meta, mut c, name, a)? { .Some(v) => v.json(), .None => fail refuse("$name is described but not written") }
+        _ => {
+            if blod.files.answer(mut tx, meta, mut c, name, a)? is .Some(text) { return text }
+            match blod.sched.view_of(mut tx, meta, mut c, name, a)? { .Some(v) => v.json(), .None => fail refuse("$name is described but not written") }
+        }
     }
 }
 
@@ -238,10 +241,10 @@ priv fn page_of(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, query: 
 
 // ---- Tables -----------------------------------------------------------------------------------
 
-/// The tables of this component by number.
+/// The tables of this component by number, without those that an import is filling.
 fn Tx.numbered(tx: Tx, meta: blod.store.Meta) -> Vec<(u32, str)> {
     let out: Vec<(u32, str)> = []
-    if meta.component(tx.component) is .Some(c) { for t in c.tables { out.push((t.number, t.name.clone())) } }
+    if meta.component(tx.component) is .Some(c) { for t in c.tables { if t.number != 0 { out.push((t.number, t.name.clone())) } } }
     for t in tx.created { if t.component == tx.component { out.push((t.table.number, t.table.name.clone())) } }
     out.sort_by({ a, b => a.0.cmp(b.0) })
     out
@@ -574,7 +577,7 @@ priv fn kept_by_schema(component: blod.Val, name: str) -> Option<str> {
 }
 
 /// Whether a validator has `v.id(name)` anywhere inside.
-priv fn mentions(is: blod.Val, name: str) -> bool {
+pub fn mentions(is: blod.Val, name: str) -> bool {
     match is {
         .List(xs) => for x in xs { if mentions(x, name) { return true } }
         .Obj(fields) => {

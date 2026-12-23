@@ -91,8 +91,31 @@ priv fn close_stream(mut tx: blod.data.Tx, id: u64) { blod.data.close(mut tx, id
 
 /// A system call about documents. `None` if there is no such call.
 priv fn data_call(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, op: str, args: str) -> Option<str> needs { Env } fails { blod.StoreError, blod.UdfError } {
+    if op.starts_with("1.0/storage") { return blod.files.call(mut tx, meta, mut c, op, args)? }
     blod.data.call(mut tx, meta, mut c, op, args)?
 }
+
+/// Calls of actions whose bytes do not go through JSON.
+priv fn is_about_files(op: str) -> bool { op.starts_with("storage/") }
+priv fn file_call(mut k: Caches, mut c: blod.store.Db, call: blod.Call, ask: Ask, mut bytes: Vec<u8>) -> Result<str, blod.UdfError> needs { Env } fails { blod.StoreError } {
+    try {
+        let (json, content) = blod.files.js_call(mut k, mut c, call, ask.op, ask.args, ask.bytes)?
+        bytes = content
+        .Ok(json)
+    } catch {
+        blod.UdfError { message, data } => .Err(blod.UdfError { message, data })
+        _ => ?
+    }
+}
+
+/// The other calls about files are transactions of their own in an action.
+priv fn file_step(call: blod.Call, ask: Ask) -> Option<blod.Call> {
+    if !blod.files.in_action(ask.op) { return .None }
+    let reads = ask.op == "1.0/storageGetUrl" || ask.op == "1.0/storageGetMetadata"
+    .Some(blod.Call { dep: call.dep, component: call.component.clone(), path: "$FILES${ask.op}", kind: if reads { .Query } else { .Mutation }, args: .Str(ask.args.clone()), caller: .Admin(.None), request_id: call.request_id.clone(), allow_internal: true, journal: .None })
+}
+/// The path of such a call. No client can use it: a name with a slash in front is not a module's.
+const FILES: str = "_system//files/"
 
 /// A system call that needs nothing but the metadata. `None` if there is no such call.
 priv fn about_call(meta: blod.store.Meta, call: blod.Call, op: str, args: str) -> Option<str> fails { blod.UdfError } {
@@ -125,6 +148,12 @@ priv fn standstill(meta: blod.store.Meta) -> Option<str> { if blod.deploy.is_pau
 priv fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> Result<str, blod.UdfError> needs { Env } fails { blod.StoreError } {
     if !(call.caller is .Admin(_)) { return .Err(refusal("You don't have permission to perform this operation.")) }
     if call.component != "" && meta.raw_component(call.component) is .None { return .Err(refusal("Component path '${call.component}' not found")) }
+    if call.path.starts_with(FILES) && call.args is .Str(args) {
+        return try { .Ok(blod.files.call(mut tx, meta, mut c, call.path[FILES.len()..].clone(), args)? ?? "null") } catch {
+            blod.UdfError { message, data } => .Err(blod.UdfError { message, data })
+            _ => ?
+        }
+    }
     let (module, name) = split_path(call.path)
     try {
         if blod.data.system(mut tx, meta, mut c, "${module["_system/".len()..]}:$name", call.args)? is .Some(json) { return .Ok(json) }

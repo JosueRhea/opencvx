@@ -145,7 +145,7 @@ priv fn is_letter(c: u32) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 
 priv fn is_word(c: u32) -> bool { is_letter(c) || (c >= '0' && c <= '9') || c == '_' }
 
 /// Why `s` cannot name a table or a part of a field path.
-priv fn identifier_error(s: str) -> Option<str> {
+pub fn identifier_error(s: str) -> Option<str> {
     if s.len() == 0 { return .Some("Identifier cannot be empty") }
     if s.len() > MAX_IDENTIFIER { return .Some("Identifier is too long (${s.len()} > maximum $MAX_IDENTIFIER)") }
     let first = true
@@ -166,7 +166,7 @@ priv fn identifier_error(s: str) -> Option<str> {
 pub fn is_identifier(s: str) -> bool { identifier_error(s) is .None }
 
 /// Why `s` cannot name a field of an object.
-priv fn field_name_error(s: str) -> Option<str> {
+pub fn field_name_error(s: str) -> Option<str> {
     if s.len() > MAX_FIELD_NAME { return .Some("Field name is too long (${s.len()} > maximum $MAX_FIELD_NAME)") }
     if s.starts_with("$$") { return .Some("Field name $s starts with '$$', which is reserved.") }
     for c in std.text.chars(s) {

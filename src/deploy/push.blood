@@ -317,12 +317,19 @@ const SCHEMAS_NUMBER: u32 = 25
 const PACKAGES_NUMBER: u32 = 26
 const VARIABLES_NUMBER: u32 = 27
 
+priv fn has_indexes(table: blod.Val) -> bool { ["indexes", "stagedDbIndexes", "searchIndexes", "stagedSearchIndexes", "vectorIndexes", "stagedVectorIndexes"].any({ k => items(table, k).len() > 0 }) }
+
 /// Adds the tables and indexes that a schema needs and the component does not have. Queries cannot
 /// see the new indexes yet, their keys being marked.
 priv fn prepare_indexes(mut raw: blod.Val, mut comp: blod.Val, schema: blod.Val, changes: [Change]) {
     let tables: blod.Val = match comp.field("tables") { .Some(t) => t.to_owned(), .None => blod.Val.empty_obj() }
     let created: Vec<str> = []
-    for t in items(schema, "tables") {
+    // Those with indexes get their numbers first, as in the reference.
+    let wanted: Vec<blod.Val> = []
+    let plain: Vec<blod.Val> = []
+    for t in items(schema, "tables") { if has_indexes(t) { wanted.push(t.clone()) } else { plain.push(t.clone()) } }
+    wanted.append_move(plain)
+    for t in wanted {
         let name = text(t, "tableName")
         if tables.field(name) is .Some(_) { continue }
         let creation = jo([("type", js("database")), ("fields", .List([js("_creationTime")])), ("ix", jn(blod.store.take_next(mut raw, "ix")))])

@@ -1,0 +1,187 @@
+/// Files over HTTP: uploads and downloads.
+///
+/// Bytes move piece by piece on threads of their own, so a slow client costs one waiting thread
+/// and a piece of memory. Nothing in the database is held in the meantime.
+namespace blod.files
+
+/// The largest answer that is sent whole, by the thread that looked the file up.
+const WHOLE: u64 = 1_048_576
+/// How much is asked of the store at a time.
+const PIECE: u64 = 4_194_304
+
+/// A part of a content on its way to a client.
+pub struct Sending {
+    pub conn: u64
+    pub head: blod.net.Head
+    pub dep: u64
+    pub key: str
+    pub from: u64
+    pub to: u64
+}
+
+/// Sends a content in pieces. Runs on the threads for transfers.
+pub fn send(hub: blod.Hub, mut c: blod.store.Db, s: Sending) needs { blod.exec.Env } fails { blod.StoreError } {
+    let at = s.from
+    let started = false
+    while at < s.to {
+        let bytes = try { read_exact_some(mut c, s.dep, s.key, at, std.num.min(PIECE, s.to - at))? } catch { e => {
+            // Nothing was said yet, or the client must notice that the end is missing.
+            if started { hub.abort(s.conn) } else {
+                let a = blod.http.failure(blod.http.internal())
+                hub.send(.Reply { conn: s.conn, head: a.head.clone(), body: a.body.clone() })
+            }
+            fail e
+        } }
+        at += bytes.len()
+        if !started { hub.start(s.conn, s.head) }
+        started = true
+        if !hub.part(s.conn, bytes) { return }
+    }
+    hub.end(s.conn)
+}
+
+priv fn read_exact_some(mut c: blod.store.Db, dep: u64, key: str, from: u64, n: u64) -> Vec<u8> needs { blod.exec.Env } fails { blod.StoreError } {
+    let some = read(mut c, dep, key, from, n)?
+    if some.len() == 0 { fail trouble("a stored content is incomplete") }
+    some
+}
+
+/// Answers with a content, at once if it is small. `bare` is the head without a length.
+priv fn give(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request, move bare: blod.net.Head, dep: u64, key: str, from: u64, to: u64) -> Option<blod.http.Answer> needs { blod.exec.Env } fails { blod.StoreError } {
+    let head = bare
+    let n = if to > from { to - from } else { 0 }
+    head.add("content-length", "$n")
+    if r.method == "HEAD" || n == 0 { return .Some(blod.http.Answer { head, body: [] }) }
+    if n <= WHOLE && !has_s3() { return .Some(blod.http.Answer { head, body: read_exact(mut c, dep, key, from, n)? }) }
+    blod.http.add_cors(mut head, r)
+    let _ = hub.transfers.send(.Send(Sending { conn: r.conn, head, dep, key: key.clone(), from, to }))
+    .None
+}
+
+/// What a `range` header asks for.
+@derive(Copy, Eq, Show)
+priv enum Range { Whole, Part { from: u64, last: Option<u64> }, Nonsense }
+
+/// Reads a `range` header with the reference's oddities: what cannot be read is as if it were not
+/// there, more than one range is refused, and a range that counts from the end starts there.
+priv fn range_of(h: str) -> Range {
+    if !h.starts_with("bytes=") { return .Whole }
+    let found: Vec<(u64, Option<u64>)> = []
+    let rest: str = h["bytes=".len()..].clone()
+    for piece in rest.split(",") {
+        let p = piece.trim_view()
+        let dash = p.find("-") ?? continue
+        let from = bound(p[0..dash]) ?? continue
+        let last = bound(p[dash + 1..]) ?? continue
+        found.push(match from {
+            .Some(from) => (from, last)
+            .None => match last { .Some(n) => (0xffff_ffff_ffff_ffff - n, .None), .None => (0, .None) }
+        })
+    }
+    if found.len() == 1 { .Part { from: found[0].0, last: found[0].1 } } else { .Nonsense }
+}
+
+/// One end of a range, which may be left out. `None` if it is not a number.
+priv fn bound(s: str) -> Option<Option<u64>> {
+    if s == "" { return .Some(.None) }
+    let n: Option<u64> = try std.num.parse_u64(s)
+    if n is .None { .None } else { .Some(n) }
+}
+
+/// `GET /api/storage/{}`. Whoever knows the name of a file may have it.
+pub fn download(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> Option<blod.http.Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let name = ""
+    std.enc.push_percent_decode_lossy(mut name, r.path()["/api/storage/".len()..])
+    if name.contains("\u{FFFD}") { fail blod.http.bad("BadPathArgs", "Invalid UTF-8 in `storage_id`") }
+    let component = blod.http.parameters(r.query(), ["component"])?.get_cloned(0) ?? .None
+    let .Some(uuid) = uuid_of(name) else { fail blod.http.bad("InvalidStoragePath", "Invalid storage path: \"$name\". Please use `storage.getUrl(storageId: Id<\"_storage\">)` to generate a valid URL to retrieve files. See https://docs.convex.dev/file-storage/serve-files for more details") }
+    let d = f.find(hub, mut c, r, .None)?
+    let s = Step.begin(mut k, mut c, d.id, "")?
+    if component is .Some(id) {
+        if blod.DocId.decode(id) is .None { fail blod.http.internal() }
+        s.tx.component = component_at(s.meta, id) ?? fail blod.http.bad("IndexNotFoundError", "Index _file_storage.by_storage_id not found.")
+    }
+    let doc = try { find(mut s.tx, s.meta, mut c, .Uuid(uuid.clone()))? } catch { blod.UdfError { message, .. } => fail trouble(message), _ => ? }
+    let .Some(doc) = doc else { fail blod.ApiError { status: 404, code: "FileNotFound", message: "File $uuid not found" } }
+    let size = blod.store.num_of(doc, "size")
+    let range = range_of((r.header("range") ?? "").to_owned())
+    let (from, to) = match range {
+        .Whole => (0u64, size)
+        .Part { from, last } => (from, match last { .Some(n) => if n < size { n + 1 } else { size }, .None => size })
+        .Nonsense => return .Some(told_empty(416))
+    }
+    let part = range is .Part { .. }
+    let head = blod.net.Head.new(if part && size > 0 { 206 } else { 200 })
+    head.add("accept-ranges", "bytes")
+    head.add("cache-control", "private, max-age=2592000")
+    if doc.field("contentType") is .Some(.Str(_)) { head.add("content-type", blod.store.text_of(doc, "contentType")) }
+    if range is .Part { from, last } && size > 0 { head.add("content-range", "bytes $from-${last ?? size - 1}/$size") }
+    if !part { head.add("digest", "sha-256=${blod.store.text_of(doc, "sha256")}") }
+    give(hub, mut c, r, head, d.id, blod.store.text_of(doc, "$$file"), from, to)?
+}
+
+/// An empty answer that says so.
+priv fn told_empty(status: u16) -> blod.http.Answer {
+    let a = blod.http.empty(status)
+    a.head.add("content-length", "0")
+    a
+}
+
+priv fn bad_header(name: str) -> blod.ApiError { blod.http.bad("BadHeader", "Bad header for $name: invalid HTTP header") }
+
+/// `POST /api/storage/upload`. The URL is the permission.
+pub fn upload(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let token = blod.http.parameters(r.query(), ["token"])?.get_cloned(0) ?? .None
+    let .Some(token) = token else { fail blod.http.bad("BadQueryArgs", "Failed to deserialize query string: missing field `token`") }
+    let d = f.find(hub, mut c, r, .None)?
+    let invalid = blod.ApiError { status: 401, code: "StorageTokenInvalid", message: "Couldn't decode the StoreFileAuthorization token" }
+    let .Some((made, id)) = open_token(d.secret, UPLOAD, token) else { fail invalid }
+    if now_ms() > made + UPLOAD_MS { fail blod.ApiError { status: 401, code: "StorageTokenExpired", message: "Store File Authorization expired" } }
+    let meta = blod.exec.current_meta(mut k, mut c, d.id)?
+    let component = if id == "" { "" } else { component_at(meta, id) ?? fail invalid }
+    let mime: Option<str> = match r.header("content-type") {
+        .Some(t) => .Some(normal_mime(t.to_owned()) ?? fail bad_header("content-type"))
+        .None => .None
+    }
+    let digest: Option<[u8; 32]> = .None
+    for h in r.headers {
+        if h.name != "digest" { continue }
+        if digest is .Some(_) { fail bad_header("digest") }
+        digest = .Some(digest_of(h.value) ?? fail bad_header("digest"))
+    }
+    let content = receive(hub, mut c, r, d.id, 0xffff_ffff_ffff_ffff, blod.ApiError { status: 413, code: "RequestTooLarge", message: "length limit exceeded" })?
+    if digest is .Some(want) && mismatch(want, content.sha256) is .Some(why) {
+        discard(mut c, d.id, content.key)?
+        fail blod.http.bad("Sha256Mismatch", why)
+    }
+    let file = add_file(mut k, mut c, d.id, component, content, mime)?
+    blod.http.json(fields_of([("storageId", .Str(file))]))
+}
+
+/// Stores the body of a request. `too_large` is the error if it has more than `most` bytes.
+priv fn receive(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request, dep: u64, most: u64, too_large: blod.ApiError) -> Content needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let w = Writer.open(mut c, dep)?
+    if r.has_body() {
+        loop {
+            match hub.read_body(r.conn) {
+                .Data(bytes) => {
+                    if bytes.len() > most - w.size {
+                        discard(mut c, dep, w.key)?
+                        fail too_large.clone()
+                    }
+                    w.push(mut c, bytes)?
+                }
+                .End => break
+                .Failed(fault) => {
+                    discard(mut c, dep, w.key)?
+                    fail if fault == .TooLarge { too_large.clone() } else { blod.http.bad("BadBody", "error reading a body from connection") }
+                }
+                .Gone => {
+                    discard(mut c, dep, w.key)?
+                    fail blod.http.bad("BadBody", "error reading a body from connection")
+                }
+            }
+        }
+    }
+    w.finish(mut c)?
+}

@@ -147,6 +147,29 @@ CREATE TABLE blobs (
   PRIMARY KEY (dep, key, part)
 );
 
+-- Contents that perhaps no document owns, and when (in milliseconds) to look. A content gets its row
+-- before its first byte is written, and again when a version of a document that owned it is deleted.
+-- Whoever looks deletes the row if some version of a document has the content, or else the content too.
+CREATE TABLE loose_files (
+  dep   bigint NOT NULL,
+  key   text   NOT NULL,
+  until bigint NOT NULL,
+  PRIMARY KEY (dep, key)
+);
+CREATE INDEX loose_files_due ON loose_files (until);
+-- A document that owns a content says so in its first field.
+CREATE INDEX docs_files ON docs (dep, substring(body from 11 for 32)) WHERE body LIKE '{"$file":"%';
+
+-- When some node must look at an import or export (in milliseconds). What there is to do is in its document.
+CREATE TABLE file_jobs (
+  dep   bigint NOT NULL,
+  id    text   NOT NULL,
+  due   bigint NOT NULL,
+  tries integer NOT NULL DEFAULT 0,
+  PRIMARY KEY (dep, id)
+);
+CREATE INDEX file_jobs_due ON file_jobs (due);
+
 -- Function executions for `convex logs` and the dashboard. Safe to lose in a crash.
 CREATE UNLOGGED TABLE fnlogs (
   dep  bigint NOT NULL,

@@ -2,6 +2,7 @@ import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { api } from "./_generated/api";
 import { httpRoutes } from "./httpx";
+import { filesRoutes } from "./filesRoutes";
 import { routes as runtimeRoutes } from "./runtimeRoutes";
 
 const http = httpRouter();
@@ -28,5 +29,6 @@ http.route({
   handler: httpAction(async () => new Response(new ReadableStream({ start(c) { for (const x of ["a", "b", "c"]) c.enqueue(new TextEncoder().encode(x)); c.close(); } }))),
 });
 httpRoutes(http);
+filesRoutes(http);
 for (const [method, path, handler] of runtimeRoutes) http.route({ path, method: method as any, handler: httpAction(handler) });
 export default http;

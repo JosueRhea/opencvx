@@ -7,7 +7,7 @@ set -u
 cd "$(dirname "$0")/.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-for f in native/jsx.cpp native/build.sh runtime/prelude.js sql/schema.sql; do
+for f in native/*.cpp native/build.sh runtime/*.js sql/schema.sql; do
   [ "$f" -nt native/build/libjsx.dylib ] && [ "$f" -nt native/build/libjsx.so ] && { native/build.sh || exit 1; break; }
 done
 blood check >"$out/check" 2>&1; check=$?

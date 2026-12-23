@@ -2249,7 +2249,7 @@ int32_t jsx_event(int64_t h, int32_t kind, int64_t id, const char* text, size_t 
   Entered entered(r->iso);
   if (r->ctx.IsEmpty() || r->api.IsEmpty()) return kBroken;
   std::string b(reinterpret_cast<const char*>(bytes), bn);
-  return enter(r, "event", kind, id, std::string(text, n), kind == kInput ? &b : nullptr);
+  return enter(r, "event", kind, id, std::string(text, n), kind == kInput || bn ? &b : nullptr);
 }
 
 int32_t jsx_pump(int64_t h) {
@@ -2316,3 +2316,5 @@ uint64_t jsx_schema_len() { return sizeof kSchemaText; }
 void jsx_schema_copy(uint8_t* dst, size_t n) { memcpy(dst, kSchemaText, std::min(n, sizeof kSchemaText)); }
 
 }  // extern "C"
+
+#include "files.cpp"

@@ -47,4 +47,7 @@ export default defineSchema({
     state: v.optional(v.union(v.object({ kind: v.literal("on"), since: v.number() }), v.object({ kind: v.literal("off") }))),
     stamp: v.optional(v.int64()),
   }).index("by_name", ["name"]).index("by_stamp", ["stamp"]),
+  filesRows: defineTable({ name: v.string(), value: v.optional(v.number()), note: v.optional(v.string()), ref: v.optional(v.id("filesRefs")), file: v.optional(v.id("_storage")) }).index("by_name", ["name"]),
+  filesRefs: defineTable({ label: v.string() }),
+  filesAny: defineTable(v.any()).index("by_k", ["k"]),
 });

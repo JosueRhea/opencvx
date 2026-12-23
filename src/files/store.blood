@@ -1,0 +1,153 @@
+/// Where contents live: in Postgres, or in an S3-compatible store if one is configured. Uploaded
+/// files, exports and the files that imports read are all contents.
+///
+/// A content has a random key and never changes. The document that owns it has the key in `$file`,
+/// its first field. `loose_files` lists the contents that may have no owner: a row is written before
+/// the first byte, and by the store when it deletes a version of an owner for good. So no crash can
+/// leave a content that nobody will ever delete.
+namespace blod.files
+
+/// The size of a part in Postgres.
+const PART: u64 = 1_048_576
+/// How long a content may take to get an owner after it was last written to.
+const CLAIM_MS: u64 = 3_600_000
+const RENEW_NS: u64 = 600_000_000_000
+/// A content that could not be deleted is tried again after this long.
+const AGAIN_MS: u64 = 60_000
+
+/// A finished content.
+pub struct Content { pub key: str, pub size: u64, pub sha256: [u8; 32] }
+
+/// A content that is being written.
+pub struct Writer {
+    dep: u64
+    key: str
+    sha: std.crypto.Sha256
+    size: u64
+    /// What is not written yet: less than one part.
+    rest: std.bytes.Bytes
+    parts: u64
+    /// In S3: the name of the multipart upload, once there is one, and the tags of its parts.
+    upload: str
+    tags: Vec<str>
+    renewed: u64
+}
+
+priv fn trouble(why: str) -> blod.StoreError { blod.StoreError { why: why.clone(), unknown: false } }
+
+/// Begins a content.
+pub fn Writer.open(mut c: blod.store.Db, dep: u64) -> Writer needs { blod.exec.Env } fails { blod.StoreError } {
+    let key = std.enc.hex_str(std.sys.Random.bytes(16) ?? fail trouble("no entropy"))
+    let w = Writer { dep, key, sha: std.crypto.Sha256.new(), size: 0, rest: std.bytes.Bytes.new(), parts: 0, upload: "", tags: [], renewed: 0 }
+    w.renew(mut c)?
+    w
+}
+
+/// Puts off the day on which the content is taken for abandoned.
+fn Writer.renew(mut w: Writer, mut c: blod.store.Db) needs { blod.store.Io } fails { blod.StoreError } {
+    let _ = blod.store.query(mut c, "INSERT INTO loose_files VALUES ($$1, $$2, $NOW_MS + $$3) ON CONFLICT (dep, key) DO UPDATE SET until = excluded.until", [blod.store.int(w.dep), pg.Param.text(w.key), blod.store.int(CLAIM_MS)])?
+    w.renewed = std.sys.Clock.now()
+}
+
+const NOW_MS: str = "(extract(epoch FROM clock_timestamp()) * 1000)::bigint"
+
+pub fn Writer.push(mut w: Writer, mut c: blod.store.Db, bytes: [u8]) needs { blod.exec.Env } fails { blod.StoreError } {
+    w.sha.update(bytes)
+    w.size += bytes.len()
+    let size = if has_s3() { S3_PART } else { PART }
+    let at = 0u64
+    while at < bytes.len() {
+        let n = std.num.min(size - w.rest.len(), bytes.len() - at)
+        w.rest.push_bytes(bytes[at..at + n])
+        at += n
+        if w.rest.len() == size { w.flush(mut c)? }
+    }
+    if std.sys.Clock.now() - w.renewed > RENEW_NS { w.renew(mut c)? }
+}
+
+fn Writer.flush(mut w: Writer, mut c: blod.store.Db) needs { blod.exec.Env } fails { blod.StoreError } {
+    let part = std.mem.replace(mut w.rest, std.bytes.Bytes.new())
+    if has_s3() {
+        if w.upload == "" { w.upload = s3_begin(w.dep, w.key)? }
+        w.tags.push(s3_part(w.dep, w.key, w.upload, w.parts + 1, part)?)
+    } else {
+        let _ = blod.store.query(mut c, "INSERT INTO blobs VALUES ($$1, $$2, $$3, $$4) ON CONFLICT (dep, key, part) DO UPDATE SET data = excluded.data", [blod.store.int(w.dep), pg.Param.text(w.key), blod.store.int(w.parts), blod.store.bytea(part)])?
+    }
+    w.parts += 1
+}
+
+/// Writes what is left. The content now has an hour to get an owner.
+pub fn Writer.finish(mut w: Writer, mut c: blod.store.Db) -> Content needs { blod.exec.Env } fails { blod.StoreError } {
+    if has_s3() && w.upload == "" { s3_put(w.dep, w.key, w.rest)? } else {
+        if w.rest.len() > 0 { w.flush(mut c)? }
+        if w.upload != "" { s3_end(w.dep, w.key, w.upload, w.tags)? }
+    }
+    w.renew(mut c)?
+    Content { key: w.key.clone(), size: w.size, sha256: w.sha.finish() }
+}
+
+/// Gives a finished content more time to get an owner.
+priv fn hold(mut c: blod.store.Db, dep: u64, key: str, ms: u64) needs { blod.store.Io } fails { blod.StoreError } {
+    let _ = blod.store.query(mut c, "UPDATE loose_files SET until = $NOW_MS + $$3 WHERE dep = $$1 AND key = $$2", [blod.store.int(dep), pg.Param.text(key), blod.store.int(ms)])?
+}
+
+/// Gives up a content that will get no owner.
+priv fn discard(mut c: blod.store.Db, dep: u64, key: str) needs { blod.store.Io } fails { blod.StoreError } {
+    let _ = blod.store.query(mut c, "UPDATE loose_files SET until = $NOW_MS WHERE dep = $$1 AND key = $$2", [blod.store.int(dep), pg.Param.text(key)])?
+}
+
+/// Writes a small content at once.
+pub fn put(mut c: blod.store.Db, dep: u64, bytes: [u8]) -> Content needs { blod.exec.Env } fails { blod.StoreError } {
+    let w = Writer.open(mut c, dep)?
+    w.push(mut c, bytes)?
+    w.finish(mut c)?
+}
+
+/// Up to `n` bytes of a content from `from` on, and at least one unless `from` is its end. Several
+/// calls read a large content, and between them nothing is held.
+pub fn read(mut c: blod.store.Db, dep: u64, key: str, from: u64, n: u64) -> Vec<u8> needs { blod.exec.Env } fails { blod.StoreError } {
+    if n == 0 { return [] }
+    if has_s3() { return s3_read(dep, key, from, n)? }
+    let skip = from % PART
+    let r = blod.store.query(mut c, "SELECT substring(data from $$4::int for $$5::int) FROM blobs WHERE dep = $$1 AND key = $$2 AND part = $$3", [blod.store.int(dep), pg.Param.text(key), blod.store.int(from / PART), blod.store.int(skip + 1), blod.store.int(std.num.min(n, PART - skip))])?
+    blod.store.bytes_of(r, 0, 0)
+}
+
+/// Exactly the bytes `from .. from + n` of a content. It is broken if they are not there.
+pub fn read_exact(mut c: blod.store.Db, dep: u64, key: str, from: u64, n: u64) -> Vec<u8> needs { blod.exec.Env } fails { blod.StoreError } {
+    let out = std.bytes.Bytes.new()
+    while out.len() < n {
+        let some = read(mut c, dep, key, from + out.len(), n - out.len())?
+        if some.len() == 0 { fail trouble("a stored content is incomplete") }
+        out.push_bytes(some)
+    }
+    out.into_vec()
+}
+
+/// Deletes contents that nobody owns. Every node does this once a second, and may do it at once
+/// with others. The rows of all deployments are looked at together, because most have none.
+pub fn sweep(mut c: blod.store.Db) needs { blod.exec.Env } fails { blod.StoreError } {
+    let r = blod.store.query(mut c, "SELECT dep, key FROM loose_files WHERE until <= $NOW_MS ORDER BY until LIMIT 50", [])?
+    for i in 0..r.rows.len() {
+        let dep = blod.store.num(r, i, 0)
+        let key = blod.store.cell(r, i, 1)
+        let args = [blod.store.int(dep), pg.Param.text(key)]
+        let owned = blod.store.query(mut c, "SELECT 1 FROM docs WHERE dep = $$1 AND substring(body from 11 for 32) = $$2 AND body LIKE '{\"$$file\":\"%' LIMIT 1", args)?
+        let gone: Option<blod.StoreError> = if owned.rows.len() > 0 { .None } else { try { erase(mut c, dep, key)?; .None } catch { e => .Some(e) } }
+        if gone is .Some(e) {
+            std.sys.Stdio.eprintln("blod: a file could not be deleted: ${e.why}")
+            let _ = blod.store.query(mut c, "UPDATE loose_files SET until = $NOW_MS + $$3 WHERE dep = $$1 AND key = $$2", [blod.store.int(dep), pg.Param.text(key), blod.store.int(AGAIN_MS)])?
+            continue
+        }
+        // Unless somebody has put it off in the meantime.
+        let _ = blod.store.query(mut c, "DELETE FROM loose_files WHERE dep = $$1 AND key = $$2 AND until <= $NOW_MS", args)?
+    }
+}
+
+priv fn erase(mut c: blod.store.Db, dep: u64, key: str) needs { blod.exec.Env } fails { blod.StoreError } {
+    if has_s3() { return s3_erase(dep, key)? }
+    loop {
+        let r = blod.store.query(mut c, "WITH d AS (DELETE FROM blobs WHERE dep = $$1 AND key = $$2 AND part IN (SELECT part FROM blobs WHERE dep = $$1 AND key = $$2 ORDER BY part LIMIT 64) RETURNING 1) SELECT count(*) FROM d", [blod.store.int(dep), pg.Param.text(key)])?
+        if blod.store.num(r, 0, 0) == 0 { return }
+    }
+}

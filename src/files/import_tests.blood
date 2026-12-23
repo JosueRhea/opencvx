@@ -1,0 +1,120 @@
+namespace blod.files
+
+priv fn cell(s: str) -> str { match number_in(s) { .Some(x) => blod.http.number_text(x), .None => "text" } }
+
+test "numbers in CSV" {
+    assert cell("1.5") == "1.5"
+    assert cell("-3") == "-3.0"
+    assert cell("+7") == "7.0"
+    assert cell("007") == "7.0"
+    assert cell(".5") == "0.5"
+    assert cell("5.") == "5.0"
+    assert cell("1E3") == "1000.0"
+    assert cell("-infinity") == "-inf"
+    for s in ["", " 5", "5 ", "0x10", "1_000", "-", ".", "1e", "1e+", "--1", "1.2.3", "infinit"] { assert cell(s) == "text" }
+}
+
+test "where UTF-8 is wrong" {
+    assert utf8_fault(std.bytes.of_str("é漢🎉")) == .None
+    assert utf8_fault([0x61, 0xff]) == .Some((1, 1))
+    // The end of a character is missing, or something else stands there.
+    assert utf8_fault([0x61, 0xe6, 0xbc]) == .Some((1, 0))
+    assert utf8_fault([0xe6, 0xbc, 0x61]) == .Some((0, 2))
+    // Too long, a surrogate, and too large.
+    assert utf8_fault([0xe0, 0x80, 0x80]) == .Some((0, 1))
+    assert utf8_fault([0xed, 0xa0, 0x80]) == .Some((0, 1))
+    assert utf8_fault([0xf4, 0x90, 0x80, 0x80]) == .Some((0, 1))
+}
+
+priv fn placed_in(folder: str, base: str) -> str { try { component_in(folder, base)? } catch { e => e.why } }
+
+test "paths in a ZIP file" {
+    assert table_in("users/documents.jsonl", "documents.jsonl") == .Some(("", "users"))
+    assert table_in("a/b/users/documents.jsonl", "documents.jsonl") == .Some(("a/b/", "users"))
+    assert table_in("/documents.jsonl", "documents.jsonl") == .None
+    assert table_in("documents.jsonl", "documents.jsonl") == .None
+    assert table_in("users/documents.jsonl.bak", "documents.jsonl") == .None
+    assert placed_in("_components/a/_components/b/", "") == "a/b"
+    assert placed_in("_components/a/", "base") == "base/a"
+    assert placed_in("snapshot/_components/a/", "") == "a"
+    assert placed_in("../../etc/", "") == ""
+    assert placed_in("_components/a b/", "").starts_with("Hit an error while importing:\ncomponent name 'a b' invalid")
+    assert stored_in("_storage/abc.png") == .Some(("", "abc"))
+    assert stored_in("_components/a/_storage/abc") == .Some(("_components/a/", "abc"))
+    assert stored_in("_storage/documents.jsonl") == .None
+    assert stored_in("_storage/.hidden") == .None
+    assert stored_in("abc") == .None
+}
+
+test "times and numbers in requests" {
+    assert date_of(0.0) == "1970-01-01T00:00:00Z"
+    assert date_of(1500.0) == "1970-01-01T00:00:01.500Z"
+    assert date_of(1500.25) == "1970-01-01T00:00:01.500250Z"
+    assert date_of(-5.0) == "1970-01-01T00:00:00Z"
+    assert date_of(1e300).len() > 0
+    assert number_fault("65535") == .None
+    assert number_fault("65536") == .Some("number too large to fit in target type")
+    assert number_fault("99999999999999999999999") == .Some("number too large to fit in target type")
+    assert number_fault("-1") == .Some("invalid digit found in string")
+    assert boundary_of("multipart/form-data; boundary=\"a b\"") == .Some("a b")
+    assert boundary_of("Multipart/Form-Data;charset=x; Boundary=q") == .Some("q")
+    assert boundary_of("text/plain; boundary=q") == .None
+    assert field_name("Content-Type: x\r\nContent-Disposition: form-data; filename=\"name=x\"; name=\"file\"") == "file"
+}
+
+test "what an import asks for" {
+    let all = [Change { component: "", table: "a", added: 1200, no_id: false, existing: 3, deleted: 3 }, Change { component: "c", table: "_storage", added: 0, no_id: false, existing: 0, deleted: 0 }]
+    assert summary(all) == "Import change summary:\ntable | create | delete |\n-------------------------\na     | 1,200  | 3 of 3 |\nComponent c\ntable    | create | delete       |\n----------------------------------\n_storage | 0      | 0 of 0 files |\nOnce the import has started, it will run in the background.\nInterrupting `npx convex import` will not cancel it."
+}
+
+/// Imports a content and returns how it ended.
+priv fn run_import(mut c: blod.store.Db, dep: u64, want: Options, bytes: [u8]) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError } {
+    let k = blod.exec.Caches.new()
+    let content = put(mut c, dep, bytes)?
+    let id = add_import(mut k, mut c, dep, want, [Piece { number: 1, key: content.key, size: content.size }], true)?
+    for _ in 0..20 {
+        let doc = look_at(mut k, mut c, dep, id)? ?? return .Null
+        match stage_of(doc) {
+            "waiting_for_confirmation" => try { move_on(mut k, mut c, dep, id, true)? } catch { blod.ApiError { message, .. } => fail trouble(message), _ => ? }
+            "completed" | "failed" => return doc
+            _ => ()
+        }
+        let _ = work_once(mut k, mut c)?
+    }
+    .Null
+}
+
+priv fn check_imports(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std.test.Asserts } fails { blod.StoreError } {
+    let everything = Options { format: "zip", mode: "ReplaceAll", table: "", component: "" }
+    // A component that has no files yet gets the usual number for them, even if the file brings none.
+    // Otherwise they would take the number of the next table.
+    let id = blod.DocId { table: 10001, raw: [7u8; 16] }
+    let file = packed_up([
+        honest("_components/new/_storage/documents.jsonl", ""), honest("_components/new/notes/documents.jsonl", "{\"_id\":\"${id.encode()}\",\"n\":1}\n")
+        honest("_components/new/notes/generated_schema.jsonl", "\"uniform\"\n")
+    ])
+    let done = run_import(mut c, dep, everything, file)?
+    assert field(done, "state").field("error_message") == .None
+    assert stage_of(done) == "completed"
+    let k = blod.exec.Caches.new()
+    let meta = Step.begin(mut k, mut c, dep, "")?.meta
+    let tables: Vec<str> = []
+    for x in meta.components { if x.path == "new" { for t in x.tables { tables.push("${t.name} ${t.number}") } } }
+    tables.sort_by({ a, b => a.cmp(b) })
+    assert std.text.join(tables, ", ") == "_storage 540, notes 10001"
+    // A mistake far into the file changes nothing at all.
+    let text = std.bytes.Bytes.new()
+    for n in 0..1200 { text.push_str("{\"n\":$n}\n") }
+    text.push_str("{\"_n\":1}\n")
+    let bad = run_import(mut c, dep, Options { format: "jsonl", mode: "Replace", table: "notes", component: "new" }, text)?
+    assert stage_of(bad) == "failed"
+    let after = Step.begin(mut k, mut c, dep, "new")?
+    assert after.list(mut c, "notes", "by_creation_time", .None, 5)?.len() == 1
+    // What the failed one wrote is not even hidden any more.
+    let _ = work_once(mut k, mut c)?
+    for x in Step.begin(mut k, mut c, dep, "")?.meta.components { for t in x.tables { assert !t.name.starts_with("_importing") } }
+}
+
+test "imports are whole or nothing" {
+    provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Imports)? }
+}

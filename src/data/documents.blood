@@ -95,17 +95,67 @@ priv fn labelled(move doc: blod.Val, id: blod.DocId, time: f64) -> blod.Val {
     out
 }
 
+/// Inserts a document that an import brought, with its own ID and creation time if it has them. The
+/// caller knows that no document has this ID yet.
+pub fn Tx.import(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: blod.Val) -> blod.DocId needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let r = tx.table(meta, name) ?? fail blod.StoreError { why: "a table that is being imported is gone", unknown: false }
+    let number = at_ref(tx, meta, r).number
+    let id = match doc.field("_id") {
+        .Some(.Str(text)) => {
+            let id = blod.DocId.decode(text) ?? fail refuse("invalid _id '$text'")
+            let shown = if name == "_storage" { "_file_storage" } else { name.clone() }
+            if id.table != number { fail refuse("_id $text cannot be imported into '$shown' because it came from a different deployment and conflict with preexisting tables in this deployment. Try deleting preexisting tables or importing into an empty\n                         deployment.") }
+            id
+        }
+        _ => new_id(number)?
+    }
+    let time = match doc.field("_creationTime") {
+        .Some(.Num(t)) => {
+            if !(t >= 0.0 && t.is_finite()) || t.to_bits() >> 63 == 1 { fail blod.StoreError { why: "an import has an impossible creation time", unknown: false } }
+            t
+        }
+        _ => {
+            let t = tx.next_creation
+            tx.next_creation = std.f64.from_bits(t.to_bits() + 1)
+            t
+        }
+    }
+    let new = finished(doc, id, time)?
+    check_schema(tx, meta, name, new)?
+    tx.put(meta, r, id, .None, .Some(new))?
+    id
+}
+
 /// The document `id`, whatever table it is in.
 pub fn Tx.read(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: blod.DocId) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let .Some(r) = tx.table_numbered(meta, id.table) else { return .None }
-    tx.get(meta, mut c, r, id)?
+    tx.whole(meta, mut c, r, id)?
+}
+
+/// Up to `most` documents of a system table, whole, in the order of `index`. Only those that have
+/// `value` in the index's first field, if one is given.
+pub fn Tx.select(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str, index: str, value: Option<blod.Val>, desc: bool, most: u64) -> Vec<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let out: Vec<blod.Val> = []
+    if tx.table(meta, table) is .None { return out }
+    let steps: Vec<Step> = []
+    if value is .Some(v) {
+        let fields = tx.index_fields(meta, table, index) ?? []
+        steps.push(Step { side: .Eq, field: fields.get_cloned(0) ?? "", value: .Some(v.clone()) })
+    }
+    let s = tx.stream(meta, 0, Query { table: table.clone(), index: .Some(index.clone()), steps, desc, nodes: [], text: "", ours: true })?
+    while out.len() < most {
+        let doc = try { tx.pull(mut c, mut s, most - out.len())? } catch { Stop { message, .. } => fail refuse(message), _ => ? }
+        let .Some(d) = doc else { break }
+        out.push(d)
+    }
+    out
 }
 
 /// Replaces or, with `None`, deletes the document `id` without looking at any schema. False when
 /// there is no such document.
 pub fn Tx.write(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: blod.DocId, move new: Option<blod.Val>) -> bool needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let .Some(r) = tx.table_numbered(meta, id.table) else { return false }
-    let .Some(old) = tx.get(meta, mut c, r, id)? else { return false }
+    let .Some(old) = tx.whole(meta, mut c, r, id)? else { return false }
     let own = at_ref(tx, meta, r).name.starts_with("_")
     let next: Option<blod.Val> = match move new { .Some(d) => .Some(if own { labelled(d, id, creation_of(old)) } else { finished(d, id, creation_of(old))? }), .None => .None }
     tx.put(meta, r, id, .Some(old), next)?

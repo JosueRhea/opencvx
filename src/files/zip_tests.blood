@@ -1,0 +1,144 @@
+namespace blod.files
+
+/// A stored entry whose header may say anything.
+priv struct Lie {
+    name: str
+    data: str
+    raw: u64
+    crc: u32
+    flags: u16
+    method: u16
+    /// Where the directory says that it is, if not where it is.
+    at: Option<u64>
+}
+
+priv fn honest(name: str, data: str) -> Lie {
+    Lie { name: name.clone(), data: data.clone(), raw: data.len(), crc: std.hash.crc32_from(0, std.bytes.of_str(data)), flags: 0, method: 0, at: .None }
+}
+
+priv fn packed_up(lies: [Lie]) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    let d = std.bytes.Bytes.new()
+    for l in lies {
+        let at = l.at ?? b.len()
+        b.push_u32_le(LOCAL)
+        b.push_bytes([0u8; 22])
+        b.push_u16_le(l.name.len().to_u16())
+        b.push_u16_le(0)
+        b.push_str(l.name)
+        b.push_str(l.data)
+        d.push_u32_le(CENTRAL)
+        d.push_bytes([0u8; 4])
+        d.push_u16_le(l.flags)
+        d.push_u16_le(l.method)
+        d.push_u32_le(0)
+        d.push_u32_le(l.crc)
+        d.push_u32_le(l.data.len().to_u32())
+        d.push_u32_le(l.raw.to_u32())
+        d.push_u16_le(l.name.len().to_u16())
+        d.push_bytes([0u8; 12])
+        d.push_u32_le(at.to_u32())
+        d.push_str(l.name)
+    }
+    let start = b.len()
+    b.push_bytes(d)
+    b.push_u32_le(END)
+    b.push_u32_le(0)
+    b.push_u16_le(lies.len().to_u16())
+    b.push_u16_le(lies.len().to_u16())
+    b.push_u32_le(d.len().to_u32())
+    b.push_u32_le(start.to_u32())
+    b.push_u16_le(0)
+    b
+}
+
+/// What is in a ZIP file, or what is wrong with it.
+priv fn unpacked(mut c: blod.store.Db, dep: u64, bytes: [u8]) -> str needs { blod.exec.Env } fails { blod.StoreError } {
+    let content = put(mut c, dep, bytes)?
+    let out = ""
+    try {
+        let z = open_zip(mut c, one_part(dep, content))?
+        for f in z.files {
+            let u = z.unpack(mut c, f)?
+            let text = std.bytes.Bytes.new()
+            let whole: Result<(), str> = try {
+                while u.next(mut c)? is .Some(b) { text.push_bytes(b) }
+                .Ok(())
+            } catch { NotZip {} => .Err("damaged"), blod.StoreError { why, .. } => .Err(why) }
+            u.release()
+            out.push(match whole { .Ok(_) => "${f.name}=${if text.len() > 40 { "${text.len()} bytes" } else { std.text.from_utf8_lossy(text) }};", .Err(why) => "$why;" })
+        }
+    } catch {
+        NotZip {} => out.push("not a zip")
+        blod.StoreError { why, .. } => out.push(why)
+    }
+    out
+}
+
+priv fn check_zips(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std.test.Asserts } fails { blod.StoreError } {
+    // What we write, we can read.
+    let p = Zipper.new(Writer.open(mut c, dep)?)
+    let long: Vec<u8> = Vec.filled(3_000_000, 97u8)
+    p.begin(mut c, "a/é.txt")?
+    p.write(mut c, std.bytes.of_str("hel"))?
+    p.write(mut c, std.bytes.of_str("lo"))?
+    p.end(mut c)?
+    p.begin(mut c, "empty")?
+    p.end(mut c)?
+    p.begin(mut c, "long")?
+    p.write(mut c, long)?
+    p.end(mut c)?
+    let made = p.finish(mut c)?
+    p.release()
+    assert made.size < 10_000
+    let bytes = read_exact(mut c, dep, made.key, 0, made.size)?
+    let all = "a/é.txt=hello;empty=;long=3000000 bytes;"
+    assert unpacked(mut c, dep, bytes)? == all
+    // Something may stand before it.
+    let shifted = std.bytes.Bytes.new()
+    shifted.push_str("#!/bin/sh\n")
+    shifted.push_bytes(bytes)
+    assert unpacked(mut c, dep, shifted)? == all
+    // Damaged in any place, it says so or gives something else, but nothing breaks.
+    for i in 0..bytes.len() / 7 {
+        let bad = bytes.clone()
+        let _ = try bad.set(i * 7, (bytes.get(i * 7) ?? 0) ^ 0x55)
+        let _ = unpacked(mut c, dep, bad)?
+    }
+    for n in [0u64, 1, 21, 22, 60, bytes.len() / 2, bytes.len() - 1] { assert unpacked(mut c, dep, bytes[0..n])? == "not a zip" }
+    // Stored entries, and lies about them.
+    assert unpacked(mut c, dep, packed_up([honest("x", "1"), honest("../y", "22")]))? == "x=1;../y=22;"
+    let few = honest("x", "abc")
+    few.raw = 2
+    let many = honest("x", "abc")
+    many.raw = 4
+    let sum = honest("x", "abc")
+    sum.crc = 1
+    assert unpacked(mut c, dep, packed_up([few, many, sum]))? == "damaged;damaged;damaged;"
+    let secret = honest("x", "abc")
+    secret.flags = 1
+    assert unpacked(mut c, dep, packed_up([secret]))? == "not a zip"
+    let odd = honest("x", "abc")
+    odd.method = 12
+    assert unpacked(mut c, dep, packed_up([odd]))? == "not a zip"
+    let again = honest("y", "abc")
+    again.at = .Some(0)
+    assert unpacked(mut c, dep, packed_up([honest("x", "abc"), again]))?.starts_with("a ZIP file has parts outside")
+    let far = honest("x", "abc")
+    far.at = .Some(4_000_000_000)
+    assert unpacked(mut c, dep, packed_up([far]))?.starts_with("a ZIP file has parts outside")
+    // The packed text stops in the middle.
+    let cut = honest("x", "\u{4b}")
+    cut.method = 8
+    assert unpacked(mut c, dep, packed_up([cut]))? == "damaged;"
+}
+
+test "ZIP files are written, read and mistrusted" {
+    provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Zips)? }
+}
+
+priv fn one_part(dep: u64, content: Content) -> Source {
+    let s = Source.new(dep)
+    s.add(content.key, content.size)
+    s
+}
