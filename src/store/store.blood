@@ -4,7 +4,7 @@ namespace blod.store
 /// Everything a Postgres connection needs from the system.
 pub bundle Io = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
 
-const IX_BY_ID: u32 = 0
+pub const IX_BY_ID: u32 = 0
 /// Index keys longer than this keep their first bytes and end in a hash, because Postgres
 /// refuses btree entries above 2704 bytes.
 const MAX_KEY: u64 = 2000
@@ -34,8 +34,31 @@ pub struct Entry {
 
 pub fn unavailable(e: pg.Error) -> blod.StoreError { blod.StoreError { why: "$e", unknown: false } }
 
-pub fn connect(url: str) -> pg.Conn needs { Io } fails { blod.StoreError } {
-    try { pg.connect(pg.Config.from_url(url)?)? } catch { e => fail unavailable(e) }
+/// A connection that comes back by itself. Each worker thread owns one.
+pub linear struct Db {
+    priv conn: pg.Conn
+    priv url: str
+    priv broken: bool
+    priv in_txn: bool
+}
+
+pub fn connect(url: str) -> Db needs { Io } fails { blod.StoreError } {
+    let conn = try { pg.connect(pg.Config.from_url(url)?)? } catch { e => fail unavailable(e) }
+    Db { conn, url: url.clone(), broken: false, in_txn: false }
+}
+
+pub fn Db.close(move c: Db) needs { Io } {
+    let Db { conn, .. } = move c
+    conn.close()
+}
+
+/// Replaces a connection that failed. Whatever it was doing is over: Postgres rolls back.
+priv fn revive(mut c: Db) needs { Io } fails { blod.StoreError } {
+    if !c.broken { return }
+    let fresh = try { pg.connect(pg.Config.from_url(c.url)?)? } catch { e => fail unavailable(e) }
+    let old = std.mem.replace(mut c.conn, move fresh)
+    old.close()
+    c.broken = false
 }
 
 priv fn bytea(bytes: [u8]) -> pg.Param { pg.Param.ext(pg.BYTEA, true, .Some(bytes.to_vec())) }
@@ -50,8 +73,15 @@ priv fn cell(r: pg.QueryResult, i: u64, j: u64) -> str {
 
 priv fn num(r: pg.QueryResult, i: u64, j: u64) -> u64 { std.num.parse_u64(cell(r, i, j)) ?? 0 }
 
-priv fn run(mut c: pg.Conn, sql: str, params: [pg.Param]) -> pg.QueryResult needs { std.sys.Net, std.sys.Poll } fails { blod.StoreError } {
-    try { c.query(sql, params, std.hash.xxh64(sql, 0), .Auto)? } catch { e => fail unavailable(e) }
+priv fn run(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs { Io } fails { blod.StoreError } {
+    // Inside a transaction a new connection would silently drop the statements before this one.
+    if sql == "BEGIN" || !c.in_txn { revive(mut c)? }
+    try { c.conn.query(sql, params, std.hash.xxh64(sql, 0), .Auto)? } catch {
+        e => {
+            c.broken = true
+            fail unavailable(e)
+        }
+    }
 }
 
 /// A list of byte strings as a Postgres array.
@@ -92,37 +122,37 @@ pub fn stored_key(key: [u8]) -> Vec<u8> {
 }
 
 /// Creates the tables of an empty database. Nodes starting together take turns.
-pub fn prepare(mut c: pg.Conn, schema: str) needs { std.sys.Net, std.sys.Poll } fails { blod.StoreError } {
+pub fn prepare(mut c: Db, schema: str) needs { Io } fails { blod.StoreError } {
     try {
-        let _ = c.simple_query("SELECT pg_advisory_lock(7236518)")?
-        let have = c.simple_query("SELECT to_regclass('deployments') IS NOT NULL")?
-        if cell(have[0], 0, 0) != "t" { let _ = c.simple_query("BEGIN; $schema; COMMIT")? }
-        let _ = c.simple_query("SELECT pg_advisory_unlock(7236518)")?
+        let _ = c.conn.simple_query("SELECT pg_advisory_lock(7236518)")?
+        let have = c.conn.simple_query("SELECT to_regclass('deployments') IS NOT NULL")?
+        if cell(have[0], 0, 0) != "t" { let _ = c.conn.simple_query("BEGIN; $schema; COMMIT")? }
+        let _ = c.conn.simple_query("SELECT pg_advisory_unlock(7236518)")?
     } catch { e => fail unavailable(e) }
 }
 
 /// Creates a deployment with its first metadata document, or returns the one of that name.
-pub fn create_deployment(mut c: pg.Conn, name: str, secret: [u8], meta: str) -> Deployment needs { std.sys.Net, std.sys.Poll } fails { blod.StoreError } {
+pub fn create_deployment(mut c: Db, name: str, secret: [u8], meta: str) -> Deployment needs { Io } fails { blod.StoreError } {
     let _ = run(mut c, "WITH d AS (INSERT INTO deployments (name, secret, last_ts) VALUES ($$1, $$2, 1) ON CONFLICT (name) DO NOTHING RETURNING id) INSERT INTO docs SELECT id, 1, $$3::bytea, 1, $$4 FROM d", [pg.Param.text(name), bytea(secret), bytea([0u8; 16]), pg.Param.text(meta)])?
     let .Some(d) = deployment(mut c, name)? else { fail blod.StoreError { why: "deployment vanished", unknown: false } }
     d
 }
 
-pub fn deployment(mut c: pg.Conn, name: str) -> Option<Deployment> needs { std.sys.Net, std.sys.Poll } fails { blod.StoreError } {
+pub fn deployment(mut c: Db, name: str) -> Option<Deployment> needs { Io } fails { blod.StoreError } {
     let r = run(mut c, "SELECT id, name, secret FROM deployments WHERE name = $$1", [pg.Param.text(name)])?
     if r.rows.len() == 0 { return .None }
     .Some(Deployment { id: num(r, 0, 0), name: cell(r, 0, 1), secret: bytes_of(r, 0, 2) })
 }
 
 /// The newest commit timestamp, and the timestamp of the newest metadata document.
-pub fn latest(mut c: pg.Conn, dep: u64) -> (u64, u64) needs { std.sys.Net, std.sys.Poll } fails { blod.StoreError } {
+pub fn latest(mut c: Db, dep: u64) -> (u64, u64) needs { Io } fails { blod.StoreError } {
     let r = run(mut c, "SELECT last_ts, (SELECT max(ts) FROM docs WHERE dep = $$1 AND tbl = 1 AND id = $$2) FROM deployments WHERE id = $$1", [int(dep), bytea([0u8; 16])])?
     if r.rows.len() == 0 { fail blod.StoreError { why: "no such deployment", unknown: false } }
     (num(r, 0, 0), num(r, 0, 1))
 }
 
 /// The document as of `at`.
-pub fn get(mut c: pg.Conn, dep: u64, tablet: u32, id: [u8], at: u64) -> Option<blod.Val> needs { std.sys.Net, std.sys.Poll } fails { blod.StoreError } {
+pub fn get(mut c: Db, dep: u64, tablet: u32, id: [u8], at: u64) -> Option<blod.Val> needs { Io } fails { blod.StoreError } {
     let r = run(mut c, "SELECT body FROM docs WHERE dep = $$1 AND tbl = $$2 AND id = $$3 AND ts <= $$4 ORDER BY ts DESC LIMIT 1", [int(dep), int(tablet.to_u64()), bytea(id), int(at)])?
     if r.rows.len() == 0 || r.rows[0][0] is .None { return .None }
     .Some(parse_doc(cell(r, 0, 0))?)
@@ -136,7 +166,7 @@ const SCAN_ASC: str = "SELECT s.key, s.tbl, s.id, d.body FROM (SELECT * FROM (SE
 const SCAN_DESC: str = "SELECT s.key, s.tbl, s.id, d.body FROM (SELECT * FROM (SELECT DISTINCT ON (key) key, ts, tbl, id FROM idx WHERE dep = $$1 AND ix = $$2 AND key >= $$3 AND key < $$4 AND ts <= $$5 ORDER BY key DESC, ts DESC) v WHERE id IS NOT NULL LIMIT $$6) s, LATERAL (SELECT body FROM docs WHERE dep = $$1 AND tbl = s.tbl AND id = s.id AND ts = s.ts) d ORDER BY s.key DESC"
 
 /// Up to `limit` documents whose index key lies in `range`, in key order, as of `at`.
-pub fn scan(mut c: pg.Conn, dep: u64, range: blod.KeyRange, at: u64, desc: bool, limit: u64) -> Vec<Row> needs { std.sys.Net, std.sys.Poll } fails { blod.StoreError } {
+pub fn scan(mut c: Db, dep: u64, range: blod.KeyRange, at: u64, desc: bool, limit: u64) -> Vec<Row> needs { Io } fails { blod.StoreError } {
     // Every tag is below 0xff, so a lone 0xff is above every key.
     let hi: Vec<u8> = match range.hi { .Some(h) => stored_key(h), .None => [0xff] }
     let r = run(mut c, if desc { SCAN_DESC } else { SCAN_ASC }, [int(dep), int(range.ix.to_u64()), bytea(stored_key(range.lo)), bytea(hi), int(at), int(limit)])?
@@ -170,12 +200,7 @@ pub fn touches(keys: [u8], reads: [blod.KeyRange]) -> bool {
         if at + 8 + n > keys.len() { return true }
         let key = keys[at + 8..at + 8 + n]
         for r in reads {
-            if r.ix == ix && !(blod.cmp_bytes(key, r.lo) is .Less) {
-                match r.hi {
-                    .None => return true
-                    .Some(hi) => if blod.cmp_bytes(key, hi) is .Less { return true }
-                }
-            }
+            if r.ix == ix && within(key, r) { return true }
         }
         at += 8 + n
     }
@@ -183,7 +208,7 @@ pub fn touches(keys: [u8], reads: [blod.KeyRange]) -> bool {
 }
 
 /// Commits after `after`: `(timestamp, keys)` in order.
-pub fn log_since(mut c: pg.Conn, dep: u64, after: u64) -> Vec<(u64, Vec<u8>)> needs { std.sys.Net, std.sys.Poll } fails { blod.StoreError } {
+pub fn log_since(mut c: Db, dep: u64, after: u64) -> Vec<(u64, Vec<u8>)> needs { Io } fails { blod.StoreError } {
     let r = run(mut c, "SELECT ts, keys FROM commits WHERE dep = $$1 AND ts > $$2 ORDER BY ts", [int(dep), int(after)])?
     let out: Vec<(u64, Vec<u8>)> = []
     for i in 0..r.rows.len() { out.push((num(r, i, 0), bytes_of(r, i, 1))) }
@@ -192,10 +217,28 @@ pub fn log_since(mut c: pg.Conn, dep: u64, after: u64) -> Vec<(u64, Vec<u8>)> ne
 
 /// Validates and writes `txn`, returning its commit timestamp. Any node may call this at any time:
 /// the deployment's row lock is what orders commits.
-pub fn commit(mut c: pg.Conn, txn: blod.Txn, entries: [Entry], wall_ns: u64, token: [u8; 16]) -> u64 needs { std.sys.Net, std.sys.Poll } fails { blod.StoreError, blod.Conflict } {
+pub fn commit(mut c: Db, txn: blod.Txn, entries: [Entry], wall_ns: u64, token: [u8; 16]) -> u64 needs { Io } fails { blod.StoreError, blod.Conflict } {
     let _ = run(mut c, "BEGIN", [])?
-    let done = false
-    defer { if !done { let _ = try run(mut c, "ROLLBACK", []) } }
+    c.in_txn = true
+    try {
+        let ts = commit_open(mut c, txn, entries, wall_ns, token)?
+        c.in_txn = false
+        ts
+    } catch {
+        blod.Conflict { table } => {
+            c.in_txn = false
+            let _ = run(mut c, "ROLLBACK", [])?
+            fail blod.Conflict { table }
+        }
+        blod.StoreError { why, unknown } => {
+            c.in_txn = false
+            c.broken = true
+            fail blod.StoreError { why, unknown }
+        }
+    }
+}
+
+priv fn commit_open(mut c: Db, txn: blod.Txn, entries: [Entry], wall_ns: u64, token: [u8; 16]) -> u64 needs { Io } fails { blod.StoreError, blod.Conflict } {
     let r = run(mut c, "SELECT last_ts FROM deployments WHERE id = $$1 FOR UPDATE", [int(txn.dep)])?
     if r.rows.len() == 0 { fail blod.StoreError { why: "no such deployment", unknown: false } }
     let last = num(r, 0, 0)
@@ -229,22 +272,39 @@ pub fn commit(mut c: pg.Conn, txn: blod.Txn, entries: [Entry], wall_ns: u64, tok
     let _ = run(mut c, "INSERT INTO idx SELECT $$1, x, k, $$2, t, CASE WHEN g = 1 THEN NULL ELSE i END FROM unnest($$3::int[], $$4::bytea[], $$5::int[], $$6::bytea[], $$7::int[]) AS u(x, k, t, i, g)", [int(txn.dep), int(ts), ints(ixs), byteas(keys), ints(etabs), byteas(eids), ints(gone)])?
     let _ = run(mut c, "INSERT INTO commits (dep, ts, token, keys) VALUES ($$1, $$2, $$3, $$4)", [int(txn.dep), int(ts), pg.Uuid.from_bytes(token).to_param(), bytea(pack_keys(entries))])?
     let _ = run(mut c, "UPDATE deployments SET last_ts = $$2 WHERE id = $$1", [int(txn.dep), int(ts)])?
-    done = true
     // From here a lost connection leaves the outcome open; the caller looks for its token.
     try { let _ = run(mut c, "COMMIT", [])? } catch { blod.StoreError { why, .. } => fail blod.StoreError { why, unknown: true } }
     ts
 }
 
-pub fn committed(mut c: pg.Conn, dep: u64, token: [u8; 16]) -> Option<u64> needs { std.sys.Net, std.sys.Poll } fails { blod.StoreError } {
+pub fn committed(mut c: Db, dep: u64, token: [u8; 16]) -> Option<u64> needs { Io } fails { blod.StoreError } {
     let r = run(mut c, "SELECT ts FROM commits WHERE dep = $$1 AND token = $$2", [int(dep), pg.Uuid.from_bytes(token).to_param()])?
     if r.rows.len() == 0 { .None } else { .Some(num(r, 0, 0)) }
 }
 
-pub fn put_bundle(mut c: pg.Conn, dep: u64, hash: [u8], pack: [u8]) needs { std.sys.Net, std.sys.Poll } fails { blod.StoreError } {
+pub fn put_bundle(mut c: Db, dep: u64, hash: [u8], pack: [u8]) needs { Io } fails { blod.StoreError } {
     let _ = run(mut c, "INSERT INTO bundles VALUES ($$1, $$2, $$3) ON CONFLICT DO NOTHING", [int(dep), bytea(hash), bytea(pack)])?
 }
 
-pub fn get_bundle(mut c: pg.Conn, dep: u64, hash: [u8]) -> Option<Vec<u8>> needs { std.sys.Net, std.sys.Poll } fails { blod.StoreError } {
+pub fn get_bundle(mut c: Db, dep: u64, hash: [u8]) -> Option<Vec<u8>> needs { Io } fails { blod.StoreError } {
     let r = run(mut c, "SELECT pack FROM bundles WHERE dep = $$1 AND hash = $$2", [int(dep), bytea(hash)])?
     if r.rows.len() == 0 { .None } else { .Some(bytes_of(r, 0, 0)) }
+}
+
+pub fn within(key: [u8], r: blod.KeyRange) -> bool {
+    if blod.cmp_bytes(key, r.lo) is .Less { return false }
+    match r.hi { .None => true, .Some(hi) => blod.cmp_bytes(key, hi) is .Less }
+}
+
+/// Names one commit attempt, so that its outcome can be looked up later.
+pub fn new_token() -> [u8; 16] needs { Io } fails { blod.StoreError } {
+    let random = std.sys.Random.bytes(16) ?? fail blod.StoreError { why: "no entropy", unknown: false }
+    let out = [0u8; 16]
+    for i in 0..16 { out[i] = random[i] }
+    out
+}
+
+/// Housekeeping, once a second on every node.
+pub fn tick(mut c: Db) needs { Io } fails { blod.StoreError } {
+    let _ = run(mut c, "SELECT 1", [])?
 }

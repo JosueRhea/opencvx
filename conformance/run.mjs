@@ -118,7 +118,7 @@ async function runAll(start, echo, [port, sitePort, proxyPort], log, tamper) {
     return { out, seen, timing, target: direct.name };
   } finally {
     proxy.stop();
-    direct.stop();
+    await direct.stop();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }

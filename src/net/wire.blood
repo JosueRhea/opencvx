@@ -1,0 +1,203 @@
+/// HTTP/1.1 requests and WebSocket frames as bytes. Nothing here does I/O.
+namespace blod.net
+
+pub const MAX_HEAD: u64 = 65536
+/// The largest request body, a file upload excepted.
+pub const MAX_BODY: u64 = 209_715_200
+const MAX_FRAME: u64 = 104_857_600
+
+pub struct Header {
+    pub name: str
+    pub value: str
+}
+
+pub struct Request {
+    pub conn: u64
+    /// Arrived on the port for HTTP actions.
+    pub site: bool
+    pub method: str
+    /// Path and query, as sent.
+    pub target: str
+    /// Names are lower case.
+    pub headers: Vec<Header>
+    pub body: Vec<u8>
+    pub keep_alive: bool
+}
+
+pub fn Request.header(r: Request, name: str) -> Option<view str> {
+    for i in 0..r.headers.len() { if r.headers[i].name == name { return .Some(r.headers[i].value) } }
+    .None
+}
+
+pub fn Request.path(r: Request) -> str {
+    let at = r.target.find("?") ?? r.target.len()
+    r.target[0..at].clone()
+}
+
+priv fn lower(s: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(s.len())
+    for i in 0..s.len() { out.push_byte(std.text.ascii_lower(s.byte(i))) }
+    out.into_str_lossy()
+}
+
+priv fn says(r: Request, name: str, value: str) -> bool {
+    match r.header(name) { .Some(v) => v.eq_ignore_ascii_case(value), .None => false }
+}
+
+/// What the start of a buffer holds: a whole message of `used` bytes, not enough yet, or garbage.
+@derive(Copy)
+pub enum Parsed<T> {
+    Whole { value: T, used: u64 }
+    More
+    Bad { status: u16 }
+}
+
+/// The index just past the blank line, or `None`.
+priv fn head_end(b: [u8]) -> Option<u64> {
+    let i = 0u64
+    while i + 3 < b.len() {
+        if b[i] == '\r' && b[i + 1] == '\n' && b[i + 2] == '\r' && b[i + 3] == '\n' { return .Some(i + 4) }
+        i += 1
+    }
+    .None
+}
+
+pub fn parse_request(b: [u8], conn: u64, site: bool) -> Parsed<Request> {
+    let .Some(end) = head_end(b) else { return if b.len() > MAX_HEAD { .Bad(431) } else { .More } }
+    if end > MAX_HEAD { return .Bad(431) }
+    let head = std.bytes.to_str(b[0..end - 4]) ?? return .Bad(400)
+    let lines = head.split("\r\n")
+    let first = lines[0].split(" ")
+    if first.len() != 3 || !first[2].starts_with("HTTP/1.") { return .Bad(400) }
+    let headers: Vec<Header> = []
+    for i in 1..lines.len() {
+        let at = lines[i].find(":") ?? return .Bad(400)
+        headers.push(Header { name: lower(lines[i][0..at]), value: lines[i][at + 1..].trim().clone() })
+    }
+    let r = Request { conn, site, method: first[0].clone(), target: first[1].clone(), headers, body: [], keep_alive: true }
+    if says(r, "connection", "close") { r.keep_alive = false }
+    if first[2] == "HTTP/1.0" { r.keep_alive = false }
+    let chunked = says(r, "transfer-encoding", "chunked")
+    if chunked {
+        return match parse_chunks(b[end..]) {
+            .Whole { value, used } => {
+                r.body = value.clone()
+                .Whole { value: r, used: end + used }
+            }
+            .More => .More
+            .Bad(s) => .Bad(s)
+        }
+    }
+    let length = match r.header("content-length") { .Some(n) => std.num.parse_u64(n) ?? return .Bad(400), .None => 0 }
+    if length > MAX_BODY { return .Bad(413) }
+    if b.len() - end < length { return .More }
+    r.body = b[end..end + length].to_vec()
+    .Whole { value: r, used: end + length }
+}
+
+priv fn parse_chunks(b: [u8]) -> Parsed<Vec<u8>> {
+    let out: Vec<u8> = []
+    let at = 0u64
+    loop {
+        let nl = std.bytes.find_byte(b, at, b.len(), '\n')
+        if nl == b.len() { return if b.len() - at > 1024 { .Bad(400) } else { .More } }
+        let size = 0u64
+        for i in at..nl {
+            let c = b[i]
+            let digit: u64 = if c >= '0' && c <= '9' { (c - '0').to_u64() } else if c >= 'a' && c <= 'f' { (c - 'a').to_u64() + 10 } else if c >= 'A' && c <= 'F' { (c - 'A').to_u64() + 10 } else if c == '\r' || c == ';' { break } else { return .Bad(400) }
+            size = size * 16 + digit
+            if size > MAX_BODY { return .Bad(413) }
+        }
+        let start = nl + 1
+        if start + size + 2 > b.len() { return .More }
+        if out.len() + size > MAX_BODY { return .Bad(413) }
+        if size == 0 { return .Whole { value: out, used: start + 2 } }
+        for i in start..start + size { out.push(b[i]) }
+        at = start + size + 2
+    }
+}
+
+pub fn reason(status: u16) -> str {
+    match status {
+        101 => "Switching Protocols", 200 => "OK", 201 => "Created", 202 => "Accepted", 204 => "No Content", 206 => "Partial Content"
+        301 => "Moved Permanently", 302 => "Found", 303 => "See Other", 304 => "Not Modified", 307 => "Temporary Redirect", 308 => "Permanent Redirect"
+        400 => "Bad Request", 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 405 => "Method Not Allowed", 409 => "Conflict"
+        413 => "Payload Too Large", 429 => "Too Many Requests", 431 => "Request Header Fields Too Large", 500 => "Internal Server Error", 503 => "Service Unavailable"
+        560 => "Internal Server Error"
+        _ => "Unknown"
+    }
+}
+
+/// A whole response. `extra` holds finished header lines, each ending in CRLF.
+pub fn response(status: u16, content_type: str, extra: str, body: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(body.len() + 256)
+    out.push_str("HTTP/1.1 $status ${reason(status)}\r\n")
+    if content_type != "" { out.push_str("content-type: $content_type\r\n") }
+    out.push_str(extra)
+    out.push_str("content-length: ${body.len()}\r\n\r\n")
+    out.push_bytes(body)
+    out.into_vec()
+}
+
+// ---- WebSocket --------------------------------------------------------------------------------
+
+/// The answer to an upgrade request, or `None` if it is not a WebSocket one.
+pub fn handshake(r: Request) -> Option<Vec<u8>> {
+    let .Some(key) = r.header("sec-websocket-key") else { return .None }
+    let digest = std.crypto.sha1("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    let accept = std.enc.base64_str(digest, .Standard)
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\nsec-websocket-accept: $accept\r\n\r\n")
+    .Some(out.into_vec())
+}
+
+pub struct Frame {
+    pub fin: bool
+    pub op: u8
+    pub data: Vec<u8>
+}
+
+pub const OP_TEXT: u8 = 1
+pub const OP_CLOSE: u8 = 8
+pub const OP_PING: u8 = 9
+pub const OP_PONG: u8 = 10
+
+/// A client's frame. Clients must mask what they send.
+pub fn parse_frame(b: [u8]) -> Parsed<Frame> {
+    if b.len() < 2 { return .More }
+    if b[1] & 0x80 == 0 || b[0] & 0x70 != 0 { return .Bad(1002) }
+    let n = (b[1] & 0x7f).to_u64()
+    let at = 2u64
+    if n == 126 {
+        if b.len() < 4 { return .More }
+        n = (b[2].to_u64() << 8) | b[3].to_u64()
+        at = 4
+    } else if n == 127 {
+        if b.len() < 10 { return .More }
+        n = 0
+        for i in 2..10 { n = (n << 8) | b[i].to_u64() }
+        at = 10
+    }
+    if n > MAX_FRAME { return .Bad(1009) }
+    if b.len() < at + 4 + n { return .More }
+    let mask = [b[at], b[at + 1], b[at + 2], b[at + 3]]
+    let data: Vec<u8> = Vec.with_capacity(n)
+    for i in 0..n { data.push(b[at + 4 + i] ^ mask[i & 3]) }
+    .Whole { value: Frame { fin: b[0] & 0x80 != 0, op: b[0] & 15, data }, used: at + 4 + n }
+}
+
+pub fn frame(op: u8, data: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(data.len() + 10)
+    out.push_byte(0x80 | op)
+    if data.len() < 126 {
+        out.push_byte(data.len().to_u8())
+    } else if data.len() < 65536 {
+        out.push_byte(126)
+        out.push_u16_be(data.len().to_u16())
+    } else {
+        out.push_byte(127)
+        out.push_u64_be(data.len())
+    }
+    out.push_bytes(data)
+    out.into_vec()
+}

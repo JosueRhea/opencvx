@@ -1,0 +1,223 @@
+/// One client's WebSocket: its queries, its place in the log, and what it is owed.
+namespace blod.sync
+
+pub struct Query {
+    pub id: u64
+    pub call: blod.Call
+    pub reads: Vec<blod.KeyRange>
+    /// What the client was last told, to stay silent when a rerun gives the same.
+    pub told: str
+}
+
+pub struct Session {
+    pub conn: u64
+    pub dep: u64
+    pub caller: blod.Caller
+    pub queries: Vec<Query>
+    /// The version the client has: its query set, the snapshot, its identity.
+    pub query_set: u64
+    pub ts: u64
+    pub identity: u64
+    /// Set when the client must hear about a new version even if no result changed.
+    pub owed: bool
+}
+
+pub fn Session.new(conn: u64, dep: u64) -> Session {
+    Session { conn, dep, caller: .Anonymous, queries: [], query_set: 0, ts: 0, identity: 0, owed: false }
+}
+
+priv fn b64_u64(n: u64) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_u64_le(n)
+    std.enc.base64_str(b.view_of(), .Standard)
+}
+
+priv fn version(query_set: u64, identity: u64, ts: u64) -> str {
+    "{\"querySet\":$query_set,\"identity\":$identity,\"ts\":\"${b64_u64(ts)}\"}"
+}
+
+pub fn quote(s: str) -> str {
+    let v: blod.Val = .Str(s.clone())
+    v.json()
+}
+
+pub fn quote_all(xs: [str]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for i in 0..xs.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_str(quote(xs[i]))
+    }
+    out.push_byte(']')
+    out.into_str_lossy()
+}
+
+/// A function's failure as the fields of a sync message.
+priv fn error_fields(key: str, e: blod.UdfError) -> str {
+    let data = match e.data { .Some(d) => ",\"errorData\":${d.json()}", .None => "" }
+    "\"$key\":${quote(e.message)}$data"
+}
+
+priv fn response_text(kind: str, request_id: u64, o: blod.Outcome) -> str {
+    let logs = quote_all(o.logs)
+    let ts = if kind == "Mutation" { ",\"ts\":\"${b64_u64(o.ts)}\"" } else { "" }
+    match o.result {
+        .Ok(v) => "{\"type\":\"${kind}Response\",\"requestId\":$request_id,\"success\":true,\"result\":${v.json()}$ts,\"logLines\":$logs}"
+        .Err(e) => "{\"type\":\"${kind}Response\",\"requestId\":$request_id,\"success\":false,${error_fields("result", e)},\"logLines\":$logs}"
+    }
+}
+
+/// Reads a call out of a client's message.
+priv fn call_of(s: Session, m: blod.Val, kind: blod.UdfKind) -> blod.Call {
+    let args: blod.Val = match m.field("args") { .Some(a) => a.to_owned(), .None => .List([]) }
+    blod.Call { dep: s.dep, component: "", path: blod.store.text_of(m, "udfPath"), kind, args, caller: s.caller.clone(), request_id: "", allow_internal: s.caller is .Admin, journal: .None }
+}
+
+/// Handles everything waiting for the session on `conn`. Only one thread does so at a time.
+pub fn work(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, conn: u64) needs { blod.exec.Env } fails { blod.StoreError } {
+    loop {
+        let turn = hub.slots.with({ mut slots => take_turn(mut slots, conn) })
+        let .Some(t) = turn else { return }
+        let s = t.session
+        let gone = false
+        for e in t.events {
+            match e {
+                .Text(text) => on_message(hub, mut k, mut c, mut s, text)?
+                .Gone => gone = true
+                .Advance => ()
+            }
+        }
+        if !gone { advance(hub, mut k, mut c, mut s)? }
+        hub.slots.with({ mut slots => end_turn(mut slots, conn, s, gone) })
+    }
+}
+
+struct Turn {
+    session: Session
+    events: Vec<blod.Event>
+}
+
+/// Takes the session and its events, or marks it idle when there are none.
+priv fn take_turn(mut slots: Map<u64, blod.Slot>, conn: u64) -> Option<Turn> {
+    let held = slots.remove(conn)
+    let .Some(slot) = held else { return .None }
+    let out: Option<Turn> = .None
+    if slot.inbox.len() == 0 { slot.busy = false } else {
+        let session = std.mem.replace(mut slot.session, .None)
+        if session is .Some(s) { out = .Some(Turn { session: s.clone(), events: std.mem.replace(mut slot.inbox, []) }) }
+    }
+    slots.insert(conn, move slot)
+    out
+}
+
+priv fn end_turn(mut slots: Map<u64, blod.Slot>, conn: u64, s: Session, gone: bool) {
+    let held = slots.remove(conn)
+    let .Some(slot) = held else { return }
+    if gone { return }
+    slot.session = .Some(s.clone())
+    slots.insert(conn, move slot)
+}
+
+priv fn on_message(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut s: Session, text: str) needs { blod.exec.Env } fails { blod.StoreError } {
+    let m = blod.Val.parse(text) ?? .Null
+    match blod.store.text_of(m, "type") {
+        "Connect" | "Event" => ()
+        "Authenticate" => {
+            s.identity = blod.store.num_of(m, "baseVersion") + 1
+            s.owed = true
+        }
+        "ModifyQuerySet" => {
+            let from = s.query_set
+            s.query_set = blod.store.num_of(m, "newVersion")
+            change_queries(hub, mut k, mut c, mut s, m, from)?
+        }
+        "Mutation" => {
+            let o = blod.exec.run(mut k, mut c, call_of(s, m, .Mutation), .None)?
+            if o.result is .Ok(_) { s.owed = true }
+            hub.send(.Text { conn: s.conn, text: response_text("Mutation", blod.store.num_of(m, "requestId"), o) })
+        }
+        "Action" => {
+            let _ = hub.actions.send(.SessionAction { conn: s.conn, request_id: blod.store.num_of(m, "requestId"), call: call_of(s, m, .Action) })
+        }
+        other => hub.send(.Text { conn: s.conn, text: "{\"type\":\"FatalError\",\"error\":${quote("Unknown message type $other")}}" })
+    }
+}
+
+pub fn run_action(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, conn: u64, request_id: u64, call: blod.Call) needs { blod.exec.Env } fails { blod.StoreError } {
+    let o = blod.exec.run(mut k, mut c, call, .None)?
+    hub.send(.Text { conn, text: response_text("Action", request_id, o) })
+}
+
+priv fn updated(id: u64, o: blod.Outcome) -> str {
+    let logs = quote_all(o.logs)
+    match o.result {
+        .Ok(v) => "{\"type\":\"QueryUpdated\",\"queryId\":$id,\"value\":${v.json()},\"logLines\":$logs,\"journal\":null}"
+        .Err(e) => "{\"type\":\"QueryFailed\",\"queryId\":$id,${error_fields("errorMessage", e)},\"logLines\":$logs,\"journal\":null}"
+    }
+}
+
+/// Moves the session to the snapshot `to`, telling the client what changed.
+priv fn transition(hub: blod.Hub, mut s: Session, from_set: u64, from_identity: u64, to: u64, changes: [str]) {
+    let all = std.bytes.Bytes.new()
+    for i in 0..changes.len() {
+        if i > 0 { all.push_byte(',') }
+        all.push_str(changes[i])
+    }
+    let text = "{\"type\":\"Transition\",\"startVersion\":${version(from_set, from_identity, s.ts)},\"endVersion\":${version(s.query_set, s.identity, to)},\"modifications\":[${all.into_str_lossy()}]}"
+    s.ts = to
+    s.owed = false
+    hub.send(.Text { conn: s.conn, text })
+}
+
+priv fn change_queries(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut s: Session, m: blod.Val, from_set: u64) needs { blod.exec.Env } fails { blod.StoreError } {
+    let (to, _) = blod.store.latest(mut c, s.dep)?
+    // Older queries move to the same snapshot as the new ones.
+    let changes = rerun(mut k, mut c, mut s, to)?
+    if m.field("modifications") is .Some(ms) && ms is .List(ms) {
+        for x in ms {
+            let id = blod.store.num_of(x, "queryId")
+            if blod.store.text_of(x, "type") == "Remove" {
+                s.queries.retain({ q => q.id != id })
+                changes.push("{\"type\":\"QueryRemoved\",\"queryId\":$id}")
+            } else {
+                let call = call_of(s, x, .Query)
+                let o = blod.exec.run(mut k, mut c, call, .Some(to))?
+                let text = updated(id, o)
+                changes.push(text.clone())
+                s.queries.push(Query { id, call, reads: o.reads, told: text })
+            }
+        }
+    }
+    let identity = s.identity
+    transition(hub, mut s, from_set, identity, to, changes)
+}
+
+/// Reruns the queries that commits since the session's snapshot may have changed.
+priv fn rerun(mut k: blod.exec.Caches, mut c: blod.store.Db, mut s: Session, to: u64) -> Vec<str> needs { blod.exec.Env } fails { blod.StoreError } {
+    let out: Vec<str> = []
+    if s.queries.len() == 0 || to <= s.ts { return out }
+    let log = blod.store.log_since(mut c, s.dep, s.ts)?
+    for q in mut s.queries {
+        let hit = false
+        for entry in log { if entry.0 <= to && blod.store.touches(entry.1, q.reads) { hit = true } }
+        if !hit { continue }
+        let o = blod.exec.run(mut k, mut c, q.call, .Some(to))?
+        let text = updated(q.id, o)
+        q.reads = o.reads
+        if text != q.told {
+            q.told = text.clone()
+            out.push(text)
+        }
+    }
+    out
+}
+
+/// Brings the client up to date with the log.
+priv fn advance(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut s: Session) needs { blod.exec.Env } fails { blod.StoreError } {
+    let (to, _) = blod.store.latest(mut c, s.dep)?
+    if to <= s.ts && !s.owed { return }
+    let changes = rerun(mut k, mut c, mut s, to)?
+    let set = s.query_set
+    let identity = s.identity
+    if changes.len() > 0 || s.owed { transition(hub, mut s, set, identity, to, changes) } else if s.queries.len() == 0 { () }
+}

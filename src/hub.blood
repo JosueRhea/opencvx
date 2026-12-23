@@ -1,0 +1,82 @@
+/// What the threads of one node share. All of it is about connections that are open right now, so
+/// losing it means those clients reconnect, and nothing else.
+namespace blod
+
+/// Work for a function thread.
+pub enum Job {
+    Http { request: blod.net.Request }
+    /// The WebSocket session on this connection has something to do.
+    Session { conn: u64 }
+    /// An action called over a WebSocket. It must not hold up its session.
+    SessionAction { conn: u64, request_id: u64, call: Call }
+}
+
+/// Something for a session to deal with, in order.
+pub enum Event {
+    Text { text: str }
+    Gone
+    /// The deployment has newer commits.
+    Advance
+}
+
+pub struct Slot {
+    pub inbox: Vec<Event>
+    /// A thread is working on this session, and will look at `inbox` again before it stops.
+    pub busy: bool
+    pub dep: u64
+    /// `None` while a thread holds it.
+    pub session: Option<blod.sync.Session>
+}
+
+pub struct Hub {
+    pub jobs: std.sync.Channel<Job>
+    /// Actions wait for the outside world, so they have threads of their own.
+    pub actions: std.sync.Channel<Job>
+    pub outs: std.sync.Channel<blod.net.Out>
+    pub slots: std.sync.Mutex<Map<u64, Slot>>
+    pub waker: std.sys.Waker
+    pub config: Config
+}
+
+pub struct Config {
+    pub db: str
+    pub host: u32
+    pub port: u16
+    pub site_port: u16
+    pub site_url: str
+    pub workers: u64
+    /// The deployment served when nothing in the request names one.
+    pub deployment: str
+}
+
+pub fn Hub.send(h: Hub, move o: blod.net.Out) {
+    let _ = h.outs.send(move o)
+    h.waker.wake()
+}
+
+/// Gives a session an event, and a thread if it has none.
+pub fn Hub.deliver(h: Hub, conn: u64, move e: Event) {
+    let start = h.slots.with({ mut slots => push_event(mut slots, conn, e) })
+    if start { let _ = h.jobs.send(.Session(conn)) }
+}
+
+priv fn push_event(mut slots: Map<u64, Slot>, conn: u64, e: Event) -> bool {
+    let held = slots.remove(conn)
+    let .Some(s) = held else { return false }
+    let start = !s.busy
+    s.busy = true
+    // One pending hint to catch up is enough.
+    let same = e is .Advance && s.inbox.len() > 0 && s.inbox[s.inbox.len() - 1] is .Advance
+    if !same { s.inbox.push(e.clone()) }
+    slots.insert(conn, move s)
+    start
+}
+
+pub fn Hub.close(move h: Hub) {
+    let Hub { jobs, actions, outs, slots, waker, .. } = move h
+    jobs.release()
+    actions.release()
+    outs.release()
+    let _ = std.sync.Mutex.into_inner(move slots)
+    waker.release()
+}

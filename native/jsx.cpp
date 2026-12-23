@@ -54,6 +54,14 @@ std::unordered_map<std::string, std::shared_ptr<Bundle>> g_bundles;
 std::list<std::string> g_bundle_lru;
 constexpr size_t kMaxBundles = 256;
 
+// Blood cannot embed files, so the two texts the binary carries live here.
+constexpr char kPreludeText[] = {
+#embed "../runtime/prelude.js"
+};
+constexpr char kSchemaText[] = {
+#embed "../sql/schema.sql"
+};
+
 std::string g_prelude;
 std::shared_ptr<std::vector<uint8_t>> g_prelude_cache;
 std::mutex g_prelude_mu;
@@ -669,9 +677,9 @@ int32_t call(Runner* r, const char* name, const std::string& arg) {
 
 extern "C" {
 
-void jsx_init(const char* prelude, size_t n) {
+void jsx_init() {
   std::call_once(g_once, [&] {
-    g_prelude.assign(prelude, n);
+    g_prelude.assign(kPreludeText, sizeof kPreludeText);
     curl_global_init(CURL_GLOBAL_DEFAULT);
     V8::SetFlagsFromString("--single-threaded-gc");
     g_platform = platform::NewDefaultPlatform();
@@ -898,6 +906,10 @@ void jsx_out_copy(int64_t h, uint8_t* dst, size_t n) {
   memcpy(dst, r->out.data(), std::min(n, r->out.size()));
   std::string().swap(r->out);
 }
+
+uint64_t jsx_schema_len() { return sizeof kSchemaText; }
+
+void jsx_schema_copy(uint8_t* dst, size_t n) { memcpy(dst, kSchemaText, std::min(n, sizeof kSchemaText)); }
 
 void jsx_random(uint8_t* dst, size_t n) { RAND_bytes(dst, static_cast<int>(n)); }
 

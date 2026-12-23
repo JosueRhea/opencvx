@@ -62,6 +62,8 @@ pub struct Call {
     pub caller: Caller
     pub request_id: str
     pub allow_internal: bool
+    /// What an earlier run of this query decided (page ends), so that a rerun decides the same.
+    pub journal: Option<str>
 }
 
 /// The function itself failed. `data` is set for a ConvexError.

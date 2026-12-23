@@ -1,3 +1,173 @@
+/// `blod serve` runs a node; `blod deployment create NAME` prints a new deployment's admin key.
 namespace blod
 
-pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } { std.sys.Stdio.write_out("blod\n")? }
+const USAGE: str = "usage: blod serve [--db URL] [--port N] [--site-port N] [--site-url URL] [--workers N] [--deployment NAME]\n       blod deployment create NAME [--db URL]\n"
+
+/// The value after `--name`.
+priv fn option(name: str, otherwise: str) -> str needs { std.sys.Env } {
+    let i = 0u64
+    while std.sys.Env.arg(i) is .Some(a) {
+        if a == name { return std.sys.Env.arg(i + 1) ?? "" }
+        i += 1
+    }
+    otherwise.clone()
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+    let db = option("--db", std.sys.Env.var("BLOD_DB") ?? "postgres://blod@127.0.0.1:54329/postgres")
+    let verb = std.sys.Env.arg(0) ?? ""
+    provide { blod.exec.Jsx } {
+        try {
+            if verb == "serve" {
+                let port = std.num.parse_u64(option("--port", "3210")) ?? 3210
+                let site = std.num.parse_u64(option("--site-port", "3211")) ?? 3211
+                let config = Config {
+                    db, host: 0x7f000001, port: port.to_u16(), site_port: site.to_u16(), site_url: option("--site-url", "http://127.0.0.1:$site")
+                    workers: std.num.parse_u64(option("--workers", "10")) ?? 10, deployment: option("--deployment", "")
+                }
+                provide { std.tasks.PoolTasks } { serve(move config)? }
+                0
+            } else if verb == "deployment" && (std.sys.Env.arg(1) ?? "") == "create" {
+                let c = blod.store.connect(db)?
+                let r = create(mut c, std.sys.Env.arg(2) ?? "")
+                c.close()
+                std.sys.Stdio.write_out("${r?}\n")?
+                0
+            } else {
+                std.sys.Stdio.eprintln(USAGE)
+                2
+            }
+        } catch {
+            StoreError { why, .. } => { std.sys.Stdio.eprintln("blod: $why"); 1 }
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("blod: $kind $path"); 1 }
+        }
+    }
+}
+
+priv fn create(mut c: blod.store.Db, name: str) -> Result<str, StoreError> needs { blod.exec.Env } {
+    try {
+        blod.store.prepare(mut c, blod.exec.schema_sql())?
+        let secret = std.sys.Random.bytes(32) ?? fail StoreError { why: "no entropy", unknown: false }
+        .Ok(blod.http.admin_key(blod.store.create_deployment(mut c, name, secret, blod.store.first_meta())?))
+    } catch { e => .Err(e) }
+}
+
+/// Runs a node until its sockets fail.
+priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tasks.Tasks } fails { StoreError, std.sys.IoError } {
+    let c = blod.store.connect(config.db)?
+    let ready = try { blod.store.prepare(mut c, blod.exec.schema_sql())?; Option<StoreError>.None } catch { e => .Some(e) }
+    c.close()
+    if ready is .Some(e) { fail e }
+    blod.exec.Jsx.init()
+    let api = blod.net.listen(config.host, config.port)?
+    let site = blod.net.listen(config.host, config.site_port)?
+    let poll = blod.net.open()?
+    let waker = blod.net.waker(mut poll)?
+    let hub = Hub {
+        jobs: std.sync.Channel.unbounded<Job>(), actions: std.sync.Channel.unbounded<Job>(), outs: std.sync.Channel.unbounded<blod.net.Out>()
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), waker, config
+    }
+    let arrived = std.sync.Channel.unbounded<blod.net.In>()
+    std.sys.Stdio.eprintln("blod: listening on ${hub.config.port} and ${hub.config.site_port}")
+    let failure: Option<std.sys.IoError> = .None
+    scope {
+        let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..hub.config.workers { tasks.push_linear(fork { work(hub, hub.jobs) }) }
+        for i in 0..32 { tasks.push_linear(fork { work(hub, hub.actions) }) }
+        tasks.push_linear(fork { sort(hub, arrived) })
+        tasks.push_linear(fork { tail(hub) })
+        tasks.push_linear(fork { background(hub) })
+        failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs)?; .None } catch { e => .Some(e) }
+        hub.jobs.close()
+        hub.actions.close()
+        arrived.close()
+        for t in move tasks { std.tasks.Task.join_ok(move t) }
+    }
+    hub.close()
+    arrived.release()
+    if failure is .Some(e) { fail e }
+}
+
+/// Sends what the sockets brought to the right place.
+priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) {
+    while (try arrived.recv()).ok() is .Some(m) {
+        match m {
+            .Http(request) => {
+                let action = request.path() == "/api/action" || request.site
+                let _ = if action { hub.actions.send(.Http(request)) } else { hub.jobs.send(.Http(request)) }
+            }
+            .Text { conn, text } => hub.deliver(conn, .Text(text))
+            .Gone(conn) => hub.deliver(conn, .Gone)
+        }
+    }
+}
+
+priv fn connect_or_say(hub: Hub) -> Option<blod.store.Db> needs { blod.store.Io, std.sys.Stdio } {
+    try { .Some(blod.store.connect(hub.config.db)?) } catch { e => {
+        std.sys.Stdio.eprintln("blod: ${e.why}")
+        .None
+    } }
+}
+
+/// Everything that happens on its own: one pass a second. Every node runs it, so each task must
+/// tolerate company.
+priv fn background(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
+    let .Some(c) = connect_or_say(hub) else { return }
+    while !hub.jobs.is_closed() {
+        let failed: Option<StoreError> = try { blod.store.tick(mut c)?; .None } catch { e => .Some(e) }
+        if failed is .Some(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+    c.close()
+}
+
+/// A function thread: one database connection, some isolates, one job at a time.
+priv fn work(hub: Hub, jobs: std.sync.Channel<Job>) needs { blod.exec.Env, std.sys.Stdio } {
+    let k = blod.exec.Caches.new()
+    let .Some(c) = connect_or_say(hub) else { return }
+    while (try jobs.recv()).ok() is .Some(job) {
+        let failed: Option<StoreError> = try {
+            match job {
+                .Http(request) => blod.http.handle(hub, mut k, mut c, request)
+                .Session(conn) => blod.sync.work(hub, mut k, mut c, conn)?
+                .SessionAction { conn, request_id, call } => blod.sync.run_action(hub, mut k, mut c, conn, request_id, call)?
+            }
+            .None
+        } catch { e => .Some(e) }
+        if failed is .Some(e) {
+            std.sys.Stdio.eprintln("blod: ${e.why}")
+            // The session lost its place. The client reconnects and gets everything again.
+            let conn = match job { .Session(conn) => conn, .SessionAction { conn, .. } => conn, _ => 0 }
+            hub.send(.Close { conn, code: 1011, reason: "InternalServerError" })
+        }
+    }
+    c.close()
+}
+
+/// Watches for commits, by any node, to deployments that have live sessions here.
+priv fn tail(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
+    let .Some(c) = connect_or_say(hub) else { return }
+    let seen: Map<u64, u64> = Map.new()
+    while !hub.jobs.is_closed() {
+        std.sys.Clock.sleep(std.time.millis(10))
+        let live = hub.slots.with({ mut slots => live_sessions(slots) })
+        for s in live {
+            let (conn, dep) = s
+            let last = try { blod.store.latest(mut c, dep)?.0 } catch { e => {
+                std.sys.Stdio.eprintln("blod: ${e.why}")
+                0
+            } }
+            if last > 0 && (seen.get_cloned(conn) ?? 0) != last {
+                seen.insert(conn, last)
+                hub.deliver(conn, .Advance)
+            }
+        }
+    }
+    c.close()
+}
+
+priv fn live_sessions(slots: Map<u64, Slot>) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    slots.for_each({ conn, s => out.push((conn, s.dep)) })
+    out
+}

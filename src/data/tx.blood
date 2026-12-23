@@ -1,0 +1,238 @@
+/// A running transaction: reads at one snapshot, merged with the writes made so far.
+namespace blod.data
+
+pub struct Tx {
+    pub txn: blod.Txn
+    /// The component whose tables `ctx.db` sees.
+    pub component: str
+    pub streams: Vec<Stream>
+    /// Milliseconds. Every inserted document gets a slightly later one, so ties cannot happen.
+    pub next_creation: f64
+}
+
+/// An open `ctx.db.query(...)`.
+pub struct Stream {
+    pub id: u64
+    pub range: blod.KeyRange
+    pub desc: bool
+    pub limit: Option<u64>
+    pub buffer: Vec<blod.store.Row>
+    pub exhausted: bool
+}
+
+pub fn Tx.new(dep: u64, begin: u64, component: str, now_ms: f64) -> Tx {
+    let txn = blod.Txn { dep, begin, reads: [blod.store.meta_range()], writes: [] }
+    Tx { txn, component: component.clone(), streams: [], next_creation: now_ms }
+}
+
+priv fn refuse(message: str) -> blod.UdfError { blod.UdfError { message: message.clone(), data: .None } }
+
+priv fn component_of(tx: Tx, meta: blod.store.Meta) -> view blod.store.Component from { meta } fails { blod.UdfError } {
+    let .Some(c) = meta.component(tx.component) else { fail refuse("Component ${tx.component} is not deployed") }
+    c
+}
+
+/// The end of the range of keys that start with `prefix`. No key contains a lone 0xff.
+priv fn past(prefix: [u8]) -> Vec<u8> {
+    let out = prefix.to_vec()
+    out.push(0xff)
+    out
+}
+
+priv fn has(ids: [blod.DocId], id: blod.DocId) -> bool {
+    for x in ids { if x == id { return true } }
+    false
+}
+
+/// Up to `limit` rows of `range`, this transaction's own writes included.
+pub fn scan(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, range: blod.KeyRange, desc: bool, limit: u64) -> Vec<blod.store.Row> needs { blod.store.Io } fails { blod.StoreError } {
+    let own: Vec<blod.store.Row> = []
+    let touched: Vec<blod.DocId> = []
+    for w in tx.txn.writes {
+        let one = [blod.DocWrite { tablet: w.tablet, id: w.id, old: w.old.clone(), new: w.new.clone() }]
+        for e in blod.store.entries_of(meta, one) {
+            if e.ix != range.ix || !blod.store.within(e.key, range) { continue }
+            touched.push(w.id)
+            if e.present && w.new is .Some(d) { own.push(blod.store.Row { key: e.key.clone(), tablet: w.tablet, id: w.id, doc: d.clone() }) }
+        }
+    }
+    let rows = blod.store.scan(mut c, tx.txn.dep, range, tx.txn.begin, desc, limit + touched.len())?
+    if touched.len() == 0 { return rows }
+    rows.retain({ r => !has(touched, r.id) })
+    rows.append_move(move own)
+    rows.sort_by({ a, b => if desc { blod.cmp_bytes(b.key, a.key) } else { blod.cmp_bytes(a.key, b.key) } })
+    rows.truncate(limit)
+    rows
+}
+
+/// The document with this ID, or nothing. Absence is recorded as a read too.
+pub fn get(mut tx: Tx, mut c: blod.store.Db, tablet: u32, id: blod.DocId) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError } {
+    let key = blod.store.id_key(tablet, id.encode())
+    let hi = past(key)
+    tx.txn.reads.push(blod.KeyRange { ix: blod.store.IX_BY_ID, lo: key, hi: .Some(hi) })
+    for w in tx.txn.writes { if w.tablet == tablet && w.id == id { return w.new.clone() } }
+    blod.store.get(mut c, tx.txn.dep, tablet, id.raw, tx.txn.begin)?
+}
+
+/// Records a write, folding it into an earlier one of the same document.
+pub fn put(mut tx: Tx, tablet: u32, id: blod.DocId, move old: Option<blod.Val>, move new: Option<blod.Val>) {
+    for w in mut tx.txn.writes {
+        if w.tablet == tablet && w.id == id {
+            w.new = new
+            return
+        }
+    }
+    tx.txn.writes.push(blod.DocWrite { tablet, id, old, new })
+}
+
+/// The table and document that an ID argument names.
+priv fn locate(tx: Tx, meta: blod.store.Meta, args: blod.Val, what: str) -> (blod.DocId, u32) fails { blod.UdfError } {
+    let text = blod.store.text_of(args, "id")
+    let .Some(id) = blod.DocId.decode(text) else { fail refuse("Invalid argument `id` for `db.$what`: Unable to decode ID: Invalid ID length ${text.len()}") }
+    let .Some(t) = component_of(tx, meta)?.table_of(id.table) else { fail refuse("Invalid argument `id` for `db.$what`: Unknown table for ID $text") }
+    (id, t.tablet)
+}
+
+/// Answers one `Convex.asyncSyscall` about documents with JSON, or `None` if `op` is not ours.
+pub fn call(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, op: str, args: blod.Val) -> Option<str> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    match op {
+        "1.0/get" => {
+            let (id, tablet) = locate(tx, meta, args, "get")?
+            .Some(match get(mut tx, mut c, tablet, id)? { .Some(d) => d.json(), .None => "null" })
+        }
+        "1.0/insert" => .Some(insert(mut tx, meta, args)?)
+        "1.0/shallowMerge" | "1.0/replace" | "1.0/remove" => {
+            let (id, tablet) = locate(tx, meta, args, "patch")?
+            let .Some(old) = get(mut tx, mut c, tablet, id)? else { fail refuse("Update on nonexistent document ID ${id.encode()}") }
+            if op == "1.0/remove" {
+                put(mut tx, tablet, id, .Some(old.clone()), .None)
+                return .Some(old.json())
+            }
+            let doc = if op == "1.0/replace" { blod.Val.empty_obj() } else { old.clone() }
+            if args.field("value") is .Some(v) && v is .Obj(fields) { for f in fields { doc.set(f.key, .Some(f.val.clone())) } }
+            for name in blod.store.strings(args, "unset") { doc.set(name, .None) }
+            doc.set("_id", .Some(.Str(id.encode())))
+            if old.field("_creationTime") is .Some(t) { doc.set("_creationTime", .Some(t.to_owned())) }
+            let text = doc.json()
+            put(mut tx, tablet, id, .Some(old), .Some(doc))
+            .Some(text)
+        }
+        "1.0/queryStreamNext" => .Some(next(mut tx, meta, mut c, blod.store.num_of(args, "queryId"))?)
+        _ => .None
+    }
+}
+
+priv fn insert(mut tx: Tx, meta: blod.store.Meta, args: blod.Val) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let name = blod.store.text_of(args, "table")
+    let .Some(t) = component_of(tx, meta)?.table(name) else { fail refuse("Table $name does not exist") }
+    let doc: blod.Val = match args.field("value") { .Some(v) => v.to_owned(), .None => .Null }
+    if !(doc is .Obj(_)) { fail refuse("Value must be an object") }
+    let id = blod.DocId { table: t.number, raw: [0u8; 16] }
+    let random = std.sys.Random.bytes(16) ?? fail blod.StoreError { why: "no entropy", unknown: false }
+    for i in 0..16 { id.raw[i] = random[i] }
+    let text = id.encode()
+    doc.set("_id", .Some(.Str(text.clone())))
+    doc.set("_creationTime", .Some(.Num(tx.next_creation)))
+    tx.next_creation += 0.0001220703125
+    put(mut tx, t.tablet, id, .None, .Some(doc))
+    "{\"_id\":\"$text\"}"
+}
+
+// ---- Queries ----------------------------------------------------------------------------------
+
+/// Opens a query. The rows are read as they are asked for.
+pub fn open(mut tx: Tx, meta: blod.store.Meta, id: u64, query: blod.Val) fails { blod.UdfError } {
+    let .Some(source) = query.field("source") else { fail refuse("Malformed query") }
+    let kind = blod.store.text_of(source, "type")
+    let full = if kind == "FullTableScan" { "${blod.store.text_of(source, "tableName")}.by_creation_time" } else { blod.store.text_of(source, "indexName") }
+    if kind != "FullTableScan" && kind != "IndexRange" { fail refuse("$kind queries are not implemented") }
+    let at = full.find(".") ?? full.len()
+    if at == full.len() { fail refuse("Malformed index name $full") }
+    let table = full[0..at].clone()
+    let name = full[at + 1..].clone()
+    let range: Option<blod.KeyRange> = match component_of(tx, meta)?.table(table) {
+        .None => .None
+        .Some(t) => .Some(range_of(t, name, source)?)
+    }
+    let missing = range is .None
+    let stream = Stream {
+        id
+        range: range ?? blod.KeyRange { ix: 0, lo: [], hi: .Some([]) }
+        desc: blod.store.text_of(source, "order") == "desc"
+        limit: .None
+        buffer: []
+        exhausted: missing
+    }
+    if query.field("operators") is .Some(ops) && ops is .List(ops) {
+        for op in ops {
+            if op.field("limit") is .Some(n) && n is .Num(n) { stream.limit = .Some(n.to_u64()) } else { fail refuse("Query filters are not implemented") }
+        }
+    }
+    if stream.exhausted {
+        // A table that does not exist yet reads as empty, and appears through a metadata change.
+    } else {
+        tx.txn.reads.push(blod.KeyRange { ix: stream.range.ix, lo: stream.range.lo.clone(), hi: stream.range.hi.clone() })
+    }
+    tx.streams.push(stream)
+}
+
+/// The key range of an index expression.
+priv fn range_of(t: blod.store.Table, name: str, source: blod.Val) -> blod.KeyRange fails { blod.UdfError } {
+    let prefix = std.bytes.Bytes.new()
+    let ix = blod.store.IX_BY_ID
+    if name == "by_id" {
+        prefix = blod.store.id_prefix(t.tablet)
+    } else {
+        let found = false
+        for x in t.indexes { if x.name == name { ix = x.ix; found = true } }
+        if !found { fail refuse("Index ${t.name}.$name not found.") }
+    }
+    let lo: Option<Vec<u8>> = .None
+    let hi: Option<Vec<u8>> = .None
+    if source.field("range") is .Some(steps) && steps is .List(steps) {
+        for s in steps {
+            let value = s.field("value")
+            match blod.store.text_of(s, "type") {
+                "Eq" => blod.push_key(mut prefix, value)
+                op => {
+                    let bound = prefix.clone()
+                    blod.push_key(mut bound, value)
+                    match op {
+                        "Gt" => lo = .Some(past(bound))
+                        "Gte" => lo = .Some(bound.view_of().to_vec())
+                        "Lt" => hi = .Some(bound.view_of().to_vec())
+                        _ => hi = .Some(past(bound))
+                    }
+                }
+            }
+        }
+    }
+    blod.KeyRange { ix, lo: lo ?? prefix.view_of().to_vec(), hi: .Some(hi ?? past(prefix)) }
+}
+
+const PAGE: u64 = 64
+
+/// The next document of a stream as `{"value","done"}`.
+priv fn next(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: u64) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let at = tx.streams.find_index({ s => s.id == id }) ?? fail refuse("Query $id is not open")
+    if tx.streams[at].limit is .Some(0) { return "{\"value\":null,\"done\":true}" }
+    if tx.streams[at].buffer.len() == 0 && !tx.streams[at].exhausted {
+        let want = match tx.streams[at].limit { .Some(n) => std.num.min(n, PAGE), .None => PAGE }
+        let range = tx.streams[at].range.clone()
+        let desc = tx.streams[at].desc
+        let rows = scan(mut tx, meta, mut c, range, desc, want)?
+        tx.streams[at].exhausted = rows.len() < want
+        if rows.len() > 0 {
+            let last = rows[rows.len() - 1].key.clone()
+            if desc { tx.streams[at].range.hi = .Some(last) } else {
+                last.push(0)
+                tx.streams[at].range.lo = last
+            }
+        }
+        rows.reverse()
+        tx.streams[at].buffer = rows
+    }
+    let row = tx.streams[at].buffer.pop() ?? return "{\"value\":null,\"done\":true}"
+    if tx.streams[at].limit is .Some(n) { tx.streams[at].limit = .Some(n - 1) }
+    "{\"value\":${row.doc.json()},\"done\":false}"
+}

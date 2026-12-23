@@ -11,12 +11,14 @@ const ORACLE_TAG = "precompiled-2026-12-23-0de5c98";
 const ORACLE_SHA = { "aarch64-apple-darwin": "5dfb7e9d7127161fc5529be0dd72d8203092b207b10072cd3871cf12b0a77958" };
 const SECRET = createHash("sha256").update("blod conformance").digest("hex");
 
-export async function waitFor(url, ms = 20000) {
+// `dead` tells why the server is gone, so that a crash is reported at once.
+export async function waitFor(url, ms = 20000, dead = () => null) {
   const end = Date.now() + ms;
   for (;;) {
     try {
       if ((await fetch(url)).ok) return;
     } catch {}
+    if (dead()) throw new Error(`${url}: the server ${dead()}`);
     if (Date.now() > end) throw new Error(`${url} did not come up in ${ms} ms`);
     await new Promise((r) => setTimeout(r, 50));
   }
@@ -36,7 +38,7 @@ async function oracleBinary() {
   return bin;
 }
 
-function track(child, log) {
+export function track(child, log) {
   const out = fs.createWriteStream(log);
   child.stdout.pipe(out);
   child.stderr.pipe(out);
@@ -59,7 +61,7 @@ export async function startOracle({ port, sitePort, log = "oracle" }) {
     "--disable-beacon",
   ];
   const p = track(spawn(bin, args, { cwd: dir, stdio: ["ignore", "pipe", "pipe"] }), path.join(ROOT, `.oracle/${log}.log`));
-  await waitFor(`http://127.0.0.1:${port}/version`);
+  await waitFor(`http://127.0.0.1:${port}/version`, 20000, p.status);
   return {
     name: "oracle",
     url: `http://127.0.0.1:${port}`,

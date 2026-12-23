@@ -45,7 +45,7 @@ Before writing Blood, read `.ref/blood/skills/blood/SKILL.md`, `references/langu
 
 ## Contracts
 
-`src/types.blood`, `sql/schema.sql`, `src/main.blood`, `package.blood` and these files belong to
+`src/types.blood`, `src/hub.blood`, `src/main.blood`, `sql/schema.sql`, `package.blood` and these files belong to
 the lead. To change one, send: what you need, the smallest change, and who else it affects. Then
 continue against the current contract. Your public functions are a contract too: once
 merged, change them only with their callers' agreement.
@@ -80,6 +80,7 @@ merged, change them only with their callers' agreement.
   commit secrets. The lead merges.
 - The machine is shared: one full gate per agent at a time. Use your own `--out` directory, free
   ports and databases named `blod_NAME_*`; drop them afterwards. Stop only processes you started.
+- Rebuild with `native/build.sh` after changing `native/`, `runtime/` or `sql/`: they are embedded in the library.
 - Your internal loop is `blood test`. Checks you write should finish in about a minute.
 - Builders do not start agents of their own.
 

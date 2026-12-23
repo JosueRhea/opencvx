@@ -1,0 +1,259 @@
+/// The one thread that owns every client socket. It parses what arrives, hands it to the workers,
+/// and writes what they send back. It never waits for anything but the sockets.
+namespace blod.net
+
+/// What arrived.
+pub enum In {
+    Http { request: Request }
+    /// A whole text message on an upgraded connection.
+    Text { conn: u64, text: str }
+    Gone { conn: u64 }
+}
+
+/// What to send.
+pub enum Out {
+    /// The end of a response. The connection may then carry the next request.
+    Reply { conn: u64, bytes: Vec<u8> }
+    /// Part of a response.
+    Part { conn: u64, bytes: Vec<u8> }
+    /// Answers an upgrade request; from here on the connection speaks WebSocket.
+    Upgrade { conn: u64, bytes: Vec<u8> }
+    Text { conn: u64, text: str }
+    Close { conn: u64, code: u16, reason: str }
+}
+
+struct Conn {
+    id: u64
+    site: bool
+    inbox: std.bytes.Bytes
+    outbox: std.bytes.Bytes
+    /// A request is being answered, so later ones wait in `inbox`.
+    busy: bool
+    ws: bool
+    /// The pieces of a fragmented message.
+    partial: Vec<u8>
+    close_after: bool
+}
+
+struct Server {
+    conns: Map<i32, Conn>
+    fds: Map<u64, i32>
+    next_id: u64
+}
+
+const API: u64 = 0x8000_0000_0000_0000
+const SITE: u64 = 0x8000_0000_0000_0001
+const WAKE: u64 = 0x8000_0000_0000_0002
+const MAX_UNSENT: u64 = 268_435_456
+
+priv fn quiet(e: std.sys.IoError) -> bool {
+    match e.kind { .WouldBlock => true, .Other(code) => code == std.os.EINTR, _ => false }
+}
+
+pub fn listen(host: u32, port: u16) -> i32 needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(host), port), std.sys.ListenOptions { backlog: 1024 })?
+    let ok = try { std.sys.Net.set_nonblocking(fd, true)?; true } catch { std.sys.IoError { .. } => false }
+    let raw = std.os.into_raw(move fd)
+    if !ok { fail std.sys.io(std.sys.IoKind.Invalid, "listener") }
+    raw
+}
+
+pub fn open() -> std.sys.Poller needs { std.sys.Poll } fails { std.sys.IoError } { std.sys.Poll.open()? }
+
+pub fn waker(mut p: std.sys.Poller) -> std.sys.Waker fails { std.sys.IoError } { p.waker(std.sys.Token { raw: WAKE })? }
+
+priv fn watch(mut p: std.sys.Poller, fd: i32, raw: u64, writable: bool) -> bool needs { std.sys.Poll } {
+    let interest = if writable { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Readable) }
+    let token = std.sys.Token { raw }
+    let changed = try { std.sys.Poll.modify(mut p, fd, token, interest)?; true } catch { std.sys.IoError { .. } => false }
+    if changed { return true }
+    try { std.sys.Poll.register(mut p, fd, token, interest)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+priv fn close_fd(fd: i32) needs { std.sys.Net } {
+    let f = std.os.from_raw(fd)
+    std.sys.Net.close_quiet(move f)
+}
+
+/// Serves until waiting itself fails.
+pub fn run(mut p: std.sys.Poller, api: i32, site: i32, into: std.sync.Channel<In>, from: std.sync.Channel<Out>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let s = Server { conns: Map.new(), fds: Map.new(), next_id: 1 }
+    let _ = watch(mut p, api, API, false)
+    let _ = watch(mut p, site, SITE, false)
+    let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
+    let outs: Vec<Out> = []
+    loop {
+        let _ = std.sys.Poll.wait(mut p, mut ready, .Some(50_000_000))?
+        for i in 0..ready.len() {
+            let raw = ready[i].token.raw
+            if raw == API || raw == SITE { accept_all(mut s, mut p, if raw == API { api } else { site }, raw == SITE) } else if raw != WAKE {
+                let fd = (raw - 1).to_i32()
+                let dead = ready[i].error
+                on_socket(mut s, mut p, fd, ready[i].readable || ready[i].hangup, dead, into)
+            }
+        }
+        let _ = from.drain(mut outs)
+        for o in outs { send(mut s, mut p, o, into) }
+        outs.clear()
+        if from.is_closed() { return }
+    }
+}
+
+priv fn accept_all(mut s: Server, mut p: std.sys.Poller, listener: i32, site: bool) needs { std.sys.Net, std.sys.Poll } {
+    loop {
+        let l = std.os.from_raw(listener)
+        let next: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(l)?) } catch { std.sys.IoError { .. } => .None }
+        let _ = std.os.into_raw(move l)
+        match next {
+            .None => break
+            .Some(client) => {
+                let fd = std.os.into_raw(move client)
+                if watch(mut p, fd, fd.to_u64() + 1, false) {
+                    let id = s.next_id
+                    s.next_id += 1
+                    s.fds.insert(id, fd)
+                    s.conns.insert(fd, Conn { id, site, inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), busy: false, ws: false, partial: [], close_after: false })
+                } else { close_fd(fd) }
+            }
+        }
+    }
+}
+
+priv fn hang_up(mut s: Server, mut p: std.sys.Poller, fd: i32, into: std.sync.Channel<In>) needs { std.sys.Net, std.sys.Poll } {
+    if s.conns.remove(fd) is .Some(c) {
+        let _ = s.fds.remove(c.id)
+        std.sys.Poll.deregister(mut p, fd) ?? ()
+        close_fd(fd)
+        let _ = into.send(.Gone(c.id))
+    }
+}
+
+/// Reads what is there, passes on whole messages and writes what is waiting.
+priv fn on_socket(mut s: Server, mut p: std.sys.Poller, fd: i32, readable: bool, dead: bool, into: std.sync.Channel<In>) needs { std.sys.Net, std.sys.Poll } {
+    if dead {
+        hang_up(mut s, mut p, fd, into)
+        return
+    }
+    let held = s.conns.remove(fd)
+    let .Some(c) = held else { return }
+    let open = true
+    if readable {
+        let f = std.os.from_raw(fd)
+        open = try { std.sys.Net.recv_upto(f, mut c.inbox, 262144)? > 0 } catch { e => quiet(e) }
+        let _ = std.os.into_raw(move f)
+        if open { open = take(mut c, into) }
+    }
+    if open { open = flush(mut p, fd, mut c) }
+    s.conns.insert(fd, move c)
+    if !open { hang_up(mut s, mut p, fd, into) }
+}
+
+/// Passes on every whole message in the inbox. False means the peer broke the protocol.
+priv fn take(mut c: Conn, into: std.sync.Channel<In>) -> bool {
+    loop {
+        if c.close_after { return true }
+        if c.ws {
+            match parse_frame(c.inbox.view_of()) {
+                .More => return true
+                .Bad(_) => return false
+                .Whole { value, used } => {
+                    let f = value.clone()
+                    c.inbox.consume(used)
+                    if !on_frame(mut c, f, into) { return false }
+                }
+            }
+        } else {
+            if c.busy || c.inbox.len() == 0 { return true }
+            match parse_request(c.inbox.view_of(), c.id, c.site) {
+                .More => return true
+                .Bad(status) => {
+                    c.outbox.push_bytes(response(status, "text/plain", "connection: close\r\n", reason(status)))
+                    c.close_after = true
+                    return true
+                }
+                .Whole { value, used } => {
+                    c.busy = true
+                    c.close_after = false
+                    let r = value.clone()
+                    c.inbox.consume(used)
+                    let _ = into.send(.Http(r))
+                    return true
+                }
+            }
+        }
+    }
+}
+
+priv fn on_frame(mut c: Conn, f: Frame, into: std.sync.Channel<In>) -> bool {
+    match f.op {
+        0 | 1 | 2 => {
+            if c.partial.len() + f.data.len() > MAX_FRAME { return false }
+            c.partial.append_copy(f.data)
+            if f.fin {
+                let whole = std.mem.replace(mut c.partial, [])
+                let text = std.bytes.to_str(whole) ?? return false
+                let _ = into.send(.Text { conn: c.id, text })
+            }
+        }
+        8 => {
+            c.outbox.push_bytes(frame(OP_CLOSE, f.data))
+            c.close_after = true
+        }
+        9 => c.outbox.push_bytes(frame(OP_PONG, f.data))
+        _ => ()
+    }
+    true
+}
+
+/// Writes until the outbox is empty or the socket is full. False means the connection is over.
+priv fn flush(mut p: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys.Net, std.sys.Poll } {
+    if c.outbox.len() == 0 { return !c.close_after }
+    let f = std.os.from_raw(fd)
+    let at = 0u64
+    let open = true
+    while at < c.outbox.len() {
+        let n = try { std.sys.Net.send_from(f, c.outbox, at)? } catch { e => {
+            open = quiet(e)
+            0
+        } }
+        if n == 0 { break }
+        at += n
+    }
+    let _ = std.os.into_raw(move f)
+    c.outbox.consume(at)
+    if !open || c.outbox.len() > MAX_UNSENT { return false }
+    if c.outbox.len() == 0 && c.close_after { return false }
+    watch(mut p, fd, fd.to_u64() + 1, c.outbox.len() > 0)
+}
+
+/// Queues one answer. Its connection may be gone, and then nobody misses it.
+priv fn send(mut s: Server, mut p: std.sys.Poller, o: Out, into: std.sync.Channel<In>) needs { std.sys.Net, std.sys.Poll } {
+    let id = match o { .Reply { conn, .. } => conn, .Part { conn, .. } => conn, .Upgrade { conn, .. } => conn, .Text { conn, .. } => conn, .Close { conn, .. } => conn }
+    let .Some(fd) = s.fds.get_cloned(id) else { return }
+    let held = s.conns.remove(fd)
+    let .Some(c) = held else { return }
+    match o {
+        .Part { bytes, .. } => c.outbox.push_bytes(bytes)
+        .Reply { bytes, .. } => {
+            c.outbox.push_bytes(bytes)
+            c.busy = false
+        }
+        .Upgrade { bytes, .. } => {
+            c.outbox.push_bytes(bytes)
+            c.busy = false
+            c.ws = true
+        }
+        .Text { text, .. } => c.outbox.push_bytes(frame(OP_TEXT, text))
+        .Close { code, reason, .. } => {
+            let data = std.bytes.Bytes.new()
+            data.push_u16_be(code)
+            data.push_str(reason)
+            c.outbox.push_bytes(frame(OP_CLOSE, data))
+            c.close_after = true
+        }
+    }
+    // A pipelined request may have been waiting for this answer.
+    let open = take(mut c, into) && flush(mut p, fd, mut c)
+    s.conns.insert(fd, move c)
+    if !open { hang_up(mut s, mut p, fd, into) }
+}

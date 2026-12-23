@@ -27,10 +27,9 @@ client library or a new dashboard. The CLI is used in its self-hosted mode.
 |---|---|
 | Conformance harness | Works. Official backend against itself: 413/413, nine runs out of nine. Falsified answers are reported |
 | Surface exercised by the scenarios | **70 of 275 items.** The rest needs scenarios before it needs code |
-| Values, wire JSON, index key order, document IDs | Written and tested; IDs match Convex's own encoder |
-| V8 host (`native/jsx.cpp`) | Written; a spike ran it with threads and Postgres. Its bundles, fetch and crypto are untested |
-| SQL schema | Applied to Postgres; the query shapes for a page of an index and for due jobs read only what they return |
-| Server | **Nothing yet.** blod passes no end-to-end check today |
+| Walking skeleton (wave 0) | The official CLI deploys the test app to blod, the official client queries, mutates and gets live updates from its own and other clients' writes |
+| Checks equal to the official backend | **95 of 416** |
+| Packages of waves 1 to 3 | Not started |
 
 ## Architecture
 
@@ -72,10 +71,38 @@ and 16 GB, and each full check runs two backends. Rules for everybody are in [AG
 Push an app with the real CLI, run one query and one mutation, see a live update. It is thin, but goes
 through every layer, so the interfaces are proven before six agents build on them.
 
-- [ ] `src/main.blood`: `blod serve` and `blod deployment create`; `conformance/lib/blod.mjs` starts it
-- [ ] Minimal store, executor, HTTP, WebSocket and push
-- [ ] Function signatures between modules added to `src/types.blood` and frozen
-- [ ] Done when `scripts/gate.sh push,values,liveClient` passes
+Done, with one change to the goal: `push` still differs because search and vector indexes are not in
+the skeleton, and error texts lack source positions. `deploy` and `runtime` own those.
+
+### The seams between packages
+
+Signatures are in the code; this is who calls whom and who owns what. Agree with the other side
+before changing one.
+
+- **`mut c: blod.store.Db`** is a worker's own database connection. It reconnects by itself, and only
+  `store` talks SQL about documents, indexes, commits and bundles. Other packages may add tables to
+  `sql/schema.sql` through the lead and keep their SQL in their own namespace, through a function `store`
+  exposes for running statements.
+- **`blod.store.Meta`** is the deployment's metadata document: `raw` is the JSON, the rest a parsed
+  view. Every function run reads it (`meta_range()`), so a push conflicts with running mutations.
+  Whoever adds a key to `raw` documents it at the top of `src/store/meta.blood`.
+- **`blod.store.tick(mut c)`** runs once a second on every node, for cleanup and backfill.
+- **`blod.data`** answers every syscall about documents: `open`, `call`, and scans. It never sees
+  JavaScript. It also owns validation: `blod.data.check_args(meta, component, validator, args)` and
+  `check_return(..)`, which `exec` calls around each run, and `Tx.journal`, which `exec` copies between
+  `Call.journal` and `Outcome.journal`.
+- **`blod.exec.run(mut k, mut c, call, at)`** is the only way to run a function. It owns finding the
+  function (component paths and references included), retries, error texts with source positions, log
+  lines and request IDs. `UdfError.message` is the complete text a client gets.
+- **`blod.exec.http_action(hub, mut k, mut c, dep, request)`** (new, `runtime`) runs the `http.js`
+  router of the app and streams the response as `Out.Part`/`Out.Reply`. `http` decides which requests go
+  there and owns the framing.
+- **`hub.actions`** is the queue for anything that waits for the outside world. `hub.jobs` is for
+  short work. `Hub.deliver` gives a sync session an event.
+- **`blod.deploy`** writes metadata; everybody else only reads it. The pushed function analysis is kept in
+  `raw.components[path].functions["mod.js:name"]` = `{kind, public, args, returns, pos}`.
+- `src/main.blood` and `src/hub.blood` belong to the lead. Wiring needed there is a contract request, and
+  you may carry the change on your own branch meanwhile: say so in your report.
 
 ### Wave 1: the core
 
