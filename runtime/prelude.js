@@ -3988,7 +3988,6 @@
     defineProperty(G, k, { ...d, configurable: true, enumerable });
   }
   delete G.Atomics;
-  for (const k of ["SuspendError", "Suspending", "promising"]) delete WebAssembly[k];
   for (const k of ["input", "$_", "lastMatch", "$&", "lastParen", "$+", "leftContext", "$`", "rightContext", "$'", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9"]) delete RegExp[k];
   Object.setPrototypeOf(G, Window.prototype);
 
@@ -4015,7 +4014,13 @@
     // Ours: looks at code that is being pushed, before there is a database.
     analyze: (m) => m[init.name].invokeAction("", init.args),
   };
+  // V8 adds this one only when a context comes to life, after all the others and so in its place.
+  const tidyWebAssembly = () => {
+    defineProperty(G, "WebAssembly", { enumerable: false });
+    for (const k of ["SuspendError", "Suspending", "promising"]) delete WebAssembly[k];
+  };
   const start = (kind, id, text) => {
+    tidyWebAssembly();
     init = parse(text);
     vars = init.env ?? {};
     N.setContext(undefined);

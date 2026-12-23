@@ -163,7 +163,10 @@ priv fn call_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
             .Err(o) => return .Some(outcome_answer(o, format))
         }
     }
-    .Some(outcome_answer(run(mut k, mut c, d, who, w, at)?, format))
+    let o = run(mut k, mut c, d, who, w, at)?
+    // What it read may have been deleted in the meantime.
+    if at is .Some(ts) { still_readable(mut c, d, ts)? }
+    .Some(outcome_answer(o, format))
 }
 
 /// The timestamp a client chose, if it can be read at.
@@ -174,8 +177,13 @@ priv fn readable_ts(mut c: blod.store.Db, d: blod.store.Deployment, text: str) -
     let (last, _) = blod.store.latest(mut c, d.id)?
     // What is newer than the newest commit may still change.
     if ts > last { fail internal() }
-    if ts == 0 { fail blod.ApiError { status: 503, code: "InternalServerError", message: internal().message } }
+    still_readable(mut c, d, ts)?
     ts
+}
+
+/// Fails if `ts` is so long ago that versions of then have been deleted.
+priv fn still_readable(mut c: blod.store.Db, d: blod.store.Deployment, ts: u64) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    if ts == 0 || ts < blod.store.floor(mut c, d.id)? { fail blod.ApiError { status: 503, code: "InternalServerError", message: internal().message } }
 }
 
 /// `POST /api/query_ts`: a timestamp for `/api/query_at_ts`.

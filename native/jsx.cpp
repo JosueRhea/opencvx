@@ -216,6 +216,8 @@ struct Runner {
   std::atomic<bool> timed_out{false};
   std::atomic<bool> oom{false};
   bool refused = false;
+  // This one only lives to have a snapshot taken.
+  bool is_model = false;
 };
 
 void* Buffers::take(size_t n, bool zero) {
@@ -462,7 +464,8 @@ bool run_program(Local<Context> ctx, Program& p, F finish) {
   Local<Value> v;
   if (!ScriptCompiler::Compile(ctx, &src, cache ? ScriptCompiler::kConsumeCodeCache : ScriptCompiler::kNoCompileOptions).ToLocal(&script)) return false;
   if (!script->Run(ctx).ToLocal(&v) || !finish(v)) return false;
-  if (cache) return true;
+  // V8 refuses to make a cache while it makes a snapshot, which has the code anyway.
+  if (cache || runner_of(iso)->is_model) return true;
   std::unique_ptr<ScriptCompiler::CachedData> data(ScriptCompiler::CreateCodeCache(script->GetUnboundScript()));
   std::lock_guard<std::mutex> l(p.mu);
   if (data && !p.cache) p.cache = std::make_shared<std::vector<uint8_t>>(data->data, data->data + data->length);
@@ -1968,12 +1971,7 @@ int32_t enter(Runner* r, const char* name, int64_t kind, int64_t id, const std::
   return st;
 }
 
-// Compiles the prelude, which evaluates to a function, and calls it with the natives. What that
-// returns are the entry points.
-bool boot(Runner* r, Local<Context> ctx, std::string& why) {
-  Isolate* iso = r->iso;
-  auto native = Object::New(iso);
-  const std::pair<const char*, FunctionCallback> natives[] = {
+constexpr std::pair<const char*, FunctionCallback> kNatives[] = {
       {"post", n_post}, {"fatal", n_fatal}, {"utf8Encode", n_utf8_encode}, {"utf8Decode", n_utf8_decode}, {"utf8Valid", n_utf8_valid},
       {"legacyDecode", n_legacy_decode}, {"base64", n_base64}, {"clone", n_clone}, {"random", n_random}, {"seed", n_seed}, {"load", n_load}, {"clock", n_clock}, {"looked", n_looked}, {"temporal", n_temporal},
       {"mayImport", n_may_import}, {"map", n_map}, {"position", n_position}, {"thrown", n_thrown}, {"getContext", n_get_context},
@@ -1981,8 +1979,14 @@ bool boot(Runner* r, Local<Context> ctx, std::string& why) {
       {"fetchDrop", n_fetch_drop}, {"timer", n_timer}, {"clearTimer", n_clear_timer}, {"digest", n_digest}, {"hmac", n_hmac}, {"aes", n_aes},
       {"kdf", n_kdf}, {"keygen", n_keygen}, {"keyParts", n_key_parts}, {"keyFrom", n_key_from}, {"keyForm", n_key_form}, {"sign", n_sign}, {"verify", n_verify},
       {"rsaCrypt", n_rsa_crypt}, {"agree", n_agree}, {"encapsulate", n_encapsulate}, {"decapsulate", n_decapsulate},
-  };
-  for (auto& [name, f] : natives) native->Set(ctx, v8s(iso, name), Function::New(ctx, f, {}, 0, ConstructorBehavior::kThrow).ToLocalChecked()).Check();
+};
+
+// Compiles the prelude, which evaluates to a function, and calls it with the natives. What that
+// returns are the entry points.
+bool boot(Runner* r, Local<Context> ctx, std::string& why) {
+  Isolate* iso = r->iso;
+  auto native = Object::New(iso);
+  for (auto& [name, f] : kNatives) native->Set(ctx, v8s(iso, name), Function::New(ctx, f, {}, 0, ConstructorBehavior::kThrow).ToLocalChecked()).Check();
   TryCatch tc(iso);
   Local<Value> api, argv[1] = {native};
   bool ok = run_program(ctx, g_prelude, [&](Local<Value> v) { return v->IsFunction() && v.As<Function>()->Call(ctx, Undefined(iso), 1, argv).ToLocal(&api) && api->IsObject(); });
@@ -1995,6 +1999,65 @@ bool boot(Runner* r, Local<Context> ctx, std::string& why) {
   return true;
 }
 
+void prepare_isolate(Runner* r);
+
+// A heap with a context in which the prelude has run. Every run starts in a copy of that context,
+// which takes a third of the time that running the prelude takes. The prelude therefore learns
+// nothing about a run before `start`.
+struct Snapshot {
+  StartupData blob{nullptr, 0};
+  std::vector<intptr_t> outside;  // The addresses in it, which differ from process to process.
+};
+Snapshot g_snapshot;
+std::once_flag g_snapshot_once;
+
+void take_snapshot() {
+  for (auto& [name, f] : kNatives) g_snapshot.outside.push_back(reinterpret_cast<intptr_t>(f));
+  g_snapshot.outside.push_back(0);
+  Runner r;
+  r.is_model = true;
+  r.alloc = std::make_unique<Buffers>(&r);
+  Isolate::CreateParams p;
+  p.array_buffer_allocator = r.alloc.get();
+  p.external_references = g_snapshot.outside.data();
+  SnapshotCreator creator(p);
+  r.iso = creator.GetIsolate();
+  prepare_isolate(&r);
+  std::string why;
+  bool ok;
+  {
+    HandleScope hs(r.iso);
+    creator.SetDefaultContext(Context::New(r.iso));
+    auto ctx = Context::New(r.iso);
+    Context::Scope cs(ctx);
+    ok = boot(&r, ctx, why);
+    if (ok) {
+      creator.AddData(ctx, r.api.Get(r.iso));
+      creator.AddContext(ctx);
+    }
+    r.api.Reset();
+  }
+  if (ok) g_snapshot.blob = creator.CreateBlob(SnapshotCreator::FunctionCodeHandling::kKeep);
+}
+
+// A new context with the prelude in it.
+bool new_context(Runner* r) {
+  Isolate* iso = r->iso;
+  Local<Context> ctx;
+  if (g_snapshot.blob.data && Context::FromSnapshot(iso, 0).ToLocal(&ctx)) {
+    Local<Object> api;
+    if (!ctx->GetDataFromSnapshotOnce<Object>(0).ToLocal(&api)) return false;
+    r->api.Reset(iso, api);
+  } else {
+    ctx = Context::New(iso);
+    Context::Scope cs(ctx);
+    if (!boot(r, ctx, r->out)) return false;
+  }
+  ctx->AllowCodeGenerationFromStrings(false);
+  r->ctx.Reset(iso, ctx);
+  return true;
+}
+
 // `Error.stack` is written by the prelude, which knows the source maps.
 MaybeLocal<Value> prepare_stack(Local<Context> ctx, Local<Value> error, Local<Array> sites) {
   Isolate* iso = Isolate::GetCurrent();
@@ -2004,6 +2067,15 @@ MaybeLocal<Value> prepare_stack(Local<Context> ctx, Local<Value> error, Local<Ar
   auto api = r->api.Get(iso);
   if (!api->Get(ctx, v8s(iso, "stack")).ToLocal(&f) || !f->IsFunction() || !f.As<Function>()->Call(ctx, api, 2, argv).ToLocal(&out)) return {};
   return out;
+}
+
+void prepare_isolate(Runner* r) {
+  r->iso->SetData(0, r);
+  r->iso->SetMicrotasksPolicy(MicrotasksPolicy::kExplicit);
+  r->iso->SetHostImportModuleDynamicallyCallback(dynamic_import);
+  r->iso->SetHostInitializeImportMetaObjectCallback(import_meta);
+  r->iso->SetPrepareStackTraceCallback(prepare_stack);
+  r->iso->SetPromiseRejectCallback(on_reject);
 }
 
 }  // namespace
@@ -2097,18 +2169,18 @@ int32_t jsx_bundle_put(const char* id, size_t n, const uint8_t* pack, size_t len
 }
 
 int64_t jsx_new(uint64_t heap_mb) {
+  std::call_once(g_snapshot_once, take_snapshot);
   auto* r = new Runner();
   r->alloc = std::make_unique<Buffers>(r);
   Isolate::CreateParams p;
   p.array_buffer_allocator = r->alloc.get();
+  if (g_snapshot.blob.data) {
+    p.snapshot_blob = &g_snapshot.blob;
+    p.external_references = g_snapshot.outside.data();
+  }
   p.constraints.ConfigureDefaultsFromHeapSize(0, heap_mb << 20);
   r->iso = Isolate::New(p);
-  r->iso->SetData(0, r);
-  r->iso->SetMicrotasksPolicy(MicrotasksPolicy::kExplicit);
-  r->iso->SetHostImportModuleDynamicallyCallback(dynamic_import);
-  r->iso->SetHostInitializeImportMetaObjectCallback(import_meta);
-  r->iso->SetPrepareStackTraceCallback(prepare_stack);
-  r->iso->SetPromiseRejectCallback(on_reject);
+  prepare_isolate(r);
   r->iso->AddNearHeapLimitCallback(near_heap_limit, r);
   std::lock_guard<std::mutex> l(g_watch_mu);
   g_watched.push_back(r);
@@ -2160,11 +2232,7 @@ int32_t jsx_begin(int64_t h, const char* bundle, size_t bn, const char* init, si
   }
   {
     HandleScope hs(iso);
-    auto ctx = Context::New(iso);
-    r->ctx.Reset(iso, ctx);
-    Context::Scope cs(ctx);
-    ctx->AllowCodeGenerationFromStrings(false);
-    if (!boot(r, ctx, r->out)) return kBroken;
+    if (!new_context(r)) return kBroken;
   }
   return enter(r, "start", 0, 0, std::string(init, in), nullptr);
 }
