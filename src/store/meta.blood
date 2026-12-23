@@ -1,5 +1,9 @@
 /// A deployment's metadata: tables, indexes, functions, routes and environment. It is one versioned
 /// document, so a transaction that reads it conflicts with a push exactly like with any write.
+///
+/// `raw.components[path].tables[name].indexes[name]` = `{type, fields, ix, state?, staged?}`. An index
+/// added to a table that has documents starts with `state: "backfilling"`; the store fills it and
+/// removes `state` (see chores.blood). `staged: true` keeps queries away from it until a push says otherwise.
 namespace blod.store
 
 /// The table that holds the metadata document, and the index whose single key stands for it.
@@ -22,6 +26,8 @@ pub struct Table {
     pub number: u32
     /// Database indexes only, `by_creation_time` included and `by_id` not.
     pub indexes: Vec<Index>
+    /// Indexes that commits maintain but queries must not use yet: still being filled, or staged.
+    pub building: Vec<Index>
 }
 
 pub struct Component {
@@ -75,14 +81,16 @@ pub fn Meta.read(dep: u64, raw: blod.Val, ts: u64) -> Meta {
 
 priv fn read_table(name: str, v: blod.Val) -> Table {
     let indexes: Vec<Index> = []
+    let building: Vec<Index> = []
     if v.field("indexes") is .Some(xs) && xs is .Obj(xs) {
         for x in xs {
             if text_of(x.val, "type") == "database" {
-                indexes.push(Index { name: x.key.clone(), ix: num_of(x.val, "ix").to_u32(), fields: strings(x.val, "fields") })
+                let index = Index { name: x.key.clone(), ix: num_of(x.val, "ix").to_u32(), fields: strings(x.val, "fields") }
+                if text_of(x.val, "state") == "backfilling" || flag_of(x.val, "staged") { building.push(index) } else { indexes.push(index) }
             }
         }
     }
-    Table { name: name.clone(), tablet: num_of(v, "tablet").to_u32(), number: num_of(v, "number").to_u32(), indexes }
+    Table { name: name.clone(), tablet: num_of(v, "tablet").to_u32(), number: num_of(v, "number").to_u32(), indexes, building }
 }
 
 pub fn strings(v: blod.Val, key: str) -> Vec<str> {
@@ -170,7 +178,8 @@ pub fn entries_of(m: Meta, writes: [blod.DocWrite]) -> Vec<Entry> {
         }
         let .Some(t) = m.table_by_tablet(w.tablet) else { continue }
         out.push(Entry { ix: IX_BY_ID, key: id_key(w.tablet, w.id.encode()), tablet: w.tablet, id: w.id, present: w.new is .Some(_), same: w.old is .Some(_) && w.new is .Some(_) })
-        for x in t.indexes {
+        for i in 0..t.indexes.len() + t.building.len() {
+            let x = if i < t.indexes.len() { t.indexes[i] } else { t.building[i - t.indexes.len()] }
             let new_key: Option<Vec<u8>> = match w.new { .Some(d) => .Some(index_key(x.fields, d)), .None => .None }
             if w.old is .Some(d) {
                 let old_key = index_key(x.fields, d)
@@ -185,4 +194,18 @@ pub fn entries_of(m: Meta, writes: [blod.DocWrite]) -> Vec<Entry> {
         }
     }
     out
+}
+
+/// The name of the table that a `Conflict` is about, or `None` when it was the metadata or is not known.
+pub fn Meta.clash(m: Meta, conflict: blod.Conflict) -> Option<str> {
+    let t = conflict.table
+    let by_id = t.starts_with("0:")
+    let n = std.num.parse_u64(if by_id { t[2..].clone() } else { t.clone() }) ?? return .None
+    for c in m.components {
+        for x in c.tables {
+            if by_id && x.tablet == n { return .Some(x.name.clone()) }
+            if !by_id && (x.indexes.any({ i => i.ix == n }) || x.building.any({ i => i.ix == n })) { return .Some(x.name.clone()) }
+        }
+    }
+    .None
 }

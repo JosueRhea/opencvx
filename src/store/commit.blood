@@ -28,6 +28,13 @@ priv struct Request {
     entry_keys: str
     entry_tablets: str
     entry_ids: str
+    /// Changes of table sizes: the row's ID, documents and bytes.
+    sizes: u64
+    size_ids: str
+    size_docs: str
+    size_bytes: str
+    /// The new metadata document, if this commit writes one.
+    meta: Option<blod.Val>
 }
 
 /// How one commit of a group ended.
@@ -46,7 +53,15 @@ priv fn request(txn: blod.Txn, entries: [Entry], wall: u64, token: [u8; 16]) -> 
     let tablets: Vec<u64> = []
     let ids: Vec<Vec<u8>> = []
     let bodies: Vec<Option<str>> = []
+    let meta: Option<blod.Val> = .None
+    let grown: Map<u32, (i64, i64)> = Map.new()
     for w in txn.writes {
+        if w.tablet == META_TABLET { meta = w.new.clone() } else {
+            let was = grown.get_cloned(w.tablet) ?? (0i64, 0i64)
+            let (d0, b0) = weight(w.old)
+            let (d1, b1) = weight(w.new)
+            grown.insert(w.tablet, (was.0 + d1 - d0, was.1 + b1 - b0))
+        }
         tablets.push(w.tablet.to_u64())
         ids.push(w.id.raw[0..16].to_vec())
         bodies.push(match w.new { .Some(v) => .Some(v.json()), .None => .None })
@@ -62,6 +77,16 @@ priv fn request(txn: blod.Txn, entries: [Entry], wall: u64, token: [u8; 16]) -> 
         etabs.push(e.tablet.to_u64())
         eids.push(if e.present { .Some(e.id.raw[0..16].to_vec()) } else { .None })
     }
+    let size_ids: Vec<Vec<u8>> = []
+    let size_docs = std.bytes.Bytes.new()
+    let size_bytes = std.bytes.Bytes.new()
+    grown.for_each({ tablet, by =>
+        if by.0 != 0 || by.1 != 0 {
+            size_ids.push(size_id(tablet))
+            join(mut size_docs, "${by.0}", 1)
+            join(mut size_bytes, "${by.1}", 1)
+        }
+    })
     Request {
         dep: txn.dep
         begin: txn.begin
@@ -78,7 +103,17 @@ priv fn request(txn: blod.Txn, entries: [Entry], wall: u64, token: [u8; 16]) -> 
         entry_keys: array_inside(byteas_text(keys))
         entry_tablets: array_inside(ints_text(etabs))
         entry_ids: array_inside(opt_byteas_text(eids))
+        sizes: size_ids.len()
+        size_ids: array_inside(byteas_text(size_ids))
+        size_docs: size_docs.into_str_lossy()
+        size_bytes: size_bytes.into_str_lossy()
+        meta
     }
+}
+
+/// What a document adds to its table: one, and its size.
+priv fn weight(d: Option<blod.Val>) -> (i64, i64) {
+    match d { .Some(v) => (1, v.size().to_i64()), .None => (0, 0) }
 }
 
 /// Validates and writes `txn`, returning its commit timestamp. Any node may call this at any time:
@@ -133,6 +168,8 @@ const PUT_DOCS: str = "INSERT INTO docs SELECT $$1, t, i, s, b FROM unnest($$2::
 const PUT_IDX: str = "INSERT INTO idx SELECT $$1, x, k, s, t, i FROM unnest($$2::int[], $$3::bytea[], $$4::bigint[], $$5::int[], $$6::bytea[]) AS u(x, k, s, t, i)"
 const PUT_COMMITS: str = "INSERT INTO commits (dep, ts, token, keys) SELECT $$1, s, t, k FROM unnest($$2::bigint[], $$3::uuid[], $$4::bytea[]) AS u(s, t, k)"
 const SET_CLOCK: str = "UPDATE deployments SET last_ts = $$2 WHERE id = $$1"
+/// Refuses, by dividing by zero, a commit whose metadata mentions a bundle that is not there.
+const HAVE_BUNDLES: str = "SELECT 1 / (CASE WHEN EXISTS (SELECT 1 FROM unnest($$1::bytea[]) AS u(h) WHERE NOT EXISTS (SELECT 1 FROM bundles WHERE dep = $$2 AND hash = u.h)) THEN 0 ELSE 1 END)"
 /// Read committed, whatever the server's default is: the log must be read as it is once the lock is
 /// ours, not as it was when the transaction began.
 const BEGIN: str = "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE"
@@ -147,16 +184,21 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
     add(mut first, LOCK, [int(dep)])
     let after = known_to(c.node, dep, oldest)
     add(mut first, LOG_AFTER, [int(dep), int(after), int(MAX_LOG_ROWS + 1)])
+    add(mut first, FLOOR, [int(dep), bytea([0u8; 16])])
+    add(mut first, CURRENT_META, [int(dep), bytea([0u8; 16])])
     let seen = before_commit(mut c, move first)?
     if seen[1].rows.len() == 0 { roll_back(mut c); fail Trouble { why: "no such deployment", sent: false, again: false } }
     let last = num(seen[1], 0, 0)
+    let low = num(seen[3], 0, 0)
     let log = log_rows(seen[2])
-    if log.len() <= MAX_LOG_ROWS { learn(c.node, dep, after, last, move log) }
+    if log.len() <= MAX_LOG_ROWS { learn(c.node, dep, std.num.max(after, low), last, move log) }
     let ts = last
     let group = Group.new()
     let accepted: Vec<u64> = []
     for i in 0..rs.len() {
         let clash: Option<str> = match judge(c.node, dep, rs[i].begin, last, rs[i].reads) { .Clean => .None, .Touched(t) => .Some(t), .Unsure => .Some("") }
+        // What it read below the floor may have been half deleted.
+        if rs[i].begin < low { clash = .Some("") }
         // The group behaves as if its commits had come one after another.
         for j in accepted { if clash is .None { clash = touched_range(rs[j].keys, rs[i].reads) } }
         if clash is .Some(table) {
@@ -174,6 +216,15 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
     add(mut second, PUT_IDX, [int(dep), array(group.ixs), array(group.entry_keys), array(group.entry_ts), array(group.entry_tablets), array(group.entry_ids)])
     add(mut second, PUT_COMMITS, [int(dep), array(group.ts), array(group.tokens), array(group.keys)])
     add(mut second, SET_CLOCK, [int(dep), int(ts)])
+    if group.size_ids.len() > 0 { add(mut second, ADD_SIZES, [int(dep), array(group.size_ids), array(group.size_docs), array(group.size_bytes)]) }
+    for i in accepted {
+        let .Some(new) = rs[i].meta else { continue }
+        let old = try { parse_doc(cell(seen[4], 0, 0))? } catch { blod.StoreError { .. } => blod.Val.empty_obj() }
+        let d = duties(old, new, ts)
+        if d.bundles.len() > 0 { add(mut second, HAVE_BUNDLES, [pg.Param.text(hashes(d.bundles)), int(dep)]) }
+        if d.over.len() > 0 { add(mut second, END_CHORES, [int(dep), pg.Param.text(byteas_text(d.over))]) }
+        if d.add.len() > 0 { add(mut second, ADD_CHORES, add_chores(dep, d.add)) }
+    }
     add(mut second, "COMMIT", [])
     let _ = try { send(mut c, move second)? } catch { e => {
         // Every statement comes before the COMMIT, so a refusal means it was never reached. Silence
@@ -189,6 +240,12 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
         ours.push(LogEntry { ts: at, keys: rs[j].keys.clone() })
     }
     learn(c.node, dep, last, ts, move ours)
+}
+
+priv fn hashes(hex: [str]) -> str {
+    let all: Vec<Vec<u8>> = []
+    for h in hex { all.push(pg.decode_bytea_hex("\\x$h") ?? []) }
+    byteas_text(all)
 }
 
 /// Runs statements that change nothing yet: if they fail, nothing happened.
@@ -213,7 +270,8 @@ priv fn roll_back(mut c: Db) needs { Io } {
 
 /// Whether the group whose COMMIT got lost was committed. `None` when it cannot be found out.
 /// The lost connection may still be working on it. It holds the deployment's lock while it does, so
-/// taking that lock first makes the answer final.
+/// taking that lock first makes the answer final. Only when the log no longer reaches back to the
+/// commit, because this node was frozen for minutes, does it say nothing.
 priv fn outcome_of(mut c: Db, rs: [Request], fates: [Fate]) -> Option<bool> needs { Io } {
     let give_up = std.sys.Clock.now() + 3 * COMMIT_PATIENCE_NS
     let at = 0u64
@@ -224,10 +282,13 @@ priv fn outcome_of(mut c: Db, rs: [Request], fates: [Fate]) -> Option<bool> need
         add(mut b, BEGIN, [])
         add(mut b, LOCK, [int(rs[at].dep)])
         add(mut b, "SELECT ts FROM commits WHERE dep = $$1 AND token = $$2", [int(rs[at].dep), pg.Uuid.from_bytes(rs[at].token).to_param()])
-        let found: Result<bool, Trouble> = try { .Ok(before_commit(mut c, move b)?[2].rows.len() > 0) } catch { t => .Err(t) }
-        if found is .Ok(yes) {
+        add(mut b, FLOOR, [int(rs[at].dep), bytea([0u8; 16])])
+        let found: Result<Vec<pg.QueryResult>, Trouble> = try { .Ok(before_commit(mut c, move b)?) } catch { t => .Err(t) }
+        if found is .Ok(r) {
             roll_back(mut c)
-            return .Some(yes)
+            if r[2].rows.len() > 0 { return .Some(true) }
+            let planned = match fates[at] { .Done(ts) => ts, _ => 0 }
+            return if num(r[3], 0, 0) < planned { .Some(false) } else { .None }
         }
         pause(tries)
         tries += 1
@@ -249,6 +310,9 @@ priv struct Group {
     ts: std.bytes.Bytes
     tokens: std.bytes.Bytes
     keys: std.bytes.Bytes
+    size_ids: std.bytes.Bytes
+    size_docs: std.bytes.Bytes
+    size_bytes: std.bytes.Bytes
 }
 
 priv fn Group.new() -> Group {
@@ -256,6 +320,7 @@ priv fn Group.new() -> Group {
         doc_tablets: std.bytes.Bytes.new(), doc_ids: std.bytes.Bytes.new(), doc_ts: std.bytes.Bytes.new(), doc_bodies: std.bytes.Bytes.new()
         ixs: std.bytes.Bytes.new(), entry_keys: std.bytes.Bytes.new(), entry_ts: std.bytes.Bytes.new(), entry_tablets: std.bytes.Bytes.new(), entry_ids: std.bytes.Bytes.new()
         ts: std.bytes.Bytes.new(), tokens: std.bytes.Bytes.new(), keys: std.bytes.Bytes.new()
+        size_ids: std.bytes.Bytes.new(), size_docs: std.bytes.Bytes.new(), size_bytes: std.bytes.Bytes.new()
     }
 }
 
@@ -269,6 +334,9 @@ priv fn Group.add(mut g: Group, r: Request, ts: u64) {
     join(mut g.entry_tablets, r.entry_tablets, r.entries)
     join(mut g.entry_ids, r.entry_ids, r.entries)
     for _i in 0..r.entries { join(mut g.entry_ts, "$ts", 1) }
+    join(mut g.size_ids, r.size_ids, r.sizes)
+    join(mut g.size_docs, r.size_docs, r.sizes)
+    join(mut g.size_bytes, r.size_bytes, r.sizes)
     join(mut g.ts, "$ts", 1)
     join(mut g.tokens, pg.Uuid.from_bytes(r.token).to_text(), 1)
     join(mut g.keys, array_inside(byteas_text([r.keys.clone()])), 1)

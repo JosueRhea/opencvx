@@ -7,9 +7,13 @@ pub bundle Io = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys
 /// How long a read keeps trying while the database restarts.
 const READ_PATIENCE_NS: u64 = 10_000_000_000
 
+/// Every statement here is meant to walk an index. Left to itself, Postgres would choose by statistics
+/// that are wrong for a table that just grew, and a page would read the whole table.
+const PLANS: str = "SET enable_seqscan = off; SET enable_bitmapscan = off; SET enable_hashjoin = off; SET enable_mergejoin = off; SET jit = off; SET plan_cache_mode = force_generic_plan"
+
 /// Limits the server enforces, so that a node that hangs or vanishes in the middle of a commit
 /// loses its lock on the deployment within seconds.
-const SESSION: str = "SET statement_timeout = 30000; SET lock_timeout = 5000; SET idle_in_transaction_session_timeout = 5000; SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3"
+const SESSION: str = "SET statement_timeout = 30000; SET lock_timeout = 5000; SET idle_in_transaction_session_timeout = 5000; SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3; $PLANS"
 
 pub fn unavailable(e: pg.Error) -> blod.StoreError { blod.StoreError { why: "$e", unknown: false } }
 
