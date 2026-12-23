@@ -444,7 +444,7 @@
   };
   class AbortController {
     constructor() { this.signal = new AbortSignal(); }
-    abort(reason) { signalAbort(this.signal, reason); }
+    abort(reason) { signalAbort(this.signal, reason === undefined ? new DOMException("This operation was aborted", "AbortError") : reason); }
     toString() { return "[object AbortController]"; }
   }
   tag(AbortController);
@@ -2662,10 +2662,10 @@
     };
     const answer = new Promise((resolve, reject) => {
       f.head = resolve;
+      f.refuse = (why) => resolve({ why });
       f.fail = reject;
     });
     const failure = (why) => new TypeError(`error sending request for url (${url}): ${why}`);
-    f.failure = failure;
     let controller = null;
     const stop = () => {
       drop();
@@ -2686,6 +2686,11 @@
     } catch (e) {
       drop();
       throw e;
+    }
+    // Made here, where the engine still knows who awaits this fetch, the error names their line.
+    if (typeof text === "object") {
+      drop();
+      throw failure(text.why);
     }
     const [status, ...rest] = text.split("\n");
     rest.pop();
@@ -2790,7 +2795,7 @@
     if (!f) return;
     if (kind === HEAD) return f.head(text);
     if (kind === DRAIN) return f.drained?.();
-    if (kind === FAIL) f.fail(f.failure(text));
+    if (kind === FAIL) f.refuse(text);
     const body = f.body;
     f.body = null;
     body?.(kind === BODY ? bytes : kind === END ? null : text);
@@ -3910,6 +3915,7 @@
     delete G[k];
     defineProperty(G, k, { ...d, configurable: true, enumerable });
   }
+  delete G.Atomics;
   for (const k of ["input", "$_", "lastMatch", "$&", "lastParen", "$+", "leftContext", "$`", "rightContext", "$'", "$1", "$2", "$3", "$4", "$5", "$6", "$7", "$8", "$9"]) delete RegExp[k];
   Object.setPrototypeOf(G, Window.prototype);
 

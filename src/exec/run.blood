@@ -95,7 +95,7 @@ priv fn resolve(m: blod.store.Meta, call: blod.Call) -> Target fails { Fault } {
     let stem: str = path[0..path.len() - 3].clone()
     let shown = if name == "default" { stem } else { "$stem:$name" }
     let inside = if call.component == "" { "" } else { " in '${call.component}'" }
-    let missing = "Could not find ${if call.allow_internal { "" } else { "public " }}function for '$shown'$inside. Did you forget to run `npx convex dev` or `npx convex deploy`?"
+    let missing = "Could not find public function for '$shown'$inside."
     let .Some(component) = m.raw_component(call.component) else { fail refused(if call.component == "" { missing } else { "Component path '${call.component}' not found" }) }
     let about: blod.Val = .Null
     if call.kind is .HttpAction { if component.field("httpRoutes") is .None { fail refused(missing) } } else {
@@ -438,13 +438,16 @@ fn Settled.outcome(s: Settled, call: blod.Call) -> blod.Outcome {
     blod.Outcome { result, logs: s.ran.logs.clone(), ts: s.ts, reads: s.reads.clone(), journal: s.journal.clone() }
 }
 
-/// A new source of randomness for one attempt.
-priv fn new_seed() -> str needs { std.sys.Random } fails { blod.StoreError } {
-    std.enc.hex_str(std.sys.Random.bytes(16) ?? fail blod.StoreError { why: "no entropy", unknown: false })
+/// Random bytes in hex: the seed of one attempt, or a request ID.
+priv fn random_hex(bytes: u64) -> str needs { std.sys.Random } fails { blod.StoreError } {
+    std.enc.hex_str(std.sys.Random.bytes(bytes) ?? fail blod.StoreError { why: "no entropy", unknown: false })
 }
 
 /// Runs `call` to its end. Queries run at `at`, or now. Mutations are retried until they commit.
-pub fn run(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<u64>) -> blod.Outcome needs { Env } fails { blod.StoreError } {
+/// A call that came without a request ID gets one here, so that every error can be found in the logs.
+pub fn run(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, at: Option<u64>) -> blod.Outcome needs { Env } fails { blod.StoreError } {
+    let call = asked.clone()
+    if call.request_id.len == 0 { call.request_id = random_hex(8)? }
     let s = if call.kind is .Action { Settled { ran: action(mut k, mut c, call, 0)?, ts: blod.store.latest(mut c, call.dep)?.0 } } else { settle(mut k, mut c, call, at)? }
     s.outcome(call)
 }
@@ -458,7 +461,7 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         let .Some(meta) = k.metas.get_view(call.dep) else { fail vanished() }
         let now = wall_ms()
         let tx = new_tx(call, begin, now)
-        let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: new_seed()?, depth: 0 })?
+        let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0 })?
         let entries = close_tx(mut tx, meta)
         if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {
             return Settled { ran, ts: begin, reads: tx.txn.reads.clone(), journal: journal_of(tx) }

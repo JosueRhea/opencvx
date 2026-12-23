@@ -1939,6 +1939,9 @@ void jsx_init(int32_t allow_private) {
       fcntl(fd, F_SETFL, O_NONBLOCK);
       fcntl(fd, F_SETFD, FD_CLOEXEC);
     }
+#ifdef ICU_DATA
+    V8::InitializeICU(ICU_DATA);
+#endif
     V8::SetFlagsFromString("--single-threaded-gc --wasm-max-mem-pages=1024");
     g_platform = std::make_unique<Clocked>();
     V8::InitializePlatform(g_platform.get());
