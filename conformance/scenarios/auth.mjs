@@ -177,7 +177,7 @@ export const scenarios = {
         "first of two apps": token("RS256", "rsa", claims("both", { aud: "first" })), "second of two apps": token("RS256", "rsa", claims("both", { aud: "second" })),
         "no subject": without("sub"), "subject is a number": rs({ sub: 5 }), "empty subject": rs({ sub: "" }), "subject with a bar": rs({ sub: "a|b" }), "unicode": rs({ sub: "ünï✓", name: "Ω" }),
         "no exp": without("exp"), "no iat": without("iat"), "exp as text": rs({ exp: "4102444800" }), "exp with a fraction": rs({ exp: LATER + 0.5 }), "exp is negative": rs({ exp: -1 }), "exp is far away": rs({ exp: 8e12 }), "exp is zero": rs({ exp: 0 }),
-        "nbf in the past": rs({ nbf: 5 }), "nbf in the future": rs({ nbf: LATER - 10 }), "iat in the future": rs({ iat: LATER - 10 }), "nbf as text": rs({ nbf: "5" }),
+        "nbf in the past": rs({ nbf: 5 }), "nbf in the future": rs({ nbf: LATER - 10 }), "iat in the future": rs({ iat: LATER - 10 }), "over and not yet valid": rs({ exp: 5, nbf: LATER }), "over and issued later": rs({ exp: 5, iat: LATER }), "over and without a subject": rs({ exp: 5, sub: undefined }), "over and for another app": rs({ exp: 5, aud: "x" }), "nbf as text": rs({ nbf: "5" }),
         "keys without kid, no kid": token("RS256", "rsa", claims("nokid"), { kid: undefined }), "keys without kid, kid": token("RS256", "rsa", claims("nokid")), "two keys, no kid": token("RS256", "rsa", claims("nokid2"), { kid: undefined }),
         "key names RS256": token("RS256", "rsa", claims("algs")), "key names another algorithm": token("RS256", "rsa2", claims("algs")), "key is for encryption": token("RS256", "rsa", claims("use")), "two keys share a kid": token("RS256", "rsa", claims("twins")), "two keys share a kid, the first signed": token("RS256", "rsa2", claims("twins"), { kid: "rsa" }), "no keys": token("RS256", "rsa", claims("empty")),
         "keys in a data URL": token("RS256", "rsa", claims("rs", { iss: "https://data.example" })), "keys in a plain data URL": token("RS256", "rsa", claims("rs", { iss: "https://plain-data.example" })), "broken data URL": token("RS256", "rsa", claims("rs", { iss: "https://bad-data.example" })),
@@ -209,6 +209,7 @@ export const scenarios = {
       await t.try("official client", async () => { t.http.setAuth(jwt); try { return subject(await t.http.query("auth:who", {})); } finally { t.http.clearAuth(); } });
       await t.try("HTTP action", () => site(t, "/auth/who", `Bearer ${jwt}`));
       await t.try("HTTP action with lower case", () => site(t, "/auth/who", `bearer ${jwt}`));
+      await t.try("HTTP action that lets a query look, with a bad token", async () => span(JSON.stringify(await site(t, "/auth/inner", "Bearer nope"))));
       await t.try("HTTP action without a token", () => site(t, "/auth/who"));
       for (const [label, h] of Object.entries({ "a bad token": "Bearer nope", "an expired token": `Bearer ${rs({ exp: 5 })}`, "an unknown issuer": `Bearer ${rs({ iss: "https://nobody.example" })}`, "another scheme": "Basic abc", "a bad admin key": "Convex nope", "an admin key": `Convex ${t.target.adminKey}` })) {
         const clean = (r) => ({ ...r, body: span(r.body) });
@@ -231,7 +232,8 @@ export const scenarios = {
     const config = (n) => `/oidc/${n}/.well-known/openid-configuration`;
     const providers = [
       provider("good"), provider("slash"), provider("mismatch", undefined, { issuer: "https://other.example" }), provider("nokid", [{ ...jwk("rsa"), kid: undefined, use: undefined }]), provider("alg", [jwk("rsa", { alg: "RS256" })]), provider("odd", [jwk("rsa"), { kty: "nope", kid: "x" }, { kty: "oct", k: "aaaa", kid: "o" }]), provider("enc", [jwk("rsa", { use: "enc" })]),
-      provider("few", undefined, { response_types_supported: undefined }), provider("extra", undefined, { something: { new: 1 } }), provider("unknownalg", undefined, { id_token_signing_alg_values_supported: ["XX1"] }), provider("minimal"), provider("jwks500"), provider("jwksgone"), provider("jwksbad"), provider("jwkstype"), provider("hashed"),
+      provider("few", undefined, { response_types_supported: undefined }), provider("extra", undefined, { something: { new: 1 } }), provider("unknownalg", undefined, { id_token_signing_alg_values_supported: ["XX1"] }), provider("minimal"), provider("jwks500"), provider("jwksgone"), provider("jwksbad"), provider("jwkstype"), provider("single", [jwk("rsa")]), provider("mixed", [jwk("rsa"), jwk("ed"), jwk("p256")]), provider("twins", [jwk("rsa"), jwk("rsa2", { kid: "rsa" })]), provider("moreoftwo", [jwk("rsa", { use: undefined })]), provider("charset"), provider("odddoc", undefined, { jwks_uri: 5 }), provider("badurl", undefined, { jwks_uri: "nope" }), provider("nokeys", []), provider("brokenkeys", [{ ...jwk("rsa"), n: "%%" }]),
+      ...["issuer", "authorization_endpoint", "jwks_uri", "subject_types_supported", "id_token_signing_alg_values_supported", "token_endpoint"].map((k) => provider(`no-${k}`, undefined, { [k]: undefined })),
       ...["404", "500", "503", "429", "401", "400", "302", "html", "json", "list", "gone", "noctype"].map((n) => ({ domain: iss(n), applicationID: "app" })),
     ];
     providers[1].domain += "/";
@@ -248,6 +250,7 @@ export const scenarios = {
     pages.set(config("gone"), (_, res) => res.destroy());
     pages.set("/oidc/jwksbad/jwks", { nope: 1 });
     pages.set("/oidc/jwkstype/jwks", answer(200, { "content-type": "text/plain" }, { keys: [jwk("rsa")] }));
+    pages.set(config("charset"), answer(200, { "content-type": "Application/JSON; charset=latin1" }, discovery(iss("charset"))));
     const claims = (n, more = {}) => ({ iss: iss(n), sub: "ann", aud: "app", iat: 1700000000, exp: LATER, ...more });
     const rs = (more = {}, header) => token("RS256", "rsa", claims("good", more), header);
     const of = (n, more, header) => token("RS256", "rsa", claims(n, more), header);
@@ -257,7 +260,9 @@ export const scenarios = {
         "RS256": rs(), "second key": token("RS256", "rsa2", claims("good")), "EdDSA": token("EdDSA", "ed", claims("good")), "ES256": token("ES256", "p256", claims("good")), "RS384": token("RS384", "rsa", claims("good")), "PS256": token("PS256", "rsa", claims("good")),
         "none": `${b64({ alg: "none" })}.${b64(claims("good"))}.`, "HS256": rs({}, { alg: "HS256" }), "unknown algorithm": rs({}, { alg: "XX" }),
         "a signature that is wrong": flip(rs()), "an EdDSA signature that is wrong": flip(token("EdDSA", "ed", claims("good"))), "unknown kid": rs({}, { kid: "nope" }), "no kid": rs({}, { kid: undefined }), "kid of another key": rs({}, { kid: "rsa2" }), "no typ": rs({}, { typ: undefined }), "another typ": rs({}, { typ: "at+jwt" }), "crit": rs({}, { crit: ["exp"] }), "cty": rs({}, { cty: "JWT" }), "extra header": rs({}, { extra: 1 }),
-        "key without kid": of("nokid"), "key without kid, token without": of("nokid", {}, { kid: undefined }), "key names its algorithm": of("alg"), "odd keys beside": of("odd"), "key is for encryption": of("enc"),
+        "key without kid": of("nokid"), "key without kid, token without": of("nokid", {}, { kid: undefined }), "key names its algorithm": of("alg"), "odd keys beside": of("odd"), "one key, no kid": of("single", {}, { kid: undefined }), "one key of its kind, no kid": of("mixed", {}, { kid: undefined }), "one key, another kid": of("single", {}, { kid: "x" }), "two keys share a kid": of("twins"), "key without a use": of("moreoftwo"), "no keys": of("nokeys"), "broken keys": of("brokenkeys"), "document as another charset": of("charset"), "keys have no URL": of("odddoc"), "URL of the keys is none": of("badurl"),
+        ...Object.fromEntries(["issuer", "authorization_endpoint", "jwks_uri", "subject_types_supported", "id_token_signing_alg_values_supported", "token_endpoint"].map((k) => [`document without ${k}`, of(`no-${k}`)])),
+        "updated_at with a fraction": rs({ updated_at: 1700000000.5 }), "updated_at before 1970": rs({ updated_at: -5 }), "updated_at is false": rs({ updated_at: false }), "updated_at elsewhere": rs({ updated_at: "2024-01-02T03:04:05.123+02:00" }), "phone_number_verified as text": rs({ phone_number_verified: "true" }), "auth_time is text": rs({ auth_time: "x" }), "nonce is a number": rs({ nonce: 5 }), "acr is a number": rs({ acr: 5 }), "amr is text": rs({ amr: "pwd" }), "azp is a number": rs({ azp: 5 }), "address is empty": rs({ address: {} }), "address is odd": rs({ address: { formatted: 5 } }), "gender is a number": rs({ gender: 5 }), "locale is odd": rs({ locale: "??" }), "nulls": rs({ email: null, email_verified: null, updated_at: null, address: null, auth_time: null, nonce: null, amr: null, azp: null, custom: null }), "email in a language": rs({ "email#fr": "x" }), "custom claim with a hash": rs({ "role#x": "y" }), "nested order": rs({ z: { b: 1, a: { d: 1, c: 2 } }, a: 1 }), "key is for encryption": of("enc"),
         "issuer with a slash": rs({ iss: iss("good") + "/" }), "provider with a slash": of("slash"), "both with a slash": of("slash", { iss: iss("slash") + "/" }), "issuer document names another": of("mismatch"), "two slashes": rs({ iss: iss("good") + "//" }),
         "audiences": rs({ aud: ["app", "other"] }), "one audience in a list": rs({ aud: ["app"] }), "another audience": rs({ aud: "other" }), "no audience": rs({ aud: undefined }), "azp": rs({ azp: "app" }), "another azp": rs({ azp: "else" }), "audiences and azp": rs({ aud: ["app", "other"], azp: "app" }),
         "no subject": rs({ sub: undefined }), "empty subject": rs({ sub: "" }), "no exp": rs({ exp: undefined }), "no iat": rs({ iat: undefined }), "exp as a date": rs({ exp: "2100-01-01T00:00:00Z" }), "exp as text": rs({ exp: "4102444800" }), "exp with a fraction": rs({ exp: LATER + 0.5 }), "exp is far away": rs({ exp: 8e12 }), "nbf in the future": rs({ nbf: LATER - 10 }), "iat in the future": rs({ iat: LATER - 10 }), "nonce": rs({ nonce: "n" }), "auth_time": rs({ auth_time: 1700000000, acr: "a", amr: ["pwd"], at_hash: "x", c_hash: "y", jti: "j", fva: [1, 2], sid: "s" }),
@@ -465,6 +470,43 @@ export const scenarios = {
       await t.try("the order after a change", () => bearer(t, jwt));
     });
     await list("none again");
+  },
+
+  // What a component sees of the app's caller, and in whose name it signs.
+  async authComponents(t) {
+    const dir = t.tmp("convex/authpart"), file = t.tmp("convex/convex.config.ts"), app = t.tmp("convex/authMounted.ts");
+    const deploy = (label) => t.cli(label, ["deploy", "--typecheck", "disable", "--codegen", "disable", "-y"]);
+    fs.mkdirSync(dir, { recursive: true });
+    t.write(`${dir}/convex.config.ts`, 'import { defineComponent } from "convex/server"; export default defineComponent("authpart");');
+    t.write(`${dir}/lib.ts`, `import "../trace"; import { queryGeneric as query, mutationGeneric as mutation, actionGeneric as action, componentsGeneric, makeFunctionReference } from "convex/server"; import { signJwt } from "convex/server";
+      const who = async (ctx: any) => (await ctx.auth.getUserIdentity())?.subject ?? null;
+      export const q = query({ handler: who }); export const m = mutation({ handler: who });
+      export const a = action({ handler: async (ctx: any): Promise<any> => ({ own: await who(ctx), query: await ctx.runQuery(makeFunctionReference<"query">("lib:q"), {}) }) });
+      export const sign = mutation({ handler: async () => JSON.parse(atob((await signJwt({ claims: { aud: "x" }, expiresInSeconds: 60 })).split(".")[1].replaceAll("-", "+").replaceAll("_", "/"))).iss });
+      export const signA = action({ handler: async () => JSON.parse(atob((await signJwt({ claims: { aud: "x" }, expiresInSeconds: 60 })).split(".")[1].replaceAll("-", "+").replaceAll("_", "/"))).iss });`);
+    t.write(file, 'import { defineApp } from "convex/server"; import part from "./authpart/convex.config"; const app = defineApp(); app.use(part, { name: "part" }); export default app;');
+    t.write(app, `import "./trace"; import { componentsGeneric } from "convex/server"; import { query, mutation, action } from "./_generated/server"; const part = (componentsGeneric() as any).part.lib;
+      export const q = query({ handler: async (ctx) => await ctx.runQuery(part.q, {}) });
+      export const m = mutation({ handler: async (ctx) => ({ query: await ctx.runQuery(part.q, {}), mutation: await ctx.runMutation(part.m, {}) }) });
+      export const a = action({ handler: async (ctx) => ({ query: await ctx.runQuery(part.q, {}), mutation: await ctx.runMutation(part.m, {}), action: await ctx.runAction(part.a, {}) }) });
+      export const sign = mutation({ handler: async (ctx) => await ctx.runMutation(part.sign, {}) });
+      export const signA = action({ handler: async (ctx) => await ctx.runAction(part.signA, {}) });`);
+    const at = await issuers();
+    pages.set("/parts/jwks", { keys: [jwk("rsa")] });
+    const jwt = token("RS256", "rsa", { iss: "https://parts.example", sub: "ann", exp: LATER });
+    try {
+      await withProviders(t, [{ type: "customJwt", issuer: "https://parts.example", jwks: `${at}/parts/jwks`, algorithm: "RS256" }], async () => {
+        const acting = `Convex ${t.target.adminKey}:${Buffer.from(JSON.stringify({ subject: "cat", issuer: "i" })).toString("base64")}`;
+        for (const [who, h] of Object.entries({ "ann": `Bearer ${jwt}`, "an administrator as cat": acting, "nobody": undefined }))
+          for (const [k, url] of Object.entries({ q: "query", m: "mutation", a: "action" })) await t.try(`${url} of ${who}`, async () => (await ask(t, h, `authMounted:${k}`, {}, `/api/${url}`)).body);
+        await t.try("issuer", () => t.http.mutation("authMounted:sign", {}));
+        await t.try("issuer in an action", () => t.http.action("authMounted:signA", {}));
+        for (const x of [file, app, dir]) fs.rmSync(x, { recursive: true, force: true });
+      });
+    } finally {
+      for (const x of [file, app, dir]) fs.rmSync(x, { recursive: true, force: true });
+    }
+    await deploy("deploy without the component");
   },
 
   // ---- Tokens for functions --------------------------------------------------------------------

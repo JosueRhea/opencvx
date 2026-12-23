@@ -42,3 +42,4 @@ export const whoHttp = httpAction(async (ctx) => {
   return Response.json({ own, query: (await ctx.runQuery(api.auth.who, {})).who });
 });
 export const quietHttp = httpAction(async () => new Response("did not look"));
+export const innerHttp = httpAction(async (ctx) => Response.json({ query: (await ctx.runQuery(api.auth.who, {})).who, mutation: (await ctx.runMutation(api.auth.whoM, {})).who }));
