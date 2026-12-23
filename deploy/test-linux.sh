@@ -4,8 +4,9 @@
 #   deploy/test-linux.sh                                   the full gate
 #   deploy/test-linux.sh node cluster-tests/run.mjs        anything else
 #   deploy/test-linux.sh --down                            removes the container and its volume
-# BLOD_TEST_CPUS (which ones, default 0-3) and BLOD_TEST_MEMORY (default 6g) limit the container; between runs it stays, so
-# that the second run is quick.
+# BLOD_TEST_CPUS (which ones, default 0-3) and BLOD_TEST_MEMORY (default 6g) limit the container. The gate can need
+# more than 6 GB: when something disappears without a word, look at oom_kill in /sys/fs/cgroup/memory.events.
+# Between runs the container stays, so that the second run is quick.
 set -eu
 cd "$(dirname "$0")/.."
 name=blod-test

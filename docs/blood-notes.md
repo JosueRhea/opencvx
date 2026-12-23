@@ -21,3 +21,13 @@ Read the official skill first. These are the things that cost us time.
 - A thread blocked in C keeps its scheduler slot. Wait in Blood, not in C.
 - On macOS a killed Postgres connection may never be reported to the client. Use `blod.store.query`, which has a read limit.
 - The installed packages can differ from `.ref/blood`: `blood show NAME` tells the truth.
+
+## On Linux
+
+- A program built by Blood finds a shared library only if its SONAME is an absolute path. That is what `install_name` does on
+  macOS, and `native/build.sh` sets both. `JSX_INSTALL_DIR` is where the library will be in the end.
+- Open signals (`std.sys.Signals`) before anything starts threads that Blood does not know, V8 above all. They are
+  blocked per thread and inherited. In a thread that started earlier, SIGTERM kills the process at once. macOS does not show this.
+- Debian's `sh` says that `a -nt b` is false when `b` is missing; that of macOS says true. Ask for `! -f b` too.
+- Never wait inside `SELECT pg_advisory_lock(...)`: the waiting statement holds a snapshot, `CREATE INDEX CONCURRENTLY` waits for
+  every snapshot, and if its session has the lock, both wait for ever. Ask again and again with `pg_try_advisory_lock`.

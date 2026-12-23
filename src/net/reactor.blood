@@ -184,9 +184,9 @@ struct Room {
     /// Bytes in collected bodies.
     held: u64
     held_by: Map<str, u64>
-    /// The node goes away: every connection ends with what it is doing now.
     /// Every answer from now on is the last one of its connection.
     leaving: bool = false
+    /// The node goes away: every connection ends with what it is doing now.
     stopping: bool
 }
 
