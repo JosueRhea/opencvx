@@ -77,6 +77,8 @@ priv fn uses_of(raw: blod.Val) -> Uses {
         // Metadata writes a hash the way Postgres does, as `\x` and hexadecimal digits.
         let bundle = text_of(c.val, "bundle").replace("\\x", "")
         if bundle != "" { out.bundles.push(bundle) }
+        // Modules that did not change stay with older ones.
+        if c.val.field("packages") is .Some(.Obj(ps)) { for p in ps { if p.val.clone() is .Str(h) { out.bundles.push(h.replace("\\x", "")) } } }
         let .Some(ts) = c.val.field("tables") else { continue }
         let .Obj(ts) = ts else { continue }
         for t in ts {
@@ -350,8 +352,9 @@ const NEWEST_KEY: str = "LATERAL (SELECT ts, id IS NULL AS gone FROM idx WHERE d
 const NEWEST_DOC: str = "LATERAL (SELECT ts, body IS NULL AS gone FROM docs WHERE dep = $$1 AND tbl = u.x AND id = u.k AND ts <= u.s ORDER BY ts DESC LIMIT 1) n"
 
 /// Notes the file contents that the deleted documents `d` owned. `blod.files` deletes them, unless a
-/// newer version has them still.
-const LET_GO: str = "INSERT INTO loose_files SELECT DISTINCT $$1::bigint, substring(body from 11 for 32), 0 FROM d WHERE body LIKE '{\"$$file\":\"%' ON CONFLICT DO NOTHING"
+/// newer version has them still. A content that is noted already gets another time, by which whoever
+/// has just seen the deleted documents knows that it has to look again.
+pub const LET_GO: str = "INSERT INTO loose_files SELECT DISTINCT $$1::bigint, substring(body from 11 for 32), 0 FROM d WHERE body LIKE '{\"$$file\":\"%' ON CONFLICT (dep, key) DO UPDATE SET until = loose_files.until - 1"
 
 /// Deletes what the oldest commits below the floor made unreadable, then those commits. The log
 /// says exactly which keys can have old versions, so the cost follows the writes and not the data.

@@ -181,6 +181,17 @@ pub fn Meta.component(m: Meta, path: str) -> Option<view Component> {
     .None
 }
 
+/// How many tables a deployment may have. All are in the metadata, which every function reads.
+pub const MAX_TABLES: u64 = 10_000
+pub const TOO_MANY_TABLES: str = "Number of tables cannot exceed $MAX_TABLES."
+
+/// How many tables people have made, in all components.
+pub fn Meta.user_tables(m: Meta) -> u64 {
+    let n = 0u64
+    for c in m.components { for t in c.tables { if !t.name.starts_with("_") { n += 1 } } }
+    n
+}
+
 /// The raw metadata of one component.
 pub fn Meta.raw_component(m: Meta, path: str) -> Option<view blod.Val> {
     let .Some(cs) = m.raw.field("components") else { return .None }

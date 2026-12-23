@@ -22,3 +22,24 @@ test "schema text keeps the official order" {
     let t = v("{\"type\":\"object\",\"value\":{\"type\":{\"optional\":false,\"fieldType\":{\"type\":\"string\"}},\"id\":{\"optional\":true,\"fieldType\":{\"tableName\":\"t\",\"type\":\"id\"}}}}")
     assert ordered(t) == "{\"type\":\"object\",\"value\":{\"id\":{\"fieldType\":{\"type\":\"id\",\"tableName\":\"t\"},\"optional\":true},\"type\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}"
 }
+
+priv fn holder(move of: blod.Val) -> blod.Val { jo([("type", js("object")), ("value", jo([("k", jo([("fieldType", of), ("optional", .Bool(false))]))]))]) }
+
+test "large unions are compared without copying them" {
+    let words: Vec<blod.Val> = []
+    for i in 0..8000 { words.push(jo([("type", js("literal")), ("value", js("w$i"))])) }
+    let old = holder(jo([("type", js("union")), ("value", .List(words))]))
+    let many: Vec<blod.Val> = []
+    for i in 0..4000 { many.push(holder(jo([("type", js("literal")), ("value", js("x$i"))]))) }
+    provide { std.sys.Host } {
+        // One copy for each of the 4000 comparisons would take as long as showing the union 4000 times.
+        let new = jo([("type", js("union")), ("value", .List(many))])
+        let start = std.sys.Clock.now()
+        let size = 0u64
+        for _ in 0..100 { size += old.json().len() }
+        let shown = std.sys.Clock.now()
+        assert !accepts_no_more(old, new)
+        assert std.sys.Clock.now() - shown < shown - start
+        assert size > 0
+    }
+}

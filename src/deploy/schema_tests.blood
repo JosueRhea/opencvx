@@ -36,3 +36,9 @@ test "a push does not see the tables of an import" {
     let all = installed(component)
     assert all.len() == 1 && all[0].table == "a"
 }
+
+test "the last of two definitions of a table counts" {
+    let v = blod.Val.parse("{\"tables\":[${table_json("b", "")},${table_json("a", "")},${table_json("b", "{\"indexDescriptor\":\"i\",\"fields\":[\"a\"]}")}],\"schemaValidation\":true}")?
+    let tables = items(read_schema(v)?, "tables")
+    assert tables.len() == 2 && text(tables[0], "tableName") == "a" && items(tables[1], "indexes").len() == 1
+}

@@ -49,6 +49,7 @@ pub struct Session {
     spoke: u64
     /// The node goes away.
     stopping: bool
+    unpacker: blod.net.Unpacker
 }
 
 /// What makes the caller of a session who it is.
@@ -103,7 +104,7 @@ pub fn Session.new(conn: u64, dep: u64, id: str, chunked: bool, from: blod.Origi
         conn, dep, id: id.clone(), chunked, from: from.clone(), caller: .Anonymous, proof: .None, held: [], held_size: 0, query_set: 0, identity: 0
         sent: Version { query_set: 0, identity: 0, ts: 0 }, known: Map.new(), pending: [], queries: Map.new(), recast: false
         owed: false, fresh: false, floor: 0, stirred: false, step: .None, mutations: std.VecDeque.new(), current: .None, actions: 0
-        skew: .None, full: false, spoke: 0, stopping: false
+        skew: .None, full: false, spoke: 0, stopping: false, unpacker: blod.net.Unpacker.new()
     }
 }
 
@@ -223,6 +224,7 @@ fn Session.mutation_ended(mut s: Session, ts: Option<u64>) {
 priv fn Session.hear(mut s: Session, hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, move e: blod.Event) -> bool needs { blod.exec.Env } fails { End, blod.StoreError } {
     match move e {
         .Text(text) => s.on_message(hub, mut k, mut c, text)?
+        .Packed(data) => s.on_message(hub, mut k, mut c, s.unpacker.text(data) ?? fail broken())?
         .Binary => fail broken()
         .Gone => return true
         .Full => s.full = true

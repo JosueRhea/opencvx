@@ -43,7 +43,7 @@ pub fn reap(mut c: blod.store.Db, stop: u64) -> bool needs { blod.store.Io } fai
             loop {
                 if std.sys.Clock.now() > stop { return false }
                 // Contents may live outside of Postgres. `blod.files.sweep` deletes those that are noted here.
-                let note = if table == "docs" { ", l AS (INSERT INTO loose_files SELECT DISTINCT $$1::bigint, substring(body from 11 for 32), 0 FROM g WHERE body LIKE '{\"$$file\":\"%' ON CONFLICT (dep, key) DO UPDATE SET until = 0)" } else { "" }
+                let note = if table == "docs" { ", l AS (INSERT INTO loose_files SELECT DISTINCT $$1::bigint, substring(body from 11 for 32), 0 FROM g WHERE body LIKE '{\"$$file\":\"%' ON CONFLICT (dep, key) DO UPDATE SET until = least(loose_files.until, 0) - 1)" } else { "" }
                 let r = blod.store.query(mut c, "WITH g AS (DELETE FROM $table WHERE ctid = ANY(ARRAY(SELECT ctid FROM $table WHERE dep = $$1 LIMIT $$2)) RETURNING ${if table == "docs" { "body" } else { "1" }})$note SELECT count(*) FROM g", [blod.store.int(dep), blod.store.int(PAGE)])?
                 if blod.store.num(r, 0, 0) == 0 { break }
             }

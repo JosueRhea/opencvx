@@ -621,6 +621,7 @@ fn Importer.targets(x: Importer, mut c: blod.store.Db, mut raw: blod.Val, asked:
     all.sort_by({ a, b => match a.component.cmp(b.component) { .Equal => a.table.cmp(b.table), o => o } })
     let out: Vec<Target> = []
     let sizes = blod.store.table_sizes(mut c, x.dep)?
+    let (tables, made) = (live.user_tables(), 0u64)
     for o in all {
         if o.table != "_storage" && o.table.starts_with("_") { fail hit("Invalid table name ${o.table} starts with metadata prefix '_'") }
         let there: Option<blod.store.Table> = match live.component(o.component) { .Some(comp) => match comp.table(o.table) { .Some(t) => .Some(t.to_owned()), .None => .None }, .None => .None }
@@ -631,6 +632,10 @@ fn Importer.targets(x: Importer, mut c: blod.store.Db, mut raw: blod.Val, asked:
                 out.push(Target { component: o.component.clone(), table: o.table.clone(), number: t.number, hidden: "" })
                 continue
             }
+        }
+        if there is .None && o.table != "_storage" {
+            made += 1
+            if tables + made > blod.store.MAX_TABLES { fail hit(blod.store.TOO_MANY_TABLES) }
         }
         let number = if o.number != 0 { o.number } else if o.table == "_storage" { FILE_NUMBER } else { free_number(live, out, o.component) }
         let hidden = "${hidden_prefix(x.id)}${out.len()}"

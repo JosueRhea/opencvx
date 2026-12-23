@@ -20,11 +20,12 @@ pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
     let other_kind = refusal("Function $module:$name is registered as a query but is being run as a mutation.")
     let args = match call.args { .List(xs) => if xs.len() > 0 { xs[0].clone() } else { blod.Val.empty_obj() }, _ => blod.Val.empty_obj() }
     let answer: Option<blod.Val> = try {
+        app_only(tx.component, "$module:$name")?
         match "$module:$name" {
             "_system/cli/convexUrl.js:cloudUrl" => { expect(args, "")?; .Some(js(address(meta.raw, "cloud"))) }
             "_system/frontend/convexSiteUrl.js:default" => { expect(args, "")?; .Some(js(address(meta.raw, "site"))) }
             "_system/frontend/convexCloudUrl.js:default" => { expect(args, "")?; .Some(js(address(meta.raw, "cloud"))) }
-            "_system/frontend/getVersion.js:default" => { expect(args, "")?; .Some(at(component_named(meta, .Null)?.val, ["serverVersion"])) }
+            "_system/frontend/getVersion.js:default" => { expect(args, "")?; .Some(at(component_named(meta, "", .Null)?.val, ["serverVersion"])) }
             "_system/frontend/listAuthProviders.js:default" => { expect(args, "")?; .Some(blod.auth.list_providers(meta.raw)) }
             "_system/frontend/backendState.js:backendState" => {
                 expect(args, "")?
@@ -34,9 +35,9 @@ pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
             "_system/cli/queryEnvironmentVariables.js:default" => { expect(args, "")?; .Some(variable_documents(meta, true)) }
             "_system/cli/queryEnvironmentVariables.js:get" => { expect(args, "name:string")?; .Some(one_variable(meta, text(args, "name"))?) }
             "_system/frontend/listEnvironmentVariables.js:default" => { expect(args, "")?; .Some(variable_documents(meta, false)) }
-            "_system/cli/modules.js:apiSpec" => { expect(args, COMPONENT_ARG)?; .Some(api_spec(component_named(meta, at(args, ["componentId"]))?, true)) }
-            "_system/cli/modules.js:paginatedApiSpec" => .Some(api_spec_page(meta, args)?)
-            "_system/frontend/modules.js:list" => { expect(args, COMPONENT_ARG)?; .Some(module_list(component_named(meta, at(args, ["componentId"]))?.val)) }
+            "_system/cli/modules.js:apiSpec" => { expect(args, COMPONENT_ARG)?; .Some(api_spec(component_named(meta, tx.component, at(args, ["componentId"]))?, true)) }
+            "_system/cli/modules.js:paginatedApiSpec" => .Some(api_spec_page(meta, tx.component, args)?)
+            "_system/frontend/modules.js:list" => { expect(args, COMPONENT_ARG)?; .Some(module_list(component_named(meta, tx.component, at(args, ["componentId"]))?.val)) }
             "_system/frontend/modules.js:listForAllComponents" => {
                 expect(args, "")?
                 let out: Vec<blod.Val> = []
@@ -45,16 +46,18 @@ pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
             }
             "_system/frontend/modules.js:argsValidator" => {
                 expect(args, "$COMPONENT_ARG,function:string")?
-                let (m, f) = blod.exec.split_path(text(args, "function"))
-                .Some(at(component_named(meta, at(args, ["componentId"]))?.val, ["functions", "$m:$f", "args"]))
+                // A path without `.js`: with it there is no such module.
+                let parts = text(args, "function").split(":")
+                let f = at(component_named(meta, tx.component, at(args, ["componentId"]))?.val, ["functions", "${parts[0]}.js:${if parts.len() > 1 { parts[1].clone() } else { "default" }}"])
+                .Some(if f is .Null { .Null } else { or_any(at(f, ["args"])) })
             }
             "_system/frontend/components.js:list" => { expect(args, "")?; .Some(component_list(meta)) }
-            "_system/frontend/getSchemas.js:default" => { expect(args, COMPONENT_ARG)?; .Some(schema_texts(component_named(meta, at(args, ["componentId"]))?.val)) }
-            "_system/frontend/getSchemas.js:schemaValidationProgress" => { expect(args, COMPONENT_ARG)?; .Some(check_progress(mut tx, mut c, component_named(meta, at(args, ["componentId"]))?.val, false)?) }
-            "_system/frontend/getSchemas.js:schemaValidationProgressByTable" => { expect(args, COMPONENT_ARG)?; .Some(check_progress(mut tx, mut c, component_named(meta, at(args, ["componentId"]))?.val, true)?) }
-            "_system/frontend/getSchemas.js:stagedSchemaValidationProgress" => { expect(args, COMPONENT_ARG)?; .Some(staged_progress(mut tx, mut c, component_named(meta, at(args, ["componentId"]))?.val)?) }
+            "_system/frontend/getSchemas.js:default" => { expect(args, COMPONENT_ARG)?; .Some(schema_texts(component_named(meta, tx.component, at(args, ["componentId"]))?.val)) }
+            "_system/frontend/getSchemas.js:schemaValidationProgress" => { expect(args, COMPONENT_ARG)?; .Some(check_progress(mut tx, mut c, component_named(meta, tx.component, at(args, ["componentId"]))?.val, false)?) }
+            "_system/frontend/getSchemas.js:schemaValidationProgressByTable" => { expect(args, COMPONENT_ARG)?; .Some(check_progress(mut tx, mut c, component_named(meta, tx.component, at(args, ["componentId"]))?.val, true)?) }
+            "_system/frontend/getSchemas.js:stagedSchemaValidationProgress" => { expect(args, COMPONENT_ARG)?; .Some(staged_progress(mut tx, mut c, component_named(meta, tx.component, at(args, ["componentId"]))?.val)?) }
             "_system/frontend/indexes.js:default" => { expect(args, "tableName:string?,tableNamespace:string|null")?; .Some(table_indexes(meta, args, blod.store.fillings(mut c, meta.dep)?, blod.store.table_sizes(mut c, meta.dep)?)?) }
-            "_system/frontend/indexes.js:backfilling" => { expect(args, "")?; .Some(filling_indexes(component_named(meta, .Null)?.val, blod.store.fillings(mut c, meta.dep)?, blod.store.table_sizes(mut c, meta.dep)?)) }
+            "_system/frontend/indexes.js:backfilling" => { expect(args, "")?; .Some(filling_indexes(component_named(meta, "", .Null)?.val, blod.store.fillings(mut c, meta.dep)?, blod.store.table_sizes(mut c, meta.dep)?)) }
             _ => .None
         }
     } catch {
@@ -67,6 +70,18 @@ pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
             .Err(refusal(if known { "Couldn't find \"$name\" in module \"$module\"." } else { "Couldn't find system module '\"$own\"'." }))
         }
     }
+}
+
+/// Refuses what reads tables that only the app has.
+priv fn app_only(component: str, function: str) fails { blod.UdfError } {
+    if component == "" { return }
+    let index = match function {
+        "_system/frontend/indexes.js:default" => "_tables.by_name"
+        "_system/frontend/indexes.js:backfilling" => "_index_backfills.by_id"
+        "_system/cli/queryEnvironmentVariables.js:default" | "_system/cli/queryEnvironmentVariables.js:get" | "_system/frontend/listEnvironmentVariables.js:default" => "_environment_variables.by_name"
+        _ => return
+    }
+    fail refusal("Uncaught Error: Index $index not found.")
 }
 
 priv fn refusal(message: str) -> blod.UdfError { blod.UdfError { message: message.clone(), data: .None } }
@@ -86,11 +101,12 @@ priv fn expect(args: blod.Val, shape: str) fails { blod.UdfError } {
     if mismatch(validator, args, "", .None) is .Some(why) { fail refusal("Uncaught Error: $why\n") }
 }
 
-/// The component whose ID the dashboard gave, the app for null.
-priv fn component_named(meta: blod.store.Meta, id: blod.Val) -> blod.Field fails { blod.UdfError } {
+/// The component whose ID the dashboard gave. Without one it is `asked`: the CLI names a component by
+/// its path, and the function runs in there.
+priv fn component_named(meta: blod.store.Meta, asked: str, id: blod.Val) -> blod.Field fails { blod.UdfError } {
     let wanted = match id { .Str(s) => s.clone(), _ => "" }
-    for x in fields(meta.raw, "components") { if (wanted == "" && x.key == "") || (wanted != "" && text(x.val, "id") == wanted) { return x.clone() } }
-    if wanted == "" { return blod.Field { key: "", val: blod.Val.empty_obj() } }
+    for x in fields(meta.raw, "components") { if (wanted == "" && x.key == asked) || (wanted != "" && text(x.val, "id") == wanted) { return x.clone() } }
+    if wanted == "" { return blod.Field { key: asked.clone(), val: blod.Val.empty_obj() } }
     let _ = try { blod.data.decode_id(wanted)? } catch { e => fail refusal("Uncaught Error: Invalid arguments for `runUdf`: ${e.why}") }
     fail refusal("Component $wanted not found")
 }
@@ -133,7 +149,8 @@ priv fn jo_some(all: [(str, blod.Val)]) -> blod.Val {
     out
 }
 
-priv fn line_of(x: blod.Val) -> blod.Val { at(x, ["pos", "start_lineno"]) }
+/// The first line has the number 0, and the official backend takes that for none.
+priv fn line_of(x: blod.Val) -> blod.Val { if blod.store.num_of(at(x, ["pos"]), "start_lineno") == 0 { .Null } else { at(x, ["pos", "start_lineno"]) } }
 
 /// What to sort by. What has no place comes first.
 priv fn place_of(f: blod.Val) -> u64 {
@@ -187,10 +204,10 @@ priv fn api_spec(comp: blod.Field, parse: bool) -> blod.Val {
 }
 
 /// Pages of `numItems` modules. The cursor is the last module's path.
-priv fn api_spec_page(meta: blod.store.Meta, args: blod.Val) -> blod.Val fails { blod.UdfError } {
+priv fn api_spec_page(meta: blod.store.Meta, asked: str, args: blod.Val) -> blod.Val fails { blod.UdfError } {
     let opts = at(args, ["paginationOpts"])
     let .Num(want) = at(opts, ["numItems"]) else { fail refusal("Uncaught Error: paginationOpts.numItems must be a number\n") }
-    let comp = component_named(meta, at(args, ["componentId"]))?
+    let comp = component_named(meta, asked, at(args, ["componentId"]))?
     let after = match at(opts, ["cursor"]) { .Str(s) => s.clone(), _ => "" }
     let left: Vec<str> = []
     for m in listed_modules(comp.val) { if m > after { left.push(m.clone()) } }
@@ -218,8 +235,9 @@ priv fn module_list(comp: blod.Val) -> blod.Val {
                 functions.push(jo_some([("name", js("${text(at(r, ["route"]), "method")} ${text(at(r, ["route"]), "path")}")), ("lineno", line_of(r)), ("udfType", js("HttpAction")), ("visibility", jo([("kind", js("public"))]))]))
             }
         }
-        let bundle = if is_set(at(comp, ["packages"]), m) { text(at(comp, ["packages"]), m) } else { text(comp, "bundle") }
-        let entry = jo([("functions", .List(functions)), ("sourcePackageId", js(package_id(text(comp, "id"), bundle)))])
+        let came = at(comp, ["came"])
+        let push = if is_set(came, m) { blod.store.num_of(came, m) } else { blod.store.num_of(comp, "pushes") }
+        let entry = jo([("functions", .List(functions)), ("sourcePackageId", js(package_id(text(comp, "id"), push)))])
         if m == "crons.js" {
             let specs: Vec<blod.Val> = []
             for x in items(comp, "crons") { specs.push(.List([at(x, ["identifier"]), shown_cron(at(x, ["spec"]))])) }
@@ -230,9 +248,9 @@ priv fn module_list(comp: blod.Val) -> blod.Val {
     .List(out)
 }
 
-/// The ID of a code package. Every component has its own, even of equal code.
-priv fn package_id(component: str, bundle: str) -> str {
-    let digest = std.crypto.sha256("package:$component:$bundle")
+/// The ID of the code package that a push made. Every component has its own, even of equal code.
+priv fn package_id(component: str, push: u64) -> str {
+    let digest = std.crypto.sha256("package:$component:$push")
     let raw = [0u8; 16]
     for i in 0..16 { raw[i] = digest[i] }
     blod.DocId { table: PACKAGES_NUMBER, raw }.encode()
@@ -333,7 +351,7 @@ priv fn check_progress(mut tx: blod.data.Tx, mut c: blod.store.Db, comp: blod.Va
 /// The indexes of one table as the dashboard lists them, null when there is no such table.
 priv fn table_indexes(meta: blod.store.Meta, args: blod.Val, filled: [(u64, u64)], sizes: [blod.store.TableSize]) -> blod.Val fails { blod.UdfError } {
     let name = text(args, "tableName")
-    let comp = component_named(meta, at(args, ["tableNamespace"]))?.val
+    let comp = component_named(meta, "", at(args, ["tableNamespace"]))?.val
     if name == "" || at(comp, ["tables", name.clone()]) is .Null { return .Null }
     let out: Vec<blod.Val> = []
     for x in installed(comp) {

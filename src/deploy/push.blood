@@ -175,11 +175,15 @@ priv struct Wanted {
 
 priv fn random_id(number: u32) -> str needs { blod.store.Io } fails { blod.StoreError } { blod.DocId { table: number, raw: blod.store.new_token()? }.encode() }
 
+priv fn too_many_tables() -> blod.ApiError { bad("TooManyTables", blod.store.TOO_MANY_TABLES) }
+
 /// Creates what new schemas need: components, tables and indexes, which are filled while the old
 /// code goes on running. Returns the `schemaChange` of a push. When `dry`, nothing is written.
 /// A dry run of a push is not dry in this sense: only its indexes are left out, because its schema has
 /// to be held against the documents there are.
 priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, all: [Wanted], dry: bool, with_indexes: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    // Also looked at below, together with the tables there are. This spares the work before that.
+    for w in all { if items(w.schema, "tables").len() > blod.store.MAX_TABLES { fail too_many_tables() } }
     for _attempt in 0..MAX_ATTEMPTS {
         let (begin, meta) = snapshot(mut k, mut c, dep)?
         let raw = meta.raw.clone()
@@ -243,6 +247,8 @@ priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
         if dry { return change }
         raw.set("components", .Some(components))
         if raw == meta.raw && more.len() == 0 { return change }
+        let tables = blod.store.Meta.read(dep, raw, 0).user_tables()
+        if tables > blod.store.MAX_TABLES && tables > meta.user_tables() { fail too_many_tables() }
         if put_meta(mut c, meta, begin, raw, reads, more)? is .Some(_) { return change }
     }
     fail keeps_changing()
@@ -407,12 +413,12 @@ priv fn settle_tables(comp: blod.Val, schema: blod.Val) -> Option<blod.Val> {
 
 /// What `finish_push` reports about indexes: those that came into use or existence, and those that went.
 priv fn finished_diff(comp: blod.Val, schema: blod.Val) -> blod.Val {
-    let changes = compare(wanted(schema), installed(comp))
+    let have = installed(comp)
+    let changes = compare(wanted(schema), have)
+    let fresh: Set<str> = Set.new()
+    for h in have { if h.fresh { let _ = fresh.insert("${h.table}.${h.key}") } }
     let added: Vec<blod.Val> = []
-    for ch in changes {
-        if ch.fate != Fate.Same || ch.old == "" { continue }
-        for h in installed(comp) { if h.table == ch.ix.table && h.key == ch.old && h.fresh { added.push(listed_index(ch.ix)) } }
-    }
+    for ch in changes { if ch.fate == Fate.Same && ch.old != "" && fresh.contains("${ch.ix.table}.${ch.old}") { added.push(listed_index(ch.ix)) } }
     let out = diff_of(changes)
     out.set("added_indexes", .Some(.List(added)))
     out
@@ -474,6 +480,7 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
             let kept = runs_in(next)
             for r in runs_in(old) { if !has_str(kept, r) { more.push(no_run(r)) } }
             next.set("packages", .Some(kept_packages(mut c, dep, old, text(next, "bundle"))?))
+            number_push(old, mut next)
             diffs.set(n.path, .Some(component_diff(old, next, finished_diff(old, schema))))
             components.set(n.path, .Some(next))
         }
@@ -553,6 +560,22 @@ priv fn kept_packages(mut c: blod.store.Db, dep: u64, old: blod.Val, bundle: str
         out.set(m.path, .Some(if is_set(packages, m.path) { at(packages, [m.path.clone()]) } else { js(had) }))
     }
     out
+}
+
+/// Counts the pushes that changed the code, and notes with each module that is older with which it came.
+/// The content of a bundle does not tell: after a change is taken back it is that of an earlier push.
+priv fn number_push(old: blod.Val, mut next: blod.Val) {
+    let had = blod.store.num_of(old, "pushes")
+    let came = at(old, ["came"])
+    if text(old, "bundle") == text(next, "bundle") {
+        next.set("pushes", .Some(jn(had)))
+        next.set("came", .Some(came))
+        return
+    }
+    let out = blod.Val.empty_obj()
+    for x in fields(next, "packages") { out.set(x.key, .Some(jn(if is_set(came, x.key) { blod.store.num_of(came, x.key) } else { had }))) }
+    next.set("pushes", .Some(jn(had + 1)))
+    next.set("came", .Some(out))
 }
 
 /// A component that the app no longer uses keeps its tables, and nothing that could run.

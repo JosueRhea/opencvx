@@ -12,13 +12,12 @@ priv fn is_name(name: str) -> bool { is_identifier(name) && name.len() <= 64 && 
 /// Checks a schema and brings it into the form the server stores and answers with.
 priv fn read_schema(v: blod.Val) -> blod.Val fails { blod.ApiError } {
     if !(at(v, ["tables"]) is .List(_)) { fail bad_json() }
+    let all: Vec<blod.Val> = []
+    for t in items(v, "tables") { all.push(read_table(t)?) }
+    // Of two definitions of one table, the last one counts.
+    let known: Set<str> = Set.new()
     let tables: Vec<blod.Val> = []
-    for t in items(v, "tables") {
-        let table = read_table(t)?
-        // Of two definitions of one table, the last one counts.
-        tables.retain({ x => text(x, "tableName") != text(table, "tableName") })
-        tables.push(table)
-    }
+    while all.try_pop() is .Some(t) { if known.insert(text(t, "tableName")) { tables.push(t) } }
     tables.sort_by({ a, b => by_text("tableName", a, b) })
     let enforced = blod.store.flag_of(v, "schemaValidation")
     if enforced { for t in tables { check_references(t)? } }
@@ -255,15 +254,23 @@ priv struct Change {
 /// Compares what a schema wants with what is there.
 priv fn compare(want: [Ix], have: [Ix]) -> Vec<Change> {
     let out: Vec<Change> = []
-    let kept: Vec<str> = []
+    let kept: Set<str> = Set.new()
+    let named: Map<str, Vec<u64>> = Map.new()
+    for i in 0..have.len() {
+        let name = "${have[i].table}.${have[i].name}"
+        let some = named.get_cloned(name) ?? []
+        some.push(i)
+        let _ = named.insert(name, some)
+    }
     for w in want {
         let fate = Fate.Added
         let old = ""
         let filling = false
-        for h in have {
-            if h.table != w.table || h.name != w.name || h.def != w.def || old != "" { continue }
+        for i in named.get_cloned("${w.table}.${w.name}") ?? [] {
+            let h = have[i]
+            if h.def != w.def || old != "" { continue }
             old = h.key.clone()
-            kept.push("${h.table}.${h.key}")
+            let _ = kept.insert("${h.table}.${h.key}")
             let in_use = h.key == h.name
             filling = h.filling
             fate = if w.staged && in_use { .Disabled } else if !w.staged && h.staged { .Enabled } else { .Same }
@@ -272,7 +279,7 @@ priv fn compare(want: [Ix], have: [Ix]) -> Vec<Change> {
         ix.filling = filling
         out.push(Change { fate, ix, old })
     }
-    for h in have { if !has_str(kept, "${h.table}.${h.key}") { out.push(Change { fate: .Dropped, ix: h.clone(), old: h.key.clone() }) } }
+    for h in have { if !kept.contains("${h.table}.${h.key}") { out.push(Change { fate: .Dropped, ix: h.clone(), old: h.key.clone() }) } }
     out
 }
 

@@ -267,8 +267,13 @@ priv fn at_ref(tx: Tx, meta: blod.store.Meta, r: TableRef) -> blod.store.Table {
 }
 
 /// The table `name`, created now if there is none.
-fn Tx.table_for_insert(mut tx: Tx, meta: blod.store.Meta, name: str) -> TableRef {
+fn Tx.table_for_insert(mut tx: Tx, meta: blod.store.Meta, name: str) -> TableRef fails { blod.UdfError } {
     if tx.table(meta, name) is .Some(r) { return r }
+    if !name.starts_with("_") {
+        let made = 0u64
+        for t in tx.created { if !t.table.name.starts_with("_") { made += 1 } }
+        if meta.user_tables() + made >= blod.store.MAX_TABLES { fail refuse(blod.store.TOO_MANY_TABLES) }
+    }
     // Numbers are handed out by the metadata document. Every transaction reads it, so two that
     // take the same ones cannot both commit.
     let n = tx.created.len()

@@ -127,7 +127,7 @@ pub fn read_exact(mut c: blod.store.Db, dep: u64, key: str, from: u64, n: u64) -
 /// Deletes contents that nobody owns. Every node does this once a second, and may do it at once
 /// with others. The rows of all deployments are looked at together, because most have none.
 pub fn sweep(mut c: blod.store.Db) needs { blod.exec.Env } fails { blod.StoreError } {
-    let r = blod.store.query(mut c, "SELECT dep, key FROM loose_files WHERE until <= $NOW_MS ORDER BY until LIMIT 50", [])?
+    let r = blod.store.query(mut c, "SELECT dep, key, until FROM loose_files WHERE until <= $NOW_MS ORDER BY until LIMIT 50", [])?
     for i in 0..r.rows.len() {
         let dep = blod.store.num(r, i, 0)
         let key = blod.store.cell(r, i, 1)
@@ -139,8 +139,8 @@ pub fn sweep(mut c: blod.store.Db) needs { blod.exec.Env } fails { blod.StoreErr
             let _ = blod.store.query(mut c, "UPDATE loose_files SET until = $NOW_MS + $$3 WHERE dep = $$1 AND key = $$2", [blod.store.int(dep), pg.Param.text(key), blod.store.int(AGAIN_MS)])?
             continue
         }
-        // Unless somebody has put it off in the meantime.
-        let _ = blod.store.query(mut c, "DELETE FROM loose_files WHERE dep = $$1 AND key = $$2 AND until <= $NOW_MS", args)?
+        // Unless somebody has put it off in the meantime, or has deleted a document that owned it.
+        let _ = blod.store.query(mut c, "DELETE FROM loose_files WHERE dep = $$1 AND key = $$2 AND until = $$3", [blod.store.int(dep), pg.Param.text(key), pg.Param.text(blod.store.cell(r, i, 2))])?
     }
 }
 
