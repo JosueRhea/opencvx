@@ -1,0 +1,212 @@
+/// Connections: they come back by themselves, and say honestly what they do not know.
+namespace blod.store
+
+/// Everything a Postgres connection needs from the system.
+pub bundle Io = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+
+/// How long a read keeps trying while the database restarts.
+const READ_PATIENCE_NS: u64 = 10_000_000_000
+
+/// Limits the server enforces, so that a node that hangs or vanishes in the middle of a commit
+/// loses its lock on the deployment within seconds.
+const SESSION: str = "SET statement_timeout = 30000; SET lock_timeout = 5000; SET idle_in_transaction_session_timeout = 5000; SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3"
+
+pub fn unavailable(e: pg.Error) -> blod.StoreError { blod.StoreError { why: "$e", unknown: false } }
+
+/// A connection that comes back by itself. Each worker thread owns one.
+pub linear struct Db {
+    priv conn: pg.Conn
+    priv url: str
+    priv broken: bool
+    priv node: Node
+    /// This connection's bell in `node`, while it may join group commits.
+    priv bell: Option<u64>
+    /// Which deployment housekeeping looks at next.
+    priv round: u64
+}
+
+/// A connection that shares nothing with others. `Node.connect` is for threads of a node.
+pub fn connect(url: str) -> Db needs { Io } fails { blod.StoreError } {
+    let conn = try { dial(url)? } catch { e => fail unavailable(e) }
+    Db { conn, url: url.clone(), broken: false, node: Node.new(), bell: .None, round: 0 }
+}
+
+/// A connection for one thread of this node. Its commits are grouped with those of the others, and
+/// they share what they know of the log.
+pub fn Node.connect(n: Node, url: str) -> Db needs { Io } fails { blod.StoreError } {
+    let conn = try { dial(url)? } catch { e => fail unavailable(e) }
+    let node = n.share()
+    let bell = take_bell(node)
+    Db { conn, url: url.clone(), broken: false, node, bell, round: 0 }
+}
+
+priv fn dial(url: str) -> pg.Conn needs { Io } fails { pg.Error } {
+    let conn = pg.connect(pg.Config.from_url(url)?)?
+    let refused: Option<pg.Error> = try { let _ = conn.simple_query(SESSION)?; .None } catch { e => .Some(e) }
+    if refused is .Some(e) {
+        conn.close()
+        fail e
+    }
+    conn
+}
+
+pub fn Db.close(move c: Db) needs { Io } {
+    let Db { conn, node, bell, .. } = move c
+    if bell is .Some(b) { give_bell(node, b) }
+    node.release()
+    conn.close()
+}
+
+/// The process ID of the server's side of this connection. Tests use it to cut the connection.
+pub fn Db.backend(c: Db) -> u32 { c.conn.backend_pid() }
+
+/// Replaces a connection that failed. Whatever it was doing is over: Postgres rolls back.
+priv fn revive(mut c: Db) needs { Io } fails { pg.Error } {
+    if !c.broken { return }
+    let fresh = dial(c.url)?
+    let old = std.mem.replace(mut c.conn, move fresh)
+    old.close()
+    c.broken = false
+}
+
+/// Whether the connection is gone, and with it the knowledge of what became of the last statement.
+priv fn lost(e: pg.Error) -> bool {
+    match e {
+        .Io(_) | .Closed | .Protocol(_) | .Tls(_) => true
+        .Server(s) => s.severity == "FATAL" || s.severity == "PANIC" || s.code.starts_with("57P") || s.code.starts_with("08")
+        _ => false
+    }
+}
+
+/// Whether the server refused for a reason that passes: a timeout, a deadlock, too many clients.
+priv fn transient(e: pg.Error) -> bool {
+    match e {
+        .Server(s) => s.code == "55P03" || s.code == "57014" || s.code.starts_with("40") || s.code == "53300" || s.code == "25P03"
+        _ => false
+    }
+}
+
+priv fn pause(tries: u64) needs { Io } {
+    if tries > 0 { std.sys.Clock.sleep(std.time.millis(std.num.min(20 << std.num.min(tries, 5), 500).to_i64())) }
+}
+
+/// Statements sent together and answered together. They stop at the first one that is refused.
+priv struct Batch { p: pg.Pipeline }
+
+priv fn new_batch() -> Batch { Batch { p: pg.Pipeline.new() } }
+
+priv fn add(mut b: Batch, sql: str, move params: Vec<pg.Param>) {
+    b.p.add_query_stmt(sql, move params, std.hash.xxh64(sql, 0), .Auto)
+}
+
+priv fn drop_batch(move b: Batch) {
+    let Batch { p } = move b
+    p.discard()
+}
+
+priv fn send(mut c: Db, move b: Batch) -> Vec<pg.QueryResult> needs { Io } fails { pg.Error } {
+    let Batch { p } = move b
+    let all = try { c.conn.run_pipeline(move p)? } catch { e => {
+        c.broken = c.broken || lost(e) || c.conn.is_closed()
+        fail e
+    } }
+    let out: Vec<pg.QueryResult> = []
+    for r in move all {
+        match move r {
+            .Query(q) => out.push(q)
+            .Exec { .. } | .Aborted => ()
+            .Error(s) => {
+                let e: pg.Error = .Server(s)
+                c.broken = c.broken || lost(e)
+                fail e
+            }
+        }
+    }
+    out
+}
+
+/// Runs one statement that may safely run twice, and waits out a restart of the database.
+pub fn query(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs { Io } fails { blod.StoreError } {
+    let give_up = std.sys.Clock.now() + READ_PATIENCE_NS
+    let tries = 0u64
+    loop {
+        let r: Result<pg.QueryResult, pg.Error> = try { .Ok(once(mut c, sql, params)?) } catch { e => .Err(e) }
+        match move r {
+            .Ok(q) => return q
+            .Err(e) => if !lost(e) || std.sys.Clock.now() > give_up { fail unavailable(e) }
+        }
+        pause(tries)
+        tries += 1
+    }
+}
+
+/// Runs one statement that must not run twice. When the connection breaks it fails with `unknown`.
+pub fn execute(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs { Io } fails { blod.StoreError } {
+    try { revive(mut c)? } catch { e => fail unavailable(e) }
+    try { once(mut c, sql, params)? } catch { e => fail blod.StoreError { why: "$e", unknown: lost(e) } }
+}
+
+priv fn once(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs { Io } fails { pg.Error } {
+    revive(mut c)?
+    try { c.conn.query(sql, params, std.hash.xxh64(sql, 0), .Auto)? } catch { e => {
+        c.broken = lost(e) || c.conn.is_closed()
+        fail e
+    } }
+}
+
+// ---- Values on the wire -----------------------------------------------------------------------
+
+pub fn bytea(bytes: [u8]) -> pg.Param { pg.Param.ext(pg.BYTEA, true, .Some(bytes.to_vec())) }
+pub fn int(n: u64) -> pg.Param { pg.Param.text("$n") }
+
+pub fn cell(r: pg.QueryResult, i: u64, j: u64) -> str {
+    let .Some(row) = r.rows.get_view(i) else { return "" }
+    let .Some(v) = row.get_view(j) else { return "" }
+    match v { .Some(b) => std.text.from_utf8_lossy(b), .None => "" }
+}
+
+pub fn num(r: pg.QueryResult, i: u64, j: u64) -> u64 { std.num.parse_u64(cell(r, i, j)) ?? 0 }
+
+pub fn bytes_of(r: pg.QueryResult, i: u64, j: u64) -> Vec<u8> {
+    pg.decode_bytea_hex(cell(r, i, j)) ?? []
+}
+
+priv fn is_null(r: pg.QueryResult, i: u64, j: u64) -> bool {
+    match r.rows.get_view(i) { .Some(row) => match row.get_view(j) { .Some(v) => v is .None, .None => true }, .None => true }
+}
+
+/// Lists as the text of Postgres arrays.
+priv fn byteas_text(items: [Vec<u8>]) -> str {
+    let some: Vec<Option<Vec<u8>>> = []
+    for x in items { some.push(.Some(x.clone())) }
+    opt_byteas_text(some)
+}
+
+priv fn opt_byteas_text(items: [Option<Vec<u8>>]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    for i in 0..items.len() {
+        if i > 0 { out.push_byte(',') }
+        match items[i] {
+            .Some(b) => {
+                out.push_str("\"\\")
+                out.push_str(pg.encode_bytea_hex(b))
+                out.push_byte('"')
+            }
+            .None => out.push_str("NULL")
+        }
+    }
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+priv fn ints_text(items: [u64]) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('{')
+    for i in 0..items.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_u64(items[i])
+    }
+    out.push_byte('}')
+    out.into_str_lossy()
+}

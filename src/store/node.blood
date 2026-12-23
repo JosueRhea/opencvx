@@ -1,0 +1,203 @@
+/// What the threads of one node share: turns at committing, and the recent log of each deployment.
+/// Losing it costs time and nothing else.
+namespace blod.store
+
+const BELLS: u64 = 512
+const LOG_ENTRIES: u64 = 4096
+const LOG_BYTES: u64 = 4_000_000
+/// For all deployments together. Beyond it the node forgets everything and reads the log again.
+const ALL_LOG_BYTES: u64 = 64_000_000
+
+pub struct Node {
+    priv turns: std.sync.Shared<std.sync.Mutex<Turns>>
+    priv logs: std.sync.Shared<std.sync.Mutex<Logs>>
+    priv bells: std.sync.Shared<Bells>
+}
+
+/// One per connection: rung when its commit has ended, or when it is its turn to lead.
+priv struct Bells { all: Vec<std.sync.Semaphore> }
+
+priv struct Turns {
+    queues: Map<u64, Vec<Waiting>>
+    fates: Map<u64, Fate>
+    free: Vec<u64>
+}
+
+/// `request` is taken out by the thread that leads.
+priv struct Waiting { bell: u64, request: Option<Request> }
+
+pub fn Node.new() -> Node {
+    let bells: Vec<std.sync.Semaphore> = []
+    let free: Vec<u64> = []
+    for i in 0..BELLS {
+        bells.push(std.sync.Semaphore.new(0))
+        free.push(i)
+    }
+    Node {
+        turns: std.sync.Shared.new_mutex<Turns>(Turns { queues: Map.new(), fates: Map.new(), free })
+        logs: std.sync.Shared.new_mutex<Logs>(Logs { of: Map.new(), bytes: 0 })
+        bells: std.sync.Shared.new<Bells>(Bells { all: bells })
+    }
+}
+
+pub fn Node.share(n: Node) -> Node { Node { turns: n.turns.share(), logs: n.logs.share(), bells: n.bells.share() } }
+
+pub fn Node.release(move n: Node) {
+    let Node { turns, logs, bells } = move n
+    std.sync.Shared.release_mutex(move turns)
+    std.sync.Shared.release_mutex(move logs)
+    std.sync.Shared.release(move bells)
+}
+
+priv fn take_bell(n: Node) -> Option<u64> { n.turns.with_mutex { mut t => (try t.free.pop()).ok() } }
+
+priv fn give_bell(n: Node, bell: u64) { n.turns.with_mutex { mut t => t.free.push(bell) } }
+
+// ---- Group commit -----------------------------------------------------------------------------
+// The first commit of a deployment to arrive leads: it commits everything that is waiting, itself
+// included, on its own connection. What arrives meanwhile waits, and its first member leads next.
+// While one leads, no other thread of the node competes for the deployment's row lock.
+
+priv fn commit_grouped(mut c: Db, move r: Request) -> Fate needs { Io } {
+    let .Some(bell) = c.bell else { return first_of(commit_all(mut c, [r])) }
+    let dep = r.dep
+    let held: Option<Request> = .Some(move r)
+    let lead = c.node.turns.with_mutex { mut t => enter(mut t, dep, bell, mut held) }
+    if !lead {
+        c.node.bells.with { b => b.all[bell].acquire(1) }
+        let fate = c.node.turns.with_mutex { mut t => t.fates.remove(bell) }
+        if fate is .Some(f) { return f }
+    }
+    let group = c.node.turns.with_mutex { mut t => front(mut t, dep) }
+    let fates = commit_all(mut c, group)
+    let ring = c.node.turns.with_mutex { mut t => leave(mut t, dep, fates) }
+    c.node.bells.with { b => for i in ring { b.all[i].release(1) } }
+    first_of(fates)
+}
+
+priv fn first_of(fates: [Fate]) -> Fate {
+    if fates.len() > 0 { fates[0].clone() } else { .Failed { why: "no outcome", unknown: true } }
+}
+
+/// Queues a commit. True when nobody leads, so the caller must.
+priv fn enter(mut t: Turns, dep: u64, bell: u64, mut held: Option<Request>) -> bool {
+    let queue = t.queues.remove(dep)
+    let q = queue ?? []
+    let lead = q.len() == 0
+    q.push(Waiting { bell, request: std.mem.replace(mut held, .None) })
+    t.queues.insert(dep, move q)
+    lead
+}
+
+/// The commits that go together now. Their places in the queue keep newcomers waiting.
+priv fn front(mut t: Turns, dep: u64) -> Vec<Request> {
+    let out: Vec<Request> = []
+    let bytes = 0u64
+    let queue = t.queues.remove(dep)
+    let .Some(q) = queue else { return out }
+    for w in mut q {
+        if w.request is .Some(r) { bytes += r.doc_bodies.len() + r.entry_keys.len() }
+        if out.len() > 0 && (out.len() >= MAX_GROUP || bytes > MAX_GROUP_BYTES) { break }
+        let taken = std.mem.replace(mut w.request, .None)
+        if move taken is .Some(r) { out.push(r) }
+    }
+    t.queues.insert(dep, move q)
+    out
+}
+
+/// Hands out the fates of a group, whose first member was the caller, and returns the bells to ring.
+priv fn leave(mut t: Turns, dep: u64, fates: [Fate]) -> Vec<u64> {
+    let ring: Vec<u64> = []
+    let queue = t.queues.remove(dep)
+    let q = queue ?? []
+    let rest: Vec<Waiting> = []
+    let i = 0u64
+    for w in move q {
+        if i >= fates.len() { rest.push(w) } else if i > 0 {
+            t.fates.insert(w.bell, fates[i].clone())
+            ring.push(w.bell)
+        }
+        i += 1
+    }
+    if rest.len() > 0 {
+        ring.push(rest[0].bell)
+        t.queues.insert(dep, move rest)
+    }
+    ring
+}
+
+// ---- The log ----------------------------------------------------------------------------------
+
+/// Every commit of a deployment after `from` and up to `to`.
+priv struct Log {
+    from: u64
+    to: u64
+    entries: std.VecDeque<LogEntry>
+    bytes: u64
+}
+
+/// One commit: when, and what it touched (see `pack_keys`).
+pub struct LogEntry { pub ts: u64, pub keys: Vec<u8> }
+
+priv struct Logs { of: Map<u64, Log>, bytes: u64 }
+
+/// From where the log must still be read by someone who knows it up to `after`.
+priv fn known_to(n: Node, dep: u64, after: u64) -> u64 {
+    n.logs.with_mutex { mut all =>
+        match all.of.get_view(dep) { .Some(l) => if l.from <= after && after <= l.to { l.to } else { after }, .None => after }
+    }
+}
+
+/// Remembers `rows`, which are all commits after `after` and up to `upto`.
+priv fn learn(n: Node, dep: u64, after: u64, upto: u64, move rows: Vec<LogEntry>) {
+    n.logs.with_mutex { mut all => add_rows(mut all, dep, after, upto, rows) }
+}
+
+priv fn add_rows(mut all: Logs, dep: u64, after: u64, upto: u64, rows: [LogEntry]) {
+    if upto < after { return }
+    let old = all.of.remove(dep)
+    let l = old ?? Log { from: after, to: after, entries: std.VecDeque.new(), bytes: 0 }
+    all.bytes -= l.bytes
+    if after > l.to || upto < l.from { l = Log { from: after, to: after, entries: std.VecDeque.new(), bytes: 0 } }
+    for r in rows {
+        if r.ts <= l.to || r.ts > upto { continue }
+        l.bytes += r.keys.len() + 32
+        l.entries.push_back(r.clone())
+    }
+    l.to = std.num.max(l.to, upto)
+    while l.entries.len() > LOG_ENTRIES || l.bytes > LOG_BYTES {
+        let .Some(gone) = l.entries.pop_front() else { break }
+        l.bytes -= gone.keys.len() + 32
+        l.from = gone.ts
+    }
+    if all.bytes + l.bytes > ALL_LOG_BYTES { all.of = Map.new(); all.bytes = 0 }
+    all.bytes += l.bytes
+    all.of.insert(dep, move l)
+}
+
+/// What the remembered log says about a transaction.
+priv enum Verdict {
+    Clean
+    Touched { table: str }
+    /// The log is not remembered that far.
+    Unsure
+}
+
+priv fn judge(n: Node, dep: u64, after: u64, upto: u64, reads: [blod.KeyRange]) -> Verdict {
+    n.logs.with_mutex { mut all => judge_in(all, dep, after, upto, reads) }
+}
+
+priv fn judge_in(all: Logs, dep: u64, after: u64, upto: u64, reads: [blod.KeyRange]) -> Verdict {
+    if upto <= after { return .Clean }
+    let .Some(l) = all.of.get_view(dep) else { return .Unsure }
+    if after < l.from || upto > l.to { return .Unsure }
+    // The newest entries are the ones that matter, and there are few of them.
+    let i = l.entries.len()
+    while i > 0 {
+        i -= 1
+        let .Some(e) = l.entries.get(i) else { break }
+        if e.ts <= after { break }
+        if e.ts <= upto && touched_range(e.keys, reads) is .Some(t) { return .Touched(t) }
+    }
+    .Clean
+}

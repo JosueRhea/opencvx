@@ -1,0 +1,193 @@
+namespace blod.store
+
+/// One transaction as its author saw it.
+priv struct Seen {
+    begin: u64
+    /// `None` for a transaction that only read.
+    ts: Option<u64>
+    /// Documents read by ID: `(k, g, n)`, or `(k, 0, 0)` when there was none.
+    points: Vec<(u64, u64, u64)>
+    /// A range of `g`, and what it held as text, in order.
+    range: (u64, u64)
+    held: str
+    wrote: Vec<(u64, u64, u64)>
+}
+
+const KEYS: u64 = 12
+
+priv struct Dice { x: u64 }
+
+@overflow(wrap)
+priv fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    d.x ^= d.x << 13
+    d.x ^= d.x >> 7
+    d.x ^= d.x << 17
+    (d.x >> 11) % n
+}
+
+priv fn show_row(k: u64, g: u64, n: u64) -> str { "$k:$g:$n " }
+
+priv fn field_num(d: blod.Val, name: str) -> u64 { num_of(d, name) }
+
+/// Reads some documents and a range, then usually changes some documents. Every value written is unique.
+priv fn one_txn(mut c: Db, meta: Meta, mut dice: Dice, unique: u64) -> Option<Seen> needs { Io } fails { blod.StoreError } {
+    let begin = latest(mut c, meta.dep)?.0
+    let reads: Vec<blod.KeyRange> = [meta_range()]
+    let points: Vec<(u64, u64, u64)> = []
+    let writes: Vec<blod.DocWrite> = []
+    let wrote: Vec<(u64, u64, u64)> = []
+    let start = dice.below(KEYS)
+    let only_reads = dice.below(4) == 0
+    for i in 0..dice.below(3) + 1 {
+        let k = (start + i) % KEYS
+        reads.push(point(k))
+        let old = get(mut c, meta.dep, T, doc_id(k).raw, begin)?
+        points.push(match old { .Some(d) => (k, field_num(d, "g"), field_num(d, "n")), .None => (k, 0, 0) })
+        if only_reads || dice.below(3) == 0 { continue }
+        if old is .Some(_) && dice.below(4) == 0 {
+            writes.push(put_doc(k, old, .None))
+            wrote.push((k, 0, 0))
+        } else {
+            let g = dice.below(6) + 1
+            let n = unique * 10 + i + 1
+            writes.push(put_doc(k, old, .Some(a_doc(k, g, n))))
+            wrote.push((k, g, n))
+        }
+    }
+    let lo = dice.below(6) + 1
+    let hi = lo + dice.below(3) + 1
+    reads.push(groups(lo, hi))
+    let held = ""
+    for r in scan(mut c, meta.dep, groups(lo, hi), begin, false, 100)? {
+        held.push(show_row(r.id.raw[0].to_u64(), field_num(r.doc, "g"), field_num(r.doc, "n")))
+    }
+    let ts: Option<u64> = if writes.len() == 0 { .None } else {
+        try { .Some(put_all(mut c, meta, begin, reads, writes)?) } catch {
+            blod.Conflict { .. } => return .None
+            _ => ?
+        }
+    }
+    .Some(Seen { begin, ts, points, range: (lo, hi), held, wrote })
+}
+
+/// Runs `n` transactions that did not conflict.
+priv fn client(url: str, node: Node, meta: Meta, seed: u64, n: u64) -> Vec<Seen> needs { Io } {
+    let out: Vec<Seen> = []
+    let opened: Option<Db> = try { .Some(node.connect(url)?) } catch { _e => .None }
+    let .Some(c) = move opened else { return out }
+    let dice = Dice { x: seed * 7919 + 13 }
+    let tries = 0u64
+    while out.len() < n && tries < n * 200 {
+        tries += 1
+        let seen = try { one_txn(mut c, meta, mut dice, seed * 1_000_000 + tries)? } catch { e => {
+            dbg("client $seed: ${e.why}")
+            break
+        } }
+        if seen is .Some(s) { out.push(s.clone()) }
+    }
+    c.close()
+    out
+}
+
+/// Replays the history in the order of its timestamps: every transaction must have seen exactly
+/// what the ones before it left.
+priv fn check_history(mut history: Vec<Seen>) -> Vec<(u64, u64, u64)> needs { std.test.Asserts } {
+    // A read-only transaction belongs right after the commit whose snapshot it read.
+    history.sort_by({ a, b => {
+        let x = (a.ts ?? a.begin) * 2 + if a.ts is .None { 1 } else { 0 }
+        let y = (b.ts ?? b.begin) * 2 + if b.ts is .None { 1 } else { 0 }
+        x.cmp(y)
+    } })
+    let state: Vec<(u64, u64, u64)> = []
+    for k in 0..KEYS { state.push((k, 0, 0)) }
+    let wrong = 0u64
+    for h in history {
+        for p in h.points { if state[p.0] != p { wrong += 1 } }
+        let held = ""
+        for g in h.range.0..h.range.1 { for s in state { if s.1 == g { held.push(show_row(s.0, s.1, s.2)) } } }
+        if held != h.held { wrong += 1 }
+        for w in h.wrote { state[w.0] = w }
+    }
+    assert wrong == 0
+    state
+}
+
+/// The database holds what the history says, and its log every commit once.
+priv fn check_end(mut c: Db, dep: u64, history: [Seen], state: [(u64, u64, u64)]) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+    let last = latest(mut c, dep)?.0
+    let want = ""
+    for g in 1..7 { for s in state { if s.1 == g { want.push(show_row(s.0, s.1, s.2)) } } }
+    let have = ""
+    for r in scan(mut c, dep, groups(1, 7), last, false, 100)? { have.push(show_row(r.id.raw[0].to_u64(), field_num(r.doc, "g"), field_num(r.doc, "n"))) }
+    assert have == want
+    let commits: Vec<u64> = []
+    for h in history { if h.ts is .Some(t) { commits.push(t) } }
+    commits.sort()
+    let logged: Vec<u64> = []
+    for e in log_since(mut c, dep, 1)? { logged.push(e.0) }
+    assert logged == commits
+}
+
+/// Cuts random connections of the database for a while.
+priv fn saboteur(url: str, stop: std.sync.WaitFlag) -> u64 needs { Io } {
+    let cut = 0u64
+    let opened: Option<Db> = try { .Some(connect("${SERVER}postgres")?) } catch { _e => .None }
+    let .Some(c) = move opened else { return 0 }
+    while !stop.wait_timeout(15_000_000) {
+        let r = try { query(mut c, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $$1 ORDER BY (state = 'active') DESC, random() LIMIT 1", [pg.Param.text(url[SERVER.len()..])])?.rows.len() } catch { _e => 0 }
+        cut += r
+    }
+    c.close()
+    cut
+}
+
+priv fn serial_run(url: str, clients: u64, each: u64, sabotage: bool) -> u64 needs { Io, std.tasks.Tasks, std.test.Asserts } fails { blod.StoreError, blod.BadValue } {
+    let c = connect(url)?
+    let ran = try {
+        let d = create_deployment(mut c, "d", [1], first_meta())?
+        let meta = rig_meta(d.id)?
+        let a = Node.new()
+        let b = Node.new()
+        let stop = std.sync.WaitFlag.new()
+        let history: Vec<Seen> = []
+        let cut = 0u64
+        scope {
+            let tasks: Vec<std.tasks.Task<Vec<Seen>, std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<Vec<Seen>, std.tasks.NoError>>()
+            for i in 0..clients {
+                tasks.push_linear(if i % 2 == 0 { fork { client(url, a, meta, i + 1, each) } } else { fork { client(url, b, meta, i + 1, each) } })
+            }
+            let enemy = fork { if sabotage { saboteur(url, stop) } else { 0u64 } }
+            for t in move tasks { history.append_move(std.tasks.Task.join_ok(move t)) }
+            stop.notify_all()
+            cut = std.tasks.Task.join_ok(move enemy)
+        }
+        a.release()
+        b.release()
+        assert history.len() == clients * each
+        let state = check_history(mut history)
+        check_end(mut c, d.id, history, state)?
+        Result<u64, blod.StoreError>.Ok(cut)
+    } catch {
+        blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown })
+        blod.BadValue { why } => .Err(blod.StoreError { why, unknown: false })
+    }
+    c.close()
+    ran?
+}
+
+test "concurrent transactions are serializable in the order of their timestamps" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let url = rig()?
+        let _ = serial_run(url, 8, 60, false)?
+        drop_rig(url)?
+    }
+}
+
+test "cutting connections at random loses and doubles nothing" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let url = rig()?
+        let cut = serial_run(url, 8, 60, true)?
+        assert cut > 5
+        drop_rig(url)?
+    }
+}

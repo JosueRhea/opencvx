@@ -169,13 +169,17 @@ pub fn entries_of(m: Meta, writes: [blod.DocWrite]) -> Vec<Entry> {
             continue
         }
         let .Some(t) = m.table_by_tablet(w.tablet) else { continue }
-        out.push(Entry { ix: IX_BY_ID, key: id_key(w.tablet, w.id.encode()), tablet: w.tablet, id: w.id, present: w.new is .Some(_) })
+        out.push(Entry { ix: IX_BY_ID, key: id_key(w.tablet, w.id.encode()), tablet: w.tablet, id: w.id, present: w.new is .Some(_), same: w.old is .Some(_) && w.new is .Some(_) })
         for x in t.indexes {
             let new_key: Option<Vec<u8>> = match w.new { .Some(d) => .Some(index_key(x.fields, d)), .None => .None }
             if w.old is .Some(d) {
                 let old_key = index_key(x.fields, d)
                 let same = match new_key { .Some(k) => k == old_key, .None => false }
-                if !same { out.push(Entry { ix: x.ix, key: old_key, tablet: w.tablet, id: w.id, present: false }) }
+                if same {
+                    out.push(Entry { ix: x.ix, key: old_key, tablet: w.tablet, id: w.id, present: true, same })
+                    continue
+                }
+                out.push(Entry { ix: x.ix, key: old_key, tablet: w.tablet, id: w.id, present: false })
             }
             if new_key is .Some(k) { out.push(Entry { ix: x.ix, key: k.clone(), tablet: w.tablet, id: w.id, present: true }) }
         }

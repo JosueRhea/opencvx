@@ -1,0 +1,284 @@
+/// The leaderless commit. Whoever holds the deployment's row lock is the only one committing to it;
+/// everything else here is about knowing for certain how it ended.
+namespace blod.store
+
+/// How long a commit keeps trying through restarts and lost connections before it gives up.
+const COMMIT_PATIENCE_NS: u64 = 20_000_000_000
+/// A transaction that is further behind than this is told to start over instead of being checked.
+const MAX_LOG_ROWS: u64 = 4096
+const MAX_GROUP: u64 = 64
+const MAX_GROUP_BYTES: u64 = 4_000_000
+
+/// A commit, encoded before any lock is taken. The text fields are the insides of Postgres arrays,
+/// so commits of one group are joined without looking at them again.
+priv struct Request {
+    dep: u64
+    begin: u64
+    reads: Vec<blod.KeyRange>
+    wall: u64
+    token: [u8; 16]
+    /// What the log will say was touched.
+    keys: Vec<u8>
+    docs: u64
+    doc_tablets: str
+    doc_ids: str
+    doc_bodies: str
+    entries: u64
+    ixs: str
+    entry_keys: str
+    entry_tablets: str
+    entry_ids: str
+}
+
+/// How one commit of a group ended.
+priv enum Fate {
+    Done { ts: u64 }
+    Conflict { table: str }
+    Failed { why: str, unknown: bool }
+}
+
+/// An attempt that did not end normally. `sent` means the COMMIT was on its way.
+priv struct Trouble { why: str, sent: bool, again: bool }
+
+priv fn array_inside(p: str) -> str { p[1..p.len() - 1].clone() }
+
+priv fn request(txn: blod.Txn, entries: [Entry], wall: u64, token: [u8; 16]) -> Request {
+    let tablets: Vec<u64> = []
+    let ids: Vec<Vec<u8>> = []
+    let bodies: Vec<Option<str>> = []
+    for w in txn.writes {
+        tablets.push(w.tablet.to_u64())
+        ids.push(w.id.raw[0..16].to_vec())
+        bodies.push(match w.new { .Some(v) => .Some(v.json()), .None => .None })
+    }
+    let ixs: Vec<u64> = []
+    let keys: Vec<Vec<u8>> = []
+    let etabs: Vec<u64> = []
+    let eids: Vec<Option<Vec<u8>>> = []
+    for e in entries {
+        if e.same { continue }
+        ixs.push(e.ix.to_u64())
+        keys.push(stored_key(e.key))
+        etabs.push(e.tablet.to_u64())
+        eids.push(if e.present { .Some(e.id.raw[0..16].to_vec()) } else { .None })
+    }
+    Request {
+        dep: txn.dep
+        begin: txn.begin
+        reads: txn.reads.clone()
+        wall
+        token
+        keys: pack_keys(entries)
+        docs: tablets.len()
+        doc_tablets: array_inside(ints_text(tablets))
+        doc_ids: array_inside(byteas_text(ids))
+        doc_bodies: array_inside(pg.encode_text_array(bodies))
+        entries: ixs.len()
+        ixs: array_inside(ints_text(ixs))
+        entry_keys: array_inside(byteas_text(keys))
+        entry_tablets: array_inside(ints_text(etabs))
+        entry_ids: array_inside(opt_byteas_text(eids))
+    }
+}
+
+/// Validates and writes `txn`, returning its commit timestamp. Any node may call this at any time:
+/// the deployment's row lock is what orders commits. It rides out restarts and lost connections.
+/// When it fails with `unknown`, even a long search could not find out whether it happened.
+pub fn commit(mut c: Db, txn: blod.Txn, entries: [Entry], wall_ns: u64, token: [u8; 16]) -> u64 needs { Io } fails { blod.StoreError, blod.Conflict } {
+    let r = request(txn, entries, wall_ns, token)
+    let fate = commit_grouped(mut c, move r)
+    match fate {
+        .Done(ts) => ts
+        .Conflict(table) => fail blod.Conflict { table: table.clone() }
+        .Failed { why, unknown } => fail blod.StoreError { why: why.clone(), unknown }
+    }
+}
+
+/// Commits all of `rs`, which belong to one deployment, in one Postgres transaction.
+priv fn commit_all(mut c: Db, rs: [Request]) -> Vec<Fate> needs { Io } {
+    let give_up = std.sys.Clock.now() + COMMIT_PATIENCE_NS
+    let tries = 0u64
+    loop {
+        let fates: Vec<Fate> = []
+        let trouble: Option<Trouble> = try { attempt(mut c, rs, mut fates)?; .None } catch { t => .Some(t) }
+        let .Some(t) = trouble else { return fates }
+        if t.sent {
+            match outcome_of(mut c, rs, fates) {
+                .Some(true) => return fates
+                .Some(false) => ()
+                .None => return all_failed(rs, t.why, true)
+            }
+        } else if !t.again {
+            // One of the group is refused by the database. Alone, the others are not.
+            if rs.len() == 1 { return all_failed(rs, t.why, false) }
+            fates.clear()
+            for i in 0..rs.len() { fates.append_move(commit_all(mut c, rs[i..i + 1])) }
+            return fates
+        }
+        if std.sys.Clock.now() > give_up { return all_failed(rs, t.why, false) }
+        pause(tries)
+        tries += 1
+    }
+}
+
+priv fn all_failed(rs: [Request], why: str, unknown: bool) -> Vec<Fate> {
+    let out: Vec<Fate> = []
+    for _r in rs { out.push(.Failed { why: why.clone(), unknown }) }
+    out
+}
+
+const LOCK: str = "SELECT last_ts FROM deployments WHERE id = $$1 FOR UPDATE"
+const LOG_AFTER: str = "SELECT ts, keys FROM commits WHERE dep = $$1 AND ts > $$2 ORDER BY ts LIMIT $$3"
+const PUT_DOCS: str = "INSERT INTO docs SELECT $$1, t, i, s, b FROM unnest($$2::int[], $$3::bytea[], $$4::bigint[], $$5::text[]) AS u(t, i, s, b)"
+const PUT_IDX: str = "INSERT INTO idx SELECT $$1, x, k, s, t, i FROM unnest($$2::int[], $$3::bytea[], $$4::bigint[], $$5::int[], $$6::bytea[]) AS u(x, k, s, t, i)"
+const PUT_COMMITS: str = "INSERT INTO commits (dep, ts, token, keys) SELECT $$1, s, t, k FROM unnest($$2::bigint[], $$3::uuid[], $$4::bytea[]) AS u(s, t, k)"
+const SET_CLOCK: str = "UPDATE deployments SET last_ts = $$2 WHERE id = $$1"
+/// Read committed, whatever the server's default is: the log must be read as it is once the lock is
+/// ours, not as it was when the transaction began.
+const BEGIN: str = "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE"
+
+/// One try. `fates` is filled in before anything is sent that could make it true.
+priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fails { Trouble } {
+    let dep = rs[0].dep
+    let oldest = std.u64.MAX
+    for r in rs { oldest = std.num.min(oldest, r.begin) }
+    let first = new_batch()
+    add(mut first, BEGIN, [])
+    add(mut first, LOCK, [int(dep)])
+    let after = known_to(c.node, dep, oldest)
+    add(mut first, LOG_AFTER, [int(dep), int(after), int(MAX_LOG_ROWS + 1)])
+    let seen = before_commit(mut c, move first)?
+    if seen[1].rows.len() == 0 { roll_back(mut c); fail Trouble { why: "no such deployment", sent: false, again: false } }
+    let last = num(seen[1], 0, 0)
+    let log = log_rows(seen[2])
+    if log.len() <= MAX_LOG_ROWS { learn(c.node, dep, after, last, move log) }
+    let ts = last
+    let group = Group.new()
+    let accepted: Vec<u64> = []
+    for i in 0..rs.len() {
+        let clash: Option<str> = match judge(c.node, dep, rs[i].begin, last, rs[i].reads) { .Clean => .None, .Touched(t) => .Some(t), .Unsure => .Some("") }
+        // The group behaves as if its commits had come one after another.
+        for j in accepted { if clash is .None { clash = touched_range(rs[j].keys, rs[i].reads) } }
+        if clash is .Some(table) {
+            fates.push(.Conflict(table.clone()))
+            continue
+        }
+        ts = std.num.max(ts + 1, rs[i].wall)
+        group.add(rs[i], ts)
+        accepted.push(i)
+        fates.push(.Done(ts))
+    }
+    if accepted.len() == 0 { roll_back(mut c); return }
+    let second = new_batch()
+    add(mut second, PUT_DOCS, [int(dep), array(group.doc_tablets), array(group.doc_ids), array(group.doc_ts), array(group.doc_bodies)])
+    add(mut second, PUT_IDX, [int(dep), array(group.ixs), array(group.entry_keys), array(group.entry_ts), array(group.entry_tablets), array(group.entry_ids)])
+    add(mut second, PUT_COMMITS, [int(dep), array(group.ts), array(group.tokens), array(group.keys)])
+    add(mut second, SET_CLOCK, [int(dep), int(ts)])
+    add(mut second, "COMMIT", [])
+    let _ = try { send(mut c, move second)? } catch { e => {
+        // Every statement comes before the COMMIT, so a refusal means it was never reached. Silence
+        // means nothing at all.
+        let sent = lost(e)
+        if !sent { roll_back(mut c) }
+        fail Trouble { why: "$e", sent, again: transient(e) }
+    } }
+    let ours: Vec<LogEntry> = []
+    let at = last
+    for j in accepted {
+        at = std.num.max(at + 1, rs[j].wall)
+        ours.push(LogEntry { ts: at, keys: rs[j].keys.clone() })
+    }
+    learn(c.node, dep, last, ts, move ours)
+}
+
+/// Runs statements that change nothing yet: if they fail, nothing happened.
+priv fn before_commit(mut c: Db, move b: Batch) -> Vec<pg.QueryResult> needs { Io } fails { Trouble } {
+    let down: Option<pg.Error> = try { revive(mut c)?; .None } catch { e => .Some(e) }
+    if down is .Some(e) {
+        drop_batch(move b)
+        fail Trouble { why: "$e", sent: false, again: lost(e) || transient(e) }
+    }
+    try { send(mut c, move b)? } catch { e => {
+        if !lost(e) { roll_back(mut c) }
+        fail Trouble { why: "$e", sent: false, again: lost(e) || transient(e) }
+    } }
+}
+
+/// Leaves the transaction. A connection that cannot even do that is replaced, which has the same effect.
+priv fn roll_back(mut c: Db) needs { Io } {
+    if c.broken { return }
+    let failed: Option<pg.Error> = try { let _ = c.conn.simple_query("ROLLBACK")?; .None } catch { e => .Some(e) }
+    c.broken = failed is .Some(_)
+}
+
+/// Whether the group whose COMMIT got lost was committed. `None` when it cannot be found out.
+/// The lost connection may still be working on it. It holds the deployment's lock while it does, so
+/// taking that lock first makes the answer final.
+priv fn outcome_of(mut c: Db, rs: [Request], fates: [Fate]) -> Option<bool> needs { Io } {
+    let give_up = std.sys.Clock.now() + 3 * COMMIT_PATIENCE_NS
+    let at = 0u64
+    while at + 1 < fates.len() && !(fates[at] is .Done(_)) { at += 1 }
+    let tries = 0u64
+    while std.sys.Clock.now() < give_up {
+        let b = new_batch()
+        add(mut b, BEGIN, [])
+        add(mut b, LOCK, [int(rs[at].dep)])
+        add(mut b, "SELECT ts FROM commits WHERE dep = $$1 AND token = $$2", [int(rs[at].dep), pg.Uuid.from_bytes(rs[at].token).to_param()])
+        let found: Result<bool, Trouble> = try { .Ok(before_commit(mut c, move b)?[2].rows.len() > 0) } catch { t => .Err(t) }
+        if found is .Ok(yes) {
+            roll_back(mut c)
+            return .Some(yes)
+        }
+        pause(tries)
+        tries += 1
+    }
+    .None
+}
+
+/// The columns of a group's inserts.
+priv struct Group {
+    doc_tablets: std.bytes.Bytes
+    doc_ids: std.bytes.Bytes
+    doc_ts: std.bytes.Bytes
+    doc_bodies: std.bytes.Bytes
+    ixs: std.bytes.Bytes
+    entry_keys: std.bytes.Bytes
+    entry_ts: std.bytes.Bytes
+    entry_tablets: std.bytes.Bytes
+    entry_ids: std.bytes.Bytes
+    ts: std.bytes.Bytes
+    tokens: std.bytes.Bytes
+    keys: std.bytes.Bytes
+}
+
+priv fn Group.new() -> Group {
+    Group {
+        doc_tablets: std.bytes.Bytes.new(), doc_ids: std.bytes.Bytes.new(), doc_ts: std.bytes.Bytes.new(), doc_bodies: std.bytes.Bytes.new()
+        ixs: std.bytes.Bytes.new(), entry_keys: std.bytes.Bytes.new(), entry_ts: std.bytes.Bytes.new(), entry_tablets: std.bytes.Bytes.new(), entry_ids: std.bytes.Bytes.new()
+        ts: std.bytes.Bytes.new(), tokens: std.bytes.Bytes.new(), keys: std.bytes.Bytes.new()
+    }
+}
+
+priv fn Group.add(mut g: Group, r: Request, ts: u64) {
+    join(mut g.doc_tablets, r.doc_tablets, r.docs)
+    join(mut g.doc_ids, r.doc_ids, r.docs)
+    join(mut g.doc_bodies, r.doc_bodies, r.docs)
+    for _i in 0..r.docs { join(mut g.doc_ts, "$ts", 1) }
+    join(mut g.ixs, r.ixs, r.entries)
+    join(mut g.entry_keys, r.entry_keys, r.entries)
+    join(mut g.entry_tablets, r.entry_tablets, r.entries)
+    join(mut g.entry_ids, r.entry_ids, r.entries)
+    for _i in 0..r.entries { join(mut g.entry_ts, "$ts", 1) }
+    join(mut g.ts, "$ts", 1)
+    join(mut g.tokens, pg.Uuid.from_bytes(r.token).to_text(), 1)
+    join(mut g.keys, array_inside(byteas_text([r.keys.clone()])), 1)
+}
+
+/// Adds `n` array elements to an array's inside.
+priv fn join(mut out: std.bytes.Bytes, part: str, n: u64) {
+    if n == 0 { return }
+    if out.len() > 0 { out.push_byte(',') }
+    out.push_str(part)
+}
+
+priv fn array(inside: std.bytes.Bytes) -> pg.Param { pg.Param.text("{${std.text.from_utf8_lossy(inside)}}") }

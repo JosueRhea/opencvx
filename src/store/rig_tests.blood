@@ -1,0 +1,87 @@
+/// A database of its own for each test that needs one.
+namespace blod.store
+
+const SERVER: str = "postgres://blod@127.0.0.1:54329/"
+const T: u32 = 16
+const BY_G: u32 = 17
+
+/// Metadata of one table `t` with an index on `g`.
+priv fn rig_meta(dep: u64) -> Meta fails { blod.BadValue } {
+    let raw = blod.Val.parse("{\"next\":{\"ix\":18,\"tablet\":17,\"number\":10002},\"env\":{},\"components\":{\"\":{\"bundle\":\"\",\"tables\":{\"t\":{\"tablet\":16,\"number\":10001,\"indexes\":{\"by_g\":{\"type\":\"database\",\"fields\":[\"g\"],\"ix\":17}}}}}}}")?
+    Meta.read(dep, raw, 1)
+}
+
+/// Creates a database and returns its address. Databases that crashed tests left are dropped.
+priv fn rig() -> str needs { Io, std.sys.Fs } fails { blod.StoreError } {
+    let salt = std.bytes.load_u32_le(new_token()?, 0)
+    let c = connect("${SERVER}postgres")?
+    let now = (std.time.wall_ns() / 1_000_000_000).to_u64()
+    let name = "blod_store_${now}_$salt"
+    let made = try {
+        let old = query(mut c, "SELECT datname FROM pg_database WHERE datname LIKE 'blod\\_store\\_%'", [])?
+        for i in 0..old.rows.len() {
+            let parts = cell(old, i, 0).split("_")
+            if parts.len() > 2 && (std.num.parse_u64(parts[2]) ?? now) + 600 < now {
+                let _ = query(mut c, "DROP DATABASE IF EXISTS ${cell(old, i, 0)} WITH (FORCE)", [])?
+            }
+        }
+        let _ = execute(mut c, "CREATE DATABASE $name", [])?
+        true
+    } catch { _e => false }
+    c.close()
+    if !made { fail blod.StoreError { why: "cannot create a database", unknown: false } }
+    let url = "$SERVER$name"
+    let d = connect(url)?
+    let sql = std.sys.Fs.read_text("sql/schema.sql") ?? ""
+    let ready = try { prepare(mut d, sql)?; true } catch { _e => false }
+    d.close()
+    if !ready { fail blod.StoreError { why: "cannot prepare", unknown: false } }
+    url
+}
+
+priv fn drop_rig(url: str) needs { Io } fails { blod.StoreError } {
+    let c = connect("${SERVER}postgres")?
+    let done = try { let _ = query(mut c, "DROP DATABASE IF EXISTS ${url[SERVER.len()..]} WITH (FORCE)", [])?; Option<blod.StoreError>.None } catch { e => .Some(e) }
+    c.close()
+    if done is .Some(e) { fail e }
+}
+
+priv fn doc_id(k: u64) -> blod.DocId {
+    let id = blod.DocId { table: 10001, raw: [0u8; 16] }
+    id.raw[0] = (k & 255).to_u8()
+    id.raw[1] = (k >> 8 & 255).to_u8()
+    id
+}
+
+priv fn a_doc(k: u64, g: u64, n: u64) -> blod.Val {
+    let d = blod.Val.empty_obj()
+    d.set("_id", .Some(.Str(doc_id(k).encode())))
+    d.set("g", .Some(.Num(g.to_f64())))
+    d.set("n", .Some(.Num(n.to_f64())))
+    d
+}
+
+priv fn put_doc(k: u64, old: Option<blod.Val>, new: Option<blod.Val>) -> blod.DocWrite {
+    blod.DocWrite { tablet: T, id: doc_id(k), old: old.clone(), new: new.clone() }
+}
+
+priv fn point(k: u64) -> blod.KeyRange {
+    let lo = id_key(T, doc_id(k).encode())
+    let hi = lo.clone()
+    hi.push(0xff)
+    blod.KeyRange { ix: IX_BY_ID, lo, hi: .Some(hi) }
+}
+
+priv fn groups(lo: u64, hi: u64) -> blod.KeyRange {
+    let a = std.bytes.Bytes.new()
+    blod.push_key(mut a, .Some(blod.Val.Num(lo.to_f64())))
+    let b = std.bytes.Bytes.new()
+    blod.push_key(mut b, .Some(blod.Val.Num(hi.to_f64())))
+    blod.KeyRange { ix: BY_G, lo: a.into_vec(), hi: .Some(b.into_vec()) }
+}
+
+/// Commits `writes` having read `reads` at `begin`.
+priv fn put_all(mut c: Db, meta: Meta, begin: u64, reads: [blod.KeyRange], writes: [blod.DocWrite]) -> u64 needs { Io } fails { blod.StoreError, blod.Conflict } {
+    let txn = blod.Txn { dep: meta.dep, begin, reads: reads.to_vec(), writes: writes.to_vec() }
+    commit(mut c, txn, entries_of(meta, writes), std.time.wall_ns().to_u64(), new_token()?)?
+}
