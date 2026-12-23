@@ -41,10 +41,13 @@ are not enough, nodes keep trying for 20 seconds, and then requests fail.
 ## Memory
 
 - A fresh node has 45 MB, and grows by about **20 MB per worker** as they get to work.
-- Functions can need much more: each may use 96 MB of JavaScript heap at a time, and a worker keeps up to 8 warm contexts. A search
+- Functions can need much more: each may use 96 MB of JavaScript heap at a time. Threads keep up to 3 warm contexts each, together no more
+  than a quarter of the node's memory and 2.5 GB. Waiting actions may take another quarter, up to 1.4 GB. A search
   index is kept in memory too, up to 1 GB for all of them. During the conformance suite, with many apps and large values, a node
   with 10 workers reached 2.9 GB on Linux. Running the same load again and again, it levels off: these are caches, not a leak.
-- So give a node **2 GB plus 100 MB per worker**, and an alarm before that. A node that the kernel kills loses no acknowledged write, but every
+- A context of a large app (13 MB of code, 9 MB of metadata) takes 30 to 100 MB. With 10 workers it needs **at least 4 GB**, and 8 GB so that all
+  threads stay warm.
+- So give a node **2 GB plus 100 MB per worker**, for large apps twice that, and an alarm before that. A node that the kernel kills loses no acknowledged write, but every
   client has to reconnect.
 
 ## The ceiling of one deployment

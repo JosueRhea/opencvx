@@ -36,11 +36,15 @@ rented server (16 cores of an AMD Genoa, 32 GB). Both got the same calls. While 
 | 2,326 mutations | | 2,165 the same; the rest differs in times, warnings, random values and what follows from them, except for two records (below) |
 | First call of a query, median | 337 ms | 368 ms |
 | The same again, from the cache | 2.3 ms | 2.8 ms |
-| Different queries, 12 at a time | 20.4 per second | 18.7 per second |
-| 60 actions at once | 11 to 15 s | 13 to 23 s |
+| Different queries, 12 at a time | 20.5 per second | 20.8 per second |
+| 60 actions at once | 11 to 15 s | 11 to 16 s |
 
 - The import shared the machine with the other one for about half of the time, so these two numbers are rough.
 - **Two of the records differ for a reason that is not proven:** a total that one of the servers had updated and the other had not. Actions that failed
   without internet probably caused it.
-- **After a restart** a node has to load a large app again: its first calls take about 4 seconds, the first text search about 6.
-- blod needs much more memory for such an app than for small ones ([capacity.md](capacity.md#memory)).
+- **After a restart** a node has to load a large app again: its first calls take about 4 seconds. The first text search of the
+  largest index took about 6, and does again when nobody has searched it for some minutes.
+- **Memory:** after these tests the node with 32 GB around it held 3.4 GB, and one that was given 4 GB held 2.7 GB and answered 13 to 19 of
+  those queries per second ([capacity.md](capacity.md#memory)).
+- **Many sessions at once:** on this server, while one deployment opened 2,000 sessions, the slowest 1 % of the calls of
+  another one took 0.2 to 0.4 seconds, and once 0.8. The test wants 0.25, which it gets on a laptop.
