@@ -5,6 +5,7 @@ import { httpRoutes } from "./httpx";
 import { filesRoutes } from "./filesRoutes";
 import { innerHttp as authInner, quietHttp as authQuiet, whoHttp as authWho } from "./auth";
 import { routes as runtimeRoutes } from "./runtimeRoutes";
+import { page as opsPage } from "./ops";
 
 const http = httpRouter();
 http.route({ path: "/hello", method: "GET", handler: httpAction(async (_, req) => new Response("hi " + new URL(req.url).searchParams.get("who"))) });
@@ -35,4 +36,6 @@ for (const [method, path, handler] of runtimeRoutes) http.route({ path, method: 
 http.route({ path: "/auth/who", method: "GET", handler: authWho });
 http.route({ path: "/auth/inner", method: "GET", handler: authInner });
 http.route({ path: "/auth/quiet", method: "GET", handler: authQuiet });
+http.route({ path: "/ops/page", method: "GET", handler: opsPage });
+http.route({ pathPrefix: "/ops/under/", method: "POST", handler: opsPage });
 export default http;
