@@ -155,3 +155,27 @@ test "nothing a client writes traps a reader" (seed: u64) {
         let _ = try { query_by_get(r)?.body.len() } catch { blod.ApiError { .. } => 0 }
     }
 }
+
+/// How a client is taken: its name, its version, and whether it can join chunks, or why it is refused.
+priv fn verdict(header: str, in_path: Option<str>) -> str {
+    let headers: Vec<(str, str)> = []
+    if header != "" { headers.push(("convex-client", header.clone())) }
+    let r = request("GET", "/api/sync", headers)
+    try {
+        let c = client_of(r, in_path)?
+        match c.age() { .Some(a) => "${a.0}: ${a.1}", .None => "${c.name} ${c.version} ${c.joins_chunks()}" }
+    } catch { blod.ApiError { code, message, .. } => "$code: $message" }
+}
+
+test "clients are recognized or turned away" {
+    assert verdict("", .None) == "unknown unknownversion false"
+    assert verdict("", .Some("1.52.0")) == "npm 1.52.0 true"
+    assert verdict("", .Some("1.28.0")) == "npm 1.28.0 true"
+    assert verdict("", .Some("1.28.0-alpha.1")) == "npm 1.28.0-alpha.1 false"
+    assert verdict("npm-cli-1.30.0-beta.2", .Some("0.1.0")) == "npm-cli 1.30.0-beta.2 false"
+    assert verdict("My-Client-what", .None) == "my Client-what false"
+    assert verdict("", .Some("not-a-version")) == "InvalidClientVersion: Failed to parse client version: unexpected character 'n' while parsing major version number"
+    assert verdict("", .Some("1.0")) == "InvalidClientVersion: Failed to parse client version: unexpected end of input while parsing minor version number"
+    assert verdict("", .Some("0.19.1")) == "Unsupported: The Convex npm package at version 0.19.1 is no longer supported. Update your Convex npm version with `npx convex update` or `npm update`."
+    assert verdict("", .Some("0.19.2")) == "npm 0.19.2 false"
+}

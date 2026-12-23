@@ -138,7 +138,7 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
         "/instance_name" => .Some(answer(200, TEXT, f.find(hub, mut c, r, .None)?.name))
         "/echo" => { echo(hub, r); .None }
         "/http/**" | "/**" => { run_action(hub, mut k, mut c, mut f, r)?; .None }
-        "/api/sync" | "/api/{}/sync" => { upgrade(hub, mut c, mut f, r)?; .None }
+        "/api/sync" | "/api/{}/sync" => { upgrade(hub, mut c, mut f, r, cl)?; .None }
         "/api/query" => if r.method == "POST" { call_function(hub, mut k, mut c, mut f, r, cl, .Query, false, done)? } else { .Some(query_by_get(r)?) }
         "/api/mutation" => call_function(hub, mut k, mut c, mut f, r, cl, .Mutation, false, done)?
         "/api/action" => call_function(hub, mut k, mut c, mut f, r, cl, .Action, false, done)?
@@ -284,7 +284,7 @@ priv fn echo(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock } {
 const MAX_SESSIONS_OF_ONE: u64 = 10_000
 
 /// Starts a sync session.
-priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, cl: Client) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
     if !r.lists("connection", "upgrade") { fail bad("InvalidConnectionHeader", "Connection header did not include upgrade") }
     if !r.lists("upgrade", "websocket") { fail bad("InvalidUpgradeHeader", "Upgrade header did not include websocket") }
     if !((r.header("sec-websocket-version") ?? "") == "13") { fail bad("InvalidWebSocketVersionHeader", "Sec-WebSocket-Version header did not include 13") }
@@ -306,10 +306,8 @@ priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.
     let offer = r.header("sec-websocket-extensions") ?? ""
     let deflate = offer == "permessage-deflate" || offer == "permessage-deflate; client_max_window_bits"
     if deflate { head.add("sec-websocket-extensions", "permessage-deflate") }
-    let told: Option<str> = match r.header("convex-client") { .Some(h) => .Some(h.to_owned()), .None => .None }
-    let client = blod.sync.client_of(told, blod.sync.sync_path(r.path()) ?? .None)?
     let id = std.Uuid.v4() ?? fail internal()
-    let session: Option<blod.sync.Session> = .Some(blod.sync.Session.new(conn, dep, std.Uuid.text(id), client.joins_chunks(), origin_of(r)))
+    let session: Option<blod.sync.Session> = .Some(blod.sync.Session.new(conn, dep, std.Uuid.text(id), cl.joins_chunks(), origin_of(r)))
     hub.slots.with({ mut slots => slots.insert(conn, blod.Slot { inbox: [], busy: false, dep, session: std.mem.replace(mut session, .None) }) })
     hub.send(.Upgrade { conn, head, deflate })
 }
