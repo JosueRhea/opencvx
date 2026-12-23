@@ -2034,8 +2034,9 @@ std::atomic<size_t> g_code{0}, g_memory{0};
 // The thread inside V8 has room of its own, so the one isolate that it uses again and again for what
 // never waits does not count with those that do. If it did, a dozen busy threads with a large app would
 // fill `max_memory`, and each run would end with a collection that forgets all compiled code. There are
-// limits to this too: many threads, or a small machine.
-constexpr size_t kMaxWarm = size_t{3} << 29;
+// limits to this too: many threads, or a small machine. What only comes back from an action gets no more
+// than half, so that the threads for queries and mutations always find room.
+constexpr size_t kMaxWarm = size_t{2560} << 20;
 std::atomic<size_t> g_warm{0};
 thread_local uint64_t t_warm = 0;
 
@@ -2047,9 +2048,9 @@ void count(Runner* r, size_t code, size_t memory) {
 }
 
 // Makes `r` the warm isolate of this thread if it has none, or lets it count with the others.
-void set_warm(Runner* r, bool warm) {
+void set_warm(Runner* r, bool warm, bool idle = false) {
   static const size_t most = std::min(kMaxWarm, machine_memory() / 4);
-  if (warm && t_warm != r->number && (t_warm || g_warm + r->memory > most)) warm = false;
+  if (warm && t_warm != r->number && (t_warm || g_warm + r->memory > (idle ? most / 2 : most))) warm = false;
   if (warm) t_warm = r->number; else if (t_warm == r->number) t_warm = 0;
   if (warm == r->warm) return;
   (r->warm ? g_warm : g_memory) -= r->memory;
@@ -2359,8 +2360,9 @@ void jsx_free(int64_t h) {
 // Whether there is room for the native code of another run that may wait for long.
 int32_t jsx_room() { return g_code < kMaxCode; }
 
-// Whether it is the warm isolate of its thread, which keeps it.
-int32_t jsx_warm(int64_t h) { return reinterpret_cast<Runner*>(h)->warm; }
+// Whether its thread keeps an isolate that has ended: 2 if it is the warm one, 1 if there is plenty of room.
+// Idle ones that count with the waiting actions would take their room for ever.
+int32_t jsx_keep(int64_t h) { return reinterpret_cast<Runner*>(h)->warm ? 2 : g_memory < max_memory() / 4; }
 
 // The bytes an isolate holds. Without one: 1 if those that count together hold so much that no more may
 // begin, 2 if one has to go.
@@ -2441,7 +2443,7 @@ void jsx_end(int64_t h) {
   Entered entered(r->iso);
   if (!death(r)) keep_code(r);
   reset_run(r);
-  if (!r->warm) set_warm(r, true);
+  if (!r->warm) set_warm(r, true, true);
 }
 
 uint64_t jsx_out_len(int64_t h) { return reinterpret_cast<Runner*>(h)->out.size(); }

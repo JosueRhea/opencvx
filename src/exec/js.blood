@@ -13,7 +13,7 @@ pub shareable extern service Jsx {
     /// begin, 2 if one has to go.
     fn held(h: i64) -> u64 = "jsx_held"
     /// Whether this thread keeps the isolate for its next run, whatever all of them hold.
-    fn warm(h: i64) -> i32 = "jsx_warm"
+    fn keep(h: i64) -> i32 = "jsx_keep"
     fn free(h: i64) = "jsx_free"
     fn begin(h: i64, bundle: [u8], init: [u8], cpu_ms: u64, tag: u64) -> i32 = "jsx_begin"
     fn event(h: i64, kind: i32, id: i64, text: [u8], bytes: [u8]) -> i32 = "jsx_event"
@@ -119,5 +119,7 @@ priv fn pool_take(mut p: Pool) -> i64 needs { Jsx } {
 
 priv fn pool_give(mut p: Pool, h: i64, healthy: bool) needs { Jsx } {
     Jsx.end(h)
-    if healthy && p.idle.len() < MAX_IDLE && Jsx.room() != 0 && (Jsx.warm(h) != 0 || Jsx.held(0) == 0) { p.idle.push(h) } else { Jsx.free(h) }
+    let keep = if healthy && p.idle.len() < MAX_IDLE && Jsx.room() != 0 { Jsx.keep(h) } else { 0 }
+    // The warm one goes on top. Any other would be used in its place, and lose its compiled code each time.
+    if keep == 2 { p.idle.push(h) } else if keep == 1 { try { p.idle.insert(0, h)? } catch { NotFound { .. } => Jsx.free(h) } } else { Jsx.free(h) }
 }

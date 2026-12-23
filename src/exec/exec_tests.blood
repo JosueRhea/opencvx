@@ -144,17 +144,23 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             let (a, b) = (Jsx.new(HEAP_MB), Jsx.new(HEAP_MB))
             let _ = Jsx.begin(a, "warm", init_text("query", "[]", t, "", ""), 1000, 0)
             let _ = Jsx.begin(b, "warm", init_text("query", "[]", t, "", ""), 1000, 0)
-            assert Jsx.warm(a) == 1 && Jsx.warm(b) == 0
+            assert Jsx.keep(a) == 2 && Jsx.keep(b) != 2
             Jsx.end(b)
             Jsx.end(a)
-            assert Jsx.warm(a) == 1 && Jsx.warm(b) == 0
+            assert Jsx.keep(a) == 2 && Jsx.keep(b) != 2
             let _ = Jsx.begin(a, "warm", init_text("action", "[]", t, "", ""), 1000, 7)
-            assert Jsx.warm(a) == 0
+            assert Jsx.keep(a) != 2
             Jsx.end(b)
-            assert Jsx.warm(b) == 1
-            Jsx.free(b)
+            assert Jsx.keep(b) == 2
             Jsx.end(a)
-            assert Jsx.warm(a) == 1
+            assert Jsx.keep(a) != 2
+            let pool = Pool.new()
+            pool_give(mut pool, b, true)
+            pool_give(mut pool, a, true)
+            // What an action leaves behind does not take the place of the warm one.
+            assert pool_take(mut pool) == b
+            assert pool_take(mut pool) == a
+            Jsx.free(b)
             Jsx.free(a)
         }
         .Litter => {
