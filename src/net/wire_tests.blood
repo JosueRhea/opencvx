@@ -1,0 +1,250 @@
+namespace blod.net
+
+/// Everything a reader makes of `input` when it comes in pieces ending at `cuts`, as one string.
+priv fn read_all(input: [u8], cuts: Vec<u64>) -> str {
+    let r = Reader.new()
+    let out = std.bytes.Bytes.new()
+    let body = std.bytes.Bytes.new()
+    let from = 0u64
+    for i in 0..cuts.len() + 1 {
+        let to = if i < cuts.len() { std.num.min(std.num.max(cuts[i], from), input.len()) } else { input.len() }
+        let piece = input[from..to]
+        let at = 0u64
+        loop {
+            match r.step(piece, mut at) {
+                .More => {
+                    assert at == piece.len()
+                    break
+                }
+                .Head(q) => {
+                    out.push_str("${q.method} ${q.target}${if q.http10 { " 1.0" } else { "" }}${if q.keep_alive { "" } else { " close" }}${if q.chunked { " chunked" } else { "" }} ${q.length ?? 0}")
+                    for h in q.headers { out.push_str(" [${h.name}=${h.value}]") }
+                }
+                .Body { from, to } => {
+                    assert from < to && to <= piece.len()
+                    body.push_bytes(piece[from..to])
+                }
+                .End => {
+                    out.push_str(" {")
+                    out.push_bytes(body)
+                    out.push_str("}\n")
+                    body.clear()
+                }
+                .Bad(status) => {
+                    // How much of a broken body came through depends on the pieces, its end does not.
+                    out.push_str(" bad $status")
+                    return out.into_str_lossy()
+                }
+            }
+        }
+        from = to
+    }
+    out.push_str(" + ${body.len()}")
+    out.into_str_lossy()
+}
+
+priv fn whole(input: str) -> str { read_all(std.bytes.of_str(input), []) }
+
+test "requests follow each other" {
+    let got = whole("\r\nGET /a?b=c#d HTTP/1.1\r\nHost: x\r\nX-A:  y \t\r\n\r\nPOST http://h/p HTTP/1.1\nContent-Length: 3\n\nabcGET http://h HTTP/1.0\r\n\r\n")
+    assert got == "GET /a?b=c 0 [host=x] [x-a=y] {}\nPOST /p 3 [content-length=3] {abc}\nGET / 1.0 close 0 {}\n + 0"
+}
+
+test "chunks, their extensions and trailers" {
+    let got = whole("POST / HTTP/1.1\r\nTransfer-Encoding: gzip, Chunked\r\n\r\n3;a=\"b\"\r\nabc\r\n0A \r\n0123456789\r\n0\r\nX: y\r\n\r\nGET / HTTP/1.1\r\n\r\n")
+    assert got == "POST / chunked 0 [transfer-encoding=gzip, Chunked] {abc0123456789}\nGET / 0 {}\n + 0"
+}
+
+test "ambiguous framing is refused, or ends the connection" {
+    let p = "POST / HTTP/1.1\r\n"
+    for bad in ["Content-Length: 3\r\nContent-Length: 4", "Content-Length: 3, 3", "Content-Length: +3", "Content-Length: 0x3", "Content-Length:", "Content-Length: 18446744073709551616", "Transfer-Encoding: gzip", "Transfer-Encoding: chunked, identity", "Transfer-Encoding: chunked\r\nTransfer-Encoding: x", "Content-Length : 3", "X: a\r\n b: c", " X: a", ": a", "X", "X: a\rb", "X: \0"] {
+        assert whole("$p$bad\r\n\r\n").ends_with(" bad 400")
+    }
+    assert whole("${p}Content-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n").starts_with("POST / close chunked 0")
+    assert whole("POST / HTTP/1.0\r\nTransfer-Encoding: chunked\r\n\r\n") == " bad 400"
+    assert whole("${p}Content-Length: 1\r\nContent-Length: 1\r\n\r\na").starts_with("POST / 1")
+}
+
+test "broken chunks" {
+    for bad in ["\r\n", "x\r\n", "1\n", "1 1\r\n", "-1\r\n", "11111111111111111\r\n", "1\r\nab\r\n", "1\r\na\n", "1\r\na\rb", "1;\n"] {
+        assert whole("POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n$bad").ends_with(" bad 0")
+    }
+}
+
+test "limits" {
+    let many = "GET / HTTP/1.1\r\n${"X: y\r\n".repeat(100)}"
+    assert whole("$many\r\n").ends_with("{}\n + 0")
+    assert whole("${many}X: y\r\n\r\n") == " bad 431"
+    assert whole("GET /${"a".repeat(65534)} HTTP/1.1\r\n\r\n") == " bad 414"
+    assert whole("GET / HTTP/1.1\r\nX: ${"a".repeat(600_000)}") == " bad 431"
+}
+
+test "a head says only what one line can hold" {
+    let h = Head.new(299)
+    h.add("X-A", "1")
+    h.add("X-B", "1\r\nSet-Cookie: a")
+    h.add("X C", "1")
+    h.add("Content-Length", "9")
+    h.add("Connection", "close")
+    let out = std.bytes.Bytes.new()
+    push_head(mut out, h, .Length(4), false, "", "now")
+    assert out.to_str()? == "HTTP/1.1 299 <none>\r\nX-A: 1\r\ncontent-length: 4\r\ndate: now\r\n\r\n"
+    assert http_date(std.time.Timestamp { ns: 784_111_777_000_000_000 }) == "Sun, 06 Nov 1994 08:49:37 GMT"
+}
+
+// ---- WebSocket --------------------------------------------------------------------------------
+
+priv fn client_frame(b0: u8, data: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = [b0]
+    if data.len() < 126 { out.push(0x80 | data.len().to_u8()) } else if data.len() < 65536 {
+        out.push(0xfe)
+        out.push_u16_be(data.len().to_u16())
+    } else {
+        out.push(0xff)
+        out.push_u64_be(data.len())
+    }
+    let mask: [u8; 4] = [1, 2, 3, 250]
+    out.push_bytes(mask)
+    for i in 0..data.len() { out.push(data[i] ^ mask[i & 3]) }
+    out
+}
+
+priv fn frames_all(input: [u8], cuts: Vec<u64>, deflate: bool) -> str {
+    let f = Frames.new(deflate)
+    let out = std.bytes.Bytes.new()
+    let from = 0u64
+    for i in 0..cuts.len() + 1 {
+        let to = if i < cuts.len() { std.num.min(std.num.max(cuts[i], from), input.len()) } else { input.len() }
+        let at = 0u64
+        loop {
+            match f.step(input[from..to], mut at) {
+                .More => {
+                    assert at == to - from
+                    break
+                }
+                .Text(text) => out.push_str("text $text|")
+                .Ping(data) => out.push_str("ping ${data.len()}|")
+                .Pong => out.push_str("pong|")
+                .Close { code, reason } => out.push_str("close $code $reason|")
+                .Bad => {
+                    out.push_str("bad")
+                    return out.into_str_lossy()
+                }
+            }
+        }
+        from = to
+    }
+    out.into_str_lossy()
+}
+
+priv fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for p in parts { out.push_bytes(p) }
+    out
+}
+
+test "messages, fragments and control frames" {
+    let long = "x".repeat(70_000)
+    let input = joined([client_frame(0x81, "one"), client_frame(1, "tw"), client_frame(0x89, "p"), client_frame(0, ""), client_frame(0x80, "o"), client_frame(0x81, std.bytes.of_str(long)), client_frame(0x8a, ""), client_frame(0x88, [3])])
+    let got = frames_all(input, [], false)
+    assert got == "text one|ping 1|text two|text $long|pong|bad"
+    assert frames_all(joined([client_frame(0x88, [3, 233, 'b'])]), [], false) == "close 1001 b|"
+    assert frames_all(client_frame(0x88, []), [], false) == "close 0 |"
+}
+
+test "frames that break a rule" {
+    for bad in [client_frame(0xc1, "a"), client_frame(0xa1, "a"), client_frame(0x83, "a"), client_frame(0x82, "a"), client_frame(9, "a"), client_frame(0x89, std.bytes.of_str("x".repeat(126))), client_frame(0x80, "a"), joined([client_frame(1, "a"), client_frame(0x81, "a")]), client_frame(0x81, [0xff, 0xfe]), [0x81, 1, 'a'], [0x81, 0xff, 0, 0, 1, 0, 0, 0, 0, 0, 1, 2, 3, 4], client_frame(0x88, [3])] {
+        assert frames_all(bad, [], false) == "bad"
+    }
+    assert !may_close_with(1005) && !may_close_with(1004) && !may_close_with(2999) && may_close_with(1000) && may_close_with(4000)
+}
+
+/// What a compressor that ends every message with a flush sends: `a`, then a reference back to it.
+test "compressed messages may refer to earlier ones" {
+    // Stored blocks and one fixed-code match, written by hand: "abcabc", then the same six again from history.
+    let first: [u8; 12] = [0x00, 6, 0, 0xf9, 0xff, 'a', 'b', 'c', 'a', 'b', 'c', 0x00]
+    let second = history_match()
+    assert frames_all(joined([client_frame(0xc1, first), client_frame(0xc1, second)]), [], true) == "text abcabc|text abcabc|"
+    assert frames_all(client_frame(0xc1, second), [], true) == "bad"
+}
+
+/// A fixed-code block holding one match of length 6 at distance 6, flushed.
+priv fn history_match() -> [u8; 4] {
+    // BFINAL 0, BTYPE 01, length code 260 (0000100), distance code 4 (00100) + 1 extra bit 1, end of block, flush header.
+    let bits: [u8; 26] = [0, 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    let out: [u8; 4] = [0, 0, 0, 0]
+    for i in 0..bits.len() { if bits[i] == 1 { out[i / 8] = out[i / 8] | (1u8 << (i % 8).to_u8()) } }
+    out
+}
+
+// ---- Fuzzing ----------------------------------------------------------------------------------
+
+/// Damages bytes the way clients and attackers do: mostly right, wrong in a few places.
+priv fn damage(mut g: std.rand.Rng, mut b: Vec<u8>, words: [str]) {
+    for i in 0..g.below(4) {
+        let at = g.below(b.len() + 1)
+        match g.below(6) {
+            0 => if at < b.len() { b[at] = g.below(256).to_u8() }
+            1 => if at < b.len() { b[at] = b[at] ^ (1u8 << g.below(8).to_u8()) }
+            2 => b.truncate(at)
+            3 => {
+                let n = std.num.min(g.below(9), b.len() - at)
+                let tail = b.view_of()[at + n..].to_vec()
+                b.truncate(at)
+                b.push_bytes(tail)
+            }
+            4 => {
+                let tail = b.view_of()[at..].to_vec()
+                b.truncate(at)
+                b.push_str(words[g.below(words.len())])
+                b.push_bytes(tail)
+            }
+            _ => {
+                let copy = b.view_of()[at..].to_vec()
+                b.push_bytes(copy)
+            }
+        }
+    }
+}
+
+priv fn cuts(mut g: std.rand.Rng, len: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let at = 0u64
+    let most = 1 + g.below(40)
+    while at < len && out.len() < 400 {
+        at += 1 + g.below(most)
+        out.push(at)
+    }
+    out
+}
+
+test "any bytes, in any pieces, read the same" (seed: u64) {
+    let g = std.rand.seeded(seed)
+    let words = ["\r\n", "\n", "\r", " ", ":", "Content-Length: 5\r\n", "Transfer-Encoding: chunked\r\n", "Connection: close\r\n", "0\r\n\r\n", "GET / HTTP/1.1\r\n\r\n", "\0", "HTTP/1.0", "ffffffffffffffff\r\n", "é"]
+    let seeds = ["GET /a HTTP/1.1\r\nHost: x\r\n\r\n", "POST /b HTTP/1.1\r\nContent-Length: 5\r\nX: y\r\n\r\nhello", "POST /c HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n5;x\r\nhello\r\n0\r\nT: u\r\n\r\n", "POST /d HTTP/1.0\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n"]
+    for round in 0..400 {
+        let b: Vec<u8> = []
+        for i in 0..1 + g.below(3) { b.push_str(seeds[g.below(4)]) }
+        damage(mut g, mut b, words)
+        let once = read_all(b, [])
+        let split = read_all(b, cuts(mut g, b.len()))
+        assert once == split
+    }
+}
+
+test "any frames, in any pieces, read the same" (seed: u64) {
+    let g = std.rand.seeded(seed)
+    let packed: [u8; 7] = [0xf2, 0x48, 0xcd, 0xc9, 0xc9, 0x07, 0x00]
+    for round in 0..400 {
+        let b: Vec<u8> = []
+        for i in 0..1 + g.below(5) {
+            b.push_bytes(match g.below(7) {
+                0 => client_frame(1, "ab"), 1 => client_frame(0, "cd"), 2 => client_frame(0x80, "é"), 3 => client_frame(0x89, "p"), 4 => client_frame(0xc1, packed)
+                5 => client_frame(0x88, [3, 232]), _ => client_frame(0x81, std.bytes.of_str("z".repeat(g.below(300))))
+            })
+        }
+        damage(mut g, mut b, ["\u{1}", "\u{7f}", "\0\0\0\0"])
+        let once = frames_all(b, [], true)
+        assert once == frames_all(b, cuts(mut g, b.len()), true)
+    }
+}
