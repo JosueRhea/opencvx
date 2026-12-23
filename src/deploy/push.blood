@@ -155,7 +155,7 @@ priv fn start_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, meta: b
         let schema: blod.Val = match find_definition(all, n.definition) { .Some(d) => d.schema.clone(), .None => .Null }
         wanted_schemas.push(Wanted { path: n.path.clone(), name: n.name.clone(), schema })
     }
-    let change = try { submit_schemas(mut k, mut c, dep, wanted_schemas, dry)? } catch {
+    let change = try { submit_schemas(mut k, mut c, dep, wanted_schemas, only_evaluate, !dry && !codegen)? } catch {
         blod.ApiError { status, code, message } => fail while_pushing(blod.ApiError { status, code, message })
         _ => ?
     }
@@ -177,7 +177,9 @@ priv fn random_id(number: u32) -> str needs { blod.store.Io } fails { blod.Store
 
 /// Creates what new schemas need: components, tables and indexes, which are filled while the old
 /// code goes on running. Returns the `schemaChange` of a push. When `dry`, nothing is written.
-priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, all: [Wanted], dry: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+/// A dry run of a push is not dry in this sense: only its indexes are left out, because its schema has
+/// to be held against the documents there are.
+priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, all: [Wanted], dry: bool, with_indexes: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     for _attempt in 0..MAX_ATTEMPTS {
         let (begin, meta) = snapshot(mut k, mut c, dep)?
         let raw = meta.raw.clone()
@@ -207,7 +209,8 @@ priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
                 ids.set(w.path, .Some(.Null))
                 continue
             }
-            prepare_indexes(mut raw, mut comp, w.schema, changes)
+            let none: Vec<Change> = []
+            prepare_indexes(mut raw, mut comp, w.schema, if with_indexes { changes } else { none })
             let before = at(comp, ["pending"])
             let failed = !(before is .Null) && run_of(mut c, dep, text(before, "run"), begin)?.state == "failed"
             let id = ""

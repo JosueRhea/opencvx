@@ -215,8 +215,15 @@ export const scenarios = {
     };
     await Promise.all(Object.entries(tables).map(([name, docs]) => put(name, docs)));
     for (let i = 0; i < 26; i++) await Promise.all(many(20, () => call(t)("mutation", "finish:askM", { op: "1.0/insert", args: { table: `finishNotes`, value: {} } })));
-    let all;
-    for (let i = 0; i < 300; i++) { all = (await go("GET", "/api/shapes2")).body; if (Object.keys(tables).every((n) => all[n] && all[n].type !== "Unknown")) break; await sleep(100); }
+    // Shapes are worked out in the background: what the first look finds may be of half the documents.
+    let all, before, since = 0;
+    for (let i = 0; i < 300; i++) {
+      all = (await go("GET", "/api/shapes2")).body;
+      const now = JSON.stringify(Object.keys(tables).map((n) => all[n]));
+      if (now !== before) { before = now; since = Date.now(); }
+      if (Date.now() - since > 1500 && Object.keys(tables).every((n) => all[n] && all[n].type !== "Unknown")) break;
+      await sleep(100);
+    }
     for (const name of Object.keys(tables)) t.rec(name, all[name]);
     const proof = { fits: obj({ a: "string", n: "number", o: [any, true] }), loose: obj({ a: any, n: any, o: [any, true] }), missing: obj({ a: "string", n: "number" }), "wrong type": obj({ a: "number", n: "number", o: [any, true] }) };
     for (const [label, doc] of Object.entries(proof)) await t.try(`evaluate ${label}`, async () => { const r = await evaluate([table("finShapeFew", doc), table("finShapeMany", doc)]); return r.tables ? r.tables.map((x) => [x.name, x.outcome, x.numDocs]) : r; });
@@ -320,5 +327,63 @@ export const scenarios = {
   async finishBooks(t) {
     const go = call(t);
     await t.try("one after another", () => go("query", "finish:counts"));
+  },
+  // A dry run holds the schema against the documents, and leaves what it needed for that.
+  async finishDry(t) {
+    const { db, go, whole } = pusher(t), key = { adminKey: t.target.adminKey };
+    await whole("code", null);
+    await db.insert("finDry", { a: 1 });
+    const schema = (tables) => ({ path: "schema.js", environment: "isolate", source: `export default { export: () => ${JSON.stringify(JSON.stringify({ tables, schemaValidation: true }))} };` });
+    const indexed = { indexes: [{ indexDescriptor: "by_a", fields: ["a"] }] };
+    const push = async (label, tables, more) => {
+      const s = await go("POST", "/api/deploy2/start_push", { ...key, functions: "convex/", componentDefinitions: [], nodeDependencies: [], appDefinition: { definition: null, dependencies: [], changedModules: [{ path: "x.js", source: "", environment: "isolate" }], unchangedModuleHashes: [], udfServerVersion: "1.30.0", schema: schema(tables) }, ...more });
+      if (s.status !== 200) return t.rec(label, s);
+      const w = await go("POST", "/api/deploy2/wait_for_schema", { ...key, schemaChange: s.body.schemaChange, timeoutMs: 10000, dryRun: !!more.dryRun });
+      t.rec(label, { id: typeof s.body.schemaChange.schemaIds[""], index: s.body.schemaChange.indexDiffs[""], wait: JSON.parse(JSON.stringify(w).replace(/ID \\\"\w+/, "ID")) });
+      return s;
+    };
+    const seen = () => t.try("tables", async () => Object.keys((await go("GET", "/api/shapes2")).body).filter((n) => n.startsWith("finDry")).sort());
+    await push("does not fit", [table("finDry", obj({ a: "string" }), undefined, indexed)], { dryRun: true });
+    await push("fits", [table("finDry", obj({ a: "number" }), undefined, indexed), table("finDryNew", any)], { dryRun: true });
+    await seen();
+    await push("for codegen", [table("finDry", obj({ a: "string" })), table("finDryGen", any)], { dryRun: false, forCodegen: true });
+    await push("dry, for codegen", [table("finDry", obj({ a: "string" })), table("finDryBoth", any)], { dryRun: true, forCodegen: true });
+    await seen();
+    // The same schema in earnest.
+    await push("fits again", [table("finDry", obj({ a: "number" }), undefined, indexed)], { dryRun: true });
+    await whole("in earnest", [table("finDry", obj({ a: "number" }), undefined, indexed)]);
+    await whole("nothing", null);
+    await restore(t);
+  },
+  // A component that is no longer mounted is still there, without functions.
+  async finishRemoved(t) {
+    const dir = t.tmp("convex/fingone"), file = t.tmp("convex/convex.config.ts"), app = t.tmp("convex/finGone.ts");
+    const deploy = (label) => quiet(t, () => t.cli(label, ["deploy", "--typecheck", "disable", "--codegen", "disable", "-y"]));
+    const { go } = pusher(t);
+    const look = async (when) => {
+      for (const f of ["there", "never"]) await t.try(`${when}: ${f}`, () => call(t)("mutation", `finGone:${f}`));
+      await t.try(`${when}: by its path`, () => call(t)("query", "lib:q", {}, undefined, { componentPath: "gone" }));
+      await t.try(`${when}: evaluated`, async () => Object.keys((await go("POST", "/api/deploy2/evaluate_schema", { adminKey: t.target.adminKey, dryRun: false, functions: "convex/", componentDefinitions: [], nodeDependencies: [], appDefinition: { definition: null, dependencies: [], changedModules: [], unchangedModuleHashes: [], udfServerVersion: "1.30.0", schema: null } })).body.componentSchemaEvaluations ?? {}).filter((k) => !k || k.startsWith("gone")));
+    };
+    fs.mkdirSync(dir, { recursive: true });
+    t.write(`${dir}/convex.config.ts`, 'import { defineComponent } from "convex/server"; export default defineComponent("fingone");');
+    t.write(`${dir}/lib.ts`, 'import { queryGeneric as query } from "convex/server"; export const q = query({ handler: () => 1 });');
+    t.write(app, `import { componentsGeneric } from "convex/server"; import { mutation } from "./_generated/server"; const all = componentsGeneric() as any;
+      const said = async (f: () => Promise<any>) => { try { return await f(); } catch (e: any) { return String(e); } };
+      export const there = mutation({ handler: async (ctx) => [await said(() => ctx.runQuery(all.gone.lib.q, {})), await said(() => ctx.scheduler.runAfter(1e6, all.gone.lib.q, {}).then(() => "later"))] });
+      export const never = mutation({ handler: async (ctx) => [await said(() => ctx.runQuery(all.never.lib.q, {})), await said(() => ctx.scheduler.runAfter(1e6, all.never.lib.q, {}).then(() => "later"))] });`);
+    try {
+      t.write(file, 'import { defineApp } from "convex/server"; import part from "./fingone/convex.config"; const app = defineApp(); app.use(part, { name: "gone" }); export default app;');
+      await deploy("mount");
+      await look("mounted");
+      t.write(file, 'import { defineApp } from "convex/server"; export default defineApp();');
+      await deploy("unmount");
+      await look("removed");
+    } finally {
+      fs.rmSync(app);
+      fs.rmSync(file);
+      fs.rmSync(dir, { recursive: true });
+      await restore(t);
+    }
   },
 };

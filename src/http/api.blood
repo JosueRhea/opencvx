@@ -20,7 +20,7 @@ pub fn plan(r: blod.net.Request) -> blod.net.Plan {
 pub fn queue(hub: blod.Hub, dep: u64, move r: blod.net.Request) needs { std.sys.Clock } {
     let slow = is_slow(r)
     let (most, back) = if is_streamed(r) { (hub.transfers.most, hub.transfers.put(dep, .Http(r))) } else if slow { (hub.actions.most, hub.actions.put(dep, .Http(r))) } else { (hub.jobs.most, hub.jobs.put(dep, .Http(r))) }
-    if back is .Some(j) && j is .Http(r) { refuse_busy(hub, r, most) }
+    if back is .Some(j) && j is .Http(late) { refuse_busy(hub, late, most) }
 }
 
 /// Whether a request belongs on the threads for things that wait.

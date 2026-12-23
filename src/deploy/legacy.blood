@@ -40,7 +40,7 @@ priv fn prepare_schema(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
     let app: blod.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
     let changes = compare(wanted(schema), installed(app))
     // A dry run submits the schema too, so that the CLI can ask whether the documents fit.
-    let change = submit_schemas(mut k, mut c, dep, [Wanted { path: "", name: .None, schema: if dry { without_indexes(schema) } else { schema } }], false)?
+    let change = submit_schemas(mut k, mut c, dep, [Wanted { path: "", name: .None, schema: if dry { without_indexes(schema) } else { schema } }], false, true)?
     let out = jo([("schemaId", at(change, ["schemaIds", ""]))])
     let lists: [(str, Fate); 4] = [("added", .Added), ("dropped", .Dropped), ("enabled", .Enabled), ("disabled", .Disabled)]
     for list in lists {

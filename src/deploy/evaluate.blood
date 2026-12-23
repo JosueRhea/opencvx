@@ -18,6 +18,8 @@ priv fn evaluate_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64
     for x in all {
         let definition = text(x.val, "definition")
         if text(x.val, "state") == "new" || (x.key != "" && definition == "") { continue }
+        // The definition of a component that is no longer mounted is gone, unless another one uses it.
+        if text(x.val, "state") == "unmounted" && !(all.any({ y => text(y.val, "definition") == definition && text(y.val, "state") != "unmounted" })) { continue }
         used.push(definition.clone())
         let schema: blod.Val = .Null
         let comp = x.val.clone()

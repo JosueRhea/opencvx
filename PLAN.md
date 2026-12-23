@@ -25,14 +25,17 @@ client library or a new dashboard. The CLI is used in its self-hosted mode.
 
 | Piece | State |
 |---|---|
-| Conformance harness | Works; the full gate takes two minutes. Official backend against itself: identical |
-| Surface exercised by the scenarios | **142 of 275 items.** The rest belongs to waves 2 and 3 |
-| Checks equal to the official backend | **3153 of 3296** |
-| Wave 1 | Merged. What still differs is owned by `finish` in wave 2 |
-| Commits | 12,600 to 25,000 a second from one node on a busy laptop, without a real fsync. Serializable under random connection loss |
-| Reactivity | 2,000 clients watching one document at 50 writes a second: p50 8 ms, p99 19 ms from commit to client. Another node: 11 to 25 ms |
-| Query speed | p50 0.63 ms, about 7,000 a second on one node |
-| Waves 2 and 3 | Not started. No run on Linux, no 3-node cluster, no production-like measurement yet |
+| Conformance harness | Works; the full gate takes about two minutes. Official backend against itself: identical |
+| Surface exercised by the scenarios | **181 of 275 items.** The rest belongs to wave 3 |
+| Checks equal to the official backend | **6177 of 6179**. The two left are OpenAPI documents whose licence is unclear |
+| The same checks against three nodes | As right as one node, except that each node asks an issuer for its keys itself |
+| Waves 1 and 2 | Merged, review running |
+| Node failure | 3,000 scheduled mutations ran exactly once while nodes were killed. Histories of concurrent transactions on several nodes are serializable |
+| Tenants | Quiet tenant next to a flooding one: p99 17 to 61 ms. 10,000 idle deployments cost nothing measurable |
+| Query speed, one node | A repeated query 64,000 a second, a new one 5,600; p50 0.55 ms |
+| One deployment's writes | 740 to 3,300 commits a second with a real flush, depending on the number of workers |
+| Three nodes instead of one | 1.9 to 3.2 times the queries, all on one laptop. **The target of 2.5 is not proven**: that needs separate machines |
+| Wave 3 | Not started. No run on Linux, no real S3, no production-like measurement yet |
 
 ## Architecture
 
@@ -117,6 +120,18 @@ Added by wave 1:
 - **Syscalls** of JavaScript reach other packages through `src/exec/seams.blood`, and nowhere else.
 - **Long snapshots** (exports) are held with `blod.store.pin` / `unpin`. Statements run at most 10 s.
 - **Work in the background** goes into `blod.store.tick`-like loops of your own, started in `src/main.blood`; every node runs them.
+
+Added by wave 2:
+
+- **Queues.** `blod.http.queue(hub, dep, request)` picks the queue; each is a `blod.cluster.Queue`, fair between deployments. A new kind of `Job` needs its deployment in `Job.dep`.
+- **Actions** occupy no thread while they wait (`Acts` and `watch` in `src/exec/action.blood`).
+- **Chores** (`src/store/chores.blood`) are work that outlives a request, written with the change that needs it. A new kind goes
+  into `WORTH_DOING` too, which leaves out those that only wait.
+- **File contents** are written with `blod.files.Writer` and owned by a document whose first field is `$file`.
+- **Search rows** live in `search`. Log keys whose index number has the top bit set are words.
+- **Tables with a column `dep`** are emptied by `blod.cluster.reap` when a deployment is deleted. What lives outside Postgres needs a
+  row in such a table that a sweep finds.
+- **Time** for jobs is the clock of Postgres, never a node's.
 
 ### Wave 1: the core
 

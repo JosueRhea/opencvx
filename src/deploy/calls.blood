@@ -87,7 +87,8 @@ priv fn find_target(meta: blod.store.Meta, component: str, address: blod.Val) ->
     let child = steps[2].clone()
     let path = if component == "" { child.clone() } else { "$component/$child" }
     let comp: blod.Val = match meta.raw_component(path) { .Some(c) => c.to_owned(), .None => .Null }
-    if text(comp, "state") != "active" { fail nowhere("Child component '$child' not found") }
+    // One that is no longer mounted is still found, but has no functions.
+    if comp is .Null || text(comp, "state") == "new" { fail nowhere("Child component '$child' not found") }
     let (module, name) = steps_path(steps[3..])
     if !blod.store.flag_of(at(comp, ["functions", "$module:$name"]), "public") { fail nowhere("Child component '$child' does not export '${join(steps[3..], ".")}'") }
     (path, "$module:$name")

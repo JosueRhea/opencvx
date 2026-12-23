@@ -25,7 +25,8 @@ test "addresses" {
     assert aim("one", r#"{"name":"lib/m:h"}"#) == "one|lib/m:h"
     assert aim("", r#"{"reference":"_reference/childComponent/one/lib/m/g"}"#) == "one|lib/m.js:g"
     assert aim("", r#"{"reference":"_reference/childComponent/one/lib/m/h"}"#) == "Child component 'one' does not export 'lib.m.h'"
-    assert aim("", r#"{"reference":"_reference/childComponent/gone/lib/m/h"}"#) == "Child component 'gone' not found"
+    assert aim("", r#"{"reference":"_reference/childComponent/gone/lib/m/h"}"#) == "Child component 'gone' does not export 'lib.m.h'"
+    assert aim("", r#"{"reference":"_reference/childComponent/never/lib/m/h"}"#) == "Child component 'never' not found"
     assert aim("", r#"{"reference":"nonsense"}"#) == "Invalid reference: nonsense"
 }
 
