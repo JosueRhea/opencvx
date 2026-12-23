@@ -225,10 +225,10 @@ priv fn page_of(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, query: 
 
 // ---- Tables -----------------------------------------------------------------------------------
 
-/// The tables of this component by number.
+/// The tables of this component by number, without those that an import is filling.
 fn Tx.numbered(tx: Tx, meta: blod.store.Meta) -> Vec<(u32, str)> {
     let out: Vec<(u32, str)> = []
-    if meta.component(tx.component) is .Some(c) { for t in c.tables { out.push((t.number, t.name.clone())) } }
+    if meta.component(tx.component) is .Some(c) { for t in c.tables { if t.number != 0 { out.push((t.number, t.name.clone())) } } }
     for t in tx.created { if t.component == tx.component { out.push((t.table.number, t.table.name.clone())) } }
     out.sort_by({ a, b => a.0.cmp(b.0) })
     out
