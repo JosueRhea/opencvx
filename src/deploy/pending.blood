@@ -99,11 +99,12 @@ priv fn note_trials(mut comp: blod.Val) {
     let enforced = text(pending, "run")
     let both = stages(comp)
     let tables = at(comp, ["tables"])
+    let (next, active) = (at(pending, ["schema"]), at(comp, ["schema"]))
     for t in fields(comp, "tables") {
         let trials: Vec<blod.Val> = []
         let named: Vec<str> = []
-        let doc = document_type(at(pending, ["schema"]), t.key)
-        if enforced != "" && !(doc is .Null) && !is_type(doc, "any") && !is_enforced(at(comp, ["schema"]), t.key, doc) {
+        let doc = document_type(next, t.key)
+        if enforced != "" && !(doc is .Null) && !is_type(doc, "any") && !is_enforced(active, t.key, doc) {
             trials.push(jo([("run", js(enforced)), ("doc", doc), ("staged", .Bool(false))]))
         }
         for from in both {
@@ -144,7 +145,10 @@ priv fn document_type(schema: blod.Val, table: str) -> blod.Val { table_entry(sc
 priv fn staged_type(schema: blod.Val, table: str) -> blod.Val { table_entry(schema, table, "stagedDocumentType") }
 
 priv fn table_entry(schema: blod.Val, table: str, key: str) -> blod.Val {
-    for t in items(schema, "tables") { if text(t, "tableName") == table { return at(t, [key.clone()]) } }
+    // This is asked for each table, so nothing else may be copied.
+    if schema.field("tables") is .Some(all) && all is .List(all) {
+        for t in all { if t.field("tableName") is .Some(name) && name is .Str(name) && name == table { return at(t, [key.clone()]) } }
+    }
     .Null
 }
 

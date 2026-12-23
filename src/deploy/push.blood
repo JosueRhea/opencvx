@@ -407,12 +407,12 @@ priv fn settle_tables(comp: blod.Val, schema: blod.Val) -> Option<blod.Val> {
 
 /// What `finish_push` reports about indexes: those that came into use or existence, and those that went.
 priv fn finished_diff(comp: blod.Val, schema: blod.Val) -> blod.Val {
-    let changes = compare(wanted(schema), installed(comp))
+    let have = installed(comp)
+    let changes = compare(wanted(schema), have)
+    let fresh: Set<str> = Set.new()
+    for h in have { if h.fresh { let _ = fresh.insert("${h.table}.${h.key}") } }
     let added: Vec<blod.Val> = []
-    for ch in changes {
-        if ch.fate != Fate.Same || ch.old == "" { continue }
-        for h in installed(comp) { if h.table == ch.ix.table && h.key == ch.old && h.fresh { added.push(listed_index(ch.ix)) } }
-    }
+    for ch in changes { if ch.fate == Fate.Same && ch.old != "" && fresh.contains("${ch.ix.table}.${ch.old}") { added.push(listed_index(ch.ix)) } }
     let out = diff_of(changes)
     out.set("added_indexes", .Some(.List(added)))
     out
