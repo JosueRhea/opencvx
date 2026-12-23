@@ -346,11 +346,22 @@ priv fn filtered_page(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, a
     if given.field("index") is .Some(ix) && ix is .Obj(_) {
         let steps = list_in(ix, "clauses")
         let name = blod.store.text_of(ix, "name")
-        if ix.field("search") is .Some(_) { fail refuse("Search indexes are not implemented") }
         let fields = tx.index_fields(meta, table, name)
-        if index_trouble(name, steps, fields) is .Some(why) { return only([wrong_filter(-1.0, why)]) }
-        for s in steps { if blod.store.flag_of(s, "enabled") { by_index = true } }
-        source = record([("type", .Str("IndexRange")), ("indexName", .Str("$table.$name")), ("range", .List(range_of(steps, fields ?? []))), ("order", .Str(order))])
+        let text = tx.text_index(meta, table, name)
+        if ix.field("search") is .Some(words) {
+            let trouble: Option<(f64, str)> = match text {
+                .None => .Some((-1.0, if fields is .None { "Index $name does not exist." } else { "Index $name is not a search index, but the query is trying to use it as search index." }))
+                .Some(def) => if order == "asc" { search_trouble(name, steps, def) } else { .Some((-1.0, "Trying to query search index `$name` in descending order.")) }
+            }
+            if trouble is .Some(t) { return only([wrong_filter(t.0, t.1)]) }
+            by_index = true
+            source = record([("type", .Str("Search")), ("indexName", .Str("$table.$name")), ("filters", .List(search_of(steps, match text { .Some(def) => def.field.clone(), .None => "" }, words)))])
+        } else {
+            if text is .Some(_) { return only([wrong_filter(-1.0, "Index $name is a search index, but the query is trying to use it as a database index.")]) }
+            if index_trouble(name, steps, fields) is .Some(why) { return only([wrong_filter(-1.0, why)]) }
+            for s in steps { if blod.store.flag_of(s, "enabled") { by_index = true } }
+            source = record([("type", .Str("IndexRange")), ("indexName", .Str("$table.$name")), ("range", .List(range_of(steps, fields ?? []))), ("order", .Str(order))])
+        }
     }
     let tests: Vec<blod.Val> = []
     let types: Vec<blod.Val> = []
@@ -416,6 +427,33 @@ fn Tx.index_fields(tx: Tx, meta: blod.store.Meta, table: str, name: str) -> Opti
     let .Some(r) = tx.table(meta, table) else { return .None }
     for x in at_ref(tx, meta, r).indexes { if x.name == name { return .Some(x.fields.clone()) } }
     .None
+}
+
+/// What the text index of that name covers, or `None` if there is no such index.
+priv fn Tx.text_index(tx: Tx, meta: blod.store.Meta, table: str, name: str) -> Option<blod.search.Def> {
+    let c = meta.component(tx.component) ?? return .None
+    let t = c.table(table) ?? return .None
+    for x in t.search { if x.name == name && x.def.kind == blod.search.Kind.Text { return .Some(x.def.clone()) } }
+    .None
+}
+
+/// Why the clauses are no filters of the text index, and which of them.
+priv fn search_trouble(name: str, steps: [blod.Val], def: blod.search.Def) -> Option<(f64, str)> {
+    for i in 0..steps.len() {
+        if !blod.store.flag_of(steps[i], "enabled") { continue }
+        let field = blod.store.text_of(steps[i], "field")
+        if !def.filters.contains(field) { return .Some((i.to_f64(), "Invalid index filter selection: found a filter for field `$field` which is not part of the filter fields of the search index `$name`.")) }
+        for j in 0..steps.len() {
+            if j != i && blod.store.flag_of(steps[j], "enabled") && blod.store.text_of(steps[j], "field") == field { return .Some((i.to_f64(), "Invalid filter: there are multiple filters for field `$field`.")) }
+        }
+    }
+    .None
+}
+
+priv fn search_of(steps: [blod.Val], field: str, words: blod.Val) -> Vec<blod.Val> {
+    let out: Vec<blod.Val> = [record([("type", .Str("Search")), ("fieldPath", .Str(field.clone())), ("value", words.clone())])]
+    for s in steps { if blod.store.flag_of(s, "enabled") { out.push(step_of(s, blod.store.text_of(s, "field"), "Eq", "value")) } }
+    out
 }
 
 /// Why the clauses do not make a range of the index.

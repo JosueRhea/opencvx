@@ -1,7 +1,7 @@
 // Full-text and vector search. Scores of text search are never shown, so these scenarios compare the order of
 // results over many documents. docs/search.md says what decides it.
 import fs from "node:fs";
-import { ConvexClient } from "convex/browser";
+import { ConvexClient, ConvexHttpClient } from "convex/browser";
 import WebSocket from "ws";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -268,6 +268,8 @@ export const scenarios = {
     await ask(t)("1024 of 1025", { text: "ant", count: 1024 }, "take");
     await ask(t)("filtered to nothing", { text: "ant", above: 5000 }, "first");
     await t.try("last page", async () => { let cursor = null, n = 0; for (;;) { const r = await t.http.query("search:page", { text: "ant", opts: { numItems: 500, cursor } }); n += r.page.length; if (r.isDone) return n; cursor = r.continueCursor; } });
+    for (const numItems of [1024, 1025, 2000]) await t.try(`page of ${numItems}`, async () => { const r = await t.http.query("search:page", { text: "ant", opts: { numItems, cursor: null } }); return [r.page.length, r.isDone]; });
+    await t.try("rows to read", async () => { const r = await t.http.query("search:page", { text: "ant", opts: { numItems: 20, cursor: null, maximumRowsRead: 5 } }); return [r.page.length, r.isDone]; });
   },
   async searchLongTexts(t) {
     await fresh(t);
@@ -463,6 +465,29 @@ export const scenarios = {
     await fresh(t, "searchVecs");
   },
   // The route that Node.js actions use. Without the token of a running action it tells nothing.
+  async searchDashboard(t) {
+    await fresh(t);
+    await put(t, [...Array(6).keys()].map((n) => ({ n, text: `box ${"red ".repeat(n)}`, lang: n % 2 ? "en" : "de", ...(n > 2 ? { kind: n } : {}) })));
+    const a = new ConvexHttpClient(t.target.url, { logger: false });
+    a.setAdminAuth(t.target.adminKey);
+    const page = (label, filters, cursor = null) => t.try(label, async () => { const r = await a.query("_system/frontend/paginatedTableDocuments:default", { table: "searchDocs", filters: Buffer.from(JSON.stringify(filters)).toString("base64"), paginationOpts: { numItems: 4, cursor } }); return { done: r.isDone, page: r.page.map((d) => d.n ?? d) }; });
+    const by = (index, more) => ({ clauses: [], order: "asc", index: { name: "by_text", search: "red", clauses: [], ...index }, ...more });
+    const on = (field, value, enabled = true) => ({ field, value, enabled });
+    await page("words", by({}));
+    await page("no words", by({ search: "" }));
+    await page("descending", by({}, { order: "desc" }));
+    await page("no order", by({}, { order: undefined }));
+    await page("filter", by({ clauses: [on("lang", "en")] }));
+    await page("filter off", by({ clauses: [on("lang", "en", false), on("n", 1, false)] }));
+    await page("two filters", by({ clauses: [on("lang", "en"), on("kind", 3)] }));
+    await page("filter on nothing", by({ clauses: [on("kind", null)] }));
+    await page("filter twice", by({ clauses: [on("kind", 3, false), on("lang", "en"), on("lang", "de")] }));
+    await page("wrong filter", by({ clauses: [on("lang", "en"), on("n", 1)] }));
+    await page("and a clause", by({}, { clauses: [{ id: "a", field: "n", op: "gt", value: 3 }] }));
+    await page("no such index", by({ name: "by_nope" }));
+    await page("database index", by({ name: "by_n" }));
+    await page("not as a search", by({ search: undefined }));
+  },
   async searchCallback(t) {
     const post = async (headers, body) => { const r = await t.fetch("/api/actions/vector_search", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) }); return { status: r.status, type: r.headers.get("content-type"), body: await r.text() }; };
     const body = { query: { indexName: "searchVecs.by_v", vector: [1, 0, 0, 0], limit: 1, expressions: null } };
