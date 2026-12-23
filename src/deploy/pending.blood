@@ -187,7 +187,11 @@ priv fn step(mut c: blod.store.Db, meta: blod.store.Meta, component: blod.store.
     let rows: Vec<blod.store.Row> = []
     if component.table(name) is .Some(t) {
         let range = table_range(t.tablet)
-        if r.cursor != "" { range.lo = pg.decode_bytea_hex("\\x${r.cursor}") ?? range.lo.clone() }
+        if r.cursor != "" {
+            // Another table may have taken the place of the one that the cursor is from.
+            let key = pg.decode_bytea_hex("\\x${r.cursor}") ?? range.lo.clone()
+            if key.starts_with(range.lo) { range.lo = key }
+        }
         rows = blod.store.scan(mut c, meta.dep, range, begin, false, PAGE_ROWS)?
         for x in t.trials {
             if x.run != r.id { continue }

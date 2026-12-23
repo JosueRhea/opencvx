@@ -31,7 +31,7 @@ const LISTS: [(str, str, bool); 6] = [
     ("stagedSearchIndexes", "search", true), ("vectorIndexes", "vector", false), ("stagedVectorIndexes", "vector", true)
 ]
 
-priv fn read_table(t: blod.Val) -> blod.Val fails { blod.ApiError } {
+pub fn read_table(t: blod.Val) -> blod.Val fails { blod.ApiError } {
     let name = text(t, "tableName")
     let document = read_document_type(at(t, ["documentType"]))?
     let staged_document = read_document_type(at(t, ["stagedDocumentType"]))?

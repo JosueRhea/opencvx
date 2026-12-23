@@ -54,7 +54,8 @@ async function follow(t, from, args = {}, via = "POST") {
     const r = via === "POST" ? await admin(t)("POST", "/api/document_deltas", { cursor, ...args }) : await admin(t)("GET", `/api/document_deltas${query({ cursor, ...args })}`);
     if (r.status !== 200) return { failed: r };
     values.push(...r.body.values);
-    pages.push(r.body.values.length);
+    // The server's own writes fill pages too, so how many of them are empty is its own affair.
+    if (r.body.values.length) pages.push(r.body.values.length);
     if (BigInt(r.body.cursor.slice(1)) < BigInt(cursor.slice(1))) throw new Error("the cursor went back");
     cursor = r.body.cursor;
     if (!r.body.hasMore) return { values: tidy(values), pages, cursor };
@@ -165,7 +166,7 @@ export const scenarios = {
     for (let i = 0; i < 3; i++) await write(t, ["fill", "streamingMany", 50]);
     await write(t, ["fill", "streamingMany", 1]);
     const many = await follow(t, long, { tableName: "streamingMany" });
-    t.rec("many", { count: many.values.length, different: new Set(many.values.map((v) => v._id)).size, pages: many.pages.filter(Boolean) });
+    t.rec("many", { count: many.values.length, different: new Set(many.values.map((v) => v._id)).size, pages: many.pages });
     const again = await go("POST", "/api/document_deltas", { cursor: long, tableName: "streamingMany" });
     t.rec("a big commit is whole", { n: again.body.values.length, more: again.body.hasMore, commits: new Set(again.body.values.map((v) => v._ts)).size, last: again.body.values.at(-1)._ts === again.body.cursor });
     await write(t, ["clear", "streamingMany"]);
@@ -427,7 +428,7 @@ export const scenarios = {
     const go = admin(t), at = "/api/streaming_import/";
     const rows = async (table) => (await t.http.query("streaming:all", { table })).map((r) => ({ ...r, _id: "<id>", _creationTime: 0 }));
     await write(t, ["clear", "streamingRows"], ["clear", "streamingImport"]);
-    const put = (label, tables, messages) => go("POST", `${at}import_airbyte_records`, { tables, messages }).then((r) => t.rec(label, r));
+    const put = (label, tables, messages) => settled(() => go("POST", `${at}import_airbyte_records`, { tables, messages })).then((r) => t.rec(label, r));
     const append = { jsonSchema: {} }, dedup = { primaryKey: [["id"]], jsonSchema: {} };
     const msg = (tableName, ...data) => data.map((d) => ({ tableName, data: d }));
     await put("nothing", {}, []);
@@ -504,7 +505,7 @@ export const scenarios = {
   async streamingFivetran(t) {
     const go = admin(t), at = "/api/streaming_import/";
     const rows = async (table) => (await t.http.query("streaming:all", { table })).map((r) => ({ ...r, _id: "<id>", _creationTime: 0 }));
-    const apply = (label, list) => go("POST", `${at}apply_fivetran_operations`, list).then((r) => t.rec(label, r));
+    const apply = (label, list) => settled(() => go("POST", `${at}apply_fivetran_operations`, list)).then((r) => t.rec(label, r));
     const op = (operation, table, row) => ({ table, operation, row });
     const create = (label, tableDefinition) => settled(() => go("POST", `${at}fivetran_create_table`, { tableDefinition })).then((r) => t.rec(label, r));
     const cut = (label, body) => settled(() => go("POST", `${at}fivetran_truncate_table`, body)).then((r) => t.rec(label, r));
@@ -516,6 +517,7 @@ export const scenarios = {
     await apply("a wrong operation", [op("Insert", T, { id: 1 })]);
     await apply("a bad table", [op("Upsert", "a b", { id: 1 })]);
     await apply("a bad row", [op("Upsert", T, 5)]);
+    for (const row of ["x", null, [1], true, 1.5, { $integer: "BQAAAAAAAAA=" }, { a: { $integer: 5 } }, { "é": 1 }, { a: [{ $x: 1 }] }, { $commitTs: null }, { a: { $commitTs: null } }]) await apply(`a row ${JSON.stringify(row)}`, [op("Upsert", T, row)]);
     await apply("no row", [{ table: T, operation: "Upsert" }]);
     await cut("cut no table, softly", { tableName: "streamingNever", deleteType: "SoftDelete" });
     await cut("cut no table before", { tableName: "streamingNever", deleteType: "HardDelete", deleteBefore: "2025-01-01T00:00:00Z" });

@@ -44,6 +44,16 @@ pub fn answer(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
             let _ = who?
             blod.http.json_text("null")
         }
+        "/api/streaming_import/get_schema" => active_schema(mut k, mut c, who?.id)?
+        "/api/streaming_import/primary_key_indexes_ready" => key_indexes_ready(mut k, mut c, q, who)?
+        // The reference does not mind a missing key here.
+        "/api/streaming_import/replace_tables" => replace_tables(q)?
+        "/api/streaming_import/add_primary_key_indexes" => { add_key_indexes(mut k, mut c, q, who)?; blod.http.empty(200) }
+        "/api/streaming_import/clear_tables" => { clear_tables(mut k, mut c, q, who)?; blod.http.empty(200) }
+        "/api/streaming_import/import_airbyte_records" => { import_airbyte(mut k, mut c, q, who)?; blod.http.empty(200) }
+        "/api/streaming_import/apply_fivetran_operations" => { apply_fivetran(mut k, mut c, q, who)?; blod.http.empty(200) }
+        "/api/streaming_import/fivetran_create_table" => { create_fivetran_table(mut k, mut c, q, who)?; blod.http.empty(200) }
+        "/api/streaming_import/fivetran_truncate_table" => { cut_fivetran_table(mut k, mut c, q, who)?; blod.http.empty(200) }
         _ => fail blod.http.internal()
     }
 }

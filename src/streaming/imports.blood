@@ -1,0 +1,765 @@
+/// What Airbyte and Fivetran write. Both send batches of rows and say which index finds the row that a
+/// new one replaces. A batch goes into one transaction, or into several if it is too large for one:
+/// sending it again after an error is harmless, except for Airbyte's rows without a key.
+namespace blod.streaming
+
+const TRIES: u64 = 100
+const AIRBYTE_INDEX: str = "_by_airbyte_primary_key"
+const FIVETRAN_INDEX: str = "_fivetran_by_primary_key"
+const SYNCED_INDEX: str = "_fivetran_by_synced"
+/// How indexes are marked that no push may touch and no list shows.
+const HIDDEN: str = "#system"
+
+priv fn too_busy() -> blod.StoreError { blod.StoreError { why: "an import met with other changes too often", unknown: false } }
+
+/// The answer to what a mutation would have thrown.
+priv fn refusal(message: str) -> blod.ApiError {
+    let said = message.replace(HIDDEN, "")
+    let known = [
+        ("Failed to insert or update a document in table", "SchemaEnforcementError"), ("The index range included a comparison", "FieldNotInIndex"), ("Tried to query index", "InvalidIndexRange")
+        ("Document(value: ", "InvalidDocumentError"), ("Value is too large", "ValueTooLargeError"), ("Too many bytes written", "TooManyBytesWritten"), ("Too many writes", "TooManyWrites"), ("Too many ", "TooManyReads")
+    ]
+    for x in known { if said.starts_with(x.0) { return blod.http.bad(x.1, said) } }
+    if said.starts_with("Index ") {
+        if said.ends_with(" not found.") { return blod.http.bad("IndexNotFoundError", said) }
+        if said.contains("is currently backfilling") { return blod.http.bad("IndexBackfillingError", said) }
+    }
+    blod.http.internal()
+}
+
+/// The deployment, or the error that was held back until the body was read.
+priv fn key_of(who: Result<blod.store.Deployment, blod.ApiError>) -> u64 fails { blod.ApiError } {
+    match who { .Ok(d) => d.id, .Err(e) => fail blod.ApiError { status: e.status, code: e.code.clone(), message: e.message.clone() } }
+}
+
+/// Whether a smaller transaction could have done it.
+priv fn is_over_limit(message: str) -> bool { message.starts_with("Too many ") }
+
+/// A row to be written.
+struct Row { table: str, doc: blod.Val, how: How }
+enum How {
+    Insert
+    /// Replaces the row with the same values at these paths.
+    Dedup { key: Vec<str>, deleted: bool }
+    Upsert
+    Update
+    HardDelete
+}
+
+/// The rows of a request, made one by one from its text so that they are not all in memory.
+struct Batch { airbyte: Option<Airbyte> = .None, fivetran: Vec<Operation> = [], b: [u8] }
+
+fn Batch.len(x: Batch) -> u64 { match x.airbyte { .Some(a) => a.messages.len(), .None => x.fivetran.len() } }
+
+fn Batch.row(x: Batch, i: u64) -> Row fails { blod.ApiError } {
+    if x.airbyte is .Some(a) { return a.row(x.b, i)? }
+    let o = x.fivetran.get(i) ?? fail blod.http.internal()
+    let how: How = match o.word { "Upsert" => .Upsert, "Update" => .Update, _ => .HardDelete }
+    let r = Reader { b: x.b[o.from..o.to] }
+    Row { table: o.table.clone(), doc: r.document() ?? fail blod.http.internal(), how }
+}
+
+priv fn write_all(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, batch: Batch) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let from = 0u64
+    let tries = 0u64
+    while from < batch.len() {
+        let s = blod.files.Step.begin(mut k, mut c, dep, "")?
+        let at = from
+        while at < batch.len() {
+            let row = batch.row(at)?
+            let full = try { write_row(mut s, mut c, row)?; false } catch {
+                blod.UdfError { message, .. } => {
+                    if at == from || !is_over_limit(message) { fail refusal(message) }
+                    true
+                }
+                _ => ?
+            }
+            if full { break }
+            at += 1
+        }
+        s.tx.fail_trials(mut c)?
+        if s.commit(mut c, tries)? {
+            from = at
+            tries = 0
+        } else {
+            tries += 1
+            if tries == TRIES { fail too_busy() }
+        }
+    }
+}
+
+priv fn write_row(mut s: blod.files.Step, mut c: blod.store.Db, row: Row) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError, blod.UdfError } {
+    let old: Option<blod.Val> = match row.how {
+        .Insert => .None
+        .Dedup { key, .. } => {
+            let equal: Vec<(str, blod.Val)> = []
+            for f in key {
+                let v = row.doc.path(f) ?? fail blod.http.bad("MissingPrimaryKeyValue", "Missing value for primary key field: ${blod.http.debug(f)}.")
+                equal.push((f.clone(), v.to_owned()))
+            }
+            s.one(mut c, row.table, "$AIRBYTE_INDEX$HIDDEN", equal)?
+        }
+        _ => {
+            let (index, fields) = index_of(s.meta, row.table, FIVETRAN_INDEX) ?? fail no_key_index(row.table)
+            let equal: Vec<(str, blod.Val)> = []
+            for f in fields {
+                if f == "_creationTime" { continue }
+                if f == "fivetran.deleted" { equal.push((f.clone(), .Bool(false))); continue }
+                let v = row.doc.path(f) ?? fail blod.http.bad("MissingValueForFivetranPrimaryKeyIndex", "Missing value for field ${blod.http.debug(f)} of primary key index ${row.table}.$FIVETRAN_INDEX.")
+                equal.push((f.clone(), v.to_owned()))
+            }
+            s.one(mut c, row.table, index, equal)?
+        }
+    }
+    let .Some(old) = old else {
+        match row.how {
+            .Update => fail blod.ApiError { status: 404, code: "FivetranMissingUpdatedRow", message: "Fivetran is trying to update a row that doesn’t exist in the Convex destination." }
+            .HardDelete => return
+            // The reference inserts even a row that says it is deleted.
+            _ => { let _ = s.tx.insert(s.meta, row.table, row.doc.clone())? }
+        }
+        return
+    }
+    let new: Option<blod.Val> = match row.how {
+        .Dedup { deleted, .. } => if deleted { .None } else { .Some(row.doc.clone()) }
+        .HardDelete => .None
+        .Update => .Some(patched(old, row.doc))
+        _ => .Some(row.doc.clone())
+    }
+    s.tx.change(s.meta, mut c, own_id(old)?, new)?
+}
+
+priv fn no_key_index(table: str) -> blod.ApiError {
+    blod.http.bad("MissingFivetranPrimaryKeyIndex", "The `$FIVETRAN_INDEX` index on the `$table` table is missing. Please edit your `schema.ts` file and add the following index to the `$table` table: .index(\"$FIVETRAN_INDEX\", [/* …attributes in the primary key… */]) (or .index(\"sync_index\", [\"fivetran.deleted\", /* …attributes in the primary key… */]).")
+}
+
+/// The only row with these values, or `None`. That there are two is an error, as in the reference.
+priv fn blod.files.Step.one(mut s: blod.files.Step, mut c: blod.store.Db, table: str, index: str, equal: [(str, blod.Val)]) -> Option<blod.Val> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError, blod.UdfError } {
+    let found = s.tx.matching(s.meta, mut c, table, index, equal, .None, .None, 2)?
+    if found.len() > 1 { fail blod.http.internal() }
+    found.try_pop()
+}
+
+priv fn own_id(doc: blod.Val) -> blod.DocId fails { blod.ApiError } { blod.DocId.decode(blod.store.text_of(doc, "_id")) ?? fail blod.http.internal() }
+
+/// `old` with the fields of `new`. What Fivetran notes about a row is merged field by field.
+priv fn patched(old: blod.Val, new: blod.Val) -> blod.Val {
+    let out = old.clone()
+    let .Obj(fields) = new else { return out }
+    for f in fields {
+        let to = f.val.clone()
+        if f.key == "fivetran" && f.val is .Obj(more) && old.field("fivetran") is .Some(was) && was is .Obj(_) {
+            to = was.to_owned()
+            for m in more { to.set(m.key, .Some(m.val.clone())) }
+        }
+        out.set(f.key, .Some(to))
+    }
+    out
+}
+
+/// An object that can be stored, with `$$integer` and its like read.
+fn Reader.document(mut r: Reader) -> blod.Val fails { Wrong } {
+    let raw = r.tree()?
+    // The reference has already looked at the next character when it finds out.
+    let at = std.num.min(r.at + 1, r.b.len())
+    if misused(raw) is .Some(why) { fail wrong(at, why) }
+    let v = try { blod.data.to_value(plain_numbers(raw))? } catch { blod.BadValue { why } => fail wrong(at, why) }
+    if v is .Obj(_) { v } else { fail wrong(at, "Value must be an Object") }
+}
+
+/// What is wrong with a special object inside `v`, where the reference says it in other words than elsewhere.
+priv fn misused(v: blod.Val) -> Option<str> {
+    match v {
+        .List(items) => for x in items { if misused(x) is .Some(why) { return .Some(why) } }
+        .Obj(fields) => {
+            if v.is_commit_ts() { return .Some("Field name $$commitTs starts with '$$', which is reserved.") }
+            for f in fields {
+                if fields.len() == 1 && ["$$integer", "$$float", "$$bytes"].any({ n => n == f.key }) && !(f.val is .Str(_)) {
+                    let r = Reader { b: std.bytes.of_str(f.val.json()) }
+                    return .Some(match f.val { .Int(n) => "invalid type: integer `$n`, expected a string", .Num(n) => "invalid type: floating point `${blod.http.number_text(n)}`, expected a string", _ => r.unlike("a string").why })
+                }
+                if misused(f.val) is .Some(why) { return .Some(why) }
+            }
+        }
+        _ => ()
+    }
+    .None
+}
+
+/// `v` with every number as a float, and every object in the order that values have.
+priv fn plain_numbers(v: blod.Val) -> blod.Val {
+    match v {
+        .Int(n) => .Num(n.to_f64())
+        .List(items) => {
+            let out: Vec<blod.Val> = []
+            for x in items { out.push(plain_numbers(x)) }
+            .List(out)
+        }
+        .Obj(fields) => {
+            let out: Vec<blod.Field> = []
+            for f in fields { out.push(blod.Field { key: f.key.clone(), val: plain_numbers(f.val) }) }
+            .Obj(blod.http.in_order_once(out))
+        }
+        other => other.clone()
+    }
+}
+
+// ---- Airbyte ----------------------------------------------------------------------------------
+
+struct Airbyte {
+    /// The key of each table's rows, or `None` if they are only added.
+    streams: std.BTreeMap<str, Option<Vec<str>>>
+    messages: Vec<Message>
+}
+
+/// A row for a table and where in the body it is.
+struct Message { table: str, from: u64, to: u64 }
+
+priv fn import_airbyte(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blod.net.Request, who: Result<blod.store.Deployment, blod.ApiError>) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    check_json(q)?
+    let r = Reader { b: q.body }
+    let keys: std.BTreeMap<str, Option<Vec<Vec<str>>>> = std.BTreeMap.new()
+    let messages: Vec<Message> = []
+    try { r.airbyte(mut keys, mut messages)? } catch { w => fail misread(r, w) }
+    let dep = key_of(who)?
+    let out = Airbyte { streams: std.BTreeMap.new(), messages: [] }
+    for m in messages {
+        let made = Message { table: table_named(m.table)?, from: m.from, to: m.to }
+        // A row that is wrong is found before anything is written.
+        let _ = airbyte_document(q.body[m.from..m.to])?
+        out.messages.push(made)
+    }
+    for name in keys.keys_cloned() {
+        let table = table_named(name)?
+        let key: Option<Vec<str>> = match keys.get_cloned(name) ?? .None {
+            .None => .None
+            .Some(paths) => {
+                if paths.len() == 0 { fail blod.http.bad("EmptyPrimaryKey", "Primary keys cannot be empty") }
+                .Some(key_paths(paths) ?? fail blod.http.internal())
+            }
+        }
+        out.streams.insert(table, key)
+    }
+    write_all(mut k, mut c, dep, Batch { airbyte: .Some(out), b: q.body })?
+}
+
+priv fn Reader.airbyte(mut r: Reader, mut keys: std.BTreeMap<str, Option<Vec<Vec<str>>>>, mut messages: Vec<Message>) fails { Wrong } {
+    let o = r.object("AirbyteImportArgs", ["tables", "messages"])?
+    while r.next(mut o)? is .Some(i) {
+        if i == 0 {
+            r.map()?
+            let inside = false
+            while r.key(mut inside)? is .Some(name) {
+                let s = r.object("AirbyteStream", ["primaryKey", "jsonSchema"])?
+                let key: Option<Vec<Vec<str>>> = .None
+                while r.next(mut s)? is .Some(j) { if j == 1 { r.pass() } else if !r.is_null() { key = .Some(r.paths()?) } }
+                r.need(s, 1)?
+                keys.insert(name, key)
+            }
+            continue
+        }
+        r.list()?
+        let n = 0u64
+        while r.item(mut n)? {
+            let m = r.object("AirbyteRecordMessage", ["tableName", "data"])?
+            let found = Message { table: "", from: 0, to: 0 }
+            while r.next(mut m)? is .Some(j) {
+                if j == 0 { found.table = r.text()?; continue }
+                let _ = r.peek()
+                found.from = r.at
+                r.pass()
+                found.to = r.at
+            }
+            r.need(m, 0)?
+            r.need(m, 1)?
+            messages.push(found)
+        }
+    }
+    r.need(o, 0)?
+    r.need(o, 1)?
+}
+
+/// Lists of lists of strings, such as the paths of a key.
+priv fn Reader.paths(mut r: Reader) -> Vec<Vec<str>> fails { Wrong } {
+    r.list()?
+    let out: Vec<Vec<str>> = []
+    let n = 0u64
+    while r.item(mut n)? { out.push(r.texts()?) }
+    out
+}
+
+/// The paths as an index has them, or `None` if no index can.
+priv fn key_paths(paths: [Vec<str>]) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    for p in paths {
+        if p.len() == 0 { return .None }
+        for f in p { if blod.data.field_name_error(f) is .Some(_) || blod.data.identifier_error(f) is .Some(_) { return .None } }
+        let path = std.text.join(p, ".")
+        if path == "_id" || out.contains(path) { return .None }
+        out.push(path)
+    }
+    if out.len() > 16 { .None } else { .Some(out) }
+}
+
+/// A row as it is stored, with what the change capture of a database says about it.
+priv fn airbyte_document(b: [u8]) -> blod.Val fails { blod.ApiError } {
+    let raw: blod.Val = blod.http.parse_json(b) ?? fail blod.http.internal()
+    let v: blod.Val = blod.data.to_value(renamed(plain_numbers(raw))?) ?? fail blod.http.internal()
+    if v is .Obj(_) { v } else { fail blod.http.internal() }
+}
+
+fn Airbyte.row(a: Airbyte, b: [u8], i: u64) -> Row fails { blod.ApiError } {
+    let m = a.messages.get(i) ?? fail blod.http.internal()
+    let doc = airbyte_document(b[m.from..m.to])?
+    let deleted = match doc.field("source_ab_cdc_deleted_at") { .Some(v) => !(v is .Null), .None => false }
+    if doc is .Obj(fields) {
+        let own: Vec<str> = []
+        for f in fields { if f.key.starts_with("source_ab_cdc") { own.push(f.key.clone()) } }
+        for name in own { doc.set(name, .None) }
+    }
+    let key = a.streams.get_cloned(m.table) ?? fail blod.http.bad("MissingStream", "Missing stream for table ${m.table}")
+    let how: How = match key { .Some(key) => .Dedup { key: key.clone(), deleted }, .None => .Insert }
+    Row { table: m.table.clone(), doc, how }
+}
+
+// ---- Fivetran ---------------------------------------------------------------------------------
+
+struct Operation { table: str, word: str, from: u64, to: u64 }
+
+priv fn apply_fivetran(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blod.net.Request, who: Result<blod.store.Deployment, blod.ApiError>) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    // A list cannot be read from an object, whatever is in it.
+    let r = Reader { b: q.body }
+    if q.fault == .None && blod.http.is_json(q.header("content-type") ?? "") && r.peek() == '{' {
+        let w = r.unlike("a sequence")
+        fail misread(r, w)
+    }
+    check_json(q)?
+    let all: Vec<Operation> = []
+    try { r.operations(mut all)? } catch { w => fail misread(r, w) }
+    let dep = key_of(who)?
+    for o in all { if blod.data.identifier_error(o.table) is .Some(_) { fail blod.http.internal() } }
+    write_all(mut k, mut c, dep, Batch { fivetran: all, b: q.body })?
+}
+
+priv fn Reader.operations(mut r: Reader, mut all: Vec<Operation>) fails { Wrong } {
+    r.list()?
+    let n = 0u64
+    while r.item(mut n)? {
+        let o = r.object("BatchWriteRow", ["table", "operation", "row"])?
+        let made = Operation { table: "", word: "", from: 0, to: 0 }
+        while r.next(mut o)? is .Some(i) {
+            match i {
+                0 => made.table = r.text()?
+                1 => made.word = r.choice(["Upsert", "Update", "HardDelete"])?
+                _ => {
+                    let _ = r.peek()
+                    made.from = r.at
+                    let _ = r.document()?
+                    made.to = r.at
+                }
+            }
+        }
+        for i in 0..3 { r.need(o, i)? }
+        all.push(made)
+    }
+}
+
+priv fn create_fivetran_table(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blod.net.Request, who: Result<blod.store.Deployment, blod.ApiError>) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    check_json(q)?
+    let r = Reader { b: q.body }
+    let given = try { r.table_definition()? } catch { w => fail misread(r, w) }
+    let dep = key_of(who)?
+    let table = blod.deploy.read_table(given)?
+    let name = blod.store.text_of(table, "tableName")
+    let new: Vec<Wanted> = []
+    if table.field("indexes") is .Some(xs) && xs is .List(xs) {
+        for x in xs {
+            let index = blod.store.text_of(x, "indexDescriptor")
+            if !index.starts_with("_") { fail blod.http.internal() }
+            new.push(Wanted { table: name.clone(), index, fields: blod.store.strings(x, "fields") })
+        }
+    }
+    add_indexes(mut k, mut c, dep, new)?
+    let stop = std.sys.Clock.now() + LONGEST_WAIT
+    while !are_ready(mut k, mut c, dep, [name.clone()], FIVETRAN_INDEX)? {
+        if std.sys.Clock.now() > stop { fail blod.StoreError { why: "an index was not ready in time", unknown: false } }
+        std.sys.Clock.sleep(std.time.millis(20))
+    }
+}
+
+/// How long a request waits for an index. The index is still made if that was too short.
+const LONGEST_WAIT: u64 = 60_000_000_000
+
+/// A table the way a schema has it. Its insides are checked by the package that reads schemas.
+priv fn Reader.table_definition(mut r: Reader) -> blod.Val fails { Wrong } {
+    let args = r.object("CreateTableArgs", ["tableDefinition"])?
+    let out: blod.Val = .Null
+    while r.next(mut args)? is .Some(_) {
+        let _ = r.peek()
+        let start = r.at
+        let t = r.object("TableDefinitionJson", ["tableName", "indexes", "stagedDbIndexes", "searchIndexes", "stagedSearchIndexes", "vectorIndexes", "stagedVectorIndexes", "documentType", "stagedDocumentType"])?
+        while r.next(mut t)? is .Some(i) {
+            match i {
+                0 => { let _ = r.text()? }
+                1 => r.indexes(["indexDescriptor", "fields"])?
+                2 => if !r.is_null() { r.indexes(["indexDescriptor", "fields"])? }
+                3 | 4 => if !r.is_null() { r.indexes(["indexDescriptor", "filterFields", "searchField"])? }
+                5 | 6 => if !r.is_null() { r.indexes(["indexDescriptor", "filterFields", "vectorField", "dimensions"])? }
+                _ => if !r.is_null() { r.validator()? }
+            }
+        }
+        r.need(t, 0)?
+        r.need(t, 1)?
+        let end = r.at
+        r.at = start
+        out = r.tree()?
+        r.at = end
+    }
+    r.need(args, 0)?
+    out
+}
+
+priv fn Reader.indexes(mut r: Reader, names: [str]) fails { Wrong } {
+    r.list()?
+    let n = 0u64
+    while r.item(mut n)? {
+        let o = r.object(match names.len() { 2 => "IndexSchemaJson", 3 => "TextIndexSchemaJson", _ => "VectorIndexSchemaJson" }, names)?
+        while r.next(mut o)? is .Some(i) {
+            match i {
+                1 => { let _ = r.texts()? }
+                3 => if r.integer()? < 0 { fail wrong(r.at, "invalid value: integer, expected u32") }
+                _ => { let _ = r.text()? }
+            }
+        }
+        for i in 0..names.len() { r.need(o, i)? }
+    }
+}
+
+const TYPES: [str; 17] = ["null", "number", "bigint", "commitTs", "boolean", "string", "bytes", "function", "any", "map", "set", "literal", "id", "array", "record", "object", "union"]
+
+/// Goes past a validator after a look at its type.
+priv fn Reader.validator(mut r: Reader) fails { Wrong } {
+    let _ = r.peek()
+    let start = r.at
+    let inside = false
+    r.map()?
+    let typed = false
+    while r.key(mut inside)? is .Some(key) {
+        if key == "type" { let _ = r.choice(TYPES)?; typed = true } else { r.pass() }
+    }
+    if !typed { fail wrong(r.at, "missing field `type`") }
+    r.at = start
+    r.pass()
+}
+
+priv fn cut_fivetran_table(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blod.net.Request, who: Result<blod.store.Deployment, blod.ApiError>) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    check_json(q)?
+    let r = Reader { b: q.body }
+    let name = ""
+    let before: Option<i64> = .None
+    let word = ""
+    try {
+        let o = r.object("TruncateTableArgs", ["tableName", "deleteBefore", "deleteType"])?
+        while r.next(mut o)? is .Some(i) {
+            match i {
+                0 => name = r.text()?
+                1 => if !r.is_null() { before = .Some(r.date()?) }
+                _ => word = r.choice(["SoftDelete", "HardDelete"])?
+            }
+        }
+        r.need(o, 0)?
+        r.need(o, 2)?
+    } catch { w => fail misread(r, w) }
+    let dep = key_of(who)?
+    let table = table_named(name)?
+    let soft = word == "SoftDelete"
+    if before is .None && !soft { empty_tables(mut k, mut c, dep, [table])?; return }
+    cut_rows(mut k, mut c, dep, table, before, soft)?
+}
+
+/// A time as RFC 3339 has it, in milliseconds.
+priv fn Reader.date(mut r: Reader) -> i64 fails { Wrong } {
+    if r.peek() != '"' { fail r.unlike("an RFC 3339 formatted date and time string") }
+    let text = r.text()?
+    try { (std.time.parse_rfc3339(text)?.ns).div_floor(1_000_000) } catch { std.Malformed { at } => {
+        let b = std.bytes.of_str(text)
+        let x = if at < b.len() { b[at] } else { 0 }
+        fail wrong(r.at, if at >= b.len() { "premature end of input" } else if at > 0 && std.text.is_ascii_digit(x) { "input is out of range" } else { "input contains invalid characters" })
+    } }
+}
+
+/// Deletes the rows that were synchronized before a time, or marks them as deleted.
+priv fn cut_rows(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, table: str, before: Option<i64>, soft: bool) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let done: Option<blod.Val> = .None
+    let tries = 0u64
+    loop {
+        let s = blod.files.Step.begin(mut k, mut c, dep, "")?
+        let .Some(root) = s.meta.component("") else { return }
+        if root.table(table) is .None { return }
+        let (index, fields) = index_of(s.meta, table, SYNCED_INDEX) ?? fail blod.http.bad("MissingFivetranSyncedIndex", "The Fivetran synchronization index on the `$table` table is missing. Something went wrong with the Fivetran sync.")
+        let marked = fields == ["fivetran.deleted", "fivetran.synced", "_creationTime"]
+        if !marked && fields != ["fivetran.synced", "_creationTime"] {
+            let names: Vec<str> = []
+            for f in fields { names.push(blod.http.debug(f)) }
+            fail blod.http.bad("WrongFieldsInFivetranSyncedIndex", "The Fivetran synchronization index on the `$table` has the wrong fields IndexedFields([${std.text.join(names, ", ")}]). Expected [\"fivetran.deleted\", \"fivetran.synced\", \"_creationTime\"] or [\"fivetran.synced\", \"_creationTime\"] Something went wrong with the Fivetran sync.")
+        }
+        let equal: Vec<(str, blod.Val)> = if marked { [("fivetran.deleted", .Bool(false))] } else { [] }
+        let below: Option<(str, blod.Val)> = match before { .Some(ms) => .Some(("fivetran.synced", .Num(ms.to_f64()))), .None => .None }
+        // Marked rows may stay in the index, so the next transaction goes on after the last one.
+        let last = done.clone()
+        let more = try { cut_some(mut s, mut c, table, index, equal, below, soft, mut last)? } catch { blod.UdfError { message, .. } => fail refusal(message), _ => ? }
+        s.tx.fail_trials(mut c)?
+        if s.commit(mut c, tries)? {
+            if !more { return }
+            done = last
+            tries = 0
+        } else {
+            tries += 1
+            if tries == TRIES { fail too_busy() }
+        }
+    }
+}
+
+/// Goes on after the row `last` until nothing is left, or true is returned because the transaction is full.
+priv fn cut_some(mut s: blod.files.Step, mut c: blod.store.Db, table: str, index: str, equal: [(str, blod.Val)], below: Option<(str, blod.Val)>, soft: bool, mut last: Option<blod.Val>) -> bool needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError, blod.UdfError } {
+    let any = false
+    loop {
+        let rows = try { s.tx.matching(s.meta, mut c, table, index, equal, below, last, 256)? } catch {
+            blod.UdfError { message, data } => { if any && is_over_limit(message) { return true }; fail blod.UdfError { message, data } }
+            _ => ?
+        }
+        if rows.len() == 0 { return false }
+        for doc in rows {
+            let new: Option<blod.Val> = if soft { .Some(marked_deleted(doc)) } else { .None }
+            let full = try { s.tx.change(s.meta, mut c, own_id(doc)?, new)?; false } catch {
+                blod.UdfError { message, data } => { if any && is_over_limit(message) { true } else { fail blod.UdfError { message, data } } }
+                _ => ?
+            }
+            if full { return true }
+            any = true
+            last = .Some(doc.clone())
+        }
+    }
+}
+
+priv fn marked_deleted(doc: blod.Val) -> blod.Val {
+    let notes: blod.Val = match doc.field("fivetran") { .Some(x) => if x is .Obj(_) { x.to_owned() } else { blod.Val.empty_obj() }, .None => blod.Val.empty_obj() }
+    notes.set("deleted", .Some(.Bool(true)))
+    let out = doc.clone()
+    out.set("fivetran", .Some(notes))
+    out
+}
+
+// ---- Indexes ----------------------------------------------------------------------------------
+
+/// The key and the fields of an index of ours in the root component. A schema may define it as well.
+priv fn index_of(meta: blod.store.Meta, table: str, name: str) -> Option<(str, Vec<str>)> {
+    let root = meta.component("") ?? return .None
+    let t = root.table(table) ?? return .None
+    for key in ["$name$HIDDEN", name.clone()] {
+        for x in t.indexes { if x.name == key { return .Some((key.clone(), x.fields.clone())) } }
+        for x in t.building { if x.name == key { return .Some((key.clone(), x.fields.clone())) } }
+    }
+    .None
+}
+
+/// The same with the whole entry in the metadata.
+priv fn index_entry(raw: blod.Val, table: str, name: str) -> Option<(str, blod.Val)> {
+    let indexes = table_entry(raw, table).field("indexes") ?? return .None
+    for key in ["$name$HIDDEN", name.clone()] { if indexes.field(key) is .Some(x) && blod.store.text_of(x, "type") == "database" { return .Some((key.clone(), x.to_owned())) } }
+    .None
+}
+
+/// A table of the root component in the metadata, or `Null`.
+priv fn table_entry(raw: blod.Val, table: str) -> blod.Val {
+    let all = raw.field("components") ?? return .Null
+    let root = all.field("") ?? return .Null
+    let tables = root.field("tables") ?? return .Null
+    let found = tables.field(table) ?? return .Null
+    found.to_owned()
+}
+
+struct Wanted { table: str, index: str, fields: Vec<str> }
+
+/// Adds indexes that belong to the system, and the tables they are for. One with other fields is replaced.
+priv fn add_indexes(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, all: [Wanted]) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    for tries in 0..TRIES {
+        let s = blod.files.Step.begin(mut k, mut c, dep, "")?
+        let raw = s.meta.raw.clone()
+        let changed = false
+        for w in all {
+            let entry = table_entry(raw, w.table)
+            let is_new = entry is .Null
+            if is_new {
+                let number = blod.store.take_next(mut raw, "number").to_u32()
+                entry = blod.data.new_table(mut raw, w.table, number)
+            }
+            let indexes: blod.Val = match entry.field("indexes") { .Some(x) => x.to_owned(), .None => blod.Val.empty_obj() }
+            if index_entry(raw, w.table, w.index) is .Some(old) {
+                if blod.store.strings(old.1, "fields") == w.fields { continue }
+                indexes.set(old.0, .None)
+            }
+            let fields: Vec<blod.Val> = []
+            for f in w.fields { fields.push(.Str(f.clone())) }
+            let index = object([("type", text("database")), ("fields", .List(fields)), ("ix", .Num(blod.store.take_next(mut raw, "ix").to_f64()))])
+            // A table that is new has nothing to be written into its indexes.
+            if !is_new { index.set("state", .Some(text("backfilling"))) }
+            indexes.set("${w.index}$HIDDEN", .Some(index))
+            entry.set("indexes", .Some(indexes))
+            blod.data.with_in(mut raw, ["components", "", "tables", w.table.clone()], entry)
+            changed = true
+        }
+        if !changed || s.commit_with(mut c, tries, .Some(raw))? { return }
+    }
+    fail too_busy()
+}
+
+/// Whether the index `name` of all these tables can be used. Works on those that cannot.
+priv fn are_ready(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, tables: [str], name: str) -> bool needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let (_, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
+    if all_ready(meta, tables, name)? { return true }
+    let _ = blod.store.fill_indexes(mut c, dep, std.sys.Clock.now() + 200_000_000)?
+    let (_, now) = blod.deploy.snapshot(mut k, mut c, dep)?
+    all_ready(now, tables, name)?
+}
+
+priv fn all_ready(meta: blod.store.Meta, tables: [str], name: str) -> bool fails { blod.ApiError } {
+    let ready = true
+    for t in tables {
+        let x = index_entry(meta.raw, t, name) ?? fail blod.http.bad("MissingIndex", "Missing index: $t.$name")
+        if blod.store.text_of(x.1, "state") == "backfilling" { ready = false }
+    }
+    ready
+}
+
+priv fn add_key_indexes(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blod.net.Request, who: Result<blod.store.Deployment, blod.ApiError>) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    check_json(q)?
+    let r = Reader { b: q.body }
+    let given: std.BTreeMap<str, Vec<Vec<str>>> = std.BTreeMap.new()
+    try {
+        let o = r.object("AddIndexesArgs", ["indexes"])?
+        while r.next(mut o)? is .Some(_) {
+            r.map()?
+            let inside = false
+            while r.key(mut inside)? is .Some(name) { given.insert(name, r.paths()?) }
+        }
+        r.need(o, 0)?
+    } catch { w => fail misread(r, w) }
+    let dep = key_of(who)?
+    // Two names can become the same, and then the last one counts.
+    let keys: std.BTreeMap<str, Vec<str>> = std.BTreeMap.new()
+    for name in given.keys_cloned() {
+        let table = table_named(name)?
+        let paths: Vec<Vec<str>> = given.get_cloned(name) ?? []
+        keys.insert(table, key_paths(paths) ?? fail blod.http.bad("InvalidPrimaryKey", "Invalid primary key: Identifiers must start with a letter and can only contain letters, digits, and underscores. ${shown_paths(paths)}."))
+    }
+    let all: Vec<Wanted> = []
+    for table in keys.keys_cloned() {
+        let fields: Vec<str> = keys.get_cloned(table) ?? []
+        if fields.contains("_creationTime") { fail blod.http.bad("IndexFieldsContainCreationTime", "`_creationTime` is automatically added to the end of each index. It should not be added explicitly in the index definition. See https://docs.convex.dev/using/indexes for more details.") }
+        for f in fields { for part in f.split(".") { if part.starts_with("_") { fail blod.http.bad("IndexFieldNameReserved", "Reserved fields (starting with `_`) are not allowed in indexes.") } } }
+        fields.push("_creationTime")
+        all.push(Wanted { table: table.clone(), index: AIRBYTE_INDEX, fields })
+    }
+    add_indexes(mut k, mut c, dep, all)?
+}
+
+priv fn shown_paths(paths: [Vec<str>]) -> str {
+    let out: Vec<str> = []
+    for p in paths {
+        let inner: Vec<str> = []
+        for f in p { inner.push(blod.http.debug(f)) }
+        out.push("[${std.text.join(inner, ", ")}]")
+    }
+    "[${std.text.join(out, ", ")}]"
+}
+
+priv fn key_indexes_ready(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blod.net.Request, who: Result<blod.store.Deployment, blod.ApiError>) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let names = one_list(q, "IndexesReadyArgs", "tables")?
+    let dep = key_of(who)?
+    let tables: Vec<str> = []
+    for n in names { tables.push(table_named(n)?) }
+    tables.sort()
+    blod.http.json_text("{\"indexesReady\":${are_ready(mut k, mut c, dep, tables, AIRBYTE_INDEX)?}}")
+}
+
+/// The strings in the only field of a body.
+priv fn one_list(q: blod.net.Request, name: str, field: str) -> Vec<str> fails { blod.ApiError } {
+    check_json(q)?
+    let r = Reader { b: q.body }
+    try {
+        let o = r.object(name, [field.clone()])?
+        let out: Vec<str> = []
+        while r.next(mut o)? is .Some(_) { out = r.texts()? }
+        r.need(o, 0)?
+        out
+    } catch { w => fail misread(r, w) }
+}
+
+// ---- Whole tables -----------------------------------------------------------------------------
+
+priv fn clear_tables(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blod.net.Request, who: Result<blod.store.Deployment, blod.ApiError>) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let names = one_list(q, "ClearTableArgs", "tableNames")?
+    let dep = key_of(who)?
+    let tables: Vec<str> = []
+    for n in names { tables.push(table_named(n)?) }
+    for i in 0..tables.len() { if tables[i + 1..].any({ t => t == tables[i] }) {
+        fail blod.http.bad("TableConflict", "New table `${tables[i]}` has IDs that conflict with existing table `${tables[i]}`. To delete all existing tables, import with `npx convex import --replace-all`.")
+    } }
+    empty_tables(mut k, mut c, dep, tables)?
+}
+
+/// Puts empty tables with the same indexes in the place of these. The store removes what was in them.
+priv fn empty_tables(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, tables: [str]) needs { blod.exec.Env } fails { blod.StoreError } {
+    if tables.len() == 0 { return }
+    for tries in 0..TRIES {
+        let s = blod.files.Step.begin(mut k, mut c, dep, "")?
+        let raw = s.meta.raw.clone()
+        for name in tables {
+            let old = table_entry(raw, name)
+            let entry: blod.Val = .Null
+            if old is .Null {
+                let number = blod.store.take_next(mut raw, "number").to_u32()
+                entry = blod.data.new_table(mut raw, name, number)
+            } else {
+                entry = old.clone()
+                entry.set("tablet", .Some(.Num(blod.store.take_next(mut raw, "tablet").to_f64())))
+                let indexes = blod.Val.empty_obj()
+                if old.field("indexes") is .Some(xs) && xs is .Obj(xs) {
+                    for x in xs {
+                        let index = x.val.clone()
+                        index.set("ix", .Some(.Num(blod.store.take_next(mut raw, "ix").to_f64())))
+                        index.set("state", .None)
+                        indexes.set(x.key, .Some(index))
+                    }
+                }
+                entry.set("indexes", .Some(indexes))
+            }
+            blod.data.with_in(mut raw, ["components", "", "tables", name.clone()], entry)
+        }
+        if s.commit_with(mut c, tries, .Some(raw))? { return }
+    }
+    fail too_busy()
+}
+
+priv fn replace_tables(q: blod.net.Request) -> blod.http.Answer fails { blod.ApiError } {
+    check_json(q)?
+    let r = Reader { b: q.body }
+    try {
+        let o = r.object("ReplaceTableArgs", ["tableNames"])?
+        while r.next(mut o)? is .Some(_) {
+            r.map()?
+            let inside = false
+            while r.key(mut inside)? is .Some(_) { let _ = r.text()? }
+        }
+        r.need(o, 0)?
+    } catch { w => fail misread(r, w) }
+    fail blod.http.bad("OverwriteNotSupported", "Overwrite sync mode is not supported. Please use a different sync mode.")
+}
+
+/// The schema that is in force, as `npx convex` wrote it down.
+priv fn active_schema(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError } {
+    let (_, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
+    let schema: blod.Val = match meta.raw_component("") { .Some(x) => match x.field("schema") { .Some(s) => s.to_owned(), .None => .Null }, .None => .Null }
+    blod.http.json(schema)
+}
