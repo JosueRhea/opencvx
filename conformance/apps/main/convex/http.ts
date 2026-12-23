@@ -2,6 +2,7 @@ import { httpRouter } from "convex/server";
 import { httpAction } from "./_generated/server";
 import { api } from "./_generated/api";
 import { httpRoutes } from "./httpx";
+import { quietHttp as authQuiet, whoHttp as authWho } from "./auth";
 import { routes as runtimeRoutes } from "./runtimeRoutes";
 
 const http = httpRouter();
@@ -29,4 +30,6 @@ http.route({
 });
 httpRoutes(http);
 for (const [method, path, handler] of runtimeRoutes) http.route({ path, method: method as any, handler: httpAction(handler) });
+http.route({ path: "/auth/who", method: "GET", handler: authWho });
+http.route({ path: "/auth/quiet", method: "GET", handler: authQuiet });
 export default http;
