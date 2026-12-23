@@ -1,0 +1,232 @@
+/// What the scenarios cannot show: limits, numbers, and what happens when nodes die or come late.
+namespace blod.ops
+
+const SERVER: str = "postgres://blod@127.0.0.1:54329/"
+
+priv fn a_note(dep: u64, began: i64, shown: str) -> Note {
+    Note { dep, udf: .Query, component: "", shown: shown.clone(), name: shown.clone(), by: "HttpApi", request: "r", execution: "e", began }
+}
+
+priv fn json(text: str) -> blod.Val { blod.Val.parse(text) ?? .Null }
+
+test "a line is told again by whoever called, but keeps its innermost function" {
+    let l = line("LOG", "[\"'a'\"]", false, 5.0)
+    let once = line_of(l, "", "mod:inner")
+    assert once.ends_with("\"componentPath\":\"\",\"udfPath\":\"mod:inner\"}")
+    assert line_of(once, "", "mod:outer") == once
+    assert line_text(json(l)) == "[LOG] 'a'"
+}
+
+test "the steps of a histogram are in order and close to what they stand for" {
+    let last = 0u64
+    for us in [0u64, 1, 7, 8, 9, 100, 1000, 12_345, 999_999, 60_000_000, 3_600_000_000] {
+        let s = step_of(us)
+        assert s >= last
+        last = s
+        let middle = step_seconds(s) * 1_000_000.0
+        assert (middle - us.to_f64()).abs() <= us.to_f64() / 16.0 + 1.0
+    }
+}
+
+test "sizes are those of the JSON" {
+    let v = json("{\"a\":[1,2.5,\"x\\\"y\"],\"b\":null}")
+    assert json_size(v, false) == "{\"a\":[1,2.5,\"x\\\"y\"],\"b\":null}".len()
+    assert json_size(v, true) == json_size(v, false) + 2
+}
+
+test "a loud deployment fills its own page and no other" {
+    let b = Book.new()
+    for i in 0..5000i64 { b.write(Note { lines: [line("LOG", "[]", false, 0.0)], ..a_note(1, i, "loud") }) }
+    for i in 0..5000i64 { b.write(a_note(1, i, "quiet")) }
+    b.write(a_note(2, 1, "other"))
+    let all = b.tear_out(std.i64.MAX)
+    let own = 0u64
+    for n in all { if n.dep == 1 { own += 1 } }
+    assert own == MAX_LOUD + MAX_QUIET && all.len() == own + 1
+    assert b.size == 0
+}
+
+test "notes come in the order in which runs ended, and late ones wait" {
+    let b = Book.new()
+    b.write(Note { took: 50, ..a_note(1, 100, "second") })
+    b.write(Note { took: 10, ..a_note(1, 110, "first") })
+    b.write(a_note(1, 900, "later"))
+    let out = b.tear_out(500)
+    assert out.len() == 2
+    assert out[0].shown == "first" && out[1].shown == "second"
+    assert b.tear_out(1000).len() == 1
+}
+
+test "the lines of a stack are read whatever their form" {
+    let f = frames_of("    at handler (../convex/a.ts:12:7)\n    at async run (b.js:3:4)\n    at c.js:5:6\nnonsense\n    at odd (x)\n")
+    assert f.len() == 4
+    assert f[0].name == "handler" && f[0].file == "../convex/a.ts" && f[0].line == 12 && f[0].column == 7
+    assert f[1].name == "run" && f[2].name == "<anonymous>" && f[2].file == "c.js" && f[2].column == 6
+    assert f[3].file == "x" && f[3].line == 0
+}
+
+test "a failure is one exception, for those who want exceptions" {
+    let n = Note { ran: true, error: .Some("Uncaught Error: no\n    at f (a.js:1:2)\n"), stack: "    at f (a.js:1:2)\n", ip: "1.2.3.4", caller: "me", data: .Some(json("{\"k\":1}")), ..a_note(1, 5_000_000_000, "m:f") }
+    let row = LogRow { kind: "1", head: n.head(), lines: "[]", more: n.more() }
+    let errors = events_of(row, Wish { errors: true, topics: .None })
+    assert errors.len() == 1
+    let .Some(c) = errors[0].crash else { assert false; return }
+    assert c.message == "Uncaught Error: no" && c.frames.len() == 1 && c.user == "me" && c.ip == "1.2.3.4"
+    assert c.data == .Some("{\"k\":1}")
+    let others = events_of(row, Wish { errors: false, topics: .None })
+    assert others.len() == 1 && others[0].topic == "function_execution" && blod.store.text_of(json("${others[0].body}}"), "status") == "failure"
+    assert events_of(row, Wish { errors: false, topics: .Some(["console"]) }).len() == 0
+}
+
+test "every service gets JSON, whatever people have written" {
+    let nasty = "a\"b\\c\nd"
+    let n = Note { lines: [line("LOG", blod.sync.quote_all([nasty.clone()]), false, 1.0)], error: .Some("$nasty\n"), ..a_note(1, 5_000_000_000, nasty) }
+    let row = LogRow { kind: "1", head: n.head(), lines: n.said(), more: n.more() }
+    let from = Sender { name: "dep", version: "1.0.0" }
+    for c in [
+        "{\"type\":\"webhook\",\"url\":\"http://x/\",\"format\":\"json\",\"hmacSecret\":\"s\"}", "{\"type\":\"datadog\",\"siteLocation\":\"EU\",\"ddApiKey\":\"k\\nx: y\",\"ddTags\":[\"a\\\"\"],\"service\":null}"
+        "{\"type\":\"axiom\",\"apiKey\":\"k\",\"datasetName\":\"d/e\",\"attributes\":[{\"key\":\"\\\"\",\"value\":\"v\"}],\"ingestUrl\":null}", "{\"type\":\"postHogLogs\",\"apiKey\":\"k\",\"host\":null,\"serviceName\":null}"
+        "{\"type\":\"postHogErrorTracking\",\"apiKey\":\"k\",\"host\":null}"
+    ] {
+        let config = json(c)
+        let post = post_of(config, from, events_of(row, wish_of(config)), 1000)
+        assert !(json(post.body) is .Null)
+        for h in post.headers { assert !h.contains("\n") }
+    }
+    let config = json("{\"type\":\"sentry\",\"dsn\":\"http://k:s@h:1/base/7\",\"tags\":null}")
+    let post = post_of(config, from, events_of(row, wish_of(config)), 1000)
+    assert post.url == "http://h:1/base/api/7/envelope/"
+    let lines = post.body.split("\n")
+    assert part(json(lines[1]), "length") == blod.Val.Num(lines[2].len().to_f64())
+    assert !(json(lines[2]) is .Null)
+}
+
+test "a key of Sentry's needs a user and a project" {
+    assert dsn_of("http://k@h/1").map({ move d => d.url }) == .Some("http://k:@h/1")
+    for bad in ["", "x", "http://h/1", "http://k@h", "http://k@h/", "ftp://k@h/1"] { assert dsn_of(bad) is .None }
+}
+
+priv fn may_be(bucket: str) -> bool { (try check_bucket(map_of([("bucket", .Str(bucket.clone())), ("region", .Str("r"))]))) is .Ok(_) }
+
+test "names of buckets" {
+    for b in ["abc", "a.b-c", "1.2.3.4.5"] { assert may_be(b) }
+    for b in ["", "ab", "Abc", "-ab", "ab-", "a..b", "1.2.3.4", "xn--abc", "abc-s3alias"] { assert !may_be(b) }
+}
+
+test "times as text" { assert iso(1_798_022_051_274) == "2026-12-23T10:34:11.274+00:00" }
+
+test "pauses grow, but not for ever" {
+    provide { std.sys.Host } {
+        let m = manner_of("webhook")
+        for tries in 1..80u64 {
+            let p = pause_after(m, tries)
+            assert p >= m.pause / 2 && p <= MAX_PAUSE
+        }
+    }
+}
+
+// ---- With a database -------------------------------------------------------------------------------
+
+@derive(Copy)
+priv enum Case { Kept, Leases, Entries }
+
+priv fn in_rig(what: Case) needs { blod.store.Io, std.sys.Fs, std.sys.Stdio, std.test.Asserts } fails { blod.StoreError } {
+    let name = "blod_ops_test_${std.bytes.load_u32_le(blod.store.new_token()?, 0)}"
+    ask("postgres", "CREATE DATABASE $name")?
+    let c = blod.store.connect("$SERVER$name")?
+    let r: Option<blod.StoreError> = try {
+        blod.store.prepare(mut c, std.sys.Fs.read_text("sql/schema.sql") ?? "")?
+        let d = blod.store.create_deployment(mut c, "d", [1], blod.store.first_meta())?
+        match what { .Kept => logs_are_kept(mut c, d.id)?, .Leases => leases(mut c, d.id)?, .Entries => entries(mut c, d.id)? }
+        .None
+    } catch { e => .Some(e) }
+    c.close()
+    ask("postgres", "DROP DATABASE IF EXISTS $name WITH (FORCE)")?
+    if r is .Some(e) { std.sys.Stdio.eprintln(e.why); fail e }
+}
+
+priv fn ask(name: str, sql: str) needs { blod.store.Io } fails { blod.StoreError } {
+    let c = blod.store.connect("$SERVER$name")?
+    let r: Option<blod.StoreError> = try { let _ = blod.store.execute(mut c, sql, [])?; .None } catch { e => .Some(e) }
+    c.close()
+    if r is .Some(e) { fail e }
+}
+
+priv fn count_rows(mut c: blod.store.Db, dep: u64) -> (u64, u64) needs { blod.store.Io } fails { blod.StoreError } {
+    let r = blod.store.query(mut c, "SELECT count(*), coalesce(min(seq), 0) FROM fnlogs WHERE dep = $$1", [blod.store.int(dep)])?
+    (blod.store.num(r, 0, 0), blod.store.num(r, 0, 1))
+}
+
+/// The log is trimmed, a stream that is behind gets time, and one that stays behind does not fill the disk.
+priv fn logs_are_kept(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+    let some: Vec<Note> = []
+    for i in 0..500i64 { some.push(a_note(dep, i, "m:f")) }
+    for _i in 0..8 { write_logs(mut c, some)? }
+    let (n, _) = count_rows(mut c, dep)?
+    assert n >= 1500 && n <= 3000
+    // Rows of files that were loaded are for streams only.
+    write_logs(mut c, [Note { file: "f", ..a_note(dep, 1, "") }])?
+    assert count_rows(mut c, dep)?.0 == n
+    let (_, first) = count_rows(mut c, dep)?
+    let _ = blod.store.query(mut c, "INSERT INTO sinks (dep, id, due, seq) VALUES ($$1, 'a', 0, $$2)", [blod.store.int(dep), blod.store.int(first)])?
+    for _i in 0..8 { write_logs(mut c, some)? }
+    assert count_rows(mut c, dep)?.1 == first + 1
+    for _i in 0..20 { write_logs(mut c, some)? }
+    assert count_rows(mut c, dep)?.0 <= 12_500
+}
+test "logs are trimmed, but not at once if a stream is behind" { provide { std.sys.Host } { in_rig(.Kept)? } }
+
+/// One node sends at a time. When it says nothing any more another goes on from the same place, and the
+/// first one can change nothing when it comes back.
+priv fn leases(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+    announce(mut c, dep, "a", 0)?
+    let one = claim(mut c, "one", 10)?
+    assert one.len() == 1
+    assert claim(mut c, "two", 10)?.len() == 0
+    // Its lease has run out.
+    let _ = blod.store.query(mut c, "UPDATE sinks SET lease_until = lease_until - $$2 WHERE dep = $$1", [blod.store.int(dep), blod.store.int(LEASE_NS)])?
+    let two = claim(mut c, "two", 10)?
+    assert two.len() == 1 && two[0].place.seq == one[0].place.seq
+    let late = one[0].clone()
+    late.place.seq = 99
+    late.drop_it(mut c, "one")?
+    late.put_back(mut c, "one", 0)?
+    assert claim(mut c, "one", 10)?.len() == 0
+    let done = two[0].clone()
+    done.place = Place { seq: 7, skip: 3, ts: 5, key: [1, 2] }
+    done.put_back(mut c, "two", 0)?
+    let three = claim(mut c, "one", 10)?
+    assert three.len() == 1 && three[0].place.seq == 7 && three[0].place.skip == 3 && three[0].place.key == [1u8, 2]
+    // A change that is announced meanwhile is seen after the lease has ended.
+    announce(mut c, dep, "a", 0)?
+    three[0].drop_it(mut c, "one")?
+    assert claim(mut c, "one", 10)?.len() == 0
+}
+test "one node sends a stream, and another when it is gone" { provide { std.sys.Host } { in_rig(.Leases)? } }
+
+/// Entries come in the order of their commits, each once, however few go into a request.
+priv fn entries(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+    // Two entries of one commit, and one that was created earlier but committed later.
+    let meta = blod.store.Meta.read(dep, json("{\"next\":{\"ix\":18,\"tablet\":17,\"number\":10002},\"env\":{},\"components\":{\"\":{\"bundle\":\"\",\"tables\":{\"_deployment_audit_log\":{\"tablet\":16,\"number\":13,\"indexes\":{\"by_creation_time\":{\"type\":\"database\",\"fields\":[\"_creationTime\"],\"ix\":17}}}}}}}"), 1)
+    let ms = 1_798_000_000_000.0
+    let ns = 1_798_000_000_000_000_000u64
+    let made: Vec<(u64, f64, u64)> = [(1, ms + 5.0, ns + 10_000_000), (2, ms + 6.0, ns + 10_000_000), (3, ms + 1.0, ns + 20_000_000)]
+    for x in made {
+        let doc = map_of([("_id", .Str("${x.0}")), ("_creationTime", .Num(x.1)), ("action", .Str("a${x.0}")), ("metadata", .Null)])
+        let id: Vec<u8> = Vec.filled(16, x.0.to_u8())
+        let _ = blod.store.query(mut c, "INSERT INTO docs VALUES ($$1, 16, $$2, $$3, $$4)", [blod.store.int(dep), blod.store.bytea(id), blod.store.int(x.2), pg.Param.text(doc.json())])?
+        let _ = blod.store.query(mut c, "INSERT INTO idx VALUES ($$1, 17, $$2, $$3, 16, $$4)", [blod.store.int(dep), blod.store.bytea(blod.store.index_key(["_creationTime"], doc)), blod.store.int(x.2), blod.store.bytea(id)])?
+    }
+    let place = Place { seq: 0, skip: 0, ts: ns, key: [] }
+    let seen: Vec<str> = []
+    // One at a time, as if each request held no more.
+    for _i in 0..4 {
+        let b = Batch { events: [], next: place.clone(), more: false, told_at: 0, told: "" }
+        let size = 0u64
+        collect_audit(mut c, meta, mut b, Manner { most: 1, size: 1000, pause: 0, checks: 1 }, mut size, ns + 30_000_000)?
+        for e in b.events { seen.push(blod.store.text_of(json("${e.body}}"), "audit_log_action")) }
+        place = b.next.clone()
+    }
+    assert seen == ["a1", "a2", "a3"]
+}
+test "no entry of the audit log is passed over" { provide { std.sys.Host } { in_rig(.Entries)? } }

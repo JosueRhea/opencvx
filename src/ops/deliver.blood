@@ -37,7 +37,7 @@ priv struct Place {
 }
 
 /// A row of `sinks` that this node has taken.
-priv struct Claim {
+struct Claim {
     dep: u64
     id: str
     /// The end of the lease, which also shows whether it is still ours.
@@ -52,7 +52,7 @@ priv struct Claim {
     told: str
 }
 
-priv fn Claim.now(x: Claim) -> u64 { x.lease - LEASE_NS }
+fn Claim.now(x: Claim) -> u64 { x.lease - LEASE_NS }
 
 /// A request on its way.
 priv struct Flight {
@@ -135,15 +135,15 @@ priv fn claim(mut c: blod.store.Db, node: str, most: u64) -> Vec<Claim> needs { 
 /// Every change of a taken row is for its holder only: whoever was too slow finds that it is not theirs.
 const OURS: str = "dep = $$1 AND id = $$2 AND holder = $$3 AND lease_until = $$4"
 
-priv fn Claim.keys(x: Claim, node: str) -> Vec<pg.Param> { [blod.store.int(x.dep), pg.Param.text(x.id), pg.Param.text(node), blod.store.int(x.lease)] }
+fn Claim.keys(x: Claim, node: str) -> Vec<pg.Param> { [blod.store.int(x.dep), pg.Param.text(x.id), pg.Param.text(node), blod.store.int(x.lease)] }
 
 /// Nothing is left to do for this stream.
-priv fn Claim.drop_it(x: Claim, mut c: blod.store.Db, node: str) needs { blod.store.Io } fails { blod.StoreError } {
+fn Claim.drop_it(x: Claim, mut c: blod.store.Db, node: str) needs { blod.store.Io } fails { blod.StoreError } {
     let _ = blod.store.query(mut c, "DELETE FROM sinks WHERE $OURS", x.keys(node))?
 }
 
 /// Gives the row back. It is due again after `delay` nanoseconds, or when somebody has announced a change.
-priv fn Claim.put_back(x: Claim, mut c: blod.store.Db, node: str, delay: u64) needs { blod.store.Io } fails { blod.StoreError } {
+fn Claim.put_back(x: Claim, mut c: blod.store.Db, node: str, delay: u64) needs { blod.store.Io } fails { blod.StoreError } {
     let params = x.keys(node)
     for p in [
         blod.store.int(x.place.seq), blod.store.int(x.place.skip), blod.store.int(x.place.ts), blod.store.bytea(x.place.key), blod.store.int(x.tries), blod.store.int(x.began), blod.store.int(x.egress)
