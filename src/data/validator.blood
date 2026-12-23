@@ -1,0 +1,206 @@
+/// Validators: `v.object({..})` against values. A validator is the JSON that the `convex` package
+/// exports, used as it is.
+namespace blod.data
+
+/// Why a value does not fit. `path` grows on the way out, so that a value that fits costs nothing.
+priv struct Unfit {
+    head: str
+    path: str
+    /// What follows on lines of its own. Without it, the path directly follows `head`.
+    tail: Option<str>
+}
+
+fn Unfit.text(u: Unfit) -> str {
+    let path = if u.path == "" { "" } else { "Path: ${u.path}" }
+    match u.tail { .Some(t) => "${u.head}\n$path\n$t", .None => "${u.head}$path" }
+}
+
+priv fn mismatch(v: blod.Val, is: blod.Val, top: bool) -> Unfit {
+    Unfit { head: "Value does not match validator.", path: "", tail: .Some("Value: ${show_top(v, top)}\nValidator: ${show_validator(is)}") }
+}
+
+/// A document is shown without its system fields.
+priv fn show_top(v: blod.Val, top: bool) -> str {
+    if !top { return show(v) }
+    let bare = v.clone()
+    bare.set("_id", .None)
+    bare.set("_creationTime", .None)
+    show(bare)
+}
+
+priv fn kind_of(is: blod.Val) -> view str {
+    match is.field("type") { .Some(t) => match t.as_str() { .Some(s) => s, .None => "" }, .None => "" }
+}
+
+/// Fails unless `v` is what `is` describes. `top` is true for a document, whose system fields are
+/// left out.
+priv fn fit(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, top: bool) fails { Unfit } {
+    let kind = blod.store.text_of(is, "type")
+    let good = match kind {
+        "any" => true
+        "null" => v is .Null
+        "number" => v is .Num(_)
+        "bigint" => v is .Int(_) || is_commit_ts(v)
+        "commitTs" => v is .Int(_) || is_commit_ts(v)
+        "boolean" => v is .Bool(_)
+        "string" => v is .Str(_)
+        "bytes" => v is .Bin(_)
+        "id" => return fit_id(tx, meta, is, v)?
+        "literal" => {
+            if literal_is(is, v) { return }
+            fail Unfit { head: "`${show(v)}` does not match literal validator `${show_validator(is)}`.", path: "", tail: .None }
+        }
+        "array" => {
+            if v is .List(items) && is.field("value") is .Some(inner) {
+                for i in 0..items.len() {
+                    try { fit(tx, meta, inner, items[i], false)? } catch { u => fail Unfit { path: "[$i]${u.path}", head: u.head.clone(), tail: u.tail.clone() } }
+                }
+                true
+            } else { false }
+        }
+        "object" => return fit_object(tx, meta, is, v, top)?
+        "record" => return fit_record(tx, meta, is, v)?
+        "union" => {
+            let .Some(all) = is.field("value") else { fail mismatch(v, is, top) }
+            let .List(all) = all else { fail mismatch(v, is, top) }
+            if all.len() == 1 { return fit(tx, meta, all[0], v, top)? }
+            for one in all { if (try fit(tx, meta, one, v, top)) is .Ok(_) { return } }
+            false
+        }
+        _ => false
+    }
+    if !good { fail mismatch(v, is, top) }
+}
+
+priv fn literal_is(is: blod.Val, v: blod.Val) -> bool {
+    let .Some(raw) = is.field("value") else { return false }
+    let want = to_value(raw.to_owned()) ?? .Null
+    want == v
+}
+
+priv fn fit_id(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val) fails { Unfit } {
+    let want = blod.store.text_of(is, "tableName")
+    let .Str(text) = v else { fail mismatch(v, is, false) }
+    let .Some(id) = blod.DocId.decode(text) else { fail mismatch(v, is, false) }
+    let .Some(r) = tx.table_numbered(meta, id.table) else { fail mismatch(v, is, false) }
+    let name = at_ref(tx, meta, r).name
+    if name == want { return }
+    let from = if name.starts_with("_") { "a system table" } else { "table `$name`" }
+    fail Unfit { head: "Found ID \"$text\" from $from, which does not match the table name in validator `v.id(\"$want\")`.", path: "", tail: .None }
+}
+
+priv fn fit_object(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, top: bool) fails { Unfit } {
+    let .Obj(have) = v else { fail mismatch(v, is, top) }
+    if is_commit_ts(v) { fail mismatch(v, is, top) }
+    let .Some(want) = is.field("value") else { fail mismatch(v, is, top) }
+    let .Obj(want) = want else { fail mismatch(v, is, top) }
+    for w in want {
+        match v.field(w.key) {
+            .Some(x) => {
+                let .Some(inner) = w.val.field("fieldType") else { continue }
+                try { fit(tx, meta, inner, x, false)? } catch { u => fail Unfit { path: ".${w.key}${u.path}", head: u.head.clone(), tail: u.tail.clone() } }
+            }
+            .None => if !blod.store.flag_of(w.val, "optional") {
+                fail Unfit { head: "Object is missing the required field `${w.key}`. Consider wrapping the field validator in `v.optional(...)` if this is expected.", path: "", tail: .Some("Object: ${show_top(v, top)}\nValidator: ${show_validator(is)}") }
+            }
+        }
+    }
+    for f in have {
+        if top && (f.key == "_id" || f.key == "_creationTime") { continue }
+        if !want.any({ w => w.key == f.key }) {
+            fail Unfit { head: "Object contains extra field `${f.key}` that is not in the validator.", path: "", tail: .Some("Object: ${show_top(v, top)}\nValidator: ${show_validator(is)}") }
+        }
+    }
+}
+
+priv fn fit_record(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val) fails { Unfit } {
+    let .Obj(have) = v else { fail mismatch(v, is, false) }
+    if is_commit_ts(v) { fail mismatch(v, is, false) }
+    let .Some(keys) = is.field("keys") else { fail mismatch(v, is, false) }
+    let values = record_values(is)
+    for f in have {
+        let key: blod.Val = .Str(f.key.clone())
+        try { fit(tx, meta, keys, key, false)? } catch { u => fail Unfit { path: ".keys()${u.path}", head: u.head.clone(), tail: u.tail.clone() } }
+        try { fit(tx, meta, values, f.val, false)? } catch { u => fail Unfit { path: ".values()${u.path}", head: u.head.clone(), tail: u.tail.clone() } }
+    }
+}
+
+/// The validator of a record's values, which the package wraps like a field of an object.
+priv fn record_values(is: blod.Val) -> blod.Val {
+    let .Some(v) = is.field("values") else { return .Null }
+    match v.field("fieldType") { .Some(inner) => inner.to_owned(), .None => v.to_owned() }
+}
+
+/// A validator as code: `v.array(v.string())`.
+priv fn show_validator(is: blod.Val) -> str {
+    let kind = blod.store.text_of(is, "type")
+    match kind {
+        "number" => "v.float64()"
+        "bigint" => "v.int64()"
+        "id" => "v.id(\"${blod.store.text_of(is, "tableName")}\")"
+        "literal" => "v.literal(${match is.field("value") { .Some(x) => show_literal(x), .None => "" }})"
+        "array" => "v.array(${match is.field("value") { .Some(x) => show_validator(x), .None => "" }})"
+        "record" => "v.record(${match is.field("keys") { .Some(x) => show_validator(x), .None => "" }}, ${show_validator(record_values(is))})"
+        "union" => {
+            let parts: Vec<str> = []
+            if is.field("value") is .Some(all) && all is .List(all) { for x in all { parts.push(show_validator(x)) } }
+            "v.union(${std.text.join(parts, ", ")})"
+        }
+        "object" => {
+            let parts: Vec<str> = []
+            if is.field("value") is .Some(all) && all is .Obj(all) {
+                for f in all {
+                    let inner = match f.val.field("fieldType") { .Some(x) => show_validator(x), .None => "" }
+                    parts.push("${f.key}: ${if blod.store.flag_of(f.val, "optional") { "v.optional($inner)" } else { inner }}")
+                }
+            }
+            "v.object({${std.text.join(parts, ", ")}})"
+        }
+        _ => "v.$kind()"
+    }
+}
+
+priv fn show_literal(raw: blod.Val) -> str {
+    let v = to_value(raw.clone()) ?? .Null
+    if v is .Int(_) { "<bigint>" } else { show(v) }
+}
+
+/// Fails unless a table's schema allows `doc`.
+priv fn check_schema(tx: Tx, meta: blod.store.Meta, table: str, doc: blod.Val) fails { blod.UdfError } {
+    let .Some(c) = meta.raw_component(tx.component) else { return }
+    let .Some(schema) = c.field("schema") else { return }
+    if !blod.store.flag_of(schema, "schemaValidation") { return }
+    let .Some(tables) = schema.field("tables") else { return }
+    let .List(tables) = tables else { return }
+    for t in tables {
+        if blod.store.text_of(t, "tableName") != table { continue }
+        let .Some(is) = t.field("documentType") else { return }
+        if is is .Null { return }
+        try { fit(tx, meta, is, doc, true)? } catch { u => fail refuse("Failed to insert or update a document in table \"$table\" because it does not match the schema: ${u.text()}") }
+    }
+}
+
+/// A validator that a function exported: a string of JSON, or nothing.
+priv fn exported(f: blod.Val, key: str) -> Option<blod.Val> {
+    let .Some(v) = f.field(key) else { return .None }
+    let is: blod.Val = match v { .Str(text) => raw_json(text.clone()) ?? .Null, _ => v.to_owned() }
+    if is is .Null || kind_of(is) == "any" { .None } else { .Some(is) }
+}
+
+/// Checks the arguments of function `f`, given as its metadata. Every function takes one object.
+pub fn check_args(tx: Tx, meta: blod.store.Meta, f: blod.Val, args: blod.Val) fails { blod.UdfError } {
+    let wrong = "ArgumentValidationError: "
+    let one: [blod.Val] = match args { .List(xs) => xs, _ => return }
+    if exported(f, "args") is .Some(is) {
+        if one.len() != 1 { fail refuse("${wrong}Expected to receive a single object as the function's argument. Instead received ${one.len()} arguments: ${show(args)}\n") }
+        if !(one[0] is .Obj(_)) { fail refuse("${wrong}Expected to receive an object as the function's argument. Instead received: ${show(one[0])}\n") }
+        try { fit(tx, meta, is, one[0], false)? } catch { u => fail refuse("$wrong${u.text()}\n") }
+    }
+}
+
+/// Checks what function `f` returned.
+pub fn check_return(tx: Tx, meta: blod.store.Meta, f: blod.Val, value: blod.Val) fails { blod.UdfError } {
+    if exported(f, "returns") is .Some(is) {
+        try { fit(tx, meta, is, value, false)? } catch { u => fail refuse("ReturnsValidationError: ${u.text()}") }
+    }
+}

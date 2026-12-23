@@ -23,18 +23,67 @@
     new Promise((resolve, reject) => {
       const id = nextId++;
       pending.set(id, { resolve, reject });
-      N.post(`{"t":"sys","id":${id},"op":${JSON.stringify(op)},"args":${args}}`);
+      N.post(`{"t":"sys","id":${id},"op":${JSON.stringify(op)},"args":${JSON.stringify(args)}}`);
     });
 
+  const open = new Set();
+  let newTables = {};
+  const identifierError = (s) => {
+    if (!s) return "Identifier cannot be empty";
+    if (N.utf8Encode(s).length > 64) return `Identifier is too long (${N.utf8Encode(s).length} > maximum 64)`;
+    const [first, ...rest] = s;
+    if (!/[A-Za-z_]/.test(first)) return `Invalid first character '${first}' in ${s}: Identifiers must start with an alphabetic character or underscore`;
+    const bad = rest.find((c) => !/[A-Za-z0-9_]/.test(c));
+    if (bad) return `Identifier ${s} has invalid character '${bad}': Identifiers can only contain alphanumeric characters or underscores`;
+    return /^_+$/.test(s) ? `Identifier ${s} cannot have exclusively underscores` : null;
+  };
+  // The table number inside a document ID, or null if it is not one. See src/id.blood.
+  const tableNumber = (id) => {
+    if (id.length < 31 || id.length > 37) return null;
+    const bytes = [];
+    let acc = 0, bits = 0;
+    for (const c of id) {
+      const d = "0123456789abcdefghjkmnpqrstvwxyz".indexOf(c);
+      if (d < 0) return null;
+      acc = ((acc << 5) | d) & 0xfff;
+      bits += 5;
+      if (bits >= 8) bytes.push((acc >> (bits -= 8)) & 255);
+    }
+    if (acc & ((1 << bits) - 1)) return null;
+    let number = 0, at = 0;
+    do number += (bytes[at] & 127) * 2 ** (7 * at); while (bytes[at++] > 127 && at < 5);
+    if (bytes.length !== at + 18 || Math.ceil((bytes.length * 8) / 5) !== id.length) return null;
+    let a = 0, b = 0;
+    for (const x of bytes.slice(0, -2)) b = (b + (a = (a + x) & 255)) & 255;
+    return bytes[at + 16] === a && bytes[at + 17] === b ? number : null;
+  };
+
   const syncOps = {
-    "1.0/queryStream": (a) => {
+    // The server says what is wrong with the query when its first row is asked for.
+    "1.0/queryStream": (a, text) => {
       const queryId = nextId++;
-      N.post(`{"t":"stream","id":${queryId},"query":${JSON.stringify(a.query)}}`);
+      open.add(queryId);
+      post({ t: "stream", id: queryId, args: text });
       return { queryId };
     },
     "1.0/queryCleanup": (a) => {
-      post({ t: "cleanup", id: a.queryId });
-      return null;
+      if (!("queryId" in a)) throw new Error("Invalid arguments for `queryCleanup`: missing field `queryId`");
+      const was = open.delete(a.queryId);
+      if (was) post({ t: "cleanup", id: a.queryId });
+      return was;
+    },
+    "1.0/db/normalizeId": (a) => {
+      const text = (k) => {
+        if (!(k in a)) throw new Error(`Invalid arguments for \`db.normalizeId\`: missing field \`${k}\``);
+        if (typeof a[k] === "string") return a[k];
+        const kind = Number.isInteger(a[k]) ? `integer \`${a[k]}\`` : a[k] === null ? "null" : Array.isArray(a[k]) ? "sequence" : typeof a[k] === "object" ? "map" : typeof a[k] === "number" ? `floating point \`${a[k]}\`` : `boolean \`${a[k]}\``;
+        throw new Error(`Invalid arguments for \`db.normalizeId\`: invalid type: ${kind}, expected a string`);
+      };
+      const table = text("table"), id = text("idString");
+      const bad = identifierError(table);
+      if (bad) throw new Error(`Invalid argument \`table\` for \`db.normalizeId\`: ${bad}`);
+      const number = Object.hasOwn(newTables, table) ? newTables[table] : init.tables && Object.hasOwn(init.tables, table) ? init.tables[table] : null;
+      return { id: number !== null && tableNumber(id) === number ? id : null };
     },
   };
 
@@ -42,7 +91,7 @@
     syscall(op, args) {
       const f = syncOps[op];
       if (!f) throw new Error(`Unknown syscall ${op}`);
-      return JSON.stringify(f(JSON.parse(args)));
+      return JSON.stringify(f(JSON.parse(args), args));
     },
     asyncSyscall: (op, args) => sys(op, args).then((v) => JSON.stringify(v)),
     jsSyscall(op) {
@@ -211,6 +260,7 @@
     },
     recv(s) {
       for (const m of JSON.parse(s)) {
+        if (m.tables) newTables = m.tables;
         const p = pending.get(m.id);
         if (!p) continue;
         pending.delete(m.id);

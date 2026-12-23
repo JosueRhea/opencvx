@@ -1,0 +1,173 @@
+/// Pages of a query, and the cursors between them.
+namespace blod.data
+
+/// Longer pages than this are better split.
+const LONG_PAGE: u64 = 6144
+const CURSOR_VERSION: u8 = 1
+const OTHER_QUERY: str = "InvalidCursor: Tried to run a query starting from a cursor, but it looks like this cursor is from a different query."
+
+/// What a page of a query is asked for with.
+priv struct PageArgs {
+    size: u64
+    cursor: Option<str>
+    end: Option<str>
+    max_rows: Option<u64>
+    max_bytes: Option<u64>
+}
+
+priv struct Page {
+    docs: Vec<blod.Val>
+    done: bool
+    cursor: str
+    split: Option<str>
+    status: Option<str>
+}
+
+priv fn query_page(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, args: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let a = Args.new("queryPage", args)?
+    let raw = a.need("query")?
+    let want = PageArgs { cursor: a.opt_text("cursor")?, size: a.count("pageSize")?, end: a.opt_text("endCursor")?, max_rows: a.opt_count("maximumRowsRead")?, max_bytes: a.opt_count("maximumBytesRead")? }
+    a.check_version()?
+    let q = try { read_query(raw)? } catch { blod.BadValue { why } => fail a.bad("query", why) }
+    let p = tx.page(meta, mut c, q, want)?
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"page\":[")
+    for i in 0..p.docs.len() {
+        if i > 0 { out.push_byte(',') }
+        p.docs[i].push_json(mut out)
+    }
+    out.push_str("],\"isDone\":${p.done},\"continueCursor\":\"${p.cursor}\",\"splitCursor\":")
+    push_opt_quoted(mut out, p.split)
+    out.push_str(",\"pageStatus\":")
+    push_opt_quoted(mut out, p.status)
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+priv fn push_opt_quoted(mut out: std.bytes.Bytes, s: Option<str>) {
+    match s { .Some(s) => out.push_str("\"$s\""), .None => out.push_str("null") }
+}
+
+fn Tx.page(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, move q: Query, want: PageArgs) -> Page needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    if want.size == 0 { fail refuse("Must request at least 1 document while paginating") }
+    if want.size > MAX_PAGE { fail refuse("Requested too many items: ${want.size}") }
+    if want.max_rows is .Some(0) || want.max_bytes is .Some(0) { fail refuse("maximumRowsRead and maximumBytesRead must be greater than 0") }
+    let key = cursor_key(mut c, tx.txn.dep)?
+    let text = q.text.clone()
+    let start: Option<Cursor> = match want.cursor { .Some(t) => .Some(open_cursor(key, t)?), .None => .None }
+    // A page that is run again ends where it ended before, so that it still meets its neighbour.
+    let end: Option<Cursor> = match if want.end is .Some(_) { want.end } else { tx.earlier } { .Some(t) => .Some(open_cursor(key, t)?), .None => .None }
+    let s = tx.stream(meta, 0, q)?
+    let about = fingerprint(text, tx.component, s.fields)
+    let rules = PageRules { end: .None, max_rows: want.max_rows, max_bytes: want.max_bytes, keys: [] }
+    if end is .Some(e) {
+        if e.about != about { fail other_query() }
+        rules.end = .Some(e.position.clone())
+        if e.position is .After(k) {
+            if s.desc { s.to = s.to.clone(); s.from = k.clone(); s.lo = floor_key(k) } else { s.to = after(k); s.hi = seen_to(k) }
+        }
+    }
+    if start is .Some(e) {
+        if e.about != about { fail other_query() }
+        s.position = .Some(e.position.clone())
+        match e.position {
+            .After(k) => if s.desc { s.to = k.clone(); s.hi = ceiling_key(k) } else { s.from = after(k); s.lo = if k.len() > WHOLE_KEY { floor_key(k) } else { after(k) } }
+            .End => s.fetched = true
+        }
+    }
+    if !(blod.cmp_bytes(s.from, s.to) is .Less) { s.fetched = true }
+    let fixed = rules.end is .Some(_)
+    s.page = .Some(rules)
+
+    let docs: Vec<blod.Val> = []
+    let status: Option<str> = .None
+    while fixed || docs.len() < want.size {
+        let next: Result<Option<blod.Val>, Stop> = try { .Ok(tx.next(mut c, mut s, if fixed { want.size } else { want.size - docs.len() })?) } catch {
+            Stop { message, limit } => .Err(Stop { message, limit })
+            _ => ?
+        }
+        match move next {
+            .Ok(.Some(d)) => docs.push(d)
+            .Ok(.None) => break
+            .Err(stop) => {
+                // Without a single row there is no place to go on from.
+                if s.position is .None { fail stopped(stop) }
+                status = .Some("SplitRequired")
+                break
+            }
+        }
+    }
+    let soft_rows = (want.max_rows ?? MAX_DOCS_READ) * 3 / 4
+    let soft_bytes = (want.max_bytes ?? MAX_BYTES_READ) / 4 * 3
+    if status is .None && (s.rows > soft_rows || s.bytes > soft_bytes || docs.len() > LONG_PAGE) { status = .Some("SplitRecommended") }
+    let position: Position = match end { .Some(e) => e.position.clone(), .None => s.position ?? fail blod.StoreError { why: "a page without a position", unknown: false } }
+    let done = position is .End
+    let cursor = seal_cursor(key, Cursor { about, position })?
+    let split: Option<str> = .None
+    if s.page is .Some(p) && p.keys.len() > 2 { split = .Some(seal_cursor(key, Cursor { about, position: .After(p.keys[p.keys.len() / 2].clone()) })?) }
+    if tx.kind is .Query {
+        if tx.journal is .Some(_) { fail refuse(TWO_PAGES) }
+        tx.journal = .Some(cursor.clone())
+    }
+    Page { docs, done, cursor, split, status }
+}
+
+// ---- Cursors ----------------------------------------------------------------------------------
+
+/// `about` identifies the query that the position belongs to.
+priv struct Cursor { about: [u8; 32], position: Position }
+
+priv fn other_query() -> blod.UdfError {
+    let data = blod.Val.empty_obj()
+    data.set("isConvexSystemError", .Some(.Bool(true)))
+    data.set("paginationError", .Some(.Str("InvalidCursor")))
+    blod.UdfError { message: OTHER_QUERY, data: .Some(data) }
+}
+
+priv fn fingerprint(query: str, component: str, fields: [str]) -> [u8; 32] {
+    let h = std.bytes.Bytes.new()
+    h.push_str(query)
+    h.push_byte(0)
+    h.push_str(component)
+    for f in fields {
+        h.push_byte(0)
+        h.push_str(f)
+    }
+    std.crypto.sha256(h)
+}
+
+/// Cursors hold index keys, which are values of documents that their owner may not be allowed to
+/// see. So they are encrypted.
+priv fn cursor_key(mut c: blod.store.Db, dep: u64) -> [u8; 32] needs { blod.store.Io } fails { blod.StoreError } {
+    std.crypto.hmac_sha256(blod.store.secret(mut c, dep)?, "cursors")
+}
+
+priv fn seal_cursor(key: [u8; 32], cursor: Cursor) -> str fails { blod.StoreError } {
+    let plain = std.bytes.Bytes.new()
+    plain.push_byte(CURSOR_VERSION)
+    plain.push_bytes(cursor.about)
+    match cursor.position {
+        .End => plain.push_byte(0)
+        .After(k) => { plain.push_byte(1); plain.push_bytes(k) }
+    }
+    // The nonce comes from the content, so the same page has the same cursor each time it is run,
+    // and a subscription that sees no change sends nothing.
+    let mac = std.crypto.hmac_sha256(key, plain)
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(mac[0..12])
+    std.crypto.aes_gcm_seal(key, mac[0..12], "", plain, mut out) ?? fail blod.StoreError { why: "cannot encrypt", unknown: false }
+    let all: Vec<u8> = out.into_vec()
+    std.text.to_hex(all)
+}
+
+priv fn open_cursor(key: [u8; 32], text: str) -> Cursor fails { blod.UdfError } {
+    let bytes = std.text.from_hex(text) ?? fail refuse("Failed to parse cursor")
+    if bytes.len() < 12 { fail refuse("Failed to parse cursor") }
+    let plain = std.bytes.Bytes.new()
+    std.crypto.aes_gcm_open(key, bytes.view_of()[0..12], "", bytes.view_of()[12..], mut plain) ?? fail refuse("Failed to parse cursor")
+    let p = plain.view_of()
+    if p.len() < 34 || p[0] != CURSOR_VERSION { fail refuse("Failed to parse cursor") }
+    let about = [0u8; 32]
+    for i in 0..32 { about[i] = p[i + 1] }
+    Cursor { about, position: if p[33] == 0 { .End } else { .After(p[34..].to_vec()) } }
+}

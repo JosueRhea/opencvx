@@ -69,6 +69,12 @@ pub fn Val.set(mut v: Val, key: str, move to: Option<Val>) {
     }
 }
 
+/// `{"$$commitTs":null}` holds the place of the timestamp that the commit writing it will get. Until
+/// then it is ordered like the largest bigint.
+pub fn Val.is_commit_ts(v: Val) -> bool {
+    match v { .Obj(fields) => fields.len() == 1 && fields[0].key == "$$commitTs", _ => false }
+}
+
 pub fn Val.as_str(v: Val) -> Option<view str> { if v is .Str(s) { .Some(s) } else { .None } }
 
 pub fn Val.kind_name(v: Val) -> str {
@@ -230,6 +236,7 @@ pub fn push_key(mut out: std.bytes.Bytes, v: Option<view Val>) {
             out.push_byte(0)
         }
         .Obj(fields) => {
+            if x.is_commit_ts() { push_key(mut out, .Some(Val.Int(std.i64.MAX))); return }
             out.push_byte(10)
             for i in 0..fields.len() {
                 out.push_byte(1)
@@ -285,6 +292,7 @@ pub fn Val.size(v: Val) -> u64 {
             n
         }
         .Obj(fields) => {
+            if v.is_commit_ts() { return 9 }
             let n = 2u64
             for f in fields { n += f.key.len() + 1 + f.val.size() }
             n
