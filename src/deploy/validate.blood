@@ -12,7 +12,7 @@ priv fn is_optional(field: blod.Val) -> bool { blod.store.flag_of(field, "option
 // ---- Printing ---------------------------------------------------------------------------------
 
 /// A validator the way a developer writes it.
-priv fn show_validator(v: blod.Val) -> str {
+pub fn show_validator(v: blod.Val) -> str {
     match text(v, "type") {
         "id" => "v.id(\"${text(v, "tableName")}\")"
         "number" => "v.float64()"

@@ -35,6 +35,11 @@ pub fn answer(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
             let ask = asked(q, false)?
             list_snapshot(mut k, mut c, who?.id, ask)?
         }
+        "/api/json_schemas" => {
+            let ask = schema_ask(q)?
+            json_schemas(mut k, mut c, who?.id, ask)?
+        }
+        "/api/get_table_column_names" => table_columns(mut k, mut c, who?.id)?
         "/api/test_streaming_export_connection" => {
             let _ = who?
             blod.http.json_text("null")

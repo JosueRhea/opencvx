@@ -448,6 +448,9 @@ export const scenarios = {
     await put("no name", { "": append }, msg("", { a: 1 }));
     await put("special values", { streamingRows: append }, msg("streamingRows", { n: { $integer: "BQAAAAAAAAA=" } }));
     t.rec("rows", await rows("streamingRows"));
+    await write(t, ["clear", "streamingRows"]);
+    for (const name of ["_Big", "_a--b__c", "_a.b-", "_ x ", "_-_", "_", "__", "_9", "_a'b", "_camelCase", "Ünder", "ß", "æ", "Straße Łódź", "_ñ_Ñ", "x\u00a0y", "\ttab", "$", "$$", "_" + "x".repeat(60), "_" + "x".repeat(1100), "_id", "_creationTime"]) await put(`field ${name.length > 99 ? "long" : name}`, { streamingRows: append }, msg("streamingRows", { [name]: 1 }));
+    t.rec("odd fields", (await rows("streamingRows")).map((r) => Object.keys(r).filter((k) => !["_id", "_creationTime"].includes(k))));
     t.rec("odd tables", [await rows("source_my_table").catch((e) => e.message.slice(0, 40)), await rows("source_sys").catch((e) => e.message.slice(0, 40))]);
     // Indexes.
     const index = (label, indexes) => settled(() => go("PUT", `${at}add_primary_key_indexes`, { indexes })).then((r) => t.rec(label, r));
