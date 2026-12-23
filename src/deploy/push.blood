@@ -175,11 +175,15 @@ priv struct Wanted {
 
 priv fn random_id(number: u32) -> str needs { blod.store.Io } fails { blod.StoreError } { blod.DocId { table: number, raw: blod.store.new_token()? }.encode() }
 
+priv fn too_many_tables() -> blod.ApiError { bad("TooManyTables", blod.store.TOO_MANY_TABLES) }
+
 /// Creates what new schemas need: components, tables and indexes, which are filled while the old
 /// code goes on running. Returns the `schemaChange` of a push. When `dry`, nothing is written.
 /// A dry run of a push is not dry in this sense: only its indexes are left out, because its schema has
 /// to be held against the documents there are.
 priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, all: [Wanted], dry: bool, with_indexes: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    // Also looked at below, together with the tables there are. This spares the work before that.
+    for w in all { if items(w.schema, "tables").len() > blod.store.MAX_TABLES { fail too_many_tables() } }
     for _attempt in 0..MAX_ATTEMPTS {
         let (begin, meta) = snapshot(mut k, mut c, dep)?
         let raw = meta.raw.clone()
@@ -243,6 +247,8 @@ priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
         if dry { return change }
         raw.set("components", .Some(components))
         if raw == meta.raw && more.len() == 0 { return change }
+        let tables = blod.store.Meta.read(dep, raw, 0).user_tables()
+        if tables > blod.store.MAX_TABLES && tables > meta.user_tables() { fail too_many_tables() }
         if put_meta(mut c, meta, begin, raw, reads, more)? is .Some(_) { return change }
     }
     fail keeps_changing()

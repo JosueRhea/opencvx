@@ -60,7 +60,7 @@ priv fn insert(mut tx: Tx, meta: blod.store.Meta, args: str) -> str needs { blod
 pub fn Tx.insert(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: blod.Val) -> blod.DocId needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     if identifier_error(name) is .Some(why) { fail refuse("Invalid argument `table` for `db.insert`: $why") }
     if name.starts_with("_") { fail refuse(ONLY_SYSTEM) }
-    let r = tx.table_for_insert(meta, name)
+    let r = tx.table_for_insert(meta, name)?
     let id = new_id(at_ref(tx, meta, r).number)?
     let time = tx.next_creation
     tx.next_creation = std.f64.from_bits(time.to_bits() + 1)
@@ -79,7 +79,7 @@ pub fn Tx.insert_system(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: 
 
 /// The same with the ID's random part given, so that documents of two tables can belong together.
 pub fn Tx.insert_beside(mut tx: Tx, meta: blod.store.Meta, name: str, raw: [u8; 16], move doc: blod.Val) -> blod.DocId needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let r = tx.table_for_insert(meta, name)
+    let r = tx.table_for_insert(meta, name)?
     let id = blod.DocId { table: at_ref(tx, meta, r).number, raw }
     let time = tx.next_creation
     tx.next_creation = std.f64.from_bits(time.to_bits() + 1)

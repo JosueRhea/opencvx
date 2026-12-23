@@ -88,7 +88,7 @@ test "a nested function that fails takes its writes with it" {
     let m = tx.mark(.Mutation)
     tx.put(meta, r, doc_id(1), .Some(js("{\"_id\":\"a\",\"k\":1}")), .Some(js("{\"_id\":\"a\",\"k\":2}")))?
     tx.put(meta, r, doc_id(2), .None, .Some(js("{\"_id\":\"b\",\"k\":3}")))?
-    let _ = tx.table_for_insert(meta, "made")
+    let _ = tx.table_for_insert(meta, "made")?
     let before = tx.tables_rev
     tx.rollback(m)
     assert tx.tables_rev != before
@@ -102,7 +102,7 @@ test "a nested function that fails takes its writes with it" {
 test "a new table is part of the commit even when its documents are gone" {
     let meta = small_meta()
     let tx = writer()
-    let r = tx.table_for_insert(meta, "made")
+    let r = tx.table_for_insert(meta, "made")?
     let number = at_ref(tx, meta, r).number
     assert number == 10009
     let doc = js("{\"_id\":\"a\"}")
@@ -223,4 +223,20 @@ test "the books count each module, component and variable once" {
     let start = tx.usage.queries
     for what in ["module /a.js", "module /a.js", "variable A", "component "] { tx.consult(what) }
     assert tx.usage.queries == start + 2
+}
+
+test "a deployment has a limited number of tables, in all components together" {
+    let tables = blod.Val.empty_obj()
+    for i in 0..blod.store.MAX_TABLES - 1 { tables.set("t$i", .Some(js("{\"tablet\":${i + 100},\"number\":${i + 100},\"indexes\":{}}"))) }
+    tables.set("_storage", .Some(js("{\"tablet\":99,\"number\":99,\"indexes\":{}}")))
+    let raw = js("{\"next\":{\"ix\":20,\"tablet\":20000,\"number\":20000},\"components\":{\"\":{\"tables\":{}}}}")
+    with_in(mut raw, ["components", "part", "tables"], tables)
+    let meta = blod.store.Meta.read(1, raw, 5)
+    let tx = writer()
+    let _ = tx.table_for_insert(meta, "last")?
+    // One that is there, and the server's own, are always all right.
+    let _ = tx.table_for_insert(meta, "last")?
+    let _ = tx.table_for_insert(meta, "_exports")?
+    let more = try { let _ = tx.table_for_insert(meta, "more")?; "" } catch { blod.UdfError { message, .. } => message.clone() }
+    assert more.contains("Number of tables cannot exceed 10000.")
 }
