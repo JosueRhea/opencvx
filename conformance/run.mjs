@@ -1,0 +1,173 @@
+// node run.mjs                       both backends, compare, print the report
+// node run.mjs --only crud,queries   some scenarios
+// node run.mjs --self                the reference against itself: proves the harness is stable
+// node run.mjs --sabotage            the reference against itself with answers falsified on the way:
+//                                    proves that wrong answers are reported
+// node run.mjs --coverage            also list every part of the reference's surface not exercised
+// node run.mjs --coverage --owner W  only the items work package W owns
+// node run.mjs --app DIR             another app directory
+// node run.mjs --out DIR             where the transcripts go; concurrent runs need their own
+import { spawn } from "node:child_process";
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { ConvexHttpClient } from "convex/browser";
+import { ROOT, startOracle } from "./lib/targets.mjs";
+import { recordingProxy, freePorts } from "./lib/proxy.mjs";
+import { makeNormalizer, diff } from "./lib/normalize.mjs";
+import { coverage, ownerOf } from "./lib/coverage.mjs";
+import { scenarios } from "./scenarios/index.mjs";
+
+const flag = (n) => process.argv.includes(`--${n}`);
+const opt = (n) => (flag(n) ? process.argv[process.argv.indexOf(`--${n}`) + 1] : undefined);
+const only = opt("only")?.split(",");
+const inspect = (v) => JSON.stringify(v, (_, x) => (typeof x === "bigint" ? `${x}n` : x instanceof ArrayBuffer ? `bytes:${Buffer.from(x).toString("hex")}` : Object.is(x, -0) ? "-0" : typeof x === "number" && !Number.isFinite(x) ? String(x) : x));
+
+async function echoServer() {
+  const s = http.createServer(async (req, res) => {
+    const u = new URL(req.url, "http://x");
+    let body = "";
+    for await (const c of req) body += c;
+    if (u.pathname === "/json") return res.setHeader("content-type", "application/json").end('{"ok":true}');
+    if (u.pathname === "/echo") return res.end(JSON.stringify({ method: req.method, body, x: req.headers["x-test"] }));
+    if (u.pathname === "/redirect") return res.writeHead(302, { location: "/json" }).end();
+    if (u.pathname === "/slow") return setTimeout(() => res.end("slow"), 300);
+    res.writeHead(404).end("missing");
+  });
+  await new Promise((r) => s.listen(0, "127.0.0.1", r));
+  return { url: `http://127.0.0.1:${s.address().port}`, stop: () => (s.close(), s.closeAllConnections()) };
+}
+
+// The CLI writes into the app directory, so each backend gets its own copy.
+function stage(app) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "conf-app-"));
+  fs.cpSync(app, dir, { recursive: true, filter: (p) => !p.includes("node_modules") && !p.endsWith(".env.local") });
+  fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(dir, "node_modules"));
+  return dir;
+}
+
+function cli(dir, target, args, ms = 60000) {
+  return new Promise((resolve) => {
+    const env = { ...process.env, CONVEX_SELF_HOSTED_URL: target.url, CONVEX_SELF_HOSTED_ADMIN_KEY: target.adminKey, NO_COLOR: "1", CI: "1", FORCE_COLOR: "0" };
+    delete env.CONVEX_DEPLOYMENT;
+    const p = spawn(path.join(ROOT, "node_modules/.bin/convex"), args, { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "", err = "";
+    p.stdout.on("data", (d) => (out += d));
+    p.stderr.on("data", (d) => (err += d));
+    const timer = setTimeout(() => p.kill("SIGKILL"), ms);
+    p.on("close", (code) => (clearTimeout(timer), resolve({ code, out, err })));
+  });
+}
+const cleanCli = (s, dir) => s.replaceAll(dir, "<app>").replaceAll(fs.realpathSync(dir), "<app>").replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\d+(\.\d+)?m?s\b/g, "<dur>").replace(/\d{1,2}:\d{2}:\d{2}( [AP]M)?/g, "<clock>").replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏].*\n?/g, "").split("\n").map((l) => l.trimEnd()).filter((l) => l && !/^[-✔] (Imported|Importing)( "|$)/.test(l)); // progress frames depend on timing
+
+async function runAll(start, echo, [port, sitePort, proxyPort], log, tamper) {
+  log = `${log}-${process.pid}`; // several runs may share this checkout
+  const direct = await start({ port, sitePort, log });
+  const seen = new Set();
+  const proxy = await recordingProxy(direct.url, proxyPort, seen, tamper);
+  const target = { ...direct, directUrl: direct.url, url: proxy.url };
+  const dir = stage(path.resolve(opt("app") ?? path.join(ROOT, "apps/main")));
+  const out = {};
+  const timing = {};
+  try {
+    const push = await cli(dir, target, ["deploy", "--typecheck", "disable", "-y"]);
+    const norm0 = makeNormalizer(target);
+    out.push = [["deploy", norm0({ code: push.code, err: cleanCli(push.err, dir), out: cleanCli(push.out, dir) })]];
+    if (push.code !== 0) return { out, seen, target: direct.name, failed: push.err.slice(-3000) };
+    const list = Object.entries(scenarios).filter(([n]) => !only || only.includes(n));
+    // The heavy, independent scenarios overlap; anything touching shared tables stays in order.
+    for (const [name, fn] of list) {
+      const norm = makeNormalizer(target);
+      const lines = [];
+      const client = new ConvexHttpClient(target.url, { logger: false });
+      const t0 = Date.now();
+      const t = {
+        target, echo: echo.url, http: client, show: inspect,
+        rec: (label, value) => {
+          const n = lines.filter(([l]) => l === label || l.startsWith(label + " #")).length;
+          lines.push([n ? `${label} #${n + 1}` : label, norm(value)]);
+        },
+        fetch: (p, init) => fetch(target.url + p, init),
+        async try(label, f) {
+          try {
+            const v = await f();
+            t.rec(label, { ok: v });
+            return v;
+          } catch (e) {
+            t.rec(label, { error: { name: e?.name, message: e?.message, data: e?.data } });
+          }
+        },
+        async cli(label, args) {
+          const r = await cli(dir, target, args);
+          t.rec(label, { code: r.code, out: cleanCli(r.out, dir), err: cleanCli(r.err, dir) });
+        },
+        tmp: (n) => path.join(dir, n),
+        write: (p, s) => fs.writeFileSync(p, s),
+        zipList: (p) => { const b = fs.readFileSync(p); const names = []; for (let i = 0; (i = b.indexOf("PK\x01\x02", i, "latin1")) >= 0; i += 4) names.push(b.toString("utf8", i + 46, i + 46 + b.readUInt16LE(i + 28))); return names.sort(); },
+      };
+      try {
+        await fn(t);
+      } catch (e) {
+        lines.push(["scenario aborted", String(e?.message ?? e).slice(0, 400)]);
+      }
+      if (target.status()) lines.push(["backend died", target.status()]);
+      out[name] = lines;
+      timing[name] = Date.now() - t0;
+    }
+    return { out, seen, timing, target: direct.name };
+  } finally {
+    proxy.stop();
+    direct.stop();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const echo = await echoServer();
+const twin = flag("self") || flag("sabotage");
+const candidate = twin ? startOracle : (await import("./lib/blod.mjs")).startBlod;
+// Four small lies: a number, an error text, a document order and a boolean.
+const lies = (s) => s.replace(/"value":1(?=[,}])/g, '"value":2').replace(/nonexistent/g, "missing").replace(/"value":\["([^"]+)","([^"]+)"/g, '"value":["$2","$1"').replace(/"value":true/g, '"value":false');
+const ports = await freePorts(6);
+const [a, b] = await Promise.all([runAll(startOracle, echo, ports.slice(0, 3), "reference"), runAll(candidate, echo, ports.slice(3), "candidate", flag("sabotage") ? lies : undefined)]);
+echo.stop();
+const outDir = path.resolve(opt("out") ?? path.join(ROOT, ".out"));
+fs.mkdirSync(outDir, { recursive: true });
+fs.writeFileSync(path.join(ROOT, ".out/reference.json"), JSON.stringify(a.out, null, 1));
+fs.writeFileSync(path.join(ROOT, ".out/candidate.json"), JSON.stringify(b.out, null, 1));
+const cov = coverage(a.seen);
+fs.writeFileSync(path.join(ROOT, ".out/coverage.json"), JSON.stringify(cov, null, 1));
+
+// A reference that failed to run proves nothing about the candidate.
+const broken = Object.entries(a.out).flatMap(([n, ls]) => ls.filter(([l]) => l === "scenario aborted" || l === "backend died").map(([l, v]) => `${n}: ${l}: ${v}`));
+if (a.failed) broken.push("push failed: " + a.failed);
+if (broken.length) {
+  console.log("The reference itself failed, so nothing was compared:\n" + broken.join("\n"));
+  process.exit(2);
+}
+if (b.failed) console.log("candidate push failed:\n" + b.failed);
+let same = 0, total = 0;
+const verbose = flag("v") || only;
+for (const name of Object.keys(a.out)) {
+  const want = new Map(a.out[name]);
+  const got = new Map(b.out[name] ?? []);
+  const bad = [];
+  for (const label of new Set([...want.keys(), ...got.keys()])) {
+    total++;
+    const d = !got.has(label) ? [{ at: "", oracle: want.get(label), got: "(missing)" }] : !want.has(label) ? [{ at: "", oracle: "(missing)", got: got.get(label) }] : diff(want.get(label), got.get(label));
+    if (d.length === 0) same++;
+    else bad.push([label, d]);
+  }
+  const n = new Set([...want.keys(), ...got.keys()]).size;
+  console.log(`${bad.length ? "DIFF" : "same"}  ${name.padEnd(18)} ${n - bad.length}/${n}  ${a.timing?.[name] ?? 0} ms / ${b.timing?.[name] ?? 0} ms`);
+  for (const [label, d] of bad.slice(0, verbose ? 100 : 4)) {
+    console.log(`      ${label}`);
+    for (const x of d.slice(0, 3)) console.log(`        ${x.at}\n          reference ${inspect(x.oracle)?.slice(0, 400)}\n          candidate ${inspect(x.got)?.slice(0, 400)}`);
+  }
+}
+console.log(`\n${same}/${total} checks identical to the reference`);
+console.log("Reference surface exercised: " + Object.entries(cov).map(([k, c]) => `${k} ${c.hit.length}/${c.all}`).join(", "));
+const tally = {};
+for (const [k, c] of Object.entries(cov)) for (const [list, i] of [[c.hit, 0], [c.missing, 1]]) for (const x of list) (tally[ownerOf(`${k} ${x}`)] ??= [0, 0, []])[i]++, i && tally[ownerOf(`${k} ${x}`)][2].push(`${k} ${x}`);
+if (flag("coverage")) for (const [o, [hit, miss, left]] of Object.entries(tally).filter(([o]) => !opt("owner") || o === opt("owner"))) console.log(`  ${o}: ${hit}/${hit + miss}` + left.map((x) => `\n    not exercised: ${x}`).join(""));
+process.exit(same === total ? 0 : 1);

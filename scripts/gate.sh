@@ -1,0 +1,26 @@
+#!/bin/sh
+# The one definition of "it works". Every work package ends with this passing.
+#   scripts/gate.sh [scenario,scenario]   default: every scenario
+set -u
+cd "$(dirname "$0")/.."
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+blood check >"$out/check" 2>&1; check=$?
+blood lint >"$out/lint" 2>&1
+# Our own code only: dependencies have their own lints. Tested-but-unused is fine between packages.
+grep -E '^(blod\.|src/)' "$out/lint" | grep -v 'unwired_export' >"$out/ours"
+blood build -o bin/blod >"$out/build" 2>&1; build=$?
+if [ $check -ne 0 ] || [ $build -ne 0 ]; then cat "$out/check" "$out/build"; echo "GATE FAILED: does not compile"; exit 1; fi
+blood test >"$out/test" 2>&1 &
+t=$!
+(cd conformance && node run.mjs --out "$out/conf" ${1:+--only "$1"}) >"$out/conf.txt" 2>&1 &
+c=$!
+wait $t; test=$?
+wait $c; conf=$?
+tail -5 "$out/test"
+cat "$out/conf.txt"
+[ -s "$out/ours" ] && { echo "lint:"; cat "$out/ours"; }
+if [ $test -ne 0 ] || [ $conf -ne 0 ] || [ -s "$out/ours" ]; then
+  echo "GATE FAILED: tests=$test conformance=$conf lint=$(wc -l <"$out/ours" | tr -d ' ')"; exit 1
+fi
+echo "GATE PASSED"

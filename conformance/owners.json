@@ -1,0 +1,14 @@
+[
+ ["sync", "^sync |^route GET /api/(\\{client_version\\}/)?sync$"],
+ ["search", "[vV]ector_?[sS]earch"],
+ ["node", "^route POST /api/actions/|/node:version$"],
+ ["auth", "jwks|signJwt|Jwks|getUserIdentity|createServiceToken|getServiceUrl|requireOperation|check_admin_key|listAuthProviders"],
+ ["sched", "_jobs?$|scheduled_functions_table|1\\.0/(actions/)?schedule$|[sS]cheduler:|ScheduledJobs|CronJob"],
+ ["streaming", "streaming_|_deltas|list_snapshot|json_schemas|table_column_names|/v1/data"],
+ ["files", "[sS]torage|/export/|[iI]mport|/v1/backups|latestExport|cli/exports"],
+ ["ops", "app_metrics|stream_|recent_errors|log_stream|webhook_secret|/integrations|[uU]sage|audit_log|auditLog|AuditLog|analyticsQuery|DeploymentEvents|deploymentEvents|ConfiguredSinks|TransactionMetrics|getSnapshotTs|RequestMetadata"],
+ ["deploy", "deploy2|_config|prepare_schema|schema_state|get_indexes|component|environment_variables|EnvironmentVariables|canonical|deployment_info|pause_deployment|DeploymentMetadata|FunctionMetadata|createFunctionHandle|getSchemas|indexes:|modules:|backendState|deploymentState|convexUrl|convexSiteUrl|getVersion"],
+ ["data", "^system |delete_tables|^syscall 1\\.0/(get|insert|replace|remove|shallowMerge|count|query|db/)"],
+ ["runtime", "^syscall 1\\.0/(runUdf|actions/(query|mutation|action))$"],
+ ["http", "^route "]
+]

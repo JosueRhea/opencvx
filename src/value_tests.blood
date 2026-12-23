@@ -1,0 +1,56 @@
+namespace blod
+
+priv fn key_of(v: Val) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    push_key(mut out, .Some(v))
+    out
+}
+
+test "wire JSON round-trips every kind" {
+    let text = "{\"a\":1,\"b\":[null,true,-2.5],\"big\":{\"$$integer\":\"AQAAAAAAAAA=\"},\"bin\":{\"$$bytes\":\"AP8=\"},\"s\":\"h\\\"i\"}"
+    let v = Val.parse(text)?
+    assert v.json() == text
+    assert v.field("big") == .Some(Val.Int(1))
+    assert v.field("bin") == .Some(Val.Bin([0, 0xff]))
+}
+
+test "negative zero and infinities use the float escape" {
+    assert Val.Num(-0.0).json() == "{\"$$float\":\"AAAAAAAAAIA=\"}"
+    assert Val.parse("{\"$$float\":\"AAAAAAAA8H8=\"}")?.json() == "{\"$$float\":\"AAAAAAAA8H8=\"}"
+}
+
+test "object fields sort by name and dotted paths resolve" {
+    let v = Val.parse("{\"b\":{\"c\":7},\"a\":0}")?
+    assert v.json() == "{\"a\":0,\"b\":{\"c\":7}}"
+    assert v.path("b.c") == .Some(Val.Num(7.0))
+    assert v.path("b.x") is .None
+    v.set("aa", .Some(.Null))
+    v.set("b", .None)
+    assert v.json() == "{\"a\":0,\"aa\":null}"
+}
+
+test "index keys sort like Convex values" {
+    let texts: Vec<str> = [
+        "null", "{\"$$integer\":\"AAAAAAAAAIA=\"}", "{\"$$integer\":\"//////////8=\"}", "{\"$$integer\":\"AQAAAAAAAAA=\"}",
+        "-1e300", "-1", "{\"$$float\":\"AAAAAAAAAIA=\"}", "0", "1e-300", "1", "1.5", "1e300", "false", "true",
+        "\"\"", "\"\\u0000\"", "\"\\u0000a\"", "\"a\"", "\"a\\u0000\"", "\"a\\u0000b\"", "\"ab\"", "\"b\"",
+        "{\"$$bytes\":\"\"}", "{\"$$bytes\":\"AA==\"}", "{\"$$bytes\":\"AAA=\"}", "{\"$$bytes\":\"/w==\"}",
+        "[]", "[null]", "[1]", "[1,1]", "[2]", "[\"a\"]", "[[]]", "{}", "{\"a\":1}", "{\"a\":1,\"b\":1}", "{\"a\":2}", "{\"b\":0}",
+    ]
+    for i in 0..texts.len() {
+        for j in 0..texts.len() {
+            let want: std.Ordering = if i < j { .Less } else if i > j { .Greater } else { .Equal }
+            let got = cmp_bytes(key_of(Val.parse(texts[i])?), key_of(Val.parse(texts[j])?))
+            assert got == want
+        }
+    }
+}
+
+test "a key plus 0xff is above everything it prefixes" {
+    let top = key_of(.Str("a"))
+    top.push_byte(0xff)
+    let inner = key_of(.Str("a"))
+    push_key(mut inner, .Some(Val.Obj([])))
+    assert cmp_bytes(inner, top) is .Less
+    assert cmp_bytes(key_of(.Str("a\0")), top) is .Greater
+}

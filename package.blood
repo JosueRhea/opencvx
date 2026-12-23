@@ -1,0 +1,18 @@
+Package {
+    name: "blod"
+    version: "0.1.0"
+    src: "src"
+    entry: "blod.main"
+    deps: [
+        Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
+        Dep { name: "brotli", source: .Blood }
+    ]
+    grants: [
+        Grant { via: ["pg", "tls"], caps: [.Fs] }
+        Grant { via: ["pg", "tls.io"], caps: [.Fs, .Net] }
+    ]
+    ffi: Ffi {
+        symbols: ["jsx_*"]
+        common: Link { libs: ["jsx"], lib_dirs: ["native/build"] }
+    }
+}

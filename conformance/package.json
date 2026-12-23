@@ -1,0 +1,13 @@
+{
+  "name": "conformance",
+  "private": true,
+  "type": "module",
+  "description": "Drives the official convex client and CLI against a blod cluster",
+  "dependencies": {
+    "@types/node": "^26.6.12",
+    "convex": "^1.52.0",
+    "embedded-postgres": "^19.0.0-beta.20",
+    "typescript": "^7.1.2",
+    "ws": "^8.23.4"
+  }
+}

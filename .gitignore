@@ -1,0 +1,12 @@
+.blood/
+native/build/
+native/lib/
+bin/
+node_modules/
+conformance/apps/*/convex/_generated/
+.env.local
+*.log
+conformance/.oracle/
+conformance/.out/
+.ref/
+.wt/

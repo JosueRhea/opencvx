@@ -1,0 +1,17 @@
+#!/bin/sh
+# The development Postgres, shared by every agent: 127.0.0.1:54329, user blod, no password.
+#   scripts/pg.sh start|stop|url      data lives in ~/.cache/blod/pg, outside every worktree
+set -eu
+root=$(cd "$(dirname "$0")/.." && pwd)
+bin=$(echo "$root"/conformance/node_modules/@embedded-postgres/*/native/bin)
+data=${BLOD_PG_DATA:-$HOME/.cache/blod/pg}
+case "${1:-start}" in
+start)
+  "$bin/pg_ctl" -D "$data" status >/dev/null 2>&1 && { echo "already running"; exit 0; }
+  [ -f "$data/PG_VERSION" ] || { mkdir -p "$data"; "$bin/initdb" -D "$data" -U blod -A trust -E UTF8 --locale=C >/dev/null; }
+  "$bin/pg_ctl" -D "$data" -w -l "$data/server.log" \
+    -o "-p 54329 -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c max_connections=300" start >/dev/null
+  echo "started" ;;
+stop) "$bin/pg_ctl" -D "$data" -m fast stop ;;
+url) echo "postgres://blod@127.0.0.1:54329/postgres" ;;
+esac

@@ -1,0 +1,28 @@
+import { httpRouter } from "convex/server";
+import { httpAction } from "./_generated/server";
+import { api } from "./_generated/api";
+
+const http = httpRouter();
+http.route({ path: "/hello", method: "GET", handler: httpAction(async (_, req) => new Response("hi " + new URL(req.url).searchParams.get("who"))) });
+http.route({
+  path: "/post",
+  method: "POST",
+  handler: httpAction(async (ctx, req) => {
+    const body = await req.text();
+    const n = await ctx.runMutation(api.db.bump, { name: "http" });
+    return new Response(JSON.stringify({ body, n, h: req.headers.get("x-test"), method: req.method }), {
+      status: 202,
+      headers: { "content-type": "application/json", "x-reply": "yes" },
+    });
+  }),
+});
+http.route({ pathPrefix: "/pre/", method: "GET", handler: httpAction(async (_, req) => new Response(new URL(req.url).pathname)) });
+http.route({ path: "/throws", method: "GET", handler: httpAction(async () => { throw new Error("http boom"); }) });
+http.route({ path: "/bytes", method: "GET", handler: httpAction(async () => new Response(new Uint8Array([0, 1, 255]), { headers: { "content-type": "application/octet-stream" } })) });
+http.route({ path: "/redirect", method: "GET", handler: httpAction(async () => new Response(null, { status: 302, headers: { Location: "/hello?who=r" } })) });
+http.route({
+  path: "/stream",
+  method: "GET",
+  handler: httpAction(async () => new Response(new ReadableStream({ start(c) { for (const x of ["a", "b", "c"]) c.enqueue(new TextEncoder().encode(x)); c.close(); } }))),
+});
+export default http;

@@ -1,0 +1,88 @@
+/// Types shared between modules. Owned by the lead: change one only through a contract request
+/// (AGENTS.md, "Contracts").
+namespace blod
+
+/// Half-open range of encoded index keys: `lo` is included, `hi` is not, `.None` means no bound.
+@derive(Eq)
+pub struct KeyRange {
+    pub ix: u32
+    pub lo: Vec<u8>
+    pub hi: Option<Vec<u8>>
+}
+
+/// One document change. `tablet` is the physical table; the number inside `id` is only the
+/// logical one, which two components (or an import being swapped in) may share.
+@derive(Eq)
+pub struct DocWrite {
+    pub tablet: u32
+    pub id: DocId
+    pub old: Option<Val>
+    pub new: Option<Val>
+}
+
+/// A transaction: everything it read, and what it wants to write, as of snapshot `begin`.
+pub struct Txn {
+    pub dep: u64
+    pub begin: u64
+    pub reads: Vec<KeyRange>
+    pub writes: Vec<DocWrite>
+}
+
+/// Two transactions touched the same keys. The caller retries from a new snapshot.
+pub struct Conflict { pub table: str }
+
+/// The database refused or vanished. `unknown` is true when a commit may have happened anyway.
+pub struct StoreError {
+    pub why: str
+    pub unknown: bool
+}
+
+@derive(Copy, Eq, Show)
+pub enum UdfKind {
+    Query
+    Mutation
+    Action
+    HttpAction
+}
+
+/// Who is calling. `claims` is the verified token's JSON.
+@derive(Eq)
+pub enum Caller {
+    Anonymous
+    User { claims: str }
+    Admin { acting_as: Option<str> }
+}
+
+pub struct Call {
+    pub dep: u64
+    pub component: str
+    pub path: str
+    pub kind: UdfKind
+    pub args: Val
+    pub caller: Caller
+    pub request_id: str
+    pub allow_internal: bool
+}
+
+/// The function itself failed. `data` is set for a ConvexError.
+@derive(Eq)
+pub struct UdfError {
+    pub message: str
+    pub data: Option<Val>
+}
+
+pub struct Outcome {
+    pub result: Result<Val, UdfError>
+    pub logs: Vec<str>
+    pub ts: u64
+    /// What a subscription must watch. Empty for actions.
+    pub reads: Vec<KeyRange>
+    pub journal: Option<str>
+}
+
+/// The request failed before or outside a function: becomes `{"code":..,"message":..}`.
+pub struct ApiError {
+    pub status: u16
+    pub code: str
+    pub message: str
+}

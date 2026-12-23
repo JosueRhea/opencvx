@@ -1,0 +1,36 @@
+namespace blod
+
+/// Produced by Convex's own encoder, with raw byte i = (i * 37 + table) mod 256.
+priv fn vector(table: u32) -> DocId {
+    let id = DocId { table, raw: [0u8; 16] }
+    for i in 0..16u64 { id.raw[i] = ((i * 37 + table.to_u64()) % 256).to_u8() }
+    id
+}
+
+test "IDs match Convex's encoder and decode back" {
+    let tables: Vec<u32> = [1, 127, 128, 10001, 4000000000]
+    let texts: Vec<str> = [
+        "040jcjvgjpxdy1199ssshff20wp6kr8"
+        "fxzt9jfe2cw5v0n7skrhcev0gpncebr"
+        "g00r19eaxwa3jqm3n36z45swc63aqpas"
+        "j5712djvg2jwnvrm75f87a6dy8bkrhxg"
+        "g38aswre00jmmvwmq7f06a2deabvsr865dax0"
+    ]
+    for i in 0..tables.len() {
+        let id = vector(tables[i])
+        assert id.encode() == texts[i]
+        assert DocId.decode(texts[i]) == .Some(id)
+    }
+}
+
+test "text that is not an ID is refused without trapping" {
+    let bad: Vec<str> = [
+        ""
+        "abc"
+        "040jcjvgjpxdy1199ssshff20wp6kr9"
+        "040jcjvgjpxdy1199ssshff20wp6krl"
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+        "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"
+    ]
+    for t in bad { assert DocId.decode(t) == .None }
+}

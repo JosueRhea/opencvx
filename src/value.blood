@@ -1,0 +1,293 @@
+/// Convex values: the wire JSON (`$integer`, `$float`, `$bytes`), the total order, and the
+/// order-preserving byte encoding that index keys use.
+namespace blod
+
+/// A Convex value. Object fields are kept sorted by name, as the order over objects needs.
+@derive(Eq, Show)
+pub enum Val {
+    Null
+    Int(i64)
+    Num(f64)
+    Bool(bool)
+    Str(str)
+    Bin(Vec<u8>)
+    List(Vec<Val>)
+    Obj(Vec<Field>)
+}
+
+@derive(Eq, Show)
+pub struct Field {
+    pub key: str
+    pub val: Val
+}
+
+/// Why a JSON text is not a Convex value.
+@derive(Eq, Show)
+pub struct BadValue { pub why: str }
+
+const MAX_NESTING: u64 = 64
+
+pub fn Val.empty_obj() -> Val { .Obj([]) }
+
+/// The field `key` of an object.
+pub fn Val.field(v: Val, key: str) -> Option<view Val> {
+    match v {
+        .Obj(fields) => {
+            for i in 0..fields.len() {
+                if fields[i].key == key { return .Some(fields[i].val) }
+            }
+            .None
+        }
+        _ => .None
+    }
+}
+
+/// The value at a dotted path such as `author.name`.
+pub fn Val.path(v: Val, dotted: str) -> Option<view Val> {
+    match dotted.find(".") ?? dotted.len() {
+        at if at == dotted.len() => v.field(dotted)
+        at => {
+            let .Some(inner) = v.field(dotted[0..at]) else { return .None }
+            inner.path(dotted[at + 1..])
+        }
+    }
+}
+
+/// Sets or, with `None`, removes a field, keeping names sorted.
+pub fn Val.set(mut v: Val, key: str, move to: Option<Val>) {
+    let taken = std.mem.replace(mut v, .Null)
+    match move taken {
+        .Obj(old) => {
+            let fields = old
+            let at = 0u64
+            while at < fields.len() && fields[at].key.cmp(key) is .Less { at += 1 }
+            if at < fields.len() && fields[at].key == key { let _ = fields.try_remove(at) }
+            if to is .Some(x) { fields.insert(at, Field { key: key.clone(), val: x }) ?? () }
+            v = .Obj(fields)
+        }
+        other => v = other
+    }
+}
+
+pub fn Val.as_str(v: Val) -> Option<view str> { if v is .Str(s) { .Some(s) } else { .None } }
+
+pub fn Val.kind_name(v: Val) -> str {
+    match v {
+        .Null => "null"
+        .Int(_) => "bigint"
+        .Num(_) => "number"
+        .Bool(_) => "boolean"
+        .Str(_) => "string"
+        .Bin(_) => "bytes"
+        .List(_) => "array"
+        .Obj(_) => "object"
+    }
+}
+
+// ---- JSON -------------------------------------------------------------------------------------
+
+pub fn Val.parse(text: str) -> Val fails { BadValue } {
+    let p = std.json.Pull.new(text)
+    try {
+        let v = parse_val(mut p, 0)?
+        if !p.at_end() { fail BadValue { why: "trailing data" } }
+        v
+    } catch {
+        std.json.Bad { .. } => fail BadValue { why: "malformed JSON" }
+        BadValue { why } => fail BadValue { why }
+    }
+}
+
+priv fn special(key: str, body: Val) -> Val fails { BadValue } {
+    let .Str(text) = body else { fail BadValue { why: "`$key` must hold a base64 string" } }
+    let bytes = std.enc.base64_decode_vec(text, .Standard) ?? fail BadValue { why: "`$key` is not valid base64" }
+    if key == "$$bytes" { return .Bin(bytes) }
+    if bytes.len() != 8 { fail BadValue { why: "`$key` must be 8 bytes" } }
+    let bits = std.bytes.load_u64_le(bytes, 0)
+    if key == "$$integer" { return .Int(bits.to_i64()) }
+    if key == "$$float" { return .Num(std.f64.from_bits(bits)) }
+    fail BadValue { why: "Field name $key starts with a '$$', which is reserved" }
+}
+
+priv fn parse_val(mut p: std.json.Pull, depth: u64) -> Val fails { BadValue, std.json.Bad } {
+    if depth > MAX_NESTING { fail BadValue { why: "Value is nested too deeply (maximum is 64 levels)" } }
+    match p.peek_kind()? {
+        .Null => { p.read_null()?; .Null }
+        .Bool => .Bool(p.read_bool()?)
+        .Number => .Num(p.read_f64()?)
+        .Str => .Str(p.read_str()?)
+        .Array => {
+            let items: Vec<Val> = []
+            p.enter_array()?
+            while p.next_elem_kind()? is .Some(_) { items.push(parse_val(mut p, depth + 1)?) }
+            .List(items)
+        }
+        .Object => {
+            let fields: Vec<Field> = []
+            let sorted = true
+            p.enter_object()?
+            while p.next_field_key()? is .Some(raw) {
+                let key = std.json.key_str(raw)?
+                let val = parse_val(mut p, depth + 1)?
+                if fields.len() > 0 && !(fields[fields.len() - 1].key.cmp(key) is .Less) { sorted = false }
+                fields.push(Field { key, val })
+            }
+            if fields.len() == 1 && fields[0].key.starts_with("$$") { return special(fields[0].key, fields[0].val)? }
+            if !sorted { fields.sort_by({ a, b => a.key.cmp(b.key) }) }
+            .Obj(fields)
+        }
+    }
+}
+
+pub fn Val.json(v: Val) -> str {
+    let out = std.bytes.Bytes.new()
+    v.push_json(mut out)
+    out.into_str_lossy()
+}
+
+priv fn push_b64_field(mut out: std.bytes.Bytes, key: str, bytes: [u8]) {
+    out.push_str("{\"")
+    out.push_str(key)
+    out.push_str("\":\"")
+    out.push_str(std.enc.base64_str(bytes, .Standard))
+    out.push_str("\"}")
+}
+
+pub fn Val.push_json(v: Val, mut out: std.bytes.Bytes) {
+    match v {
+        .Null => out.push_str("null")
+        .Bool(b) => out.push_str(if b { "true" } else { "false" })
+        .Int(n) => {
+            let raw = std.bytes.Bytes.new()
+            raw.push_u64_le(n.to_u64())
+            push_b64_field(mut out, "$$integer", raw)
+        }
+        .Num(x) => {
+            let finite = x - x == 0.0
+            if !finite || (x == 0.0 && x.to_bits() != 0) {
+                let raw = std.bytes.Bytes.new()
+                raw.push_u64_le(x.to_bits())
+                push_b64_field(mut out, "$$float", raw)
+            } else {
+                push_num(mut out, x)
+            }
+        }
+        .Str(s) => std.json.push_str(mut out, s)
+        .Bin(b) => push_b64_field(mut out, "$$bytes", b)
+        .List(items) => {
+            out.push_byte('[')
+            for i in 0..items.len() {
+                if i > 0 { out.push_byte(',') }
+                items[i].push_json(mut out)
+            }
+            out.push_byte(']')
+        }
+        .Obj(fields) => {
+            out.push_byte('{')
+            for i in 0..fields.len() {
+                if i > 0 { out.push_byte(',') }
+                std.json.push_str(mut out, fields[i].key)
+                out.push_byte(':')
+                fields[i].val.push_json(mut out)
+            }
+            out.push_byte('}')
+        }
+    }
+}
+
+/// Integral doubles print without a fraction, as JavaScript prints them.
+pub fn push_num(mut out: std.bytes.Bytes, x: f64) {
+    if x > -9007199254740992.0 && x < 9007199254740992.0 && x.to_i64().to_f64() == x {
+        out.push_i64(x.to_i64())
+    } else {
+        let s = ""
+        s.push_f64_shortest(x)
+        out.push_str(s)
+    }
+}
+
+// ---- Index keys -------------------------------------------------------------------------------
+// Tags follow Convex's order: undefined < null < bigint < number < boolean < string < bytes <
+// array < object. Every tag is below 0xff, and 0x00 ends variable-length parts, so a key that is
+// a prefix of another sorts first and `prefix ++ 0xff` is above every key with that prefix.
+
+pub fn push_key(mut out: std.bytes.Bytes, v: Option<view Val>) {
+    let .Some(x) = v else { out.push_byte(1); return }
+    match x {
+        .Null => out.push_byte(2)
+        .Int(n) => { out.push_byte(3); out.push_u64_be(n.to_u64() ^ (1u64 << 63)) }
+        .Num(f) => {
+            let bits = f.to_bits()
+            out.push_byte(4)
+            out.push_u64_be(if bits >> 63 == 1 { ~bits } else { bits ^ (1u64 << 63) })
+        }
+        .Bool(b) => out.push_byte(if b { 6 } else { 5 })
+        .Str(s) => { out.push_byte(7); push_escaped(mut out, s) }
+        .Bin(b) => { out.push_byte(8); push_escaped(mut out, b) }
+        .List(items) => {
+            out.push_byte(9)
+            for i in 0..items.len() { push_key(mut out, .Some(items[i])) }
+            out.push_byte(0)
+        }
+        .Obj(fields) => {
+            out.push_byte(10)
+            for i in 0..fields.len() {
+                out.push_byte(1)
+                push_escaped(mut out, fields[i].key)
+                push_key(mut out, .Some(fields[i].val))
+            }
+            out.push_byte(0)
+        }
+    }
+}
+
+/// `bytes` with each 0x00 as `00 ff`, then a closing 0x00.
+priv fn push_escaped(mut out: std.bytes.Bytes, bytes: [u8]) {
+    let from = 0u64
+    let n = bytes.len()
+    while from < n {
+        let hit = std.bytes.find_byte(bytes, from, n, 0)
+        out.push_bytes(bytes[from..hit])
+        if hit < n { out.push_byte(0); out.push_byte(0xff) }
+        from = hit + 1
+    }
+    out.push_byte(0)
+}
+
+/// Orders optional values as index keys do. `None` is `undefined`.
+pub fn cmp_vals(a: Option<view Val>, b: Option<view Val>) -> std.Ordering {
+    let x = std.bytes.Bytes.new()
+    let y = std.bytes.Bytes.new()
+    push_key(mut x, a)
+    push_key(mut y, b)
+    cmp_bytes(x, y)
+}
+
+pub fn cmp_bytes(a: [u8], b: [u8]) -> std.Ordering {
+    let n = std.num.min(a.len(), b.len())
+    for i in 0..n {
+        if a[i] < b[i] { return .Less }
+        if a[i] > b[i] { return .Greater }
+    }
+    if a.len() < b.len() { .Less } else if a.len() > b.len() { .Greater } else { .Equal }
+}
+
+/// The size Convex charges a value against its limits.
+pub fn Val.size(v: Val) -> u64 {
+    match v {
+        .Null | .Bool(_) => 1
+        .Int(_) | .Num(_) => 9
+        .Str(s) => 2 + s.len()
+        .Bin(b) => 2 + b.len()
+        .List(items) => {
+            let n = 2u64
+            for x in items { n += x.size() }
+            n
+        }
+        .Obj(fields) => {
+            let n = 2u64
+            for f in fields { n += f.key.len() + 1 + f.val.size() }
+            n
+        }
+    }
+}
