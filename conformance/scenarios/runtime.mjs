@@ -9,6 +9,18 @@ const each = async (t, label, f) => {
   for (const [k, v] of Object.entries(r)) t.rec(`${label} ${k}`, v);
 };
 
+// Once an HTTP action has run in an isolate, the official backend adds the sizes of its request
+// streams to this message. Which isolate a function gets is chance, so two official backends differ.
+const limited = async (t, label, f) => {
+  const tidy = (text) => text.replace(/: request stream size was 0 bytes(?=\n)/, "");
+  try {
+    const v = await f();
+    t.rec(label, { ok: typeof v?.message === "string" ? { ...v, message: tidy(v.message) } : v });
+  } catch (e) {
+    t.rec(label, { error: { name: e?.name, message: tidy(e?.message ?? ""), data: e?.data } });
+  }
+};
+
 export const scenarios = {
   async runtimeWeb(t) {
     for (const group of ["globals", "url", "text", "headers", "body", "streams", "events", "clone", "time"]) {
@@ -85,9 +97,9 @@ export const scenarios = {
   },
   async runtimeLimits(t) {
     const kinds = await t.http.query("runtimeCalls:greedKinds", {});
-    await Promise.all(kinds.map((kind) => t.try(`query ${kind}`, () => t.http.query("runtimeCalls:greed", { kind }))));
-    await Promise.all(["loop", "heap", "buffer", "regex"].map((kind) => t.try(`nested ${kind}`, () => t.http.query("runtimeCalls:greedNested", { kind }))));
-    await Promise.all(["heap", "buffer", "bigBuffer", "bigResult", "smallBuffers"].map((kind) => t.try(`action ${kind}`, () => t.http.action("runtimeCalls:greedA", { kind }))));
+    await Promise.all(kinds.map((kind) => limited(t, `query ${kind}`, () => t.http.query("runtimeCalls:greed", { kind }))));
+    await Promise.all(["loop", "heap", "buffer", "regex"].map((kind) => limited(t, `nested ${kind}`, () => t.http.query("runtimeCalls:greedNested", { kind }))));
+    await Promise.all(["heap", "buffer", "bigBuffer", "bigResult", "smallBuffers"].map((kind) => limited(t, `action ${kind}`, () => t.http.action("runtimeCalls:greedA", { kind }))));
     // Everybody else keeps working.
     await t.try("still alive", () => t.http.query("runtimeErrors", {}));
   },
