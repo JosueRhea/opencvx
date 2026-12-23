@@ -632,7 +632,7 @@ fn Importer.targets(x: Importer, mut c: blod.store.Db, mut raw: blod.Val, asked:
                 continue
             }
         }
-        let number = if o.number != 0 { o.number } else { free_number(live, out, o.component) }
+        let number = if o.number != 0 { o.number } else if o.table == "_storage" { FILE_NUMBER } else { free_number(live, out, o.component) }
         let hidden = "${hidden_prefix(x.id)}${out.len()}"
         let entry = hidden_copy(mut raw, field(tables_in(live.raw, o.component), o.table), o.table)
         blod.data.with_in(mut raw, ["components", o.component.clone(), "tables", hidden.clone()], entry)
