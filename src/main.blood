@@ -21,9 +21,6 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns
     provide { blod.exec.Jsx } {
         try {
             if verb == "serve" {
-                // Functions reach this machine and its network only where that is wanted, as in tests.
-                blod.exec.Jsx.init(if std.sys.Env.var("BLOD_ALLOW_PRIVATE_FETCH") is .Some(_) { 1 } else { 0 })
-                blod.files.configure()?
                 let port = std.num.parse_u64(option("--port", "3210")) ?? 3210
                 let site = std.num.parse_u64(option("--site-port", "3211")) ?? 3211
                 let host = std.sys.Ipv4Addr.parse(option("--host", "127.0.0.1")) ?? {
@@ -130,10 +127,19 @@ priv fn await_database(db: str, signals: std.sys.SignalWatcher) -> bool needs { 
 }
 
 /// Runs a node until its sockets fail or it is told to stop. Then it still works for `notice` nanoseconds.
-priv fn serve(move config: Config, notice: u64) needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
-    // Before the threads begin: on Linux they inherit from this one that signals are read, not obeyed.
+priv fn serve(move config: Config, notice: u64) needs { blod.exec.Env, std.sys.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError, StoreError } {
+    // Before any thread begins, those of V8 included: on Linux they inherit from this one that signals are read,
+    // not obeyed, and a single one that does not ends the process at once.
     let signals = std.sys.Signals.open([.Term, .Int])?
-    let r: Result<(), std.sys.IoError> = try { .Ok(if await_database(config.db, signals)? { run(config, signals, notice)? }) } catch { e => .Err(e) }
+    let r: Result<(), StoreError> = try {
+        // Functions reach this machine and its network only where that is wanted, as in tests.
+        blod.exec.Jsx.init(if std.sys.Env.var("BLOD_ALLOW_PRIVATE_FETCH") is .Some(_) { 1 } else { 0 })
+        blod.files.configure()?
+        .Ok(if await_database(config.db, signals)? { run(config, signals, notice)? })
+    } catch {
+        std.sys.IoError { kind, path } => .Err(StoreError { why: "$kind $path", unknown: false })
+        e => .Err(e)
+    }
     std.sys.Signals.close(move signals) ?? ()
     if r is .Err(e) { fail e }
 }
