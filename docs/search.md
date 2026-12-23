@@ -115,9 +115,10 @@ Times are those of whole requests over HTTP.
 An action that does nothing takes 1.1 ms. A document of 100,000 words commits in 33 ms, JavaScript included.
 
 - **First search.** A node loads an index when somebody first searches it: 1.3 s for 100,000 texts, 0.6 s for 20,000
-  vectors, 5 to 6 s for 100,000. The same happens when an index was not searched for longer than old versions are kept.
+  vectors, 5 to 6 s for 100,000. The same happens when an index was written to and
+  not searched for longer than old versions are kept, which is 4 minutes.
 - **Size.** 1 GB holds about 160,000 vectors of 1536 numbers. Beyond that every search reads all of it from Postgres, at
-  about 20,000 vectors a second, which no application will want.
+  the speed of a load, which no application will want.
 - **One at a time.** The searches of one index on one node wait for each other, because the copy is behind a mutex. More nodes
   give more searches. While an index loads, its searches hold their threads, and enough of them delay the other tenants of
   that node.
