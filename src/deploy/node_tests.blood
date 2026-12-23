@@ -1,0 +1,38 @@
+/// Modules for Node.js in a push. These tests start Node.js.
+namespace blod.deploy
+
+priv fn a_module(path: str, source: str, environment: str) -> Module { Module { path: path.clone(), source: source.clone(), map: "", environment: environment.clone() } }
+
+test "what a push may say about Node.js" {
+    let good = read_node_wish(parsed_or_null("{\"nodeVersion\":\"22\",\"nodeDefaultMemoryMb\":2048,\"nodeDependencies\":[{\"name\":\"b\",\"version\":\"1\"},{\"name\":\"a\",\"version\":\"2\",\"more\":1}]}"))?
+    assert good.version == "22" && good.memory == 2048
+    // The order does not matter, so the same packages are not installed twice.
+    assert good.dependencies.json() == "[{\"name\":\"a\",\"version\":\"2\"},{\"name\":\"b\",\"version\":\"1\"}]"
+    for bad_one in ["{\"nodeVersion\":\"18\"}", "{\"nodeVersion\":\"\"}", "{\"nodeDefaultMemoryMb\":0}", "{\"nodeDefaultMemoryMb\":513}"] {
+        assert (try read_node_wish(parsed_or_null(bad_one))).ok() is .None
+    }
+}
+
+test "only modules for Node.js go there" {
+    let p = pack([a_module("a.js", "1", "isolate"), a_module("b.js", "2", "node")])
+    assert node_modules_in(p).json() == "[{\"map\":null,\"path\":\"b.js\",\"source\":\"2\"}]" || node_modules_in(p).json() == "[{\"path\":\"b.js\",\"source\":\"2\",\"map\":null}]"
+    assert (try check_environments([a_module("http.js", "", "node")])).ok() is .None
+    assert (try check_environments([a_module("a.js", "", "node"), a_module("a.js", "", "isolate")])).ok() is .None
+}
+
+test "packages are found again by their name" {
+    let raw = std.crypto.sha256("x")[0..16].to_vec()
+    let .Str(id) = packages_id(raw) else { assert false; return }
+    assert match blod.DocId.decode(id) { .Some(d) => d.table == PACKAGES_NUMBER && d.raw.to_vec() == raw, .None => false }
+    assert packages_id([]) is .Null
+}
+
+test "code packages are named after pushes, not after what is in them" {
+    let comp = jo([("id", js("c")), ("bundle", js("same")), ("modules", strs(["a.js", "b.js"])), ("came", jo([("b.js", jn(1))])), ("pushes", jn(2))])
+    let later = comp.clone()
+    later.set("pushes", .Some(jn(3)))
+    let (was, now) = (module_list(comp).json(), module_list(later).json())
+    assert was.contains(package_id("c", "2")) && was.contains(package_id("c", "1"))
+    // The bundle is the same again, the push is not. What did not change stays where it was.
+    assert now.contains(package_id("c", "3")) && now.contains(package_id("c", "1")) && !now.contains(package_id("c", "2"))
+}

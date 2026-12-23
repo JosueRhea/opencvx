@@ -41,8 +41,11 @@ priv fn api(move path: str, move methods: str, size: Size, slow: bool) -> Route 
 priv fn bare(move path: str, move methods: str) -> Route { Route { path, methods, size: .None, slow: false, cors: false } }
 priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", size: .Site, slow: true, cors: false } }
 
+/// These look at the token before they look at the method, so every method arrives.
+priv fn callback(move path: str, slow: bool) -> Route { api(path, "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", .Small, slow) }
+
 /// The first that fits counts.
-const ROUTES: [Route; 96] = [
+const ROUTES: [Route; 112] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -58,7 +61,24 @@ const ROUTES: [Route; 96] = [
     api("/api/public_openapi.json", "GET,HEAD", .None, false)
     api("/api/dashboard_openapi.json", "GET,HEAD", .None, false)
     // search
-    api("/api/actions/vector_search", "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", .Small, true)
+    callback("/api/actions/vector_search", true)
+    // node: queries and mutations of an action must not wait for the threads that actions use.
+    callback("/api/actions/query", false)
+    callback("/api/actions/mutation", false)
+    callback("/api/actions/action", false)
+    callback("/api/actions/schedule_job", false)
+    callback("/api/actions/cancel_job", false)
+    callback("/api/actions/create_function_handle", false)
+    callback("/api/actions/sign_jwt", false)
+    callback("/api/actions/create_service_token", false)
+    callback("/api/actions/create_integration_runtime_token", false)
+    callback("/api/actions/get_service_url", false)
+    callback("/api/actions/storage_generate_upload_url", false)
+    callback("/api/actions/storage_get_url", false)
+    callback("/api/actions/storage_get_metadata", false)
+    callback("/api/actions/storage_delete", false)
+    callback("/api/actions/audit_log", false)
+    callback("/api/actions/analytics_query", false)
     // deploy
     api("/api/get_config_hashes", "POST", .Large, false)
     api("/api/deploy2/evaluate_schema", "POST", .Push, true)

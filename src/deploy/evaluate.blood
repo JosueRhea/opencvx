@@ -2,6 +2,7 @@
 namespace blod.deploy
 
 priv fn evaluate_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, body: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let _ = read_node_wish(body)?
     let pushed: Vec<(str, blod.Val)> = []
     let app = optional_module(at(body, ["appDefinition", "schema"]))?
     pushed.push(("", match app { .Some(m) => evaluate_schema_module(mut k, m, true)?, .None => .Null }))

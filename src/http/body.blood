@@ -10,6 +10,8 @@ pub enum Want {
     Whole
     /// The same for a `u16`.
     Short
+    /// Any number, as a text.
+    Float
     /// One of these words. Unlike others it cannot be null, even if it may be missing.
     Choice { names: Vec<str> }
     /// A list of strings. It becomes an `Each` of one text each.
@@ -196,7 +198,7 @@ pub fn in_order_once(move fields: Vec<blod.Field>) -> Vec<blod.Field> {
     out
 }
 
-priv fn bad_body(message: str) -> blod.ApiError { blod.ApiError { status: 400, code: "BadJsonBody", message: message.clone() } }
+fn bad_body(message: str) -> blod.ApiError { blod.ApiError { status: 400, code: "BadJsonBody", message: message.clone() } }
 
 /// `application/json` and `application/ANYTHING+json`, with or without parameters.
 pub fn is_json(content_type: str) -> bool {
@@ -312,6 +314,12 @@ priv fn value(b: [u8], mut at: u64, mut path: Vec<str>, s: Slot) -> Got fails { 
             .Text(string(b, mut at)?)
         }
         .Whole => .Text(whole(b, mut at, "u64", 0xffff_ffff_ffff_ffff)?)
+        .Float => {
+            if c != '-' && !(c >= '0' && c <= '9') { fail other(b, mut at, "f64")? }
+            let from = at
+            number(b, mut at)?
+            .Text(std.text.from_utf8_lossy(b[from..at]))
+        }
         .Short => .Text(whole(b, mut at, "u16", 65_535)?)
         .Choice { names } => {
             if c != '"' { fail ahead(b, at, "expected value") }

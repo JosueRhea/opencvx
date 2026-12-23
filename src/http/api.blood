@@ -145,8 +145,8 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
         "/api/query_at_ts" => call_function(hub, mut k, mut c, mut f, r, cl, .Query, true, done)?
         "/api/query_ts" => .Some(query_ts(hub, mut c, mut f, r)?)
         "/api/query_batch" => .Some(query_batch(hub, mut k, mut c, mut f, r, cl)?)
-        "/api/function" => .Some(call_as_admin(hub, mut k, mut c, mut f, r, cl)?)
-        "/api/run/*" => .Some(call_by_path(hub, mut k, mut c, mut f, r)?)
+        "/api/function" => call_as_admin(hub, mut k, mut c, mut f, r, cl, done)?
+        "/api/run/*" => call_by_path(hub, mut k, mut c, mut f, r, done)?
         "/api/run_test_function" => .Some(run_test_function(hub, mut k, mut c, mut f, r)?)
         "/api/check_admin_key" => {
             let t = token_of(r)?
@@ -166,9 +166,7 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
         path if path.starts_with("/api/v1/backups") => .Some(blod.files.backups(hub, mut k, mut c, mut f, r)?)
         path if path.starts_with("/api/import") || path.starts_with("/api/v1/imports") || path == "/api/perform_import" || path == "/api/cancel_import" => .Some(blod.files.imports(hub, mut k, mut c, mut f, r)?)
         path if blod.streaming.has(path) => .Some(blod.streaming.answer(hub, mut k, mut c, mut f, r, cl, path)?)
-        // Only actions in Node.js call this, with a token. Until those exist nobody has one, and without one
-        // the reference answers like this whatever the request is. `blod.data.nearest` does the work.
-        "/api/actions/vector_search" => fail internal()
+        path if path.starts_with("/api/actions/") => blod.node.route(hub, mut k, mut c, mut f, r, done)?
         "/api/delete_tables" => {
             let d = administered(hub, mut c, mut f, r)?
             blod.data.delete_tables(mut k, mut c, d.id, unpacked(r, MAX_LARGE)?)?

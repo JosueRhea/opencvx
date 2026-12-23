@@ -1,0 +1,177 @@
+/// Running actions in Node.js. The processes belong to the keeper (node-executor/keeper.mjs), which is started
+/// with the first of them; a task is one thing that it does for us. This side has the database, so the keeper asks
+/// for modules and packages that it does not have yet.
+namespace blod.node
+
+/// The same as in the reference.
+pub const MAX_ACTION_S: u64 = 1500
+/// The keeper ends what takes too long. If it does not even do that, we stop listening this much later.
+pub const PATIENCE_S: u64 = 30
+const MAX_ARGS: u64 = 6_291_456
+const DEFAULT_MEMORY_MB: u64 = 512
+const ANALYSIS_S: u64 = 60
+const INSTALL_S: u64 = 600
+
+pub const UNFIT: str = "Deployment is not configured to deploy \"use node\" actions. Node.js v22, 24, or 26 is not installed. Install a supported Node.js version with nvm (https://github.com/nvm-sh/nvm) to deploy Node.js actions."
+const LOST: str = "The Node.js processes of this server ended unexpectedly."
+const ARGS_TOO_LARGE: str = "Node actions arguments size is too large. The maximum size is 5 MiB. Reduce the size of the arguments or consider using Convex runtime actions instead, which have a 16 MiB limit. See https://docs.convex.dev/functions/runtimes"
+
+/// What a process of a deployment consists of. The hashes are hexadecimal; `packages` may be empty.
+pub struct Setup { pub dep: u64, pub bundle: str, pub packages: str, pub memory: u64, pub env: str }
+
+/// An action in Node.js.
+pub struct Task { pub id: i64, pub setup: Setup }
+
+/// The setup of the current code of a component.
+pub fn setup_of(meta: blod.store.Meta, component: str, bundle: str, env: str) -> Setup {
+    let node: blod.Val = match meta.raw_component(component) { .Some(x) => match x.field("node") { .Some(n) => n.to_owned(), .None => .Null }, .None => .Null }
+    let memory = blod.store.num_of(node, "memory")
+    Setup { dep: meta.dep, bundle: bundle.replace("\\x", ""), packages: blod.store.text_of(node, "packages").replace("\\x", ""), memory: if memory == 0 { DEFAULT_MEMORY_MB } else { memory }, env: env.clone() }
+}
+
+/// What the keeper says about a task.
+pub enum Heard {
+    /// Nothing more at the moment.
+    Silence
+    Log { line: str }
+    /// It lacks modules or packages: `feed` sends them.
+    Need { what: str }
+    Done { m: blod.Val }
+    /// There is no process for it, and it has waited long enough.
+    Busy
+    /// It will never be done, and this is why.
+    Lost { why: str }
+}
+
+pub fn hear(id: i64) -> Heard needs { blod.exec.Jsx } {
+    let n = blod.exec.Jsx.node_len(id)
+    if n < 0 { return .Lost(LOST) }
+    if n == 0 { return .Silence }
+    let raw: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    blod.exec.Jsx.node_take(id, mut raw)
+    // The deployment's own process has written most of these.
+    let m = blod.Val.parse(std.text.from_utf8_lossy(raw)) ?? .Null
+    match blod.store.text_of(m, "t") {
+        "log" => .Log(blod.store.text_of(m, "line"))
+        "need" => .Need(blod.store.text_of(m, "what"))
+        "done" => .Done(m)
+        "busy" => .Busy
+        "unfit" => .Lost(UNFIT)
+        _ => .Lost(LOST)
+    }
+}
+
+/// Sends the modules or packages that a task needs. `pack` has the modules if they are not stored.
+pub fn feed(mut c: blod.store.Db, t: Task, what: str, pack: [u8]) needs { blod.exec.Jsx, blod.store.Io } fails { blod.StoreError } {
+    let s = t.setup
+    let out = std.bytes.Bytes.new()
+    if what == "packages" {
+        out.push_str("{\"op\":\"packages\",\"archive\":\"")
+        out.push_str(std.enc.base64_str(stored(mut c, s.dep, s.packages)?, .Standard))
+        out.push_str("\"}")
+    } else {
+        out.push_str("{\"op\":\"bundle\",\"modules\":")
+        let modules = if pack.len() > 0 { blod.deploy.node_modules_in(pack) } else { blod.deploy.node_modules_in(stored(mut c, s.dep, s.bundle)?) }
+        modules.push_json(mut out)
+        out.push_byte('}')
+    }
+    let _ = blod.exec.Jsx.node_send(t.id, out)
+}
+
+priv fn stored(mut c: blod.store.Db, dep: u64, hash: str) -> Vec<u8> needs { blod.store.Io } fails { blod.StoreError } {
+    blod.store.get_bundle(mut c, dep, std.enc.hex_decode_vec(hash) ?? [])? ?? fail blod.StoreError { why: "bundle $hash is missing", unknown: false }
+}
+
+priv fn push_key(mut out: std.bytes.Bytes, name: str, s: str) {
+    out.push_str(",\"$name\":")
+    std.json.push_str(mut out, s)
+}
+
+/// The beginning of a task, up to what is asked of the process.
+priv fn opening(op: str, s: Setup, seconds: u64) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"op\":\"$op\",\"dep\":${s.dep},\"memory\":${s.memory},\"timeout\":$seconds,\"env\":${s.env}")
+    push_key(mut out, "bundle", s.bundle)
+    push_key(mut out, "packages", s.packages)
+    out.push_str(",\"request\":{")
+    out
+}
+
+/// What an action is told about itself.
+pub struct About { pub path: str, pub name: str, pub identity: str, pub function: str, pub deployment: str, pub request: str }
+
+/// Starts an action. Its messages come under `tag`. The caller closes the task, or gets the reason why there is none.
+pub fn start(mut c: blod.store.Db, s: Setup, call: blod.Call, about: About, depth: u64, tag: u64) -> Result<Task, str> needs { blod.exec.Jsx, blod.store.Io } fails { blod.StoreError } {
+    let args = call.args.json()
+    if args.len() > MAX_ARGS { return .Err(ARGS_TOO_LARGE) }
+    let until = (std.time.wall_ns() / 1_000_000).to_u64() + MAX_ACTION_S * 1000 + SLACK_MS
+    let token = seal(blod.store.deployment_at(mut c, s.dep)?, call, depth, until)
+    let out = opening("run", s, MAX_ACTION_S)
+    out.push_str("\"id\":")
+    std.json.push_str(mut out, random_hex(16)?)
+    push_key(mut out, "path", about.path)
+    push_key(mut out, "name", about.name)
+    push_key(mut out, "args", args)
+    out.push_str(",\"identity\":${about.identity},\"meta\":{\"function\":${about.function},\"deployment\":${about.deployment},\"request\":${about.request}},\"headers\":{\"Convex-Action-Callback-Token\":")
+    std.json.push_str(mut out, token)
+    push_key(mut out, "Convex-Action-Function-Name", "${about.path}:${about.name}")
+    push_key(mut out, "Convex-Request-Id", call.request_id)
+    push_key(mut out, "Convex-Execution-Id", random_hex(8)?)
+    push_key(mut out, "Convex-Root-Request", if depth == 0 { "true" } else { "false" })
+    if call.from.ip is .Some(ip) { push_key(mut out, "Convex-Request-Client-Ip", ip) }
+    if call.from.user_agent is .Some(agent) { push_key(mut out, "Convex-Request-Client-User-Agent", agent) }
+    if call.job is .Some(j) && !j.cron { push_key(mut out, "Convex-Parent-Scheduled-Job", j.id) }
+    out.push_str("}}}")
+    let id = blod.exec.Jsx.node_open(tag)
+    if blod.exec.Jsx.node_send(id, out) == 0 {
+        blod.exec.Jsx.node_close(id)
+        return .Err(UNFIT)
+    }
+    .Ok(Task { id, setup: s.clone() })
+}
+
+priv fn random_hex(bytes: u64) -> str needs { std.sys.Random } fails { blod.StoreError } {
+    std.enc.hex_str(std.sys.Random.bytes(bytes) ?? fail blod.StoreError { why: "no entropy", unknown: false })
+}
+
+// ---- For pushes, which wait ----------------------------------------------------------------------
+
+/// Sends a task and waits for its end. The error is why it has none.
+priv fn await_task(mut c: blod.store.Db, s: Setup, line: [u8], pack: [u8], seconds: u64) -> Result<blod.Val, str> needs { blod.exec.Jsx, blod.store.Io } fails { blod.StoreError } {
+    let id = blod.exec.Jsx.node_open(0)
+    let out: Result<Result<blod.Val, str>, blod.StoreError> = try { .Ok(listen(mut c, id, s, line, pack, seconds)?) } catch { e => .Err(e) }
+    blod.exec.Jsx.node_close(id)
+    match move out { .Ok(r) => r, .Err(e) => fail e }
+}
+
+priv fn listen(mut c: blod.store.Db, id: i64, s: Setup, line: [u8], pack: [u8], seconds: u64) -> Result<blod.Val, str> needs { blod.exec.Jsx, blod.store.Io } fails { blod.StoreError } {
+    if blod.exec.Jsx.node_send(id, line) == 0 { return .Err(UNFIT) }
+    let end = std.sys.Clock.now() + (seconds + PATIENCE_S) * 1_000_000_000
+    loop {
+        match hear(id) {
+            .Silence => {
+                if std.sys.Clock.now() > end { return .Err(LOST) }
+                std.sys.Clock.sleep(std.time.millis(3))
+            }
+            .Log(_) => ()
+            .Need(what) => feed(mut c, Task { id, setup: s.clone() }, what, pack)?
+            .Done(m) => return .Ok(m)
+            .Busy => return .Err("Too many actions are running at once. Try again later.")
+            .Lost(why) => return .Err(why)
+        }
+    }
+}
+
+/// What the modules at `paths` of `pack` export: `{modules}`, or `{err}`.
+pub fn analyze(mut c: blod.store.Db, s: Setup, pack: [u8], paths: [str]) -> Result<blod.Val, str> needs { blod.exec.Jsx, blod.store.Io } fails { blod.StoreError } {
+    let out = opening("analyze", s, ANALYSIS_S)
+    out.push_str("\"paths\":${blod.sync.quote_all(paths)}}}")
+    await_task(mut c, s, out, pack, ANALYSIS_S)?
+}
+
+/// Installs packages, `[{name, version}]`, into an archive: `{archive, size}`, `{large}` or `{err}`.
+pub fn install(mut c: blod.store.Db, dep: u64, packages: blod.Val) -> Result<blod.Val, str> needs { blod.exec.Jsx, blod.store.Io } fails { blod.StoreError } {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"op\":\"install\",\"dep\":$dep,\"timeout\":$INSTALL_S,\"packages\":${packages.json()}}")
+    await_task(mut c, Setup { dep, bundle: "", packages: "", memory: DEFAULT_MEMORY_MB, env: "{}" }, out, [], INSTALL_S)?
+}

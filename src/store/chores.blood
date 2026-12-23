@@ -79,6 +79,8 @@ priv fn uses_of(raw: blod.Val) -> Uses {
         if bundle != "" { out.bundles.push(bundle) }
         // Modules that did not change stay with older ones.
         if c.val.field("packages") is .Some(.Obj(ps)) { for p in ps { if p.val.clone() is .Str(h) { out.bundles.push(h.replace("\\x", "")) } } }
+        // Packages from npm are stored like modules.
+        if c.val.field("node") is .Some(node) && text_of(node, "packages") != "" { out.bundles.push(text_of(node, "packages")) }
         let .Some(ts) = c.val.field("tables") else { continue }
         let .Obj(ts) = ts else { continue }
         for t in ts {

@@ -83,7 +83,7 @@ priv fn bad_key() -> blod.ApiError { blod.ApiError { status: 401, code: "BadAdmi
 
 /// Finds out who makes a claim. When the keys of an auth provider are missing, the request `r` is put
 /// aside until they are here, and what is running for it now has to end: see `ASIDE`.
-priv fn caller_of(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, r: blod.net.Request, t: Token) -> blod.Caller needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+fn caller_of(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, r: blod.net.Request, t: Token) -> blod.Caller needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     match t {
         .None => .Anonymous
         .Admin { key, acting_as } => {

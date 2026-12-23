@@ -8,7 +8,7 @@ cd "$(dirname "$0")/.."
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
 [ "$(uname -s)" = Darwin ] && lib=native/build/libjsx.dylib || lib=native/build/libjsx.so
-for f in native/*.cpp native/build.sh runtime/*.js sql/schema.sql; do
+for f in native/*.cpp native/build.sh runtime/*.js node-executor/*.mjs sql/schema.sql; do
   { [ ! -e "$lib" ] || [ "$f" -nt "$lib" ]; } && { native/build.sh || exit 1; break; }
 done
 blood check >"$out/check" 2>&1; check=$?

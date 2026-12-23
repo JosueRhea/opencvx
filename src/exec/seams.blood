@@ -114,8 +114,23 @@ priv fn file_step(call: blod.Call, ask: Ask) -> Option<blod.Call> {
     let reads = ask.op == "1.0/storageGetUrl" || ask.op == "1.0/storageGetMetadata"
     .Some(blod.Call { dep: call.dep, component: call.component.clone(), path: "$FILES${ask.op}", kind: if reads { .Query } else { .Mutation }, args: .Str(ask.args.clone()), caller: .Admin(.None), request_id: call.request_id.clone(), allow_internal: true, journal: .None })
 }
+/// The same for whoever is no action in an isolate.
+pub fn ask_about_file(mut k: Caches, mut c: blod.store.Db, call: blod.Call, op: str, args: str) -> Result<str, blod.UdfError> needs { Env } fails { blod.StoreError } {
+    let .Some(inner) = file_step(call, Ask { id: 0, op: op.clone(), args: args.clone() }) else { return .Err(refusal("Unknown async operation $op")) }
+    match settle(mut k, mut c, inner, .None, .None)?.ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(refusal(e.text)) }
+}
 /// The path of such a call. No client can use it: a name with a slash in front is not a module's.
 const FILES: str = "_system//files/"
+
+/// What an action in Node.js can ask without calling back.
+priv fn node_about(meta: blod.store.Meta, call: blod.Call, t: Target) -> blod.node.About {
+    blod.node.About {
+        path: t.path.clone(), name: t.name.clone(), identity: identity_json(call.caller), request: request_json(call)
+        function: told(meta, call, "1.0/getFunctionMetadata"), deployment: told(meta, call, "1.0/getDeploymentMetadata")
+    }
+}
+
+priv fn told(meta: blod.store.Meta, call: blod.Call, op: str) -> str { ((try about_call(meta, call, op, "null")).ok() ?? .None) ?? "null" }
 
 /// A system call that needs nothing but the metadata. `None` if there is no such call.
 priv fn about_call(meta: blod.store.Meta, call: blod.Call, op: str, args: str) -> Option<str> fails { blod.UdfError } {

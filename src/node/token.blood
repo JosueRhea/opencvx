@@ -1,0 +1,92 @@
+/// The token with which an action in Node.js calls back. It says on whose behalf, is signed with the secret of
+/// the deployment, and needs no memory, so any node can answer the call.
+namespace blod.node
+
+/// How long a token outlives the longest action.
+const SLACK_MS: u64 = 60_000
+const PURPOSE: str = "call back from Node.js"
+
+/// The action behind a call: its component, caller, client and job. It has no arguments.
+pub struct Caller { pub call: blod.Call, pub depth: u64 }
+
+priv fn text_or_null(s: Option<str>) -> blod.Val { match s { .Some(x) => .Str(x.clone()), .None => .Null } }
+
+priv fn put(mut v: blod.Val, key: str, move x: blod.Val) { v.set(key, .Some(x)) }
+
+priv fn whole_num(n: u64) -> blod.Val { .Num(n.to_f64()) }
+
+priv fn signature(secret: [u8], payload: str) -> str { std.enc.hex_str(std.crypto.hmac_sha256(std.crypto.hmac_sha256(secret, std.bytes.of_str(PURPOSE)), std.bytes.of_str(payload))) }
+
+/// A token for the action `call`, `depth` calls deep, that works until `until` milliseconds after 1970.
+pub fn seal(d: blod.store.Deployment, call: blod.Call, depth: u64, until: u64) -> str {
+    let v = blod.Val.empty_obj()
+    put(mut v, "name", .Str(d.name.clone()))
+    put(mut v, "dep", whole_num(d.id))
+    put(mut v, "until", whole_num(until))
+    put(mut v, "depth", whole_num(depth))
+    put(mut v, "component", .Str(call.component.clone()))
+    put(mut v, "path", .Str(call.path.clone()))
+    put(mut v, "request", .Str(call.request_id.clone()))
+    put(mut v, "ip", text_or_null(call.from.ip))
+    put(mut v, "agent", text_or_null(call.from.user_agent))
+    let (who, what): (str, Option<str>) = match call.caller {
+        .Anonymous => ("nobody", .None)
+        .User(claims) => ("user", .Some(claims.clone()))
+        .Admin(acting_as) => ("admin", acting_as.clone())
+        .Unknown(why) => ("unknown", .Some(why.clone()))
+    }
+    put(mut v, "who", .Str(who))
+    put(mut v, "claims", text_or_null(what))
+    if call.job is .Some(j) {
+        put(mut v, "jobIn", .Str(j.component.clone()))
+        put(mut v, "job", .Str(j.id.clone()))
+        put(mut v, "cron", .Bool(j.cron))
+    }
+    let payload = std.enc.base64_str(v.json(), .Url)
+    "$payload.${signature(d.secret, payload)}"
+}
+
+priv fn halves(token: str) -> Option<(str, str)> {
+    let dot = token.rfind(".") ?? return .None
+    .Some((token[0..dot].clone(), token[dot + 1..].clone()))
+}
+
+priv fn payload_of(token: str) -> Option<blod.Val> {
+    let (payload, _) = halves(token)?
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(payload), .Url) ?? return .None
+    (try blod.Val.parse(std.bytes.to_str(raw) ?? return .None)).ok()
+}
+
+/// The deployment that a token claims to be for. That is not proven yet.
+pub fn name_in(token: str) -> Option<str> {
+    let name = blod.store.text_of(payload_of(token)?, "name")
+    if name == "" { .None } else { .Some(name) }
+}
+
+priv fn text_in(v: blod.Val, key: str) -> Option<str> { match v.field(key) { .Some(.Str(s)) => .Some(s.clone()), _ => .None } }
+
+/// The action behind a token, if `d` has signed it and it still counts at `now`.
+pub fn unseal(d: blod.store.Deployment, token: str, now: u64) -> Option<Caller> {
+    let (payload, given) = halves(token)?
+    if !std.crypto.ct_eq(given, signature(d.secret, payload)) { return .None }
+    let v = payload_of(token)?
+    // A deployment that was deleted and made again under the same name is another one.
+    if blod.store.num_of(v, "dep") != d.id || blod.store.num_of(v, "until") < now { return .None }
+    let what = text_in(v, "claims")
+    let caller: blod.Caller = match blod.store.text_of(v, "who") {
+        "nobody" => .Anonymous
+        "user" => .User(what ?? return .None)
+        "admin" => .Admin(what)
+        "unknown" => .Unknown(what ?? "")
+        _ => return .None
+    }
+    let job: Option<blod.JobRef> = match text_in(v, "job") {
+        .Some(id) => .Some(blod.JobRef { component: blod.store.text_of(v, "jobIn"), id, cron: blod.store.flag_of(v, "cron") })
+        .None => .None
+    }
+    let call = blod.Call {
+        dep: d.id, component: blod.store.text_of(v, "component"), path: blod.store.text_of(v, "path"), kind: .Action, args: .Null, caller, request_id: blod.store.text_of(v, "request")
+        allow_internal: true, journal: .None, from: blod.Origin { ip: text_in(v, "ip"), user_agent: text_in(v, "agent") }, job
+    }
+    .Some(Caller { call, depth: blod.store.num_of(v, "depth") })
+}
