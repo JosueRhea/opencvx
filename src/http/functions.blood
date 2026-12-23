@@ -315,14 +315,5 @@ priv fn shapes(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut
     let d = f.find(hub, mut c, r, token_of(r)?.key())?
     check_admin(d, r)?
     let component = (parameters(r.query(), ["component"])?.get_cloned(0) ?? .None) ?? ""
-    let meta = blod.exec.current_meta(mut k, mut c, d.id)?
-    let out = blod.Val.empty_obj()
-    let .Some(found) = meta.component(component) else {
-        if component != "" { fail internal_error("no component '$component'") }
-        return json(out)
-    }
-    // Shapes are inferred from documents, which needs statistics that nobody keeps yet. `Unknown`
-    // is what the reference says of values it cannot describe, and its users cope with it.
-    for t in found.tables { if !t.name.starts_with("_") { out.set(t.name, .Some(.Obj([blod.Field { key: "type", val: .Str("Unknown") }]))) } }
-    json(out)
+    json(blod.deploy.shapes(mut k, mut c, d.id, component)?)
 }

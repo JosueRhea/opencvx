@@ -473,6 +473,7 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         let tx = new_tx(call, begin, now)
         if recalled(mut c, mut tx, call)? is .Some(s) { return s }
         let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0 })?
+        if ran.result is .Ok(_) { tx.fail_trials(mut c)? }
         let entries = close_tx(mut tx, meta)
         if ran.result is .Ok(v) { remember(mut tx, call, v, ran.logs) }
         if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {

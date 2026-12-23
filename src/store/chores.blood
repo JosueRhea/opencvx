@@ -26,7 +26,11 @@ const BUNDLE_NS: u64 = 86_400_000_000_000
 /// The `ts` of chores that hold no snapshot.
 const NO_SNAPSHOT: u64 = 9_000_000_000_000_000_000
 
-/// `kind` is `fill`, `drop_index`, `drop_table`, `drop_ids`, `bundle` or `pin`; `key` names its object.
+/// The `ts` of chores that check documents. They hold no snapshot either, but are more urgent.
+const CHECKS: u64 = NO_SNAPSHOT - 1
+
+/// `kind` is `fill`, `check`, `drop_index`, `drop_table`, `drop_ids`, `bundle` or `pin`; `key` names
+/// its object. The store does all of them but `check`, for which it lacks the validators: see `tick`.
 priv struct Chore {
     id: Vec<u8>
     at: u64
@@ -55,10 +59,10 @@ priv fn int_val(n: u64) -> blod.Val { .Num(n.to_f64()) }
 priv struct IndexUse { ix: u64, tablet: u64, fields: Vec<str>, filling: bool }
 
 /// The numbers and bundles that one metadata document uses.
-priv struct Uses { indexes: Vec<IndexUse>, tablets: Vec<u64>, bundles: Vec<str> }
+priv struct Uses { indexes: Vec<IndexUse>, tablets: Vec<u64>, bundles: Vec<str>, runs: Vec<str> }
 
 priv fn uses_of(raw: blod.Val) -> Uses {
-    let out = Uses { indexes: [], tablets: [], bundles: [] }
+    let out = Uses { indexes: [], tablets: [], bundles: [], runs: [] }
     let .Some(cs) = raw.field("components") else { return out }
     let .Obj(cs) = cs else { return out }
     for c in cs {
@@ -70,6 +74,7 @@ priv fn uses_of(raw: blod.Val) -> Uses {
         for t in ts {
             let tablet = num_of(t.val, "tablet")
             out.tablets.push(tablet)
+            if t.val.field("trials") is .Some(xs) && xs is .List(xs) { for x in xs { out.runs.push(text_of(x, "run")) } }
             let .Some(xs) = t.val.field("indexes") else { continue }
             let .Obj(xs) = xs else { continue }
             for x in xs {
@@ -106,6 +111,8 @@ priv fn duties(old: blod.Val, new: blod.Val, at: u64) -> Duties {
         if x.filling && !filling.contains(x.ix) { out.over.push(chore_id("fill", "${x.ix}")) }
         if !kept.contains(x.ix) { out.add.push(chore("drop_index", "${x.ix}", at, obj1("ix", int_val(x.ix)))) }
     }
+    for r in is_now.runs { if !was.runs.contains(r) && !(out.add.any({ x => x.id == chore_id("check", r) })) { out.add.push(chore("check", r, CHECKS, obj1("run", .Str(r.clone())))) } }
+    for r in was.runs { if !is_now.runs.contains(r) { out.over.push(chore_id("check", r)) } }
     for t in was.tablets {
         if is_now.tablets.contains(t) { continue }
         out.add.push(chore("drop_table", "$t", at, obj1("tablet", int_val(t))))
@@ -212,8 +219,8 @@ pub fn put_bundle(mut c: Db, dep: u64, hash: [u8], pack: [u8]) needs { Io } fail
 // ---- Housekeeping -----------------------------------------------------------------------------
 
 /// Housekeeping, once a second on every node. It looks at some deployments each time and stops
-/// after a while, so it never has to finish.
-pub fn tick(mut c: Db) needs { Io } fails { blod.StoreError } {
+/// after a while, so it never has to finish. Returns the deployments with documents to check.
+pub fn tick(mut c: Db) -> Vec<u64> needs { Io } fails { blod.StoreError } {
     let stop = std.sys.Clock.now() + TICK_NS
     let trouble: Option<blod.StoreError> = .None
     let r = query(mut c, "SELECT d.id, coalesce((SELECT min(ts) FROM commits WHERE dep = d.id), $$4::bigint) < (extract(epoch FROM clock_timestamp()) * 1000000000)::bigint - $$3::bigint OR EXISTS (SELECT 1 FROM docs WHERE dep = d.id AND tbl = 3) FROM (SELECT id FROM deployments WHERE id > $$1 ORDER BY id LIMIT $$2) d ORDER BY d.id", [int(c.round), int(TICK_DEPLOYMENTS), int(WINDOW_NS), int(NO_SNAPSHOT)])?
@@ -229,6 +236,42 @@ pub fn tick(mut c: Db) needs { Io } fails { blod.StoreError } {
         try { let _ = housekeep(mut c, num(r, i, 0), WINDOW_NS, stop)? } catch { e => trouble = .Some(e) }
     }
     if trouble is .Some(e) { fail e }
+    std.mem.replace(mut c.checks, [])
+}
+
+/// Says that `run` needs no more checking.
+pub fn checked(mut c: Db, dep: u64, run: str) needs { Io } fails { blod.StoreError } {
+    let _ = query(mut c, END_CHORES, [int(dep), pg.Param.text(byteas_text([chore_id("check", run)]))])?
+}
+
+/// The runs of `dep` that still need checking.
+pub fn unchecked(mut c: Db, dep: u64) -> Vec<str> needs { Io } fails { blod.StoreError } {
+    let r = query(mut c, "SELECT body FROM docs WHERE dep = $$1 AND tbl = 3 AND ts = $$2 ORDER BY id LIMIT 100", [int(dep), int(CHECKS)])?
+    let out: Vec<str> = []
+    for i in 0..r.rows.len() { out.push(text_of(parse_doc(cell(r, i, 0))?, "run")) }
+    out
+}
+
+/// Fills indexes of `dep` until `stop`, for somebody who waits for them. True when nothing was left.
+pub fn fill_indexes(mut c: Db, dep: u64, stop: u64) -> bool needs { Io } fails { blod.StoreError } {
+    let r = query(mut c, "SELECT id, ts, body FROM docs WHERE dep = $$1 AND tbl = 3 AND ts < $$2 AND body LIKE '%\"kind\":\"fill\"%' ORDER BY ts, id LIMIT 100", [int(dep), int(CHECKS)])?
+    for i in 0..r.rows.len() {
+        let text = cell(r, i, 2)
+        let x = Chore { id: bytes_of(r, i, 0), at: num(r, i, 1), body: parse_doc(text)?, text }
+        while !fill(mut c, dep, mut x)? { if std.sys.Clock.now() > stop { return false } }
+    }
+    true
+}
+
+/// How many documents the indexes that are still being filled have: `(ix, documents)`.
+pub fn fillings(mut c: Db, dep: u64) -> Vec<(u64, u64)> needs { Io } fails { blod.StoreError } {
+    let r = query(mut c, "SELECT body FROM docs WHERE dep = $$1 AND tbl = 3 AND ts < $$2 AND body LIKE '%\"kind\":\"fill\"%' ORDER BY ts, id LIMIT 1000", [int(dep), int(CHECKS)])?
+    let out: Vec<(u64, u64)> = []
+    for i in 0..r.rows.len() {
+        let body = parse_doc(cell(r, i, 0))?
+        out.push((num_of(body, "ix"), num_of(body, "done")))
+    }
+    out
 }
 
 /// Everything there is to do for one deployment, until `stop`. True when nothing was left.
@@ -327,6 +370,10 @@ priv fn Touched.params(t: Touched, dep: u64) -> Vec<pg.Param> {
 priv fn do_chore(mut c: Db, dep: u64, mut x: Chore, low: u64, now_ms: u64) -> bool needs { Io } fails { blod.StoreError } {
     match text_of(x.body, "kind") {
         "fill" => fill(mut c, dep, mut x)?
+        "check" => {
+            if !c.checks.contains(dep) { c.checks.push(dep) }
+            true
+        }
         "pin" => {
             if num_of(x.body, "until") < now_ms { end_chore(mut c, dep, x)? }
             true
@@ -414,6 +461,7 @@ priv fn fill(mut c: Db, dep: u64, mut x: Chore) -> bool needs { Io } fails { blo
     let next = rows[rows.len() - 1].key.clone()
     next.push(0)
     let after = at_cursor(x, next)
+    after.set("done", .Some(int_val(num_of(x.body, "done") + rows.len())))
     // One statement: the page counts only if the chore is still there and still at this page.
     let moved = query(mut c, "WITH mine AS (SELECT 1 FROM docs WHERE dep = $$1 AND tbl = 3 AND id = $$2 AND ts = $$3 AND body = $$4 FOR UPDATE), put AS (INSERT INTO idx SELECT $$1, $$5, u.k, $$3, $$6, u.i FROM unnest($$7::bytea[], $$8::bytea[]) AS u(k, i), mine ON CONFLICT DO NOTHING) UPDATE docs SET body = $$9 FROM mine WHERE dep = $$1 AND tbl = 3 AND id = $$2 AND ts = $$3 RETURNING 1",
         [int(dep), bytea(x.id), int(x.at), pg.Param.text(x.text), int(ix), int(tablet.to_u64()), pg.Param.text(byteas_text(keys)), pg.Param.text(byteas_text(ids)), pg.Param.text(after.json())])?

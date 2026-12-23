@@ -5,7 +5,127 @@ const call = (t) => async (kind, path, args = {}, key = t.target.adminKey, more 
   try { return { status: r.status, body: JSON.parse(text) }; } catch { return { status: r.status, body: text }; }
 };
 
+// A push made by hand, as in deploy.mjs.
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const table = (tableName, documentType, stagedDocumentType, more = {}) => ({ tableName, indexes: [], stagedDbIndexes: [], searchIndexes: [], stagedSearchIndexes: [], vectorIndexes: [], stagedVectorIndexes: [], documentType, stagedDocumentType, ...more });
+const field = (x, optional = false) => ({ fieldType: typeof x === "string" ? { type: x } : x, optional });
+const obj = (fields) => ({ type: "object", value: Object.fromEntries(Object.entries(fields).map(([k, x]) => [k, field(...[x].flat())])) });
+const any = { type: "any" };
+const pusher = (t) => {
+  const go = async (method, url, body) => {
+    const r = await t.fetch(url, { method, headers: { "content-type": "application/json", authorization: `Convex ${t.target.adminKey}` }, body: body && JSON.stringify(body) });
+    const text = await r.text();
+    try { return { status: r.status, body: JSON.parse(text) }; } catch { return { status: r.status, body: text }; }
+  };
+  const key = { adminKey: t.target.adminKey };
+  const code = [{ path: "fin.js", source: `export const q = Object.assign((x) => x, { isQuery: true, isPublic: true, exportArgs: () => '{"type":"any"}', exportReturns: () => '{"type":"any"}', invokeQuery: async () => "1", _handler: () => 1 });
+export const w = Object.assign((x) => x, { isMutation: true, isPublic: true, exportArgs: () => '{"type":"any"}', exportReturns: () => '{"type":"any"}', invokeMutation: async (s) => { const [{ op, args }] = JSON.parse(s); return Convex.asyncSyscall(op, JSON.stringify(args)); }, _handler: () => 1 });
+export const list = Object.assign((x) => x, { isQuery: true, isPublic: true, exportArgs: () => '{"type":"any"}', exportReturns: () => '{"type":"any"}', invokeQuery: async (s) => {
+  const [{ index }] = JSON.parse(s), { queryId } = JSON.parse(Convex.syscall("1.0/queryStream", JSON.stringify({ query: { source: { type: "IndexRange", indexName: index, range: [], order: "asc" }, operators: [] } })));
+  for (const out = []; ; ) { const { value, done } = JSON.parse(await Convex.asyncSyscall("1.0/queryStreamNext", JSON.stringify({ queryId }))); if (done) return JSON.stringify(out); out.push(value.k); }
+}, _handler: () => 1 });`, environment: "isolate" }];
+  const body = (tables, schemaValidation = true) => ({ ...key, dryRun: false, functions: "convex/", componentDefinitions: [], nodeDependencies: [], appDefinition: { definition: null, dependencies: [], changedModules: code, unchangedModuleHashes: [], udfServerVersion: "1.52.0", schema: tables && { path: "schema.js", environment: "isolate", source: `export default { export: () => ${JSON.stringify(JSON.stringify({ tables, schemaValidation }))} };` } } });
+  const start = (tables, validate) => go("POST", "/api/deploy2/start_push", body(tables, validate));
+  const wait = (s) => go("POST", "/api/deploy2/wait_for_schema", { ...key, schemaChange: s.body.schemaChange, timeoutMs: 10000, dryRun: false });
+  const finish = async (s) => { const r = await go("POST", "/api/deploy2/finish_push", { ...key, startPush: s.body, dryRun: false }); return r.status === 200 ? { status: 200, schemaDiff: r.body.componentDiffs[""].schemaDiff } : r; };
+  const whole = async (label, tables, validate) => {
+    const s = await start(tables, validate);
+    if (s.status !== 200) return t.rec(`${label}: start`, s);
+    const w = await wait(s);
+    t.rec(`${label}: wait`, w);
+    if (w.body.type === "complete") t.rec(`${label}: finish`, await finish(s));
+  };
+  const evaluate = async (tables, validate) => { const r = await go("POST", "/api/deploy2/evaluate_schema", body(tables, validate)); return r.status === 200 ? r.body.componentSchemaEvaluations[""] : r; };
+  // Writes with the pushed code, which has no other functions.
+  const write = async (op, args) => (await go("POST", "/api/mutation", { path: "fin:w", args: { op: `1.0/${op}`, args }, format: "json" })).body.value;
+  const db = { insert: async (table, value) => (await write("insert", { table, value }))._id, patch: (id, value) => write("shallowMerge", { id, value }), remove: (id) => write("remove", { id }) };
+  return { db, go, start, wait, finish, whole, evaluate };
+};
+// What the CLI says about indexes on their way depends on how long they take.
+const restore = async (t) => {
+  const { rec } = t;
+  t.rec = (label, value) => rec(label, value.code);
+  try { await t.cli("restore the app", ["deploy", "--typecheck", "disable", "--codegen", "disable", "-y"]); } finally { t.rec = rec; }
+};
+
 export const scenarios = {
+  // Validators that are only tried, while another one is enforced.
+  async finishStaged(t) {
+    const { db, start, wait, finish, whole, evaluate } = pusher(t);
+    const sys = async (path) => (await call(t)("query", `_system/frontend/getSchemas:${path}`)).body.value;
+    // How much was counted depends on whether documents were read or statistics were enough.
+    const settled = async (counts) => { for (let i = 0; ; i++) { const xs = await sys("stagedSchemaValidationProgress"); if (i === 200 || !xs.some((x) => x.state.state === "pending")) return counts ? xs : xs.map(({ tableName, state }) => ({ tableName, state })); await sleep(50); } };
+    const insert = (doc) => db.insert("finStage", doc);
+    await whole("code", null);
+    const ids = [];
+    for (const doc of [{ a: "x", n: 1 }, { a: "y", n: 2 }, { a: "z", n: 3 }]) ids.push(await insert(doc));
+    const strict = obj({ a: "string", n: "number" }), wide = { type: "union", value: [strict, obj({ a: "string", n: "string" })] }, other = obj({ a: "string", n: ["number", true] }), wrong = obj({ a: "string", n: { type: "union", value: [1, 2].map((value) => ({ type: "literal", value })) } });
+    await whole("bad staged type", [table("finStage", any, { type: "string" })]);
+    await whole("unread staged type", [table("finStage", any, { type: "nope" })]);
+    await whole("staged", [table("finStage", any, strict), table("finNew", any, strict)]);
+    await t.try("staged is valid", () => settled());
+    await t.try("by table", () => sys("schemaValidationProgressByTable"));
+    await t.try("schemas", () => sys("default"));
+    await t.try("evaluate same", () => evaluate([table("finStage", any, strict), table("finNew", any, strict)]));
+    await t.try("evaluate promoted", () => evaluate([table("finStage", strict), table("finNew", strict)]));
+    await t.try("evaluate wider", () => evaluate([table("finStage", wide), table("finNew", any, wide)]));
+    await t.try("evaluate narrower", () => evaluate([table("finStage", wrong), table("finNew", any, other)]));
+    await t.try("evaluate without", () => evaluate([table("finStage", any)]));
+    await t.try("evaluate no schema", () => evaluate(null));
+    await t.try("evaluate not enforced", () => evaluate([table("finStage", strict)], false));
+    // A write that does not fit goes through, and ends the trial.
+    let bad;
+    await t.try("a write that does not fit", async () => { bad = await insert({ a: 5, n: 1 }); return typeof bad; });
+    await t.try("failed by a write", () => settled());
+    await t.try("another write", async () => { await db.patch(ids[0], { a: true }); return settled(); });
+    await t.try("evaluate failed", () => evaluate([table("finStage", any, strict)]));
+    await db.patch(ids[0], { a: "x" });
+    await whole("again with a document that does not fit", [table("finStage", any, strict), table("finNew", any, strict)]);
+    await t.try("failed by a document", async () => { const xs = await settled(true); return xs.find((x) => x.tableName === "finStage"); });
+    await db.remove(bad);
+    await whole("again", [table("finStage", any, strict), table("finNew", any, strict)]);
+    await t.try("valid again", () => settled());
+    await whole("staged is wider", [table("finStage", any, wide)]);
+    await t.try("wider is valid", () => settled());
+    await whole("staged is narrower", [table("finStage", any, wrong)]);
+    await t.try("narrower is not", () => settled());
+    await whole("both change", [table("finStage", other, strict)]);
+    await whole("staged once more", [table("finStage", any, strict)]);
+    await t.try("valid once more", () => settled());
+    await whole("both change, proven", [table("finStage", other, strict)]);
+    await t.try("proven", () => settled());
+    await whole("promoted", [table("finStage", strict)]);
+    await t.try("nothing is staged", () => settled());
+    await whole("not enforced but staged", [table("finStage", strict, wide)], false);
+    await t.try("not enforced, valid", () => settled());
+    // Between two steps of a push.
+    const s = await start([table("finStage", any, wrong)]);
+    await t.try("pending staged: wait", () => wait(s));
+    await t.try("pending staged: evaluate", async () => { for (let i = 0; ; i++) { const r = await evaluate([table("finStage", any)]); if (i === 200 || !r.discardedStagedValidators.some((x) => x.state.state === "pending")) return r; await sleep(50); } });
+    await t.try("pending staged: finish", () => finish(s));
+    await t.try("pending staged: result", () => settled());
+    const u = await start([table("finStage", any, wide)]);
+    await wait(u);
+    bad = await insert({ a: 6 });
+    await t.try("write between: finish", () => finish(u));
+    await t.try("write between: result", () => settled());
+    await db.remove(bad);
+    const v = await start([table("finStage", strict)]);
+    await t.try("enforced: wait", () => wait(v));
+    bad = await insert({ a: 7, n: 0 });
+    await t.try("enforced: wait after a write", () => wait(v));
+    await t.try("enforced: finish", () => finish(v));
+    await db.remove(bad);
+    await t.try("enforced: still failed", () => finish(v));
+    await whole("enforced: again", [table("finStage", strict)]);
+    const w = await start([table("finStage", any), table("finEmpty", strict)]);
+    await wait(w);
+    bad = await db.insert("finEmpty", { a: 8 });
+    await t.try("new table: finish", () => finish(w));
+    await db.remove(bad);
+    for (const id of ids) await db.remove(id);
+    await restore(t);
+  },
   // Handles and references that lead nowhere.
   async finishCalls(t) {
     const go = call(t);
@@ -37,6 +157,58 @@ export const scenarios = {
   async finishTemporal(t) {
     const go = call(t);
     for (const f of ["uses", "mistakes", "texts"]) for (const [k, v] of Object.entries((await go("query", `finishTemporal:${f}`)).body.value)) t.rec(`${f} ${k}`, v);
+  },
+  // Indexes and validators for a table with more documents than are looked at in one go, while others write to it.
+  async finishBackfill(t) {
+    const { db, go, start, wait, finish, whole } = pusher(t);
+    await whole("code", null);
+    const many = async (from, n) => { const ids = []; for (let i = from; i < from + n; i += 20) ids.push(...(await Promise.all(Array.from({ length: 20 }, (_, j) => db.insert("finBack", { k: i + j, s: `s${i + j}` }))))); return ids; };
+    const ids = await many(0, 1200);
+    const list = async (index) => { const r = await go("POST", "/api/query", { path: "fin:list", args: { index: `finBack.${index}` }, format: "json" }); return r.body.value ?? r; };
+    const summary = async (index) => { const ks = await list(index); return Array.isArray(ks) ? { n: ks.length, first: ks.slice(0, 3), last: ks.slice(-3), sorted: ks.every((k, i) => i === 0 || ks[i - 1] <= k) } : ks; };
+    const fits = obj({ k: "number", s: "string" });
+    // Every third document changes, some go and some come while the index is filled.
+    const s = await start([table("finBack", fits, undefined, { indexes: [{ indexDescriptor: "by_k", fields: ["k"] }] })]);
+    const meanwhile = (async () => { for (let i = 0; i < 300; i += 10) await Promise.all(ids.slice(i, i + 10).map((id, j) => ((i + j) % 3 === 0 ? db.patch(id, { k: 5000 + i + j }) : (i + j) % 3 === 1 ? db.remove(id) : db.insert("finBack", { k: -i - j, s: "new" })))); })();
+    await t.try("wait", () => wait(s));
+    await meanwhile;
+    await t.try("finish", () => finish(s).then((r) => r.status));
+    await t.try("by_k", () => summary("by_k"));
+    await t.try("by_creation_time", async () => (await list("by_creation_time")).length);
+    // One document in the middle does not fit.
+    await whole("one is different", [table("finBack", any)]);
+    await db.patch(ids[700], { s: 5 });
+    await whole("back", [table("finBack", fits)]);
+    await db.patch(ids[700], { s: "again" });
+    await whole("back again", [table("finBack", fits)]);
+    await restore(t);
+  },
+  // What documents look like, taken together. The reference publishes it now and then, after enough commits.
+  async finishShapes(t) {
+    const { go, evaluate } = pusher(t);
+    const put = async (table, values) => { for (const value of values) await call(t)("mutation", "finish:insertText", { text: JSON.stringify({ table, value }) }); };
+    const many = (n, f) => Array.from({ length: n }, (_, i) => f(i));
+    const id = (await call(t)("mutation", "finish:askM", { op: "1.0/insert", args: { table: "finishNotes", value: {} } })).body.value._id;
+    const special = { $float: "AAAAAAAAAIA=" }, big = { $integer: "AQAAAAAAAAA=" }, bytes = { $bytes: "AQ==" };
+    const tables = {
+      finShapeFew: [{ a: "x", n: 1 }, { a: "y", n: 2, o: true }, { a: null, n: 3 }],
+      finShapeMany: many(20, (i) => ({ a: `v${i}`, n: i, ...(i % 2 ? { o: { deep: i } } : {}) })),
+      finShapeKinds: [{ v: 1 }, { v: special }, { v: big }, { v: bytes }, { v: true }, { v: null }, { v: "s" }, { v: [] }, { v: [1, "a"] }, { v: { x: 1 } }, { v: { y: "z" } }],
+      finShapeFloats: [{ whole: 1, odd: special, mixed: 1 }, { whole: 2, odd: special, mixed: special }],
+      finShapeIds: [{ id, maybe: id, list: [id] }, { id, maybe: "other", list: [] }],
+      finShapeStrings: many(20, (i) => ({ word: `w${i}`, text: `two words ${i}`, some: i % 3 ? id : `w${i}` })),
+      finShapeRecords: [{ r: { "a-b": 1 } }, { r: { c: "x" } }, { r: {} }],
+      finShapeWide: [{ r: Object.fromEntries(many(70, (i) => [`f${i}`, i])) }],
+      finShapeArrays: [{ a: [[1], ["x"]] }, { a: [[{ k: 1 }], []] }],
+    };
+    await Promise.all(Object.entries(tables).map(([name, docs]) => put(name, docs)));
+    for (let i = 0; i < 26; i++) await Promise.all(many(20, () => call(t)("mutation", "finish:askM", { op: "1.0/insert", args: { table: `finishNotes`, value: {} } })));
+    let all;
+    for (let i = 0; i < 300; i++) { all = (await go("GET", "/api/shapes2")).body; if (Object.keys(tables).every((n) => all[n] && all[n].type !== "Unknown")) break; await sleep(100); }
+    for (const name of Object.keys(tables)) t.rec(name, all[name]);
+    const proof = { fits: obj({ a: "string", n: "number", o: [any, true] }), loose: obj({ a: any, n: any, o: [any, true] }), missing: obj({ a: "string", n: "number" }), "wrong type": obj({ a: "number", n: "number", o: [any, true] }) };
+    for (const [label, doc] of Object.entries(proof)) await t.try(`evaluate ${label}`, async () => { const r = await evaluate([table("finShapeFew", doc), table("finShapeMany", doc)]); return r.tables ? r.tables.map((x) => [x.name, x.outcome, x.numDocs]) : r; });
+    await t.try("unknown component", () => go("GET", "/api/shapes2?component=nope"));
   },
   // What counts as a query of the database: the reference reads modules, components and variables.
   async finishBooks(t) {

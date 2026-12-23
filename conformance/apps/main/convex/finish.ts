@@ -14,6 +14,8 @@ const raw = async (op: string, args: any) => {
 const asked = { op: v.string(), args: v.any() };
 export const askQ = query({ args: asked, handler: (_, a) => raw(a.op, a.args) });
 export const askM = mutation({ args: asked, handler: (_, a) => raw(a.op, a.args) });
+// For values that JavaScript would not write back the way they came.
+export const insertText = mutation({ args: { text: v.string() }, handler: (_, a) => (globalThis as any).Convex.asyncSyscall("1.0/insert", a.text) });
 export const askA = action({ args: asked, handler: (_, a) => raw(a.op, a.args) });
 
 const used = async (ctx: any) => (await ctx.meta.getTransactionMetrics()).databaseQueries.used;

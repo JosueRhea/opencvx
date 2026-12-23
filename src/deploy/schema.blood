@@ -35,7 +35,6 @@ priv fn read_table(t: blod.Val) -> blod.Val fails { blod.ApiError } {
     let name = text(t, "tableName")
     let document = read_document_type(at(t, ["documentType"]))?
     let staged_document = read_document_type(at(t, ["stagedDocumentType"]))?
-    if !(staged_document is .Null) { fail bad("NotImplemented", "Staged document types are not implemented") }
     if !is_name(name) { fail bad("InvalidTableName", "Invalid table name: \"$name\". Identifiers must start with a letter and can only contain letters, digits, and underscores.") }
     if name.starts_with("_") { fail bad("TableNameReserved", "$name is a reserved table name.") }
     let count = 0u64

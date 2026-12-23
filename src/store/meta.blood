@@ -31,16 +31,18 @@
 /// httpRoutes   [{route: {path, method}, pos}]
 /// serverVersion  of the `convex` package it was pushed with
 /// schema, schemaId   the active schema
-/// pending      {id, schema}: the submitted schema that is still being validated
-/// tables       {name: {tablet, number, doc?, indexes}}; `doc` is the validator, only while enforced
+/// staged       {table: run}: how the staged validators of `schema` are doing
+/// pending      {id, schema, run?, staged}: the submitted schema that is still being validated
+/// tables       {name: {tablet, number, doc?, trials?, indexes}}; `doc` is the validator, only while enforced
 /// ```
 /// `indexes` is `{key: {type, ix, fields | search and vector settings, fresh?, staged?, state?}}`. The
 /// key is `name` for an index in use, `name#pending` for one that a push is building and
 /// `name#staged` for a staged one. `state` is "backfilling" until the index is complete. A user's
 /// index name can never contain `#`.
 ///
-/// The progress of a running push is not here but in a tablet of its own: writing this document
-/// conflicts with every running function.
+/// `trials` is `[{run, doc, staged}]`: validators that existing documents are being checked against, or
+/// were. A write that one of them refuses succeeds, and makes that run fail. How far a run has come is
+/// not here but in a tablet of its own: writing this document conflicts with every running function.
 namespace blod.store
 
 /// The table that holds the metadata document, and the index whose single key stands for it.
@@ -49,6 +51,8 @@ pub const IX_META: u32 = 1
 /// What mutations with a `Call.once` answered, and the index of their IDs.
 pub const ONCE_TABLET: u32 = 2
 pub const IX_ONCE: u32 = 2
+/// How far checks of existing documents have come: one document for each run.
+pub const RUN_TABLET: u32 = 5
 /// The first numbers handed out. Lower ones are reserved.
 const FIRST_IX: u64 = 16
 const FIRST_TABLET: u64 = 16
@@ -68,7 +72,11 @@ pub struct Table {
     pub indexes: Vec<Index>
     /// Indexes that commits maintain but queries must not use yet: still being filled, or staged.
     pub building: Vec<Index>
+    pub trials: Vec<Trial> = []
 }
+
+/// A validator that is not enforced, or not yet.
+pub struct Trial { pub run: str, pub doc: blod.Val, pub staged: bool }
 
 pub struct Component {
     pub path: str
@@ -89,6 +97,21 @@ pub fn first_meta() -> str {
 }
 
 pub fn meta_id() -> blod.DocId { blod.DocId { table: 0, raw: [0u8; 16] } }
+
+/// Where the progress of `run` is.
+pub fn run_id(run: str) -> blod.DocId {
+    let digest = std.crypto.sha256("run:$run")
+    let raw = [0u8; 16]
+    for i in 0..16 { raw[i] = digest[i] }
+    blod.DocId { table: 0, raw }
+}
+
+pub fn run_range(run: str) -> blod.KeyRange {
+    let lo = id_key(RUN_TABLET, run_id(run).encode())
+    let hi = lo.clone()
+    hi.push(0)
+    blod.KeyRange { ix: IX_BY_ID, lo, hi: .Some(hi) }
+}
 
 /// The range that every function reads, and every metadata change writes.
 pub fn meta_range() -> blod.KeyRange { blod.KeyRange { ix: IX_META, lo: [], hi: .None } }
@@ -130,7 +153,11 @@ priv fn read_table(name: str, v: blod.Val) -> Table {
             }
         }
     }
-    Table { name: name.clone(), tablet: num_of(v, "tablet").to_u32(), number: num_of(v, "number").to_u32(), indexes, building }
+    let trials: Vec<Trial> = []
+    if v.field("trials") is .Some(xs) && xs is .List(xs) {
+        for x in xs { trials.push(Trial { run: text_of(x, "run"), doc: match x.field("doc") { .Some(d) => d.to_owned(), .None => .Null }, staged: flag_of(x, "staged") }) }
+    }
+    Table { name: name.clone(), tablet: num_of(v, "tablet").to_u32(), number: num_of(v, "number").to_u32(), indexes, building, trials }
 }
 
 pub fn strings(v: blod.Val, key: str) -> Vec<str> {
@@ -235,6 +262,10 @@ pub fn entries_of(m: Meta, writes: [blod.DocWrite]) -> Vec<Entry> {
         }
         if w.tablet == ONCE_TABLET {
             out.push(Entry { ix: IX_ONCE, key: w.id.raw.to_vec(), tablet: w.tablet, id: w.id, present: w.new is .Some(_) })
+            continue
+        }
+        if w.tablet == RUN_TABLET {
+            out.push(Entry { ix: IX_BY_ID, key: id_key(w.tablet, w.id.encode()), tablet: w.tablet, id: w.id, present: w.new is .Some(_) })
             continue
         }
         let .Some(t) = m.table_by_tablet(w.tablet) else { continue }

@@ -66,6 +66,7 @@ pub fn Tx.insert(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: blod.Va
     tx.next_creation = std.f64.from_bits(time.to_bits() + 1)
     let new = finished(doc, id, time)?
     check_schema(tx, meta, name, new)?
+    tx.try_out(meta, r, new)
     tx.put(meta, r, id, .None, .Some(new))?
     id
 }
@@ -155,6 +156,7 @@ fn Tx.update(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: blod.D
     let new = finished(doc, id, creation_of(old))?
     check_schema(tx, meta, at_ref(tx, meta, r).name, new)?
     if new == old { return }
+    tx.try_out(meta, r, new)
     tx.put(meta, r, id, .Some(old), .Some(new))?
 }
 
