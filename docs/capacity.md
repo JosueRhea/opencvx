@@ -82,8 +82,21 @@ back comes on top. An app that needs more must be split into several deployments
 
 ## More nodes
 
-In a container with 4 cores for everything, three nodes answered 1.3 times as many queries as one: then the cores
-were used up. **How a cluster grows over separate machines has not been measured.** Run `load.mjs` with one node behind the load
-balancer, then two, then three. A mutation reached a subscriber 5 to 7 ms after its answer (p99 9 to 24 ms).
+Measured on 23 December 2026 on rented servers with a private network: nodes with 4 dedicated virtual cores (AMD Milan, 16 GB) and `--workers 16`,
+Postgres on 12 shared cores, and one machine for Caddy and the clients. 192 connections, 48 for the large app; averages of two to four measurements,
+going up from one node to three and down again:
+
+| Per second | 1 node | 2 nodes | 3 nodes | Postgres busy, with 3 | What was the limit |
+|---|---|---|---|---|---|
+| Queries that are always new | 1,740 | 3,280 (1.9 times) | 4,890 (2.8 times) | 8 % | the nodes' processors |
+| Functions of a large app (`large-load.mjs`) | 279 | 509 (1.8 times) | 733 (2.6 times) | 1 % | the nodes' processors |
+| Mutations of one deployment | 1,330 | 2,100 (1.6 times) | 2,280 (1.7 times) | 9 to 13 % | turns at the deployment's row |
+| The same query again and again | 11,700 to 16,400 | 28,100 to 32,000 | 31,900 to 35,900 | 29 to 35 % | with 3 nodes probably the clients' machine, 75 % busy |
+
+- **Functions scale with nodes**, and Postgres had room for many more. How many was not measured.
+- **Mutations of one deployment do not**, as said above. Those of several deployments were not measured here.
+- A new query takes 2.3 ms of a virtual core here, most of it for V8 to make a fresh context and to clean up after it. On the laptop
+  above it was 0.7, so measure on the machines you will rent.
+- A mutation reached a subscriber 4 to 13 ms after its answer (median), p99 mostly 13 to 46 ms, but 212 once.
 
 All deployments share one Postgres, which is the next limit. [shards.md](shards.md) says how that could change.

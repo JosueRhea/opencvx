@@ -3,6 +3,7 @@
 //
 //   node lib/large-load.mjs             blod
 //   node lib/large-load.mjs --reference the official backend, for comparison
+//   node lib/large-load.mjs --url URL ADMIN_KEY [N]    a cluster that runs already, N calls at once (64). It replaces the app there
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -37,13 +38,14 @@ export const outer = query({ handler: async (ctx, a: any) => ({ n: await ctx.run
 
 const reference = process.argv.includes("--reference");
 const [port, sitePort] = await freePorts(2);
-const target = await (reference ? startOracle : startBlod)({ port, sitePort, log: `large-load-${process.pid}` });
+const at = process.argv.indexOf("--url"), cluster = at > 0;
+const target = cluster ? { url: process.argv[at + 1], adminKey: process.argv[at + 2], stop() {} } : await (reference ? startOracle : startBlod)({ port, sitePort, log: `large-load-${process.pid}` });
 try {
   const env = { ...process.env, CONVEX_SELF_HOSTED_URL: target.url, CONVEX_SELF_HOSTED_ADMIN_KEY: target.adminKey, CI: "1" };
   let said = "";
-  const code = await new Promise((ok) => { const p = spawn(path.join(ROOT, "node_modules/.bin/convex"), ["deploy", "--typecheck", "disable", "--codegen", "disable", "-y"], { cwd: dir, env }); for (const s of [p.stdout, p.stderr]) s.on("data", (d) => (said += d)); p.on("close", ok); });
+  const code = await new Promise((ok) => { const p = spawn(path.join(ROOT, "node_modules/.bin/convex"), ["deploy", "--typecheck", "disable", "--codegen", "disable", "-y", "--skip-large-indexes-check"], { cwd: dir, env }); for (const s of [p.stdout, p.stderr]) s.on("data", (d) => (said += d)); p.on("close", ok); });
   if (code !== 0) throw new Error(`the push failed with ${code}: ${said.slice(-1500)}`);
-  const pid = execFileSync("pgrep", ["-P", `${process.pid}`, "-f", `port ${port}`]).toString().trim().split("\n")[0];
+  const pid = !cluster && execFileSync("pgrep", ["-P", `${process.pid}`, "-f", `port ${port}`]).toString().trim().split("\n")[0];
   const ps = (what) => execFileSync("ps", ["-o", `${what}=`, "-p", pid]).toString().trim();
   // Linux only says whole seconds in `ps`, but hundredths in the file.
   const usedMs = () => process.platform === "linux" ? fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1].split(" ").slice(11, 13).reduce((a, x) => a + +x, 0) * 10 : ps("time").split(/[-:]/).reduce((n, x) => n * 60 + +x, 0) * 1000;
@@ -55,12 +57,13 @@ try {
     return performance.now() - t0;
   };
   console.log(`first      ${(await ask()).toFixed(0)} ms`);
-  for (const width of [AT_ONCE, 1, AT_ONCE]) {
-    const took = [], start = performance.now(), before = usedMs(), until = start + SECONDS * 1000;
+  const wide = cluster ? +(process.argv[at + 3] ?? 64) : AT_ONCE;
+  for (const width of [wide, 1, wide]) {
+    const took = [], start = performance.now(), before = cluster ? 0 : usedMs(), until = start + SECONDS * 1000;
     await Promise.all(Array.from({ length: width }, async () => { while (performance.now() < until) took.push(await ask()); }));
     const ms = performance.now() - start;
     took.sort((a, b) => a - b);
-    console.log(`${String(width).padStart(2)} at once ${((took.length / ms) * 1000).toFixed(1).padStart(7)}/s   p50 ${took[took.length >> 1].toFixed(1)} ms   p95 ${took[Math.floor(took.length * 0.95)].toFixed(1)} ms   ${((usedMs() - before) / took.length).toFixed(1)} ms of processor each   ${Math.round(ps("rss") / 1024)} MB`);
+    console.log(`${String(width).padStart(2)} at once ${((took.length / ms) * 1000).toFixed(1).padStart(7)}/s   p50 ${took[took.length >> 1].toFixed(1)} ms   p95 ${took[Math.floor(took.length * 0.95)].toFixed(1)} ms${cluster ? "" : `   ${((usedMs() - before) / took.length).toFixed(1)} ms of processor each   ${Math.round(ps("rss") / 1024)} MB`}`);
   }
 } finally {
   await target.stop();
