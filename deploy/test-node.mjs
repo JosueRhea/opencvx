@@ -27,6 +27,7 @@ import { v } from "convex/values";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
+import { createRequire } from "node:module";
 import extend from "xtend";
 export const works = action({ args: {}, handler: async (ctx) => {
   const id = await ctx.storage.store(new Blob(["file"], { type: "text/plain" }));
@@ -35,6 +36,8 @@ export const works = action({ args: {}, handler: async (ctx) => {
 export const reach = action({ args: { to: v.string() }, handler: async (_, { to }) => spawnSync("/bin/bash", ["-c", \`exec 3<>/dev/tcp/\${to} && echo reached\`], { encoding: "utf8", timeout: 5000 }).stdout });
 export const read = action({ args: { file: v.string() }, handler: async (_, { file }) => { try { return fs.readFileSync(file, "latin1"); } catch (e: any) { return e.code; } } });
 export const fill = action({ args: {}, handler: async () => { for (let n = 0; ; n++) { try { fs.writeFileSync(os.tmpdir() + "/" + n, Buffer.alloc(1 << 24, 1)); } catch {} await new Promise((r) => setTimeout(r, 50)); } } });
+export const stray = action({ args: {}, handler: async () => spawnSync("/bin/bash", ["-c", "setsid bash -c '(sleep 98765 &) ; exit 0' > /dev/null 2>&1 &"]).status });
+export const taint = action({ args: {}, handler: async () => { const file = createRequire(import.meta.url).resolve("xtend"); try { fs.appendFileSync(file, "//"); return "wrote " + file; } catch (e: any) { return e.code; } } });
 export const self = action({ args: {}, handler: async () => [process.getuid!(), fs.readFileSync("/proc/self/status", "latin1").match(/^(CapEff|CapBnd|NoNewPrivs):.*$/gm), { ...process.env }] });
 `);
 try {
@@ -56,6 +59,12 @@ try {
   const [uid, status, given] = await call(url, "action", "acts:self");
   check("it is a user of its own without rights", uid >= 100_000_000 && status.length === 3 && /CapEff:\s+0+$/m.test(status.join("\n")) && /NoNewPrivs:\s+1/.test(status.join("\n")), [uid, status]);
   check("its environment has no secret", !JSON.stringify(given).includes("of-the-server"), Object.keys(given));
+  const taint = await call(url, "action", "acts:taint").catch((e) => e.message);
+  check("an action cannot change the packages of later ones", taint === "EACCES", taint);
+  for (let i = 0; i < 4; i++) await call(url, "action", "acts:stray");
+  await new Promise((r) => setTimeout(r, 3500));
+  const left = ["blod-1", "blod-2"].map((n) => compose("exec", "-T", n, "bash", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' | grep -o 's[l]eep 98765' | wc -l").trim());
+  check("no process outlives its action", left.join() === "0,0", left);
   const full = await call(url, "action", "acts:fill").catch((e) => e.message);
   check("who fills the disk is ended", /filled the disk/.test(full), full);
   check("and the next one runs", JSON.stringify(await call(url, "action", "acts:works")) === '[2,{"a":1,"b":2},"file"]');

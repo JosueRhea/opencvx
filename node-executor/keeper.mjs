@@ -503,18 +503,15 @@ const everyone = async () => {
 };
 
 // A process that left its group, and whose parents ended before anybody looked, belongs to no worker. It still has the
-// user of its deployment, and nobody else has: once no worker of that user is left, nothing of it may run.
-let leftovers = false;
-const disown = (all) => {
-  const busy = new Set([...workers].map((w) => user(w.dep)).concat([...unpacking]));
-  const lost = all.filter((p) => p[4] >= FIRST_USER && p[4] < FIRST_USER + USERS && !busy.has(p[4]));
-  for (const p of lost) try { process.kill(p[0], "SIGKILL"); } catch {}
-  leftovers = lost.length > 0 || busy.size > 0;
+// user of its deployment, and only actions have that.
+const disown = (all, known) => {
+  const strays = all.filter((p) => p[4] >= FIRST_USER && p[4] < FIRST_USER + USERS && !known.has(p[0]) && !unpacking.has(p[4]));
+  for (const p of strays) try { process.kill(p[0], "SIGKILL"); } catch {}
 };
 
 // The limit of the heap does not hold for buffers and for processes that an action starts.
 const weigh = async () => {
-  const all = workers.size || leftovers ? await everyone() : [], children = new Map(), members = new Map();
+  const all = workers.size || separate ? await everyone() : [], known = new Set(), children = new Map(), members = new Map();
   for (const p of all) {
     for (const [map, key] of [[children, p[1]], [members, p[2]]]) if (map.has(key)) map.get(key).push(p); else map.set(key, [p]);
   }
@@ -527,6 +524,7 @@ const weigh = async () => {
     const family = new Map(), look = [...(members.get(own) ?? []), ...all.filter((p) => w.strays.get(p[0]) === p[2])];
     for (let p; (p = look.pop());) if (!family.has(p[0])) { family.set(p[0], p); look.push(...(children.get(p[0]) ?? [])); }
     w.strays = new Map([...family.values()].filter((p) => p[2] !== own).map((p) => [p[0], p[2]]));
+    for (const pid of family.keys()) known.add(pid);
     if (w.gone) { signal(w, "SIGKILL"); continue; }
     if (!w.task) signal(w, "SIGSTOP");
     w.held = [...family.values()].reduce((n, p) => n + p[3], 0);
@@ -534,7 +532,7 @@ const weigh = async () => {
     of.set(w.dep, (of.get(w.dep) ?? 0) + w.held);
     if (w.held > (w.memory + 256) * MEGA) over(w, `The action ran out of memory (maximum memory usage: ${w.memory} MB)`);
   }
-  if (separate) disown(all);
+  if (separate) disown(all, known);
   if (sum <= MOST_MEMORY) return;
   const idle = oldest();
   if (idle) return over(idle);
