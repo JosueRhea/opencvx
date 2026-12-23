@@ -124,7 +124,7 @@ priv fn resolve(m: blod.store.Meta, call: blod.Call) -> Target fails { Fault } {
     if pushed == 0 { pushed = m.ts / 1_000_000 }
     let bundle = blod.store.text_of(component, "bundle")
     let env = environment(m, call.component)
-    let shared = if blod.store.flag_of(about, "reuse") && (call.kind is .Query || call.kind is .Mutation) { "${m.dep}/$bundle/$pushed/${call.component}/$path/$env" } else { "" }
+    let shared = if blod.store.flag_of(about, "reuse") && (call.kind is .Query || call.kind is .Mutation) { "${m.dep}/$bundle\n$pushed\n${call.component}\n$path\n$env" } else { "" }
     Target { path, name, bundle, env, pushed: pushed.to_f64(), about, shared }
 }
 
