@@ -13,6 +13,7 @@
 /// origin       {cloud, site, name}: the default URLs and the deployment's name
 /// state        "paused", or absent while running
 /// auth         [provider]: from auth.config.ts; authConfig: true if that file exists
+/// authSince    {id: ms}: since when each of those providers is there (see src/auth/providers.blood)
 /// components   {path: component}, the app itself at path ""
 /// ```
 /// A component:
