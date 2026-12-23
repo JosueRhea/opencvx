@@ -40,7 +40,24 @@ priv fn whole(s: Option<str>, name: str) -> Option<u64> fails { blod.ApiError } 
     .Some(std.num.parse_u64(text) ?? fail bad_query("$name: invalid digit found in string"))
 }
 
-const NEXT_ROWS: str = "SELECT seq, kind, head, lines FROM (SELECT *, sum(octet_length(head) + octet_length(lines)) OVER (ORDER BY seq) - octet_length(head) - octet_length(lines) AS before FROM (SELECT seq, kind, head, lines FROM fnlogs WHERE dep = $$1 AND seq > $$2 AND kind >= $$3 AND ($$4 = '' OR root = $$4) ORDER BY seq LIMIT $PAGE_ROWS) l) w WHERE before < $PAGE_SIZE ORDER BY seq"
+const NEXT_ROWS: str = "SELECT seq, kind, head, lines, found FROM (SELECT *, count(*) OVER () AS found, sum(octet_length(head) + octet_length(lines)) OVER (ORDER BY seq) - octet_length(head) - octet_length(lines) AS before FROM (SELECT seq, kind, head, lines FROM fnlogs WHERE dep = $$1 AND seq > $$2 AND kind >= $$3 AND ($$4 = '' OR root = $$4) ORDER BY seq LIMIT $PAGE_ROWS) l) w WHERE before < $PAGE_SIZE ORDER BY seq"
+
+priv fn last_row(mut c: blod.store.Db, dep: u64) -> u64 needs { blod.store.Io } fails { blod.StoreError } {
+    let top = blod.store.query(mut c, "SELECT last FROM log_heads WHERE dep = $$1", [blod.store.int(dep)])?
+    if top.rows.len() == 0 { 0 } else { blod.store.num(top, 0, 0) }
+}
+
+/// The rows that come next, and the place up to which there are no others. `last` was the last row of the
+/// deployment before.
+priv fn next_rows(mut c: blod.store.Db, dep: u64, a: Asked, ends_only: bool, last: u64) -> (pg.QueryResult, u64) needs { blod.store.Io } fails { blod.StoreError } {
+    let rows = blod.store.query(mut c, NEXT_ROWS, [blod.store.int(dep), blod.store.int(a.after), blod.store.int(if ends_only { 1 } else { 0 }), pg.Param.text(a.root)])?
+    let n = rows.rows.len()
+    let to = if n > 0 { blod.store.num(rows, n - 1, 0) } else { a.after }
+    // Of one request there may be nothing for a long time, and what is not its own need not be looked at again.
+    let whole = n == 0 || (n < PAGE_ROWS && blod.store.num(rows, 0, 4) == n)
+    if a.root != "" && whole { to = std.num.max(to, last) }
+    (rows, to)
+}
 
 /// `GET /api/stream_function_logs`, and `/api/stream_udf_execution` when `whole`, which only tells of runs that
 /// have ended. `None` when the request waits.
@@ -48,9 +65,8 @@ priv fn stream(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: 
     let a = asked(r)?
     let d = blod.http.administered(hub, mut c, mut f, r)?
     if ends_only { a.root = "" }
-    let top = blod.store.query(mut c, "SELECT last FROM log_heads WHERE dep = $$1", [blod.store.int(d.id)])?
-    let last = if top.rows.len() == 0 { 0 } else { blod.store.num(top, 0, 0) }
-    let rows = blod.store.query(mut c, NEXT_ROWS, [blod.store.int(d.id), blod.store.int(a.after), blod.store.int(if ends_only { 1 } else { 0 }), pg.Param.text(a.root)])?
+    let last = last_row(mut c, d.id)?
+    let (rows, to) = next_rows(mut c, d.id, a, ends_only, last)?
     let n = rows.rows.len()
     if n == 0 && a.root == "" {
         if std.sys.Clock.now().saturating_sub(r.at) < PATIENCE && !hub.stopping.load(.SeqCst) && wait_for_more(hub, d.id, std.num.max(a.after, last), r) { return .None }
@@ -63,7 +79,6 @@ priv fn stream(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: 
         let told = !ends_only && blod.store.num(rows, i, 1) == 1 && (head.contains("\"udfType\":\"Action\",\"componentPath\"") || head.contains("\"udfType\":\"HttpAction\",\"componentPath\""))
         out.push("$head,\"logLines\":${if told { "[]" } else { shown_lines(blod.store.cell(rows, i, 3), structured && !ends_only) }}}")
     }
-    let to = if n > 0 && (n == PAGE_ROWS || a.root == "") { blod.store.num(rows, n - 1, 0) } else { std.num.max(last, a.after) }
     .Some(page(out, if to == a.after { a.cursor } else { to.to_f64() / 1000.0 }))
 }
 

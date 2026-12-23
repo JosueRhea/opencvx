@@ -6,8 +6,9 @@ namespace blod.ops
 const LIMITS_NS: u64 = 5_000_000_000
 /// How many of them a node looks at in a row.
 const LIMITS_AT_ONCE: u64 = 20
-/// The memory of a function, which the bill counts for as long as it runs.
+/// The memory of a function and of an action in Node.js, which the bill counts for as long as they run.
 const FUNCTION_MB: f64 = 64.0
+const NODE_MB: f64 = 512.0
 const GB: f64 = 1_073_741_824.0
 
 /// What the functions answer when a limit has stopped the deployment.
@@ -20,9 +21,10 @@ pub struct Used {
     /// Bytes that went in or out of the database, and bytes of files that went out.
     pub io: u64 = 0
     pub egress: u64 = 0
-    /// How many milliseconds queries and mutations ran, how many actions, and how long these computed.
+    /// How many milliseconds queries and mutations ran, how many actions here and in Node.js, and how long the former computed.
     pub function_ms: u64 = 0
     pub action_ms: u64 = 0
+    pub node_ms: u64 = 0
     pub cpu_ms: u64 = 0
 }
 
@@ -32,6 +34,7 @@ fn Used.add(mut u: Used, x: Used) {
     u.egress = u.egress.saturating_add(x.egress)
     u.function_ms = u.function_ms.saturating_add(x.function_ms)
     u.action_ms = u.action_ms.saturating_add(x.action_ms)
+    u.node_ms = u.node_ms.saturating_add(x.node_ms)
     u.cpu_ms = u.cpu_ms.saturating_add(x.cpu_ms)
 }
 
@@ -39,7 +42,7 @@ fn Note.used(n: Note) -> Used {
     let u = Used { calls: 1, io: n.cost.bytes_read.saturating_add(n.cost.bytes_written), egress: n.cost.file_bytes_read }
     if n.cached || !n.ran { return u }
     let ms = n.took / 1_000_000
-    if n.udf is .Query || n.udf is .Mutation { u.function_ms = ms } else {
+    if n.udf is .Query || n.udf is .Mutation { u.function_ms = ms } else if n.node { u.node_ms = ms } else {
         u.action_ms = ms
         u.cpu_ms = (n.user ?? 0) / 1_000_000
     }
@@ -55,19 +58,19 @@ fn Book.use_up(mut b: Book, dep: u64, x: Used) {
 /// Counts what no function has used, such as a file that somebody loads.
 pub fn count_use(hub: blod.Hub, dep: u64, x: Used) { hub.book.with({ mut b => b.use_up(dep, x) }) }
 
-const PUT_USAGE: str = "INSERT INTO usage AS u SELECT d, clock_ns() / 86400000000000, a, i, e, f, x, p FROM unnest($$1::bigint[], $$2::bigint[], $$3::bigint[], $$4::bigint[], $$5::bigint[], $$6::bigint[], $$7::bigint[]) AS t(d, a, i, e, f, x, p) ORDER BY d ON CONFLICT (dep, day) DO UPDATE SET calls = u.calls + excluded.calls, io = u.io + excluded.io, egress = u.egress + excluded.egress, function_ms = u.function_ms + excluded.function_ms, action_ms = u.action_ms + excluded.action_ms, cpu_ms = u.cpu_ms + excluded.cpu_ms"
+const PUT_USAGE: str = "INSERT INTO usage AS u SELECT d, clock_ns() / 86400000000000, a, i, e, f, x, o, p FROM unnest($$1::bigint[], $$2::bigint[], $$3::bigint[], $$4::bigint[], $$5::bigint[], $$6::bigint[], $$7::bigint[], $$8::bigint[]) AS t(d, a, i, e, f, x, o, p) ORDER BY d ON CONFLICT (dep, day) DO UPDATE SET calls = u.calls + excluded.calls, io = u.io + excluded.io, egress = u.egress + excluded.egress, function_ms = u.function_ms + excluded.function_ms, action_ms = u.action_ms + excluded.action_ms, node_ms = u.node_ms + excluded.node_ms, cpu_ms = u.cpu_ms + excluded.cpu_ms"
 
 /// Adds what the book has counted to the database.
 priv fn write_usage(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io } fails { blod.StoreError } {
     let used: Map<u64, Used> = hub.book.with({ mut b => std.mem.replace(mut b.used, Map.new()) })
     if used.len() == 0 { return }
     let deps = used.keys()
-    let all: [Vec<u64>; 6] = [[], [], [], [], [], []]
+    let all: [Vec<u64>; 7] = [[], [], [], [], [], [], []]
     for d in deps { if used.get_view(d) is .Some(u) {
-        for x in [(0u64, u.calls), (1, u.io), (2, u.egress), (3, u.function_ms), (4, u.action_ms), (5, u.cpu_ms)] { all[x.0].push(x.1) }
+        for x in [(0u64, u.calls), (1, u.io), (2, u.egress), (3, u.function_ms), (4, u.action_ms), (5, u.node_ms), (6, u.cpu_ms)] { all[x.0].push(x.1) }
     } }
     let params: Vec<pg.Param> = [pg.Param.text(blod.store.ints_text(deps))]
-    for i in 0..6 { params.push(pg.Param.text(blod.store.ints_text(all[i]))) }
+    for i in 0..7 { params.push(pg.Param.text(blod.store.ints_text(all[i]))) }
     try { let _ = blod.store.query(mut c, PUT_USAGE, params)? } catch { e => {
         hub.book.with({ mut b => used.for_each({ d, u => b.use_up(d, u) }) })
         fail e
@@ -77,12 +80,12 @@ priv fn write_usage(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io }
 /// What was used today and this month, and the days (since 1970) on which these began.
 priv struct Windows { day: Used, month: Used, today: u64, first: u64 }
 
-const READ_USAGE: str = "SELECT t.today, t.first, (sum(calls) FILTER (WHERE day = today))::bigint, (sum(io) FILTER (WHERE day = today))::bigint, (sum(egress) FILTER (WHERE day = today))::bigint, (sum(function_ms) FILTER (WHERE day = today))::bigint, (sum(action_ms) FILTER (WHERE day = today))::bigint, (sum(cpu_ms) FILTER (WHERE day = today))::bigint, sum(calls)::bigint, sum(io)::bigint, sum(egress)::bigint, sum(function_ms)::bigint, sum(action_ms)::bigint, sum(cpu_ms)::bigint FROM (SELECT n / 86400 AS today, extract(epoch FROM date_trunc('month', to_timestamp(n) AT TIME ZONE 'UTC'))::bigint / 86400 AS first FROM (SELECT clock_ns() / 1000000000 AS n) x) t LEFT JOIN usage u ON u.dep = $$1 AND u.day >= t.first GROUP BY 1, 2"
+const READ_USAGE: str = "SELECT t.today, t.first, (sum(calls) FILTER (WHERE day = today))::bigint, (sum(io) FILTER (WHERE day = today))::bigint, (sum(egress) FILTER (WHERE day = today))::bigint, (sum(function_ms) FILTER (WHERE day = today))::bigint, (sum(action_ms) FILTER (WHERE day = today))::bigint, (sum(node_ms) FILTER (WHERE day = today))::bigint, (sum(cpu_ms) FILTER (WHERE day = today))::bigint, sum(calls)::bigint, sum(io)::bigint, sum(egress)::bigint, sum(function_ms)::bigint, sum(action_ms)::bigint, sum(node_ms)::bigint, sum(cpu_ms)::bigint FROM (SELECT n / 86400 AS today, extract(epoch FROM date_trunc('month', to_timestamp(n) AT TIME ZONE 'UTC'))::bigint / 86400 AS first FROM (SELECT clock_ns() / 1000000000 AS n) x) t LEFT JOIN usage u ON u.dep = $$1 AND u.day >= t.first GROUP BY 1, 2"
 
 priv fn read_usage(mut c: blod.store.Db, dep: u64) -> Windows needs { blod.store.Io } fails { blod.StoreError } {
     let r = blod.store.query(mut c, READ_USAGE, [blod.store.int(dep)])?
     if r.rows.len() == 0 { fail blod.StoreError { why: "no usage", unknown: false } }
-    Windows { day: used_at(r, 2), month: used_at(r, 8), today: blod.store.num(r, 0, 0), first: blod.store.num(r, 0, 1) }
+    Windows { day: used_at(r, 2), month: used_at(r, 9), today: blod.store.num(r, 0, 0), first: blod.store.num(r, 0, 1) }
 }
 
 /// The same with what this node has not written down yet.
@@ -97,7 +100,7 @@ priv fn usage_here(hub: blod.Hub, mut c: blod.store.Db, dep: u64) -> Windows nee
 }
 
 priv fn used_at(r: pg.QueryResult, i: u64) -> Used {
-    Used { calls: blod.store.num(r, 0, i), io: blod.store.num(r, 0, i + 1), egress: blod.store.num(r, 0, i + 2), function_ms: blod.store.num(r, 0, i + 3), action_ms: blod.store.num(r, 0, i + 4), cpu_ms: blod.store.num(r, 0, i + 5) }
+    Used { calls: blod.store.num(r, 0, i), io: blod.store.num(r, 0, i + 1), egress: blod.store.num(r, 0, i + 2), function_ms: blod.store.num(r, 0, i + 3), action_ms: blod.store.num(r, 0, i + 4), node_ms: blod.store.num(r, 0, i + 5), cpu_ms: blod.store.num(r, 0, i + 6) }
 }
 
 // ---- What can be limited -----------------------------------------------------------------------
@@ -107,20 +110,21 @@ const METRICS: [(str, str); 9] = [
     ("actionComputeConvexGbHours", "GB-hours"), ("actionComputeNodeJsGbHours", "GB-hours"), ("actionComputeCpuGbHours", "GB-hours"), ("aiGatewayCostDollars", "dollars")
 ]
 
-/// How much of `metric` that is, in its unit. Nothing here searches for money, runs Node.js or asks an AI.
-priv fn Used.of(u: Used, metric: str) -> f64 {
+/// How much of `metric` that is, in its unit. Nothing here searches for money or asks an AI.
+fn Used.of(u: Used, metric: str) -> f64 {
     match metric {
         "functionCalls" => u.calls.to_f64()
         "databaseIoGb" => u.io.to_f64() / GB
         "dataEgressGb" => u.egress.to_f64() / GB
-        "queryMutationComputeGbHours" => hours(u.function_ms)
-        "actionComputeConvexGbHours" => hours(u.action_ms)
-        "actionComputeCpuGbHours" => hours(u.cpu_ms)
+        "queryMutationComputeGbHours" => hours(u.function_ms, FUNCTION_MB)
+        "actionComputeConvexGbHours" => hours(u.action_ms, FUNCTION_MB)
+        "actionComputeNodeJsGbHours" => hours(u.node_ms, NODE_MB)
+        "actionComputeCpuGbHours" => hours(u.cpu_ms, FUNCTION_MB)
         _ => 0.0
     }
 }
 
-priv fn hours(ms: u64) -> f64 { ms.to_f64() * FUNCTION_MB / 1024.0 / 3_600_000.0 }
+priv fn hours(ms: u64, mb: f64) -> f64 { ms.to_f64() * mb / 1024.0 / 3_600_000.0 }
 
 priv fn Windows.of(w: Windows, config: blod.Val) -> f64 {
     if blod.store.text_of(config, "window") == "day" { w.day.of(blod.store.text_of(config, "metric")) } else { w.month.of(blod.store.text_of(config, "metric")) }

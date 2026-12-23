@@ -145,8 +145,11 @@ priv fn percent(a: Series, b: Series, share: bool) -> Series {
     Series { of }
 }
 
-/// A name with its two series, and what it is ranked by.
-priv struct Ranked { name: str, a: Series, b: Series, a_all: f64 = 0.0, b_all: f64 = 0.0 }
+/// A name and what it is ranked by. Anybody can make names by calling what is not there, so only those that
+/// are shown get their two series.
+priv struct Ranked { name: str, a_all: f64 = 0.0, b_all: f64 = 0.0 }
+
+priv struct Pair { a: Series, b: Series }
 
 @derive(Copy, Eq)
 priv enum Rank { Hits, Failures, Calls }
@@ -156,39 +159,36 @@ priv fn top(mut c: blod.store.Db, dep: u64, a: str, b: str, name: str, rank: Ran
     let first = first_minute(mut c, dep)?
     let all: Vec<Ranked> = []
     let at: Map<str, u64> = Map.new()
+    let (of_a, of_b) = (sums(mut c, dep, a, name, w)?, if b == "" { Vec<Sum>.new() } else { sums(mut c, dep, b, name, w)? })
     for second in [false, true] {
-        if second && b == "" { break }
-        for x in sums(mut c, dep, if second { b } else { a }, name, w)? {
+        for x in (if second { of_b } else { of_a }) {
             let i = at.get_cloned(x.name) ?? all.len()
             if i == all.len() {
                 at.insert(x.name.clone(), i)
-                all.push(Ranked { name: x.name.clone(), a: empty_series(w, first), b: empty_series(w, first) })
+                all.push(Ranked { name: x.name.clone() })
             }
-            if second {
-                all[i].b.add(x.bucket, x.n)
-                all[i].b_all += x.n
-            } else {
-                all[i].a.add(x.bucket, x.n)
-                all[i].a_all += x.n
-            }
+            if second { all[i].b_all += x.n } else { all[i].a_all += x.n }
         }
     }
     // Who has no hits or no failures is not worth a line.
-    let rest = Ranked { name: "_rest", a: empty_series(w, first), b: empty_series(w, first) }
-    let some = false
     let listed: Vec<Ranked> = []
-    for x in all { if x.a_all > 0.0 { listed.push(x.clone()) } else { rest.join(x); some = true } }
+    for x in all { if x.a_all > 0.0 { listed.push(x.clone()) } }
     std.slice.sort_unstable_by(mut listed, { x, y => {
         let (p, q) = (x.weight(rank), y.weight(rank))
         // The dashboard looks for what is cached badly, and for what fails or runs most.
         if p == q { std.bytes.cmp(std.bytes.of_str(x.name), std.bytes.of_str(y.name)) } else if (p < q) == (rank == .Hits) { .Less } else { .Greater }
     } })
+    let shown = std.num.min(k, listed.len())
+    // The last pair is for all the others.
+    let pairs: Vec<Pair> = []
+    for _i in 0..shown + 1 { pairs.push(Pair { a: empty_series(w, first), b: empty_series(w, first) }) }
+    let place: Map<str, u64> = Map.new()
+    for i in 0..shown { place.insert(listed[i].name.clone(), i) }
+    for x in of_a { pairs[place.get_cloned(x.name) ?? shown].a.add(x.bucket, x.n) }
+    for x in of_b { pairs[place.get_cloned(x.name) ?? shown].b.add(x.bucket, x.n) }
     let out: Vec<str> = []
-    for i in 0..listed.len() {
-        if i >= k { rest.join(listed[i]); some = true; continue }
-        out.push("[${blod.sync.quote(listed[i].name)},${listed[i].shown(rank).json(w)}]")
-    }
-    if some { out.push("[\"_rest\",${rest.shown(rank).json(w)}]") }
+    for i in 0..shown { out.push("[${blod.sync.quote(listed[i].name)},${pairs[i].shown(rank).json(w)}]") }
+    if all.len() > shown { out.push("[\"_rest\",${pairs[shown].shown(rank).json(w)}]") }
     "[${std.text.join(out, ",")}]"
 }
 
@@ -200,14 +200,7 @@ fn Ranked.weight(x: Ranked, rank: Rank) -> f64 {
     }
 }
 
-fn Ranked.shown(x: Ranked, rank: Rank) -> Series { match rank { .Hits => percent(x.a, x.b, true), .Failures => percent(x.a, x.b, false), .Calls => Series { of: x.a.of.clone() } } }
-
-fn Ranked.join(mut x: Ranked, y: Ranked) {
-    for i in 0..y.a.of.len() {
-        if y.a.of[i] is .Some(n) { x.a.add(i, n) }
-        if y.b.of[i] is .Some(n) { x.b.add(i, n) }
-    }
-}
+fn Pair.shown(x: Pair, rank: Rank) -> Series { match rank { .Hits => percent(x.a, x.b, true), .Failures => percent(x.a, x.b, false), .Calls => Series { of: x.a.of.clone() } } }
 
 /// The highest value of a gauge in each bucket. Gaps look like what was before them.
 priv fn gauge(mut c: blod.store.Db, dep: u64, name: str, w: Window) -> Series needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {

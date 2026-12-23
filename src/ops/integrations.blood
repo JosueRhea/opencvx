@@ -64,10 +64,20 @@ priv fn bad_shape(why: str) -> blod.ApiError { blod.http.bad("BadJsonBody", "Fai
 /// The type that a body names, and its fields by name.
 priv fn read_body_of(r: blod.net.Request) -> (str, Vec<blod.Field>) fails { blod.ApiError } {
     let got = blod.http.read_body(r, "LogStreamArgs", [blod.http.need("logStreamType", .Choice { names: names_of(TYPES) })])?
-    let v = blod.http.parse_json(r.body) ?? fail bad_shape("not an object")
+    (blod.http.text_at(got, 0), fields_of(r.body)?)
+}
+
+priv fn fields_of(body: [u8]) -> Vec<blod.Field> fails { blod.ApiError } {
+    let v = blod.http.parse_json(body) ?? fail bad_shape("not an object")
     let .Obj(fields) = v else { fail bad_shape("invalid type: sequence, expected a map") }
-    for i in 0..fields.len() { for j in 0..i { if fields[i].key == fields[j].key { fail bad_shape("duplicate field `${fields[i].key}`") } } }
-    (blod.http.text_at(got, 0), fields.clone())
+    let order: Vec<(str, u64)> = []
+    for f in fields { order.push((f.key.clone(), order.len())) }
+    order.sort()
+    // The first one that has been there before.
+    let twice = fields.len()
+    for i in 1..std.num.max(order.len(), 1) { if order[i].0 == order[i - 1].0 { twice = std.num.min(twice, order[i].1) } }
+    if twice < fields.len() { fail bad_shape("duplicate field `${fields[twice].key}`") }
+    fields.clone()
 }
 
 priv fn kind_word(v: blod.Val) -> str {
@@ -144,7 +154,7 @@ priv fn read_part(v: blod.Val, kind: Kind) -> blod.Val fails { blod.ApiError } {
 
 /// Which components (at `depth` 0), tables (1) or fields (2) to export. `None` if it is no selection.
 priv fn selected(all: [blod.Field], depth: u64) -> Option<blod.Val> {
-    let out = blod.Val.empty_obj()
+    let out: Vec<blod.Field> = []
     let rest = false
     for f in all {
         let v: blod.Val = match f.val {
@@ -154,9 +164,9 @@ priv fn selected(all: [blod.Field], depth: u64) -> Option<blod.Val> {
             _ => return .None
         }
         if f.key == "_other" { rest = true }
-        out.set(f.key, .Some(v))
+        out.push(blod.Field { key: f.key.clone(), val: v })
     }
-    if rest { .Some(out) } else { .None }
+    if rest { .Some(.Obj(blod.http.in_order_once(out))) } else { .None }
 }
 
 /// The parts that a body holds: null for one that is to be taken away.

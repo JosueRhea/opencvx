@@ -39,7 +39,7 @@ test "a loud deployment fills its own page and no other" {
     for i in 0..5000i64 { b.write(Note { lines: [line("LOG", "[]", false, 0.0)], ..a_note(1, i, "loud") }) }
     for i in 0..5000i64 { b.write(a_note(1, i, "quiet")) }
     b.write(a_note(2, 1, "other"))
-    let all = b.tear_out(std.i64.MAX)
+    let all = sorted_notes(b.tear_out(), std.i64.MAX).0
     let own = 0u64
     for n in all { if n.dep == 1 { own += 1 } }
     assert own == MAX_LOUD + MAX_QUIET && all.len() == own + 1
@@ -51,10 +51,10 @@ test "notes come in the order in which runs ended, and late ones wait" {
     b.write(Note { took: 50, ..a_note(1, 100, "second") })
     b.write(Note { took: 10, ..a_note(1, 110, "first") })
     b.write(a_note(1, 900, "later"))
-    let out = b.tear_out(500)
+    let (out, late) = sorted_notes(b.tear_out(), 500)
     assert out.len() == 2
     assert out[0].shown == "first" && out[1].shown == "second"
-    assert b.tear_out(1000).len() == 1
+    assert late.len() == 1 && late[0].shown == "later"
 }
 
 test "the lines of a stack are read whatever their form" {
@@ -128,7 +128,7 @@ test "pauses grow, but not for ever" {
 // ---- With a database -------------------------------------------------------------------------------
 
 @derive(Copy)
-priv enum Case { Kept, Leases, Entries, Errors }
+priv enum Case { Kept, Leases, Entries, Errors, Names, Told, Crowd, Top, Roots }
 
 priv fn in_rig(what: Case) needs { blod.store.Io, std.sys.Fs, std.sys.Stdio, std.test.Asserts } fails { blod.StoreError } {
     let name = "blod_ops_test_${std.bytes.load_u32_le(blod.store.new_token()?, 0)}"
@@ -137,7 +137,7 @@ priv fn in_rig(what: Case) needs { blod.store.Io, std.sys.Fs, std.sys.Stdio, std
     let r: Option<blod.StoreError> = try {
         blod.store.prepare(mut c, std.sys.Fs.read_text("sql/schema.sql") ?? "")?
         let d = blod.store.create_deployment(mut c, "d", [1], blod.store.first_meta())?
-        match what { .Kept => logs_are_kept(mut c, d.id)?, .Leases => leases(mut c, d.id)?, .Entries => entries(mut c, d.id)?, .Errors => errors_in_order(mut c, d.id)? }
+        match what { .Kept => logs_are_kept(mut c, d.id)?, .Leases => leases(mut c, d.id)?, .Entries => entries(mut c, d.id)?, .Errors => errors_in_order(mut c, d.id)?, .Names => long_names(mut c, d.id)?, .Told => announced_meanwhile(mut c, d.id)?, .Crowd => crowd(mut c)?, .Top => many_names(mut c, d.id)?, .Roots => own_lines(mut c, d.id)? }
         .None
     } catch { e => .Some(e) }
     c.close()
@@ -184,7 +184,7 @@ priv fn leases(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.A
     assert one.len() == 1
     assert claim(mut c, "two", 10)?.len() == 0
     // Its lease has run out.
-    let _ = blod.store.query(mut c, "UPDATE sinks SET lease_until = lease_until - $$2 WHERE dep = $$1", [blod.store.int(dep), blod.store.int(LEASE_NS)])?
+    let _ = blod.store.query(mut c, "UPDATE sinks SET lease_until = lease_until - $$2, due = due - $$2 WHERE dep = $$1", [blod.store.int(dep), blod.store.int(LEASE_NS)])?
     let two = claim(mut c, "two", 10)?
     assert two.len() == 1 && two[0].place.seq == one[0].place.seq
     let late = one[0].clone()
@@ -197,8 +197,6 @@ priv fn leases(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.A
     done.put_back(mut c, "two", 0)?
     let three = claim(mut c, "one", 10)?
     assert three.len() == 1 && three[0].place.seq == 7 && three[0].place.skip == 3 && three[0].place.key == [1u8, 2]
-    // A change that is announced meanwhile is seen after the lease has ended.
-    announce(mut c, dep, "a", 0)?
     three[0].drop_it(mut c, "one")?
     assert claim(mut c, "one", 10)?.len() == 0
 }
@@ -223,7 +221,7 @@ priv fn entries(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.
     for _i in 0..4 {
         let b = Batch { events: [], next: place.clone(), more: false, told_at: 0, told: "" }
         let size = 0u64
-        collect_audit(mut c, meta, mut b, Manner { most: 1, size: 1000, pause: 0, checks: 1 }, mut size, ns + 30_000_000)?
+        collect_audit(mut c, meta, mut b, Manner { most: 1, size: 1000, pause: 0, checks: 1 }, mut size, 0, ns + 30_000_000)?
         for e in b.events { seen.push(blod.store.text_of(json("${e.body}}"), "audit_log_action")) }
         place = b.next.clone()
     }
@@ -242,3 +240,145 @@ priv fn errors_in_order(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, s
     assert blod.store.cell(r, 0, 0).contains("other") && blod.store.cell(r, 1, 0).contains("second")
 }
 test "errors are in the order in which they happened" { provide { std.sys.Host } { in_rig(.Errors)? } }
+
+/// Text that does not compress.
+priv fn noise(bytes: u64) -> str needs { std.sys.Random } { std.enc.hex_str(std.sys.Random.bytes(bytes / 2) ?? [0u8]) }
+
+/// Anybody can ask for a function whose name is a megabyte long. That must not keep the counts of others
+/// from being written, and it takes the memory it takes.
+priv fn long_names(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.sys.Random, std.test.Asserts } fails { blod.StoreError } {
+    let long = "a/${noise(20_000)}"
+    let b = Book.new()
+    for n in [Note { error: .Some("no"), ..a_note(dep, 0, long) }, a_note(dep + 1, 0, "m:f")] {
+        let counts = b.open(n.dep, 5)
+        counts.count_note(n)
+        b.counts.insert(n.dep, counts)
+    }
+    write_stats(mut c, "node", b.changed())?
+    let r = blod.store.query(mut c, "SELECT count(*) FROM stats WHERE dep = $$1", [blod.store.int(dep + 1)])?
+    assert blod.store.num(r, 0, 0) == 3
+    assert a_note(dep, 0, long).size() > 20_000
+}
+test "a long name does no harm to others" { provide { std.sys.Host } { in_rig(.Names)? } }
+
+/// Whoever changes a stream while a node is busy with it is heard: the node neither forgets the stream nor
+/// lets it wait.
+priv fn announced_meanwhile(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+    announce(mut c, dep, "a", 0)?
+    let one = claim(mut c, "one", 10)?
+    announce(mut c, dep, "a", 0)?
+    assert claim(mut c, "two", 10)?.len() == 0
+    one[0].drop_it(mut c, "one")?
+    let two = claim(mut c, "two", 10)?
+    assert two.len() == 1
+    announce(mut c, dep, "a", 0)?
+    two[0].put_back(mut c, "two", MAX_PAUSE)?
+    let three = claim(mut c, "one", 10)?
+    assert three.len() == 1
+    // Without a word from anybody it is as the node says.
+    three[0].put_back(mut c, "one", MAX_PAUSE)?
+    assert claim(mut c, "one", 10)?.len() == 0
+}
+test "a change that comes while a node is busy is heard" { provide { std.sys.Host } { in_rig(.Told)? } }
+
+/// A statement with the logs of many deployments takes as long as one with those of few.
+priv fn crowd(mut c: blod.store.Db) needs { blod.store.Io, std.sys.Stdio, std.test.Asserts } fails { blod.StoreError } {
+    let some: Vec<Note> = []
+    for i in 0..4000i64 { some.push(a_note(100 + (i % 1000).to_u64(), i, "m:f")) }
+    write_logs(mut c, some)?
+    let began = std.sys.Clock.now()
+    write_logs(mut c, some)?
+    let ms = (std.sys.Clock.now() - began) / 1_000_000
+    std.sys.Stdio.eprintln("4000 rows of 1000 deployments: $ms ms")
+    let r = blod.store.query(mut c, "SELECT count(*), count(DISTINCT dep), (SELECT count(*) FROM log_heads h WHERE last = (SELECT max(seq) FROM fnlogs f WHERE f.dep = h.dep) AND rows = 8) FROM fnlogs", [])?
+    assert blod.store.num(r, 0, 0) == 8000 && blod.store.num(r, 0, 1) == 1000 && blod.store.num(r, 0, 2) == 1000
+    assert ms < 700
+}
+test "the logs of many deployments are written at once" { provide { std.sys.Host } { in_rig(.Crowd)? } }
+
+/// A ranking of very many names over very many buckets takes little memory: only the first few get a series.
+priv fn many_names(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+    let minute = std.time.wall_ns().to_u64() / MINUTE
+    let _ = blod.store.query(mut c, "INSERT INTO stats SELECT $$1, w, 'm:f' || i, $$2, 'node', CASE WHEN w = 'calls' THEN 10 ELSE 1 + i / 1000 END, '' FROM generate_series(1, 3000) i, unnest(ARRAY['calls', 'errors']) w", [blod.store.int(dep), blod.store.int(minute)])?
+    let start = (minute * 60).to_f64() - 600.0
+    let w = Window { start, end: start + 1200.0, n: MAX_BUCKETS }
+    let before = std.perf.heap_bytes()
+    let v = json(top(mut c, dep, ERRORS, CALLS, "", .Failures, 2, w)?)
+    assert std.perf.heap_bytes() - before < 100_000_000
+    let .List(all) = v else { assert false; return }
+    assert all.len() == 3
+    let names: Vec<str> = []
+    let most: Vec<f64> = []
+    for x in all {
+        let .List(pair) = x else { continue }
+        names.push(pair[0].as_str().map({ move s => s.to_owned() }) ?? "")
+        let top = 0.0
+        if pair[1] is .List(points) { for p in points { if p is .List(q) && q[1] is .Num(n) { top = std.num.max(top, n) } } }
+        most.push(top)
+    }
+    assert names == ["m:f3000", "m:f2000", "_rest"]
+    assert most[0] == 40.0 && most[1] == 30.0 && most[2] > 19.0 && most[2] < 21.0
+}
+test "the first few of many names are found in little memory" { provide { std.sys.Host } { in_rig(.Top)? } }
+
+/// A client that asks for the lines of its own request gets each once, however long they are.
+priv fn own_lines(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+    let root = "s:1"
+    let long: Vec<Note> = []
+    for i in 0..12i64 { long.push(Note { progress: true, root: root.clone(), lines: [line("LOG", "[\"${"x".repeat(900_000)}\"]", false, 1.0)], ..a_note(dep, i, "m:$i") }) }
+    write_logs(mut c, long)?
+    let a = Asked { after: 0, cursor: 0.0, root: root.clone() }
+    let seen = 0u64
+    for turn in 0..4 {
+        let last = last_row(mut c, dep)?
+        // Something comes between the two looks at the database.
+        if turn == 1 { write_logs(mut c, [Note { progress: true, root: root.clone(), ..a_note(dep, 99, "m:late") }])? }
+        let (rows, to) = next_rows(mut c, dep, a, false, last)?
+        seen += rows.rows.len()
+        a.after = to
+    }
+    assert seen == 13
+}
+test "the lines of one request come once each" { provide { std.sys.Host } { in_rig(.Roots)? } }
+
+test "actions in Node.js have a limit of their own" {
+    let u = Note { udf: .Action, ran: true, node: true, user: .None, took: 3_600_000_000_000, ..a_note(1, 0, "m:f") }.used()
+    assert u.of("actionComputeNodeJsGbHours") == 0.5 && u.of("actionComputeConvexGbHours") == 0.0 && u.of("actionComputeCpuGbHours") == 0.0
+    let v = Note { udf: .Action, ran: true, user: .Some(3_600_000_000_000), took: 3_600_000_000_000, ..a_note(1, 0, "m:f") }.used()
+    assert v.of("actionComputeNodeJsGbHours") == 0.0 && v.of("actionComputeConvexGbHours") == 0.0625 && v.of("actionComputeCpuGbHours") == 0.0625
+}
+
+/// Nobody has shown a key when a body is read, so it must not cost more than its size.
+test "a body with many fields is read quickly" {
+    provide { std.sys.Host } {
+        let body = std.bytes.Bytes.new()
+        body.push_str("{\"logStreamType\":\"s3Export\",\"selection\":{\"_other\":\"excluded\"")
+        for i in 0..60_000u64 { body.push_str(",\"t$i\":\"excluded\"") }
+        body.push_str("}")
+        for i in 0..60_000u64 { body.push_str(",\"f$i\":1") }
+        body.push_str("}")
+        let began = std.sys.Clock.now()
+        let fields: Vec<blod.Field> = (try fields_of(body)).ok() ?? []
+        assert fields.len() == 60_002
+        assert (try read_part(fields[1].val, .Selection)) is .Ok(_)
+        assert std.sys.Clock.now() - began < 1_500_000_000
+        assert (try fields_of("{\"logStreamType\":\"webhook\",\"a\":1,\"b\":1,\"a\":2}")) is .Err(_)
+    }
+}
+
+/// What a service wants with every event counts for every event.
+test "a request holds what fits, however long the configuration is" {
+    provide { std.sys.Host } {
+        let own = "x".repeat(500_000)
+        for sort in ["{\"type\":\"axiom\",\"apiKey\":\"k\",\"datasetName\":\"d\",\"attributes\":[{\"key\":\"k\",\"value\":\"$own\"}]}", "{\"type\":\"datadog\",\"siteLocation\":\"EU\",\"ddApiKey\":\"k\",\"ddTags\":[\"$own\"]}"] {
+            let config = json(sort)
+            let own = config.json().len()
+            let b = Batch { events: [], next: Place { seq: 0, skip: 0, ts: 0, key: [] }, more: false, told_at: 0, told: "" }
+            let size = 0u64
+            let row = LogRow { kind: "1", head: a_note(1, 0, "m:f").head(), lines: "[]", more: "{}" }
+            for _i in 0..100 { for e in events_of(row, wish_of(config)) { let _ = b.take_in(e, manner_of(blod.store.text_of(config, "type")), own, mut size) } }
+            assert b.events.len() >= 7
+            assert post_of(config, Sender { name: "d", version: "1" }, b.events, 0).body.len() < 2 * MAX_BATCH
+        }
+    }
+}

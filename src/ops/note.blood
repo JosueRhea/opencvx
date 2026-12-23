@@ -229,7 +229,7 @@ pub fn Note.said(n: Note) -> str {
 
 /// Roughly the memory it takes.
 fn Note.size(n: Note) -> u64 {
-    let size = 1000u64
+    let size = 1000 + n.shown.len() + n.name.len() + n.component.len() + n.stack.len() + n.caller.len() + n.request.len()
     if n.data is .Some(v) { size += v.json().len() }
     for l in n.lines { size += l.len() }
     if n.error is .Some(e) { size += e.len() }
