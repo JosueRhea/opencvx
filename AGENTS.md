@@ -12,7 +12,8 @@ scripts/pg.sh start                                     # shared Postgres; never
 ```
 
 Before writing Blood, read `.ref/blood/skills/blood/SKILL.md`, `references/language.md` and
-`references/traps.md`. `blood guide std` lists the standard library. Look a signature up, don't guess it.
+`references/traps.md`. Then [docs/blood-notes.md](docs/blood-notes.md).
+`blood guide std` lists the standard library. Look a signature up, don't guess it.
 
 ## The order of work
 

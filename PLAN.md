@@ -25,11 +25,14 @@ client library or a new dashboard. The CLI is used in its self-hosted mode.
 
 | Piece | State |
 |---|---|
-| Conformance harness | Works. Official backend against itself: 413/413, nine runs out of nine. Falsified answers are reported |
-| Surface exercised by the scenarios | **70 of 275 items.** The rest needs scenarios before it needs code |
-| Walking skeleton (wave 0) | The official CLI deploys the test app to blod, the official client queries, mutates and gets live updates from its own and other clients' writes |
-| Checks equal to the official backend | **95 of 416** |
-| Packages of waves 1 to 3 | Not started |
+| Conformance harness | Works; the full gate takes two minutes. Official backend against itself: identical |
+| Surface exercised by the scenarios | **142 of 275 items.** The rest belongs to waves 2 and 3 |
+| Checks equal to the official backend | **3153 of 3296** |
+| Wave 1 | Merged. What still differs is owned by `finish` in wave 2 |
+| Commits | 12,600 to 25,000 a second from one node on a busy laptop, without a real fsync. Serializable under random connection loss |
+| Reactivity | 2,000 clients watching one document at 50 writes a second: p50 8 ms, p99 19 ms from commit to client. Another node: 11 to 25 ms |
+| Query speed | p50 0.63 ms, about 7,000 a second on one node |
+| Waves 2 and 3 | Not started. No run on Linux, no 3-node cluster, no production-like measurement yet |
 
 ## Architecture
 
@@ -104,6 +107,17 @@ before changing one.
 - `src/main.blood` and `src/hub.blood` belong to the lead. Wiring needed there is a contract request, and
   you may carry the change on your own branch meanwhile: say so in your report.
 
+Added by wave 1:
+
+- **Admin routes** are one line in `ROUTES` (`src/http/routes.blood`) and one in `answer_for` (`src/http/api.blood`).
+  `administered(..)` checks a key in the header, `push(..)` one in the body. Bodies too big for memory: size `.Stream`, `hub.read_body`.
+- **System functions** (`_system/...`) are one match line in `blod.data.system` or `blod.deploy.system`.
+- **System documents** (`_storage`, `_scheduled_functions`) are created with `Tx.insert_system`, in the shape users see. Private
+  details go into other tables whose name starts with `_`. Use is counted in `tx.usage`.
+- **Syscalls** of JavaScript reach other packages through `src/exec/seams.blood`, and nowhere else.
+- **Long snapshots** (exports) are held with `blod.store.pin` / `unpin`. Statements run at most 10 s.
+- **Work in the background** goes into `blod.store.tick`-like loops of your own, started in `src/main.blood`; every node runs them.
+
 ### Wave 1: the core
 
 | Package | Owns | Builds | Inventory | Scenarios to turn green |
@@ -123,6 +137,7 @@ before changing one.
 | `files` | `src/files/` | File storage (Postgres and S3), import, export, backups | 50 | storage, importExport |
 | `search` | `src/search/` | Full-text and vector search, matching the reference's ranking | 2 | textSearch, vectorSearch |
 | `auth` | `src/auth/` | JWT/OIDC and custom providers, identities, admin keys and roles, key rotation | 9 | none yet |
+| `finish` | what wave 1 owned | Everything of wave 1 that still differs or is stubbed | none | all of wave 1's scenarios |
 | `cluster` | `src/cluster/`, `cluster-tests/` | Tenant lifecycle, fairness limits, node failure, serializability checker, load tests | none | cluster tests |
 
 ### Wave 3: the edges
