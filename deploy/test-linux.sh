@@ -4,7 +4,7 @@
 #   deploy/test-linux.sh                                   the full gate
 #   deploy/test-linux.sh node cluster-tests/run.mjs        anything else
 #   deploy/test-linux.sh --down                            removes the container and its volume
-# BLOD_TEST_CPUS (default 4) and BLOD_TEST_MEMORY (default 6g) limit the container; between runs it stays, so
+# BLOD_TEST_CPUS (which ones, default 0-3) and BLOD_TEST_MEMORY (default 6g) limit the container; between runs it stays, so
 # that the second run is quick.
 set -eu
 cd "$(dirname "$0")/.."
@@ -14,7 +14,7 @@ if [ "${1:-}" = --down ]; then docker rm -f $name >/dev/null; docker volume rm $
 if [ -z "$(docker ps -q -f name=^$name\$)" ]; then
   docker rm -f $name >/dev/null 2>&1 || true
   docker build --target test -t $name -f deploy/Dockerfile .
-  docker run -d --init --name $name --cpus "${BLOD_TEST_CPUS:-4}" --memory "${BLOD_TEST_MEMORY:-6g}" --shm-size 1g -v $name:/home/blod $name >/dev/null
+  docker run -d --init --name $name --cpuset-cpus "${BLOD_TEST_CPUS:-0-3}" --memory "${BLOD_TEST_MEMORY:-6g}" --shm-size 1g -v $name:/home/blod $name >/dev/null
 fi
 # Files that are gone here must go there too. What Git ignores stays: it is the cache.
 git ls-files -co --exclude-standard | sort | docker exec -i $name sh -c 'cd ~/src && cat >~/files.new && { [ ! -f ~/files ] || comm -23 ~/files ~/files.new | xargs -r rm -f; } && mv ~/files.new ~/files'
