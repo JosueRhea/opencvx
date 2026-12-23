@@ -161,7 +161,8 @@ const dropUnused = () => {
 // Everywhere: GUARD, in the process itself. It stops accidents and simple attempts, and is no wall.
 
 const linux = process.platform === "linux";
-const FIRST_USER = 100_000_000, USERS = 1_000_000_000;
+// Where private networks are wanted, other numbers, which the firewall of another node here does not know.
+const FIRST_USER = open ? 1_200_000_000 : 100_000_000, USERS = 1_000_000_000;
 const user = (dep) => FIRST_USER + (Number(dep) % USERS);
 const which = (name) => [...(process.env.PATH ?? "").split(":"), "/usr/sbin", "/sbin"].map((d) => path.join(d, name)).find((f) => f.startsWith("/") && fs.existsSync(f));
 const runs = (file, args, options) => spawnSync(file, args, { stdio: "ignore", timeout: 5000, ...options }).status === 0;
@@ -196,15 +197,16 @@ const firewall = () => {
   // Before the address of a server is translated (-100), as Docker does with that for names.
   const rules = ["add table inet blod", "add set inet blod ports { type inet_service; }", `add element inet blod ports { ${port} }`, "add chain inet blod walls", "add chain inet blod out { type filter hook output priority -150; policy accept; }",
     "flush chain inet blod walls", "flush chain inet blod out", `add rule inet blod out meta skuid ${FIRST_USER}-${FIRST_USER + USERS - 1} jump walls`,
-    "add rule inet blod walls ip daddr 127.0.0.1 tcp dport @ports accept", ...names, `add rule inet blod walls ip daddr ${listed(PRIVATE)} reject`, `add rule inet blod walls ip6 daddr ${listed(PRIVATE6)} reject`];
+    "add rule inet blod walls ip daddr 127.0.0.1 tcp dport @ports accept", ...names, ...[`ip daddr ${listed(PRIVATE)}`, `ip6 daddr ${listed(PRIVATE6)}`].flatMap((to) => [`add rule inet blod walls ${to} meta l4proto tcp reject with tcp reset`, `add rule inet blod walls ${to} reject`])];
   return runs(which("nft") ?? "nft", ["-f", "-"], { input: rules.join("\n"), stdio: ["pipe", "ignore", "ignore"] });
 };
 if (linux && walled && !open && !(separate && firewall())) process.stderr.write("blod: only a guard inside their processes keeps actions in Node.js away from private networks: see docs/deploy.md\n");
 
 // Runs first in every process and thread of Node.js there. All connections go through these functions, with an
 // address and no longer with a name.
-const GUARD = `const { BlockList } = process.getBuiltinModule("node:net"), own = process.cwd() + "/";
-const shut = new BlockList(), refused = -process.getBuiltinModule("node:os").constants.errno.EACCES;
+const GUARD = `"use strict";
+const { BlockList } = require("node:net"), own = process.cwd() + "/";
+const shut = new BlockList(), refused = -require("node:os").constants.errno.EACCES;
 for (const [net, bits] of ${JSON.stringify(PRIVATE)}) shut.addSubnet(net, +bits, "ipv4");
 for (const [net, bits] of ${JSON.stringify(PRIVATE6)}) shut.addSubnet(net, bits, "ipv6");
 const may = (host, port, family) => { try { return host === "127.0.0.1" && port === ${port} || !shut.check(String(host).split("%")[0], family); } catch { return false; } };
@@ -218,7 +220,9 @@ wrap(UDP, "send", (a) => a.length < 6 || may(a[4], 0, "ipv4"));
 wrap(UDP, "send6", (a) => a.length < 6 || may(a[4], 0, "ipv6"));
 wrap(Pipe, "connect", ([, name]) => String(name).startsWith(own));
 wrap(ChannelWrap, "setServers", ([all]) => all.every(([family, host]) => may(host, 0, family === 6 ? "ipv6" : "ipv4")));`;
-const guard = open ? [] : [`--import=data:text/javascript,${encodeURIComponent(GUARD)}`];
+// `--import` would not do this for threads.
+const guardFile = path.join(root, "guard.cjs"), guard = open ? [] : ["--require", guardFile];
+fs.writeFileSync(guardFile, GUARD);
 
 // The installation of Node.js, which may be in somebody's home.
 const node = fs.realpathSync(process.execPath);
@@ -233,7 +237,7 @@ const profile = (own, readable) => `(version 1)
 (deny file-write*)
 (allow file-write* (subpath ${quoted(own)}) (literal "/dev/null") (literal "/dev/zero"))
 (deny file-read-data file-read-xattr (subpath "/Users") (subpath "/Volumes") (subpath "/private/tmp") (subpath "/private/var/folders") (subpath "/private/var/root") (subpath ${quoted(path.dirname(root))}))
-(allow file-read-data file-read-xattr ${[installation, own, ...readable].map((d) => `(subpath ${quoted(d)})`).join(" ")} (literal ${quoted(path.join(root, "worker.mjs"))}))
+(allow file-read-data file-read-xattr ${[installation, own, ...readable].map((d) => `(subpath ${quoted(d)})`).join(" ")} (literal ${quoted(path.join(root, "worker.mjs"))}) (literal ${quoted(guardFile)}))
 (allow file-read-data${above(own)})
 (deny signal)
 (allow signal (target same-sandbox))
@@ -254,7 +258,7 @@ const launch = (dep, own, readable, file, args, env, stdio) => {
   const options = { cwd: own, env, stdio, detached: true, ...(separate && { uid: user(dep), gid: user(dep) }) };
   if (seatbelt) return spawn("/usr/bin/sandbox-exec", ["-p", profile(own, readable), file, ...args], options);
   if (bwrap) {
-    const mounts = [...readable, path.join(root, "worker.mjs"), installation].flatMap((d) => ["--ro-bind", d, d]);
+    const mounts = [...readable, path.join(root, "worker.mjs"), guardFile, installation].flatMap((d) => ["--ro-bind", d, d]);
     return spawn(bwrap, [...INSIDE, "--bind", own, "/tmp", ...mounts, "--bind", own, own, "--chdir", own, file, ...args], options);
   }
   const [first, ...rest] = [...LIMITS, file, ...args];
@@ -276,9 +280,9 @@ const begin = (task) => {
   const installs = task.op === "install";
   if (installs) fs.writeFileSync(path.join(own, "package.json"), JSON.stringify({ name: "packages", version: "0.0.0", dependencies: Object.fromEntries(task.packages.map((p) => [p.name, p.version])) }), { mode: 0o644 });
   hand(own, task.dep);
-  // Without all of these it would inherit descriptor 3, the way to blod.
+  // Descriptor 3 is the way to blod here, so there it has to be something else.
   w.process = installs
-    ? launch(task.dep, own, [], "/bin/sh", ["-c", INSTALL, "sh", path.join(path.dirname(process.execPath), "npm"), node, SIZE], { ...bare(), HOME: own, NODE_OPTIONS: guard.join(" "), npm_config_cache: path.join(own, ".npm"), npm_config_update_notifier: "false", npm_config_fetch_retry_mintimeout: "1000" }, ["ignore", "pipe", "pipe", "ignore", "pipe"])
+    ? launch(task.dep, own, [], "/bin/sh", ["-c", INSTALL, "sh", path.join(path.dirname(process.execPath), "npm"), node, SIZE], { ...bare(), HOME: own, NODE_OPTIONS: open ? "" : `--require ${JSON.stringify(guardFile)}`, npm_config_cache: path.join(own, ".npm"), npm_config_update_notifier: "false", npm_config_fetch_retry_mintimeout: "1000" }, ["ignore", "pipe", "pipe", "ignore", "pipe"])
     : launch(task.dep, own, task.dirs, node, [`--max-old-space-size=${task.memory}`, "--disable-warning=ExperimentalWarning", ...guard, path.join(root, "worker.mjs")], bare(), ["ignore", "ignore", "ignore", "pipe", "pipe"]);
   w.process.on("error", (e) => over(w, e.message));
   // When the machine has no more descriptors there is not even an attempt.

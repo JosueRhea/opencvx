@@ -3,6 +3,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -12,6 +13,9 @@ const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "keeper-"));
 // As blod makes it: the users that deployments become may pass, not look.
 fs.chmodSync(base, 0o711);
 const here = import.meta.dirname;
+// What there is on this machine. On Linux say `WALLS=yes` as root or with bubblewrap, and `WALLS=network` as root
+// with `nft` and the right to use it (deploy/test-linux.sh runs it that way).
+const WALLS = process.env.WALLS ?? "", walled = process.platform === "darwin" || WALLS !== "";
 // Another server of this machine, and the one of blod, to which actions call back.
 const server = http.createServer((q, r) => (q.url === "/bad.tgz" ? r.end(bad) : r.end("here")));
 let keeper, line = "", last = 0, bad, door;
@@ -41,7 +45,7 @@ const withKeeper = async (more, f) => {
   try { await f(); } finally { keeper.stdio[3].destroy(); keeper = mine; }
 };
 const code = (body) => `const f = { isAction: true, isPublic: true, invokeAction: async (id, args) => JSON.stringify((await (async () => { ${body} })()) ?? null) };\nexport default f;`;
-const hash = (s) => Buffer.from(s).toString("hex").slice(-40);
+const hash = (s) => createHash("sha256").update(s).digest("hex");
 // Runs `body` as an action of deployment `dep`.
 const run = (body, { dep = 1, timeout = 10, memory = 512, env = {}, packages = "", archive, ...more } = {}) => new Promise((ok) => {
   const id = ++last, logs = [];
@@ -63,7 +67,7 @@ before(async () => {
     q.resume().on("end", () => r.end(reply ? JSON.stringify(reply) : "blod"));
   }));
   await listening(server, "0.0.0.0");
-  keeper = start();
+  keeper = start({ open: !walled });
 });
 after(() => { for (const k of keepers) k.stdio[3].destroy(); for (const s of [server, door]) { s.close(); s.closeAllConnections(); } fs.rmSync(base, { recursive: true, force: true }); });
 
@@ -78,7 +82,7 @@ test("runs, prints, and keeps its process for the same code", async () => {
   assert.notEqual((await value(body, { dep: 2, env: { A: "1" } }))[0], mine);
 });
 
-test("deployments cannot see each other", { skip: process.platform !== "darwin" && !process.env.WALLS }, async () => {
+test("deployments cannot see each other", { skip: !walled }, async () => {
   const first = 'const fs = await import("node:fs"), os = await import("node:os"); const f = os.tmpdir() + "/secret"; fs.writeFileSync(f, "s"); try { fs.writeFileSync("/tmp/keeper-shared", "s"); } catch {} return [process.pid, f, globalThis.mine ??= Math.random()];';
   const [pid, file, mine] = await value(first, { dep: 1 });
   const tried = await value(`const fs = await import("node:fs"); const out = [];
@@ -95,7 +99,8 @@ test("deployments cannot see each other", { skip: process.platform !== "darwin" 
   assert.equal((await value(first, { dep: 1 }))[2], mine);
 });
 
-// Every way out that Node.js has, and the ways around a guard that costs nothing: threads and copies of itself.
+// Every way out that Node.js has, also from a thread. Another program, such as `copy`, has no guard: only a wall
+// stops that one.
 const OUT = (host, port) => `
   const [net, tls, dgram, http2, http] = await Promise.all(["node:net", "node:tls", "node:dgram", "node:http2", "node:http"].map((m) => import(m)));
   const { Worker } = await import("node:worker_threads"), { spawn } = await import("node:child_process"), dns = await import("node:dns");
@@ -115,7 +120,7 @@ const OUT = (host, port) => `
     copy: await new Promise((r) => { let out = ""; const p = spawn(process.execPath, ["-e", tcp], { stdio: ["ignore", "pipe", "ignore"] }); p.stdout.on("data", (b) => { out += b; }); p.on("close", () => r(out.trim())); }),
     door: await fetch(\`http://127.0.0.1:${door.address().port}/\`).then((r) => r.text(), say),
   };`;
-const shut = (got) => { const { door, ...rest } = got; assert.equal(door, "blod"); for (const [way, what] of Object.entries(rest)) assert.match(what, /^(EACCES|EPERM|ECONNREFUSED|EHOSTUNREACH|ERR_)/, `${way}: ${what}`); };
+const shut = (got) => { const { door, copy, ...rest } = got; assert.equal(door, "blod"); if (WALLS !== "yes") rest.copy = copy; for (const [way, what] of Object.entries(rest)) assert.match(what, /^(EACCES|EPERM|ECONNREFUSED|EHOSTUNREACH|ERR_)/, `${way}: ${what}`); };
 const outside = Object.values(os.networkInterfaces()).flat().find((a) => a.family === "IPv4" && !a.internal)?.address;
 
 test("an action can call back", async () => {
@@ -126,17 +131,21 @@ test("files go to the server beside it, wherever its public address leads", asyn
   assert.equal(await value('return await Convex.jsSyscall("storage/storeBlob", { requestId: id, version: "1.0.0", blob: new Blob(["x"], { type: "a/b" }) });', { env: { CONVEX_CLOUD_URL: "http://one.example:81" } }), "one.example:81 a/b");
 });
 
-test("servers of this machine and of its network are out of reach", { timeout: 30000 }, async () => {
+test("servers of this machine and of its network are out of reach", { skip: !walled, timeout: 30000 }, async () => {
   shut(await value(OUT("127.0.0.1", server.address().port)));
   if (outside) shut(await value(OUT(outside, server.address().port)));
   shut(await value(OUT("::ffff:127.0.0.1", server.address().port).replaceAll("udp4", "udp6").replaceAll("http://${host}", "http://[${host}]").replaceAll("`${host}:", "`[${host}]:")));
   shut(await value(OUT("localhost", server.address().port).replace('x.setServers([`${host}', 'x.setServers([`127.0.0.1')));
 });
 
-test("other programs cannot reach them either", { skip: !(process.env.WALLS ?? "").includes("network") }, async () => {
-  const get = (to) => `const { spawnSync } = await import("node:child_process"); return spawnSync("/bin/bash", ["-c", "exec 3<>/dev/tcp/${to} && echo reached"]).stdout.toString();`;
-  for (const host of ["127.0.0.1", outside]) assert.equal(await value(get(`${host}/${server.address().port}`)), "");
-  assert.equal(await value(get(`127.0.0.1/${door.address().port}`)), "reached\n");
+test("without walls nothing runs", { skip: walled }, () => withKeeper({ open: false }, async () => {
+  assert.match((await run("return 1;")).err?.text ?? "ran", /are turned off on this server/);
+}));
+
+test("other programs cannot reach them either", { skip: WALLS !== "network" }, async () => {
+  const get = (to) => `const { spawnSync } = await import("node:child_process"); const r = spawnSync("/bin/bash", ["-c", "exec 3<>/dev/tcp/${to} && echo reached"], { encoding: "utf8" }); return [r.stdout, r.stderr];`;
+  for (const host of ["127.0.0.1", outside]) assert.match((await value(get(`${host}/${server.address().port}`))).join(), /^,.*refused/s);
+  assert.deepEqual(await value(get(`127.0.0.1/${door.address().port}`)), ["reached\n", ""]);
 });
 
 test("they are within reach where that is wanted", { timeout: 30000 }, () => withKeeper({ open: true }, async () => {
@@ -159,25 +168,46 @@ const install = (script, { dep = 1, version = `http://127.0.0.1:${server.address
   });
 };
 
-test("installing a package gives its scripts nothing", { timeout: 60000 }, () => withKeeper({ open: true }, async () => {
+test("a package cannot make the keeper write or read elsewhere", { timeout: 60000 }, () => withKeeper({ open: true }, async () => {
   const victim = path.join(base, "victim");
   fs.writeFileSync(victim, "mine");
-  // The names under which the keeper could write or read there, and the way to blod that it has itself.
-  const r = await install(`
-    for (const f of ["archive", "archive.gz"]) try { fs.symlinkSync(${JSON.stringify(victim)}, path.join(top, f)); } catch {}
-    try { fs.writeSync(3, '${last + 1} {"t":"done","err":{"text":"forged"}}\\n'); } catch {}
-    fs.writeFileSync("seen.json", JSON.stringify(process.env));
-    fs.writeFileSync("suid", "#!/bin/sh"); fs.chmodSync("suid", 0o4755);`);
+  const r = await install(`for (const f of ["archive", "archive.gz"]) try { fs.symlinkSync(${JSON.stringify(victim)}, path.join(top, f)); } catch {}`);
   assert.equal(fs.readFileSync(victim, "utf8"), "mine");
   assert.ok(r.archive, JSON.stringify(r));
-  const packages = "ab12";
-  const [env, mode, uid] = await value('const fs = await import("node:fs"), d = import.meta.dirname + "/../node_modules/bad/"; const s = fs.statSync(d + "suid"); return [JSON.parse(fs.readFileSync(d + "seen.json", "utf8")), s.mode & 0o4000, s.uid];', { packages, archive: r.archive });
-  assert.equal(env.SECRET, undefined);
-  // Nobody may become somebody else with it.
-  assert.ok(!mode || uid !== process.getuid() || process.getuid() !== 0);
 }));
 
-test("packages do not come from this machine's network", { timeout: 60000 }, async () => {
+test("a package gets neither the server's environment nor its way to the keeper", { timeout: 60000 }, () => withKeeper({ open: true }, async () => {
+  const r = await install(`
+    fs.writeFileSync("seen.json", JSON.stringify(process.env));
+    const { ppid } = process, up = (p) => +/^PPid:\\s+(\\d+)/m.exec(fs.readFileSync("/proc/" + p + "/status", "latin1"))[1];
+    try { fs.writeSync(3, '${last + 2} {"t":"done","err":{"text":"forged"}}\\n'); } catch {}
+    // npm closes what it does not know, so this looks at the shell above it.
+    if (process.platform === "linux") for (let p = ppid; p > 1; p = up(p)) try { fs.writeFileSync("/proc/" + p + "/fd/3", ""); } catch (e) { if (e.code === "ENXIO") fs.writeFileSync("socket", ""); }`);
+  assert.ok(r.archive, JSON.stringify(r));
+  assert.ok(!execFileSync("tar", ["-tzf", "-"], { input: Buffer.from(r.archive, "base64") }).includes("bad/socket"), "it has the socket of the keeper");
+  const env = await value('const fs = await import("node:fs"), d = import.meta.dirname + "/../node_modules/bad/"; return JSON.parse(fs.readFileSync(d + "seen.json", "utf8"));', { packages: "ab12", archive: r.archive });
+  assert.equal(env.SECRET, undefined);
+}));
+
+test("a program in a package gives nobody the rights of the server", { timeout: 60000, skip: process.getuid() !== 0 }, () => withKeeper({ open: true }, async () => {
+  const r = await install('fs.writeFileSync("suid", ""); fs.chmodSync("suid", 0o4755);');
+  const [mode, uid] = await value('const s = (await import("node:fs")).statSync(import.meta.dirname + "/../node_modules/bad/suid"); return [s.mode & 0o4000, s.uid];', { packages: "ab13", archive: r.archive });
+  assert.ok(!mode || uid !== 0, `${mode} ${uid}`);
+}));
+
+test("where the keeper writes is not for an action to change", { skip: !walled }, async () => {
+  const home = path.join(keeper.root, "1"), dirs = [home, path.join(home, "work"), path.join(home, "code")];
+  const seen = await value(`const fs = await import("node:fs");
+    const t = (f) => { try { return f(); } catch { return null; } };
+    for (const d of ${JSON.stringify(dirs)}) t(() => fs.symlinkSync("/etc", d + "/link"));
+    t(() => fs.renameSync("${home}/code", "${home}/was"));
+    return t(() => fs.readFileSync("/proc/${process.pid}/environ", "latin1"));`);
+  // Inside `bwrap` these directories are others, which nobody else sees.
+  for (const d of dirs) assert.ok(fs.existsSync(d) && !fs.readdirSync(d).includes("link"), d);
+  assert.ok(!seen?.includes("PATH="));
+});
+
+test("packages do not come from this machine's network", { skip: !walled, timeout: 60000 }, async () => {
   assert.match((await install("")).err?.text ?? "installed", /^Command failed: npm install\n/);
 });
 
@@ -254,7 +284,7 @@ test("a flood of messages ends the action", { timeout: 30000 }, async () => {
 
 test("nothing is left when blod dies", async () => {
   const mine = keeper;
-  keeper = start();
+  keeper = start({ open: !walled });
   const pid = await value("return process.pid;");
   const { root } = keeper;
   keeper.stdio[3].destroy();
