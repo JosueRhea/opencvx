@@ -8,6 +8,13 @@ CREATE TABLE deployments (
   last_ts  bigint NOT NULL DEFAULT 0
 );
 
+-- Deployments that were deleted, but still have rows in other tables (src/cluster/tenants.blood). Every
+-- other table with a column `dep` is emptied for them.
+CREATE TABLE doomed (
+  dep   bigint PRIMARY KEY,
+  since timestamptz NOT NULL DEFAULT now()
+);
+
 -- Every version of every document. A null body is a deletion.
 CREATE TABLE docs (
   dep  bigint NOT NULL,

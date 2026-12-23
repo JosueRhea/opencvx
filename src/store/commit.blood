@@ -247,7 +247,7 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
     add(mut first, FLOOR, [int(dep), bytea([0u8; 16])])
     add(mut first, CURRENT_META, [int(dep), bytea([0u8; 16])])
     let seen = before_commit(mut c, move first)?
-    if seen[1].rows.len() == 0 { roll_back(mut c); fail Trouble { why: "no such deployment", sent: false, again: false } }
+    if seen[1].rows.len() == 0 { roll_back(mut c); fail Trouble { why: NO_DEPLOYMENT, sent: false, again: false } }
     let last = num(seen[1], 0, 0)
     let low = num(seen[3], 0, 0)
     let log = log_rows(seen[2])

@@ -1,0 +1,1 @@
+{ "name": "cluster-tests-app", "private": true, "type": "module", "dependencies": { "convex": "*" } }

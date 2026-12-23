@@ -374,7 +374,7 @@ priv fn conclude(hub: blod.Hub, f: Fetching, move end: Ended) needs { std.sys.Cl
     for w in move waiters {
         match move w {
             .Session(conn) => hub.deliver(conn, .Vouched)
-            .Http(request) => { let _ = if blod.http.is_slow(request) { hub.actions.send(.Http(request)) } else { hub.jobs.send(.Http(request)) } }
+            .Http(request) => blod.http.queue(hub, blod.http.line_of(hub, request), request)
         }
     }
 }

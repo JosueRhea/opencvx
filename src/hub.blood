@@ -6,13 +6,13 @@ namespace blod
 pub enum Job {
     Http { request: blod.net.Request }
     /// The WebSocket session on this connection has something to do.
-    Session { conn: u64 }
+    Session { conn: u64, dep: u64 }
     /// An action called over a WebSocket. It must not hold up its session.
     SessionAction { conn: u64, request_id: u64, call: Call }
     /// Something of a running action.
     Work { work: blod.exec.Work }
     /// An action has ended.
-    Acted { then: blod.exec.Then, outcome: Outcome }
+    Acted { dep: u64, then: blod.exec.Then, outcome: Outcome }
     /// A mutation called over a WebSocket. Its session goes on in the meantime.
     SessionMutation { conn: u64, request_id: u64, call: Call }
     /// Scheduled functions, crons or results to forget whose time has come.
@@ -23,6 +23,22 @@ pub enum Job {
     Query { run: blod.sync.Job }
     /// A file, or another large content, on its way to a client.
     Send { sending: blod.files.Sending }
+}
+
+/// The deployment that a job is for. A request does not say so by itself: 0.
+pub fn Job.dep(j: Job) -> u64 {
+    match j {
+        .Http(_) => 0
+        .Session { dep, .. } => dep
+        .SessionAction { call, .. } => call.dep
+        .SessionMutation { call, .. } => call.dep
+        .Work(work) => work.dep()
+        .Acted { dep, .. } => dep
+        .Query(run) => run.dep
+        .Due(claim) => claim.dep
+        .Ended { run, .. } => run.dep
+        .Send(sending) => sending.dep
+    }
 }
 
 /// Something for a session to deal with, in order.
@@ -43,6 +59,8 @@ pub enum Event {
     Acted { text: str }
     /// The keys that the session waits for are here, or will not come.
     Vouched
+    /// This node goes away. The client is sent to another one as soon as nothing would be lost.
+    Stop
 }
 
 pub struct Slot {
@@ -63,11 +81,11 @@ const MAX_INBOX: u64 = 10_000
 const MAX_WAITING: u64 = 67_108_864
 
 pub struct Hub {
-    pub jobs: std.sync.Channel<Job>
+    pub jobs: blod.cluster.Queue
     /// Actions wait for the outside world, so they have threads of their own.
-    pub actions: std.sync.Channel<Job>
+    pub actions: blod.cluster.Queue
     /// Bodies that move in pieces. A slow client holds up one of these threads and nothing else.
-    pub transfers: std.sync.Channel<Job>
+    pub transfers: blod.cluster.Queue
     pub outs: std.sync.Channel<blod.net.Out>
     pub slots: std.sync.Mutex<Map<u64, Slot>>
     /// Bodies that move in pieces between a worker and its connection.
@@ -82,6 +100,12 @@ pub struct Hub {
     /// Jobs that this node works on.
     pub held: std.sync.Mutex<blod.sched.Held>
     pub keys: std.sync.Mutex<blod.auth.Keys>
+    /// Deployments seen here, by name: tells whose line a request belongs in before anybody has looked at it.
+    pub names: std.sync.Mutex<Map<str, u64>>
+    /// When the database last answered, by this machine's clock.
+    pub database_seen: std.sync.Atomic<u64>
+    /// This node has been told to stop. Nothing that could wait for another node should begin here.
+    pub stopping: std.sync.Atomic<bool>
 }
 
 pub struct Config {
@@ -89,12 +113,13 @@ pub struct Config {
     pub host: u32
     pub port: u16
     pub site_port: u16
+    /// The addresses that clients use, for the API and for HTTP actions. `{}` in the host stands for the
+    /// name of the deployment. A host that fits names the deployment a request is for.
+    pub url: str
     pub site_url: str
     pub workers: u64
     /// The deployment served when nothing in the request names one.
     pub deployment: str
-    /// `NAME.DOMAIN` is the host of deployment `NAME`. Empty if deployments have no hosts of their own.
-    pub domain: str
 }
 
 pub fn Hub.send(h: Hub, move o: blod.net.Out) {
@@ -190,29 +215,42 @@ pub fn Hub.read_body(h: Hub, conn: u64) -> Piece needs { std.sys.Clock } {
 }
 
 /// Gives a session an event, and a thread if it has none.
-pub fn Hub.deliver(h: Hub, conn: u64, move e: Event) {
-    match h.slots.with({ mut slots => push_event(mut slots, conn, move e) }) {
-        .Start => { let _ = h.jobs.send(.Session(conn)) }
+pub fn Hub.deliver(h: Hub, conn: u64, move e: Event) needs { std.sys.Clock } {
+    let (pushed, dep) = h.slots.with({ mut slots => push_event(mut slots, conn, move e) })
+    match pushed {
+        .Start => h.jobs.send(.Session { conn, dep })
         .TooMuch => h.send(.Close { conn, code: 1013, reason: "TooManyMessages" })
         .Fine => ()
     }
 }
 
+/// Whether anything runs or waits here.
+pub fn Hub.busy(h: Hub) -> bool { h.jobs.len() + h.actions.len() + h.acts.with({ mut a => a.len() }) > 0 }
+
+/// Tells every session that this node goes away.
+pub fn Hub.stop(h: Hub) needs { std.sys.Clock } {
+    h.stopping.store(true, .SeqCst)
+    for conn in h.slots.with({ mut slots => slots.keys() }) { h.deliver(conn, .Stop) }
+}
+
 /// Tells many sessions to look again.
-pub fn Hub.wake_all(h: Hub, conns: [u64]) {
+pub fn Hub.wake_all(h: Hub, conns: [u64]) needs { std.sys.Clock } {
     if conns.len() == 0 { return }
-    let start: Vec<u64> = []
-    h.slots.with({ mut slots => for conn in conns { if push_event(mut slots, conn, .Advance) is .Start { start.push(conn) } } })
-    for conn in start { let _ = h.jobs.send(.Session(conn)) }
+    let start: Vec<(u64, u64)> = []
+    h.slots.with({ mut slots => for conn in conns {
+        let (pushed, dep) = push_event(mut slots, conn, .Advance)
+        if pushed is .Start { start.push((conn, dep)) }
+    } })
+    for (conn, dep) in start { h.jobs.send(.Session { conn, dep }) }
 }
 
 @derive(Copy)
 pub enum Pushed { Start, Fine, TooMuch }
 
-priv fn push_event(mut slots: Map<u64, Slot>, conn: u64, move e: Event) -> Pushed {
-    let out: Pushed = .Fine
+priv fn push_event(mut slots: Map<u64, Slot>, conn: u64, move e: Event) -> (Pushed, u64) {
+    let out: (Pushed, u64) = (.Fine, 0)
     let given: Option<Event> = .Some(move e)
-    let _ = slots.modify(conn, { mut s => out = s.push(std.mem.replace(mut given, .None)) })
+    let _ = slots.modify(conn, { mut s => out = (s.push(std.mem.replace(mut given, .None)), s.dep) })
     out
 }
 
@@ -232,7 +270,7 @@ pub fn Slot.push(mut s: Slot, move given: Option<Event>) -> Pushed {
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { jobs, actions, transfers, outs, slots, flows, waker, node, live, late, acts, held, keys, .. } = move h
+    let Hub { jobs, actions, transfers, outs, slots, flows, waker, node, live, late, acts, held, keys, names, .. } = move h
     jobs.release()
     actions.release()
     transfers.release()
@@ -243,6 +281,7 @@ pub fn Hub.close(move h: Hub) {
     let _ = std.sync.Mutex.into_inner(move late)
     let _ = std.sync.Mutex.into_inner(move held)
     let _ = std.sync.Mutex.into_inner(move keys)
+    let _ = std.sync.Mutex.into_inner(move names)
     waker.release()
     let _ = std.sync.Mutex.into_inner(move acts)
     node.release()

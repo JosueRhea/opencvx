@@ -102,9 +102,9 @@ priv fn claim(hub: blod.Hub, mut c: blod.store.Db) -> u64 needs { blod.store.Io 
         if pool == OLD_POOL {
             let last = old.len()
             if last > 0 && old[last - 1].dep == dep { old[last - 1].keys.push(key) } else { old.push(Claim { dep, pool, keys: [key], at: 0 }) }
-        } else { let _ = hub.actions.send(.Due(Claim { dep, pool, keys: [key], at: blod.store.num(r, i, 3).to_i64() })) }
+        } else { hub.actions.send(.Due(Claim { dep, pool, keys: [key], at: blod.store.num(r, i, 3).to_i64() })) }
     }
-    for x in move old { let _ = hub.actions.send(.Due(x)) }
+    for x in move old { hub.actions.send(.Due(x)) }
     pause
 }
 

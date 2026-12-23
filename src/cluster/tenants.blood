@@ -1,0 +1,52 @@
+/// The life of a deployment, from the command line: `blod deployment create|list|pause|resume|delete`.
+///
+/// Deleting takes the row in `deployments` away first. From then on nobody finds the deployment, and
+/// nothing can commit to it. What it owned goes in pages, by the command itself or, if that is
+/// interrupted, by any node. `doomed` remembers what is left to do.
+namespace blod.cluster
+
+const PAGE: u64 = 500
+/// What began before a deployment was deleted ends within this time, and may still write until then.
+const AFTERMATH_S: u64 = 60
+const LISTED: u64 = 1000
+
+/// A name is part of host names and of admin keys.
+pub fn valid_name(name: str) -> bool {
+    if name.len() == 0 || name.len() > 63 || name.starts_with("-") || name.ends_with("-") { return false }
+    for b in std.bytes.of_str(name) { if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-') { return false } }
+    true
+}
+
+/// Up to a page of deployments whose names come after `after`, and whether each is paused.
+pub fn list(mut c: blod.store.Db, after: str) -> Vec<(str, bool)> needs { blod.store.Io } fails { blod.StoreError } {
+    let r = blod.store.query(mut c, "SELECT name, coalesce((SELECT body::jsonb->>'state' FROM docs WHERE dep = d.id AND tbl = 1 AND id = $$3 ORDER BY ts DESC LIMIT 1), '') FROM (SELECT id, name FROM deployments WHERE name > $$1 ORDER BY name LIMIT $$2) d ORDER BY name", [pg.Param.text(after), blod.store.int(LISTED), blod.store.bytea([0u8; 16])])?
+    let out: Vec<(str, bool)> = []
+    for i in 0..r.rows.len() { out.push((blod.store.cell(r, i, 0), blod.store.cell(r, i, 1) == "paused")) }
+    out
+}
+
+/// Ends a deployment. False if there is none of that name.
+pub fn doom(mut c: blod.store.Db, name: str) -> bool needs { blod.store.Io } fails { blod.StoreError } {
+    blod.store.query(mut c, "WITH d AS (DELETE FROM deployments WHERE name = $$1 RETURNING id) INSERT INTO doomed SELECT id FROM d RETURNING 1", [pg.Param.text(name)])?.rows.len() > 0
+}
+
+/// Deletes what ended deployments owned, until `stop`. True when nothing is left. Several may do this at once.
+pub fn reap(mut c: blod.store.Db, stop: u64) -> bool needs { blod.store.Io } fails { blod.StoreError } {
+    let doomed = blod.store.query(mut c, "SELECT dep, since < now() - make_interval(secs => $$1::int) FROM doomed ORDER BY dep LIMIT 100", [blod.store.int(AFTERMATH_S)])?
+    if doomed.rows.len() == 0 { return true }
+    // Every table that has the column belongs to deployments, whichever package made it.
+    let tables = blod.store.query(mut c, "SELECT quote_ident(c.relname) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE a.attname = 'dep' AND c.relkind = 'r' AND c.relnamespace = current_schema()::regnamespace AND c.relname <> 'doomed' ORDER BY 1", [])?
+    for i in 0..doomed.rows.len() {
+        let dep = blod.store.num(doomed, i, 0)
+        for t in 0..tables.rows.len() {
+            let table = blod.store.cell(tables, t, 0)
+            loop {
+                if std.sys.Clock.now() > stop { return false }
+                let r = blod.store.query(mut c, "WITH g AS (DELETE FROM $table WHERE ctid = ANY(ARRAY(SELECT ctid FROM $table WHERE dep = $$1 LIMIT $$2)) RETURNING 1) SELECT count(*) FROM g", [blod.store.int(dep), blod.store.int(PAGE)])?
+                if blod.store.num(r, 0, 0) == 0 { break }
+            }
+        }
+        if blod.store.cell(doomed, i, 1) == "t" { let _ = blod.store.query(mut c, "DELETE FROM doomed WHERE dep = $$1", [blod.store.int(dep)])? }
+    }
+    true
+}

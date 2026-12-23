@@ -47,6 +47,8 @@ pub struct Session {
     /// The client does not read what it was sent. It gets no more until it does.
     full: bool
     spoke: u64
+    /// The node goes away.
+    stopping: bool
 }
 
 /// What makes the caller of a session who it is.
@@ -101,7 +103,7 @@ pub fn Session.new(conn: u64, dep: u64, id: str, chunked: bool, from: blod.Origi
         conn, dep, id: id.clone(), chunked, from: from.clone(), caller: .Anonymous, proof: .None, held: [], held_size: 0, query_set: 0, identity: 0
         sent: Version { query_set: 0, identity: 0, ts: 0 }, known: Map.new(), pending: [], queries: Map.new(), recast: false
         owed: false, fresh: false, floor: 0, stirred: false, step: .None, mutations: std.VecDeque.new(), current: .None, actions: 0
-        skew: .None, full: false, spoke: 0
+        skew: .None, full: false, spoke: 0, stopping: false
     }
 }
 
@@ -122,6 +124,8 @@ pub fn work(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, conn: 
         try {
             for e in move events { if s.hear(hub, mut k, mut c, move e)? { gone = true } }
             if !gone { s.advance(hub, mut c)? }
+            // The client repeats its other mutations elsewhere, but not its actions.
+            if s.stopping && s.current is .None && s.actions == 0 { fail End { text: "", code: 1001, reason: "" } }
         } catch {
             End { text, code, reason } => {
                 if text != "" { hub.send(.Text { conn, text }) }
@@ -180,7 +184,7 @@ priv fn Session.leave(s: Session, hub: blod.Hub) {
 }
 
 /// Lets those that were put off go on, once there is room. True if there is none yet.
-pub fn wake_late(hub: blod.Hub) -> bool {
+pub fn wake_late(hub: blod.Hub) -> bool needs { std.sys.Clock } {
     if hub.outs.len() > MAX_UNWRITTEN / 2 { return true }
     let none: Vec<u64> = []
     let late = hub.late.with({ mut late => std.mem.replace(mut late, none.clone()) })
@@ -224,6 +228,7 @@ priv fn Session.hear(mut s: Session, hub: blod.Hub, mut k: blod.exec.Caches, mut
         .Full => s.full = true
         .Drained => s.full = false
         .Advance => s.stirred = true
+        .Stop => s.stopping = true
         .Answered(reply) => s.on_answer(hub, reply)
         .Mutated { text, ts } => {
             s.say(hub, text)
@@ -271,7 +276,7 @@ priv fn Session.on_message(mut s: Session, hub: blod.Hub, mut k: blod.exec.Cache
             if s.actions >= MAX_ACTIONS { fail End { text: "", code: 1013, reason: "TooManyInflightActionsForSingleClient" } }
             s.still_good(mut c)?
             s.actions += 1
-            let _ = hub.actions.send(.SessionAction { conn: s.conn, request_id: ask.id, call: s.call_of(ask, .Action)? })
+            hub.actions.send(.SessionAction { conn: s.conn, request_id: ask.id, call: s.call_of(ask, .Action)? })
         }
         .Authenticate { base, token } => {
             if base != s.identity { fail broken() }
@@ -369,11 +374,11 @@ priv fn Session.still_good(mut s: Session, mut c: blod.store.Db) needs { blod.ex
 }
 
 /// Starts the next mutation if none is running: a client's mutations happen in the order it sent them.
-priv fn Session.next_mutation(mut s: Session, hub: blod.Hub) {
-    if s.current is .Some(_) { return }
+priv fn Session.next_mutation(mut s: Session, hub: blod.Hub) needs { std.sys.Clock } {
+    if s.current is .Some(_) || s.stopping { return }
     let .Some(m) = s.mutations.pop_front() else { return }
     s.current = .Some(Current { once: once_id(m.call.once), since: hub.live.with({ mut l => l.through(s.dep) }) ?? 0 })
-    let _ = hub.jobs.send(.SessionMutation { conn: s.conn, request_id: m.request_id, call: m.call.clone() })
+    hub.jobs.send(.SessionMutation { conn: s.conn, request_id: m.request_id, call: m.call.clone() })
 }
 
 priv fn Session.on_answer(mut s: Session, hub: blod.Hub, r: Reply) needs { std.sys.Clock } {
@@ -535,7 +540,7 @@ pub fn run_mutation(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
 }
 
 /// An action of this session has ended.
-pub fn acted(hub: blod.Hub, conn: u64, request_id: u64, o: blod.Outcome) {
+pub fn acted(hub: blod.Hub, conn: u64, request_id: u64, o: blod.Outcome) needs { std.sys.Clock } {
     hub.deliver(conn, .Acted(response_text("Action", request_id, o)))
 }
 
@@ -598,8 +603,8 @@ priv fn outcome_of(a: Answer, at: u64) -> blod.Outcome fails { blod.StoreError }
     blod.Outcome { result: .Ok(value), logs, ts: at, reads: [], journal: .None }
 }
 
-priv fn perform(hub: blod.Hub, todo: Todo) {
-    for j in todo.runs { let _ = hub.jobs.send(.Query(j)) }
+priv fn perform(hub: blod.Hub, todo: Todo) needs { std.sys.Clock } {
+    for j in todo.runs { hub.jobs.send(.Query(j)) }
     for r in todo.answers { hub.deliver(r.conn, .Answered(r.clone())) }
     hub.wake_all(todo.wake)
 }
@@ -640,5 +645,16 @@ pub fn catch_up(hub: blod.Hub, mut c: blod.store.Db, dep: u64) needs { blod.stor
 /// Looks for commits to every deployment that is being watched here.
 pub fn follow_all(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
     let now = std.sys.Clock.now()
-    for dep in hub.live.with({ mut l => l.followed(now) }) { catch_up(hub, mut c, dep)? }
+    // One question for all of them: most have nothing new.
+    let watched = hub.live.with({ mut l => l.followed(now) })
+    let there: Map<u64, bool> = Map.new()
+    for (dep, last) in blod.store.follow(mut c, watched)? {
+        there.insert(dep, true)
+        if last > (hub.live.with({ mut l => l.through(dep) }) ?? 0) { catch_up(hub, mut c, dep)? }
+    }
+    if there.len() == watched.len() { return }
+    // The rest was deleted. Whoever comes back is told that it does not exist.
+    let lost: Vec<u64> = []
+    hub.slots.with({ mut slots => slots.for_each({ conn, slot => if watched.contains(slot.dep) && !there.contains(slot.dep) { lost.push(conn) } }) })
+    for conn in lost { hub.send(.Close { conn, code: 1001, reason: "" }) }
 }

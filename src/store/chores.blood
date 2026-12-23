@@ -17,7 +17,7 @@ const SIZE_TABLET: u64 = 4
 /// How long old snapshots stay readable. The same as the reference's index retention.
 const WINDOW_NS: u64 = 240_000_000_000
 /// How long a tick may work before it leaves the rest for the next one.
-const TICK_NS: u64 = 300_000_000
+const TICK_NS: u64 = 1_000_000_000
 const TICK_DEPLOYMENTS: u64 = 200
 const SWEEP_COMMITS: u64 = 200
 const FILL_ROWS: u64 = 500
@@ -228,12 +228,28 @@ pub fn put_bundle(mut c: Db, dep: u64, hash: [u8], pack: [u8]) needs { Io } fail
 
 // ---- Housekeeping -----------------------------------------------------------------------------
 
+/// Whether there is something to do for each deployment of `FROM`.
+priv fn due_in(from: str) -> str { "SELECT d.id, coalesce((SELECT min(ts) FROM commits WHERE dep = d.id), $$1::bigint) < (extract(epoch FROM clock_timestamp()) * 1000000000)::bigint - $$2::bigint OR EXISTS (SELECT 1 FROM docs WHERE dep = d.id AND tbl = 3 AND ts <= $$1::bigint + extract(epoch FROM clock_timestamp())::bigint) FROM ($from) d ORDER BY d.id" }
+
 /// Housekeeping, once a second on every node. It looks at some deployments each time and stops
-/// after a while, so it never has to finish. Returns the deployments with documents to check.
+/// after a while, so it never has to finish. Those that are written to here come first: in a round among
+/// thousands their turn would come too seldom. Returns the deployments with documents to check.
 pub fn tick(mut c: Db) -> Vec<u64> needs { Io } fails { blod.StoreError } {
     let stop = std.sys.Clock.now() + TICK_NS
     let trouble: Option<blod.StoreError> = .None
-    let r = query(mut c, "SELECT d.id, coalesce((SELECT min(ts) FROM commits WHERE dep = d.id), $$4::bigint) < (extract(epoch FROM clock_timestamp()) * 1000000000)::bigint - $$3::bigint OR EXISTS (SELECT 1 FROM docs WHERE dep = d.id AND tbl = 3 AND ts <= $$4::bigint + extract(epoch FROM clock_timestamp())::bigint) FROM (SELECT id FROM deployments WHERE id > $$1 ORDER BY id LIMIT $$2) d ORDER BY d.id", [int(c.round), int(TICK_DEPLOYMENTS), int(WINDOW_NS), int(NO_SNAPSHOT)])?
+    let mine = busy(c.node)
+    if mine.len() > 0 {
+        let r = query(mut c, due_in("SELECT id FROM deployments WHERE id = ANY($$3::bigint[])"), [int(NO_SNAPSHOT), int(WINDOW_NS), pg.Param.text(ints_text(mine))])?
+        // Not always the same ones first, should there be more to do than time.
+        let first = std.sys.Clock.now() % std.num.max(r.rows.len(), 1)
+        for n in 0..r.rows.len() {
+            let i = (first + n) % r.rows.len()
+            if std.sys.Clock.now() > stop - TICK_NS / 3 { break }
+            // One deployment's trouble must not keep the others waiting.
+            if cell(r, i, 1) == "t" { try { let _ = housekeep(mut c, num(r, i, 0), WINDOW_NS, stop - TICK_NS / 3)? } catch { e => trouble = .Some(e) } }
+        }
+    }
+    let r = query(mut c, due_in("SELECT id FROM deployments WHERE id > $$3 ORDER BY id LIMIT $$4"), [int(NO_SNAPSHOT), int(WINDOW_NS), int(c.round), int(TICK_DEPLOYMENTS)])?
     c.round = if r.rows.len() < TICK_DEPLOYMENTS { 0 } else { num(r, r.rows.len() - 1, 0) }
     for i in 0..r.rows.len() {
         if cell(r, i, 1) != "t" { continue }
@@ -242,7 +258,6 @@ pub fn tick(mut c: Db) -> Vec<u64> needs { Io } fails { blod.StoreError } {
             c.round = num(r, i, 0) - 1
             break
         }
-        // One deployment's trouble must not keep the others waiting.
         try { let _ = housekeep(mut c, num(r, i, 0), WINDOW_NS, stop)? } catch { e => trouble = .Some(e) }
     }
     if trouble is .Some(e) { fail e }

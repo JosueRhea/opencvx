@@ -62,7 +62,7 @@ function cli(dir, target, args, ms = 60000) {
     p.on("close", (code) => (clearTimeout(timer), resolve({ code, out, err })));
   });
 }
-const cleanCli = (s, dir) => s.replaceAll(dir, "<app>").replaceAll(fs.realpathSync(dir), "<app>").replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\d+(\.\d+)?m?s\b/g, "<dur>").replace(/\d{1,2}:\d{2}:\d{2}( [AP]M)?/g, "<clock>").replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏].*\n?/g, "").split("\n").map((l) => l.trimEnd()).filter((l) => l && !/^[-✔] (Imported|Importing)( "|$)/.test(l)); // progress frames depend on timing
+const cleanCli = (s, dir) => s.replaceAll(dir, "<app>").replaceAll(fs.realpathSync(dir), "<app>").replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "").replace(/\d+(\.\d+)?m?s\b/g, "<dur>").replace(/\d{1,2}:\d{2}:\d{2}( [AP]M)?/g, "<clock>").replace(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏].*\n?/g, "").split("\n").map((l) => l.trimEnd()).filter((l) => l && !/^[-✔] (Imported|Importing)( "|$)/.test(l) && !/Backfilling index|^Retrying request \(attempt/.test(l)); // progress frames depend on timing
 
 async function runAll(list, start, echo, [port, sitePort, proxyPort], log, tamper) {
   log = `${log}-${process.pid}-${port}`; // several runs may share this checkout

@@ -10,3 +10,5 @@ conformance/.oracle/
 conformance/.out/
 .ref
 .wt/
+cluster-tests/.out/
+cluster-tests/app/convex/_generated/

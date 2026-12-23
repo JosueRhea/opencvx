@@ -1,0 +1,6 @@
+namespace blod.cluster
+
+test "a name fits into a host name and an admin key" {
+    assert valid_name("happy-otter-123") && valid_name("a")
+    for bad in ["", "-a", "a-", "A", "a.b", "a|b", "a:b", "ä", "a b", std.text.repeat("x", 64)] { assert !valid_name(bad) }
+}

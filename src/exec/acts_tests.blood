@@ -1,0 +1,31 @@
+namespace blod.exec
+
+priv fn hold(a: std.sync.Mutex<Acts>, id: u64, n: u64) { a.with({ mut all => { let _ = all.seats.modify(id, { mut s => s.held = n }) } }) }
+
+test "a deployment cannot take all the memory for actions, and who holds the most pays" {
+    let a = std.sync.Mutex.new<Acts>(Acts.new())
+    let one = reserve(a, 1, 0, false) ?? 0
+    let two = reserve(a, 1, 0, false) ?? 0
+    let other = reserve(a, 2, 0, false) ?? 0
+    hold(a, one, 1000)
+    hold(a, two, MAX_HELD_BY_ONE)
+    // The largest of all is not of the deployment that holds the most.
+    hold(a, other, MAX_HELD_BY_ONE + 500)
+    assert a.with({ mut all => largest(all) }) == .Some(two)
+    assert reserve(a, 1, 0, false) is .None
+    // Memory is short: one action for everybody, no more.
+    assert reserve(a, 3, 0, true) is .Some(_)
+    assert reserve(a, 3, 0, true) is .None
+    let _ = std.sync.Mutex.into_inner(move a)
+}
+
+test "who finds no place waits, but not for ever" {
+    let a = std.sync.Mutex.new<Acts>(Acts.new())
+    let one = Parked { until: 10, call: blod.Call { dep: 1, component: "", path: "a", kind: .Action, args: .Null, caller: .Anonymous, request_id: "", allow_internal: false, journal: .None }, then: .Act { act: 0, call: 0 }, depth: 0, more: "", body: [] }
+    assert park(a, one.clone(), 10) is .Some(_)
+    assert park(a, one, 9) is .None
+    assert give_up_waiting(a, 9).len() == 0
+    assert give_up_waiting(a, 10).len() == 1
+    assert give_up_waiting(a, 10).len() == 0
+    let _ = std.sync.Mutex.into_inner(move a)
+}

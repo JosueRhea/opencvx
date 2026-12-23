@@ -27,12 +27,12 @@ pub fn recall(mut c: blod.store.Db, mut txn: blod.Txn, once: str) -> Option<blod
     .Some(blod.Outcome { result: .Ok(value), logs, ts: found.0, reads: [], journal: .None })
 }
 
-/// Adds the answer to the mutation's own transaction. `value` is JSON.
-pub fn remember(mut txn: blod.Txn, once: str, value: str, logs: [str]) {
+/// Adds the answer to the mutation's own transaction.
+pub fn remember(mut txn: blod.Txn, once: str, value: blod.Val, logs: [str]) {
     let lines: Vec<blod.Val> = []
     for l in logs { lines.push(.Str(l.clone())) }
     let record = blod.Val.empty_obj()
-    record.set("value", .Some(blod.Val.parse(value) ?? .Null))
+    record.set("value", .Some(value.clone()))
     record.set("logs", .Some(.List(lines)))
     txn.writes.push(blod.DocWrite { tablet: blod.store.ONCE_TABLET, id: once_id(once), old: .None, new: .Some(record) })
 }

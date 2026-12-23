@@ -1,0 +1,70 @@
+namespace blod.cluster
+
+priv fn job(conn: u64, dep: u64) -> blod.Job { .Session { conn, dep } }
+
+priv fn next(q: Queue) -> (u64, u64) needs { std.sys.Clock } {
+    let .Some(t) = q.take() else { return (0, 0) }
+    (t.dep, t.began)
+}
+
+test "one deployment never holds all threads, and gets them back one by one" {
+    provide { std.sys.Clock.Test } {
+        let q = Queue.new(4)
+        for i in 0..10 { q.send(job(i, 1)) }
+        let first = next(q)
+        for i in 0..2 { assert next(q).0 == 1 }
+        q.send(job(0, 2))
+        // Seven more wait for 1, but the fourth thread is for somebody else.
+        assert next(q).0 == 2
+        assert q.ready.available_permits() == 0
+        q.done(1, first.1)
+        assert next(q).0 == 1
+        assert q.ready.available_permits() == 0
+        assert q.len() == 10
+        q.release()
+    }
+}
+
+test "the one that has used less time goes first, and a pause saves nothing" {
+    provide { std.sys.Host } {
+        let q = Queue.new(8)
+        q.send(job(0, 1))
+        let (_, began) = next(q)
+        std.sys.Clock.sleep(std.time.millis(20))
+        q.done(1, began)
+        for i in 0..3 { q.send(job(i, 1)) }
+        for i in 0..3 { q.send(job(i, 2)) }
+        for i in 0..3 { assert next(q).0 == 2 }
+        assert next(q).0 == 1
+        // 3 comes late. It starts level with the one served last, not with all the time it did not use.
+        q.send(job(0, 3))
+        assert q.lines.with({ mut all => match all.of.get_view(3) { .Some(l) => l.used, .None => 0 } }) >= 20_000_000
+        q.release()
+    }
+}
+
+test "a closed queue sends every thread home, after the work that is left" {
+    provide { std.sys.Clock.Test } {
+        let q = Queue.new(2)
+        q.send(job(0, 1))
+        q.close()
+        assert q.is_closed()
+        assert next(q).0 == 1
+        assert q.take() is .None
+        assert q.take() is .None
+        q.release()
+    }
+}
+
+test "deployments that rest are forgotten in the end" {
+    provide { std.sys.Clock.Test } {
+        let q = Queue.new(2)
+        for d in 1..MAX_KEPT + 200 {
+            q.send(job(0, d))
+            let (dep, began) = next(q)
+            q.done(dep, began)
+        }
+        assert q.lines.with({ mut all => all.of.len() }) <= MAX_KEPT
+        q.release()
+    }
+}

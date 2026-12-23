@@ -32,7 +32,7 @@ priv fn recalled(mut c: blod.store.Db, mut tx: blod.data.Tx, call: blod.Call) ->
     let .Ok(v) = o.result else { return .None }
     .Some(Settled { ran: Ran { result: .Ok(v.clone()), logs: o.logs.clone() }, ts: o.ts })
 }
-priv fn remember(mut tx: blod.data.Tx, call: blod.Call, v: blod.Val, logs: [str]) { if call.once != "" { blod.sync.remember(mut tx.txn, call.once, v.json(), logs) } }
+priv fn remember(mut tx: blod.data.Tx, call: blod.Call, v: blod.Val, logs: [str]) { if call.once != "" { blod.sync.remember(mut tx.txn, call.once, v, logs) } }
 
 /// A job runs only while it is still wanted, and what it did and its end are one transaction.
 priv fn enter_job(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> bool needs { Env } fails { blod.StoreError } {

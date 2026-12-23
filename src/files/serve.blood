@@ -54,7 +54,7 @@ priv fn give(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request, move bare
     if r.method == "HEAD" || n == 0 { return .Some(blod.http.Answer { head, body: [] }) }
     if n <= WHOLE && !has_s3() { return .Some(blod.http.Answer { head, body: read_exact(mut c, dep, key, from, n)? }) }
     blod.http.add_cors(mut head, r)
-    let _ = hub.transfers.send(.Send(Sending { conn: r.conn, head, dep, key: key.clone(), from, to }))
+    hub.transfers.send(.Send(Sending { conn: r.conn, head, dep, key: key.clone(), from, to }))
     .None
 }
 

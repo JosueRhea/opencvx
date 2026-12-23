@@ -1,0 +1,151 @@
+/// Work for the threads of a node, shared out fairly between deployments. A deployment that floods
+/// the node waits for itself: its jobs stand in a line of their own, it never holds all threads, and the
+/// next free thread goes to whoever has used the least time.
+namespace blod.cluster
+
+/// A client that has waited this long is told to come back later, as by the reference.
+const PATIENCE_NS: u64 = 5_000_000_000
+/// A line this long moves too slowly for anybody at its end.
+const MAX_LINE: u64 = 10_000
+/// Lines of deployments that rest are swept away when there are more than this.
+const MAX_KEPT: u64 = 1000
+
+struct Waiting { job: blod.Job, since: u64 }
+
+struct Line {
+    waiting: std.VecDeque<Waiting>
+    running: u64 = 0
+    /// Threads promised to this line but not there yet. All promises together are the permits of `ready`.
+    granted: u64 = 0
+    /// Time used, by the measure of whoever waited least: only differences mean anything.
+    used: u64
+}
+
+struct Lines {
+    of: Map<u64, Line>
+    /// Deployments with a promise. There are few.
+    next: Vec<u64>
+    /// `used` of the last one served. Who comes back after a pause starts here, and has saved nothing.
+    clock: u64
+    closed: bool
+}
+
+pub struct Queue {
+    lines: std.sync.Mutex<Lines>
+    ready: std.sync.Semaphore
+    threads: u64
+    /// How many threads one deployment may hold.
+    pub most: u64
+}
+
+/// A job for a thread, which must call `done` afterwards.
+pub struct Taken {
+    pub job: blod.Job
+    pub dep: u64
+    /// It waited so long that its client should be told to come back later.
+    pub stale: bool
+    pub began: u64
+}
+
+pub fn Queue.new(threads: u64) -> Queue {
+    let spare = std.num.max(threads / 4, 1)
+    Queue { lines: std.sync.Mutex.new<Lines>(Lines { of: Map.new(), next: [], clock: 0, closed: false }), ready: std.sync.Semaphore.new(0), threads, most: if threads > spare { threads - spare } else { 1 } }
+}
+
+/// Queues a job that says itself which deployment it is for.
+pub fn Queue.send(q: Queue, move job: blod.Job) needs { std.sys.Clock } { let _ = q.put(job.dep(), move job) }
+
+/// Queues a job of `dep`, or gives it back when too many wait already. 0 is for those of whom nothing is known yet.
+pub fn Queue.put(q: Queue, dep: u64, move job: blod.Job) -> Option<blod.Job> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let limited = job is .Http(_)
+    let held: Option<blod.Job> = .Some(move job)
+    let grant = q.lines.with({ mut all => {
+        let line = all.of.remove(dep) ?? Line { waiting: std.VecDeque.new(), used: all.clock }
+        if line.waiting.len() == 0 && line.running == 0 { line.used = std.num.max(line.used, all.clock) }
+        if (!limited || line.waiting.len() < MAX_LINE) && std.mem.replace(mut held, .None) is .Some(j) { line.waiting.push_back(Waiting { job: j, since: now }) }
+        let grant = line.promise(q.most)
+        if grant && line.granted == 1 { all.next.push(dep) }
+        all.of.insert(dep, line)
+        grant
+    } })
+    if grant { q.ready.release(1) }
+    held
+}
+
+/// Promises a thread to a line that has work for one more and may have one.
+priv fn Line.promise(mut l: Line, most: u64) -> bool {
+    if l.waiting.len() <= l.granted || l.running + l.granted >= most { return false }
+    l.granted += 1
+    true
+}
+
+/// Waits for a job. `None` once the queue is closed and empty.
+pub fn Queue.take(q: Queue) -> Option<Taken> needs { std.sys.Clock } {
+    q.ready.acquire(1)
+    let now = std.sys.Clock.now()
+    q.lines.with({ mut all => pick(mut all, now) })
+}
+
+priv fn pick(mut all: Lines, now: u64) -> Option<Taken> {
+    let best: Option<u64> = .None
+    let least = std.u64.MAX
+    for i in 0..all.next.len() {
+        let used = match all.of.get_view(all.next[i]) { .Some(l) => l.used, .None => 0 }
+        if best is .None || used < least {
+            best = .Some(i)
+            least = used
+        }
+    }
+    let .Some(i) = best else { return .None }
+    let dep = all.next[i]
+    let out: Option<Taken> = .None
+    let more = false
+    let _ = all.of.modify(dep, { mut l => {
+        l.granted -= std.num.min(l.granted, 1)
+        l.running += 1
+        more = l.granted > 0
+        if l.waiting.pop_front() is .Some(w) { out = .Some(Taken { job: w.job, dep, stale: now > w.since + PATIENCE_NS, began: now }) }
+    } })
+    // In turns among equals.
+    let _ = all.next.try_remove(i)
+    if more { all.next.push(dep) }
+    all.clock = std.num.max(all.clock, least)
+    out
+}
+
+/// Gives back what `take` lent.
+pub fn Queue.done(q: Queue, dep: u64, began: u64) needs { std.sys.Clock } {
+    let took = std.sys.Clock.now() - began
+    let grant = q.lines.with({ mut all => {
+        let held = all.of.remove(dep)
+        let grant = false
+        if held is .Some(l) {
+            l.running -= std.num.min(l.running, 1)
+            l.used += took
+            grant = l.promise(q.most)
+            if grant && l.granted == 1 { all.next.push(dep) }
+            // One that rests is forgotten as soon as it has nothing to answer for.
+            if l.running > 0 || l.waiting.len() > 0 || l.used > all.clock { all.of.insert(dep, l) }
+        }
+        if all.of.len() > MAX_KEPT { all.of.retain({ _, l => l.running > 0 || l.waiting.len() > 0 }) }
+        grant
+    } })
+    if grant { q.ready.release(1) }
+}
+
+/// Jobs that wait or run.
+pub fn Queue.len(q: Queue) -> u64 { q.lines.with({ mut all => { let n = 0u64; all.of.for_each({ _, l => n += l.waiting.len() + l.running }); n } }) }
+
+pub fn Queue.is_closed(q: Queue) -> bool { q.lines.with({ mut all => all.closed }) }
+
+/// Lets every waiting thread go home.
+pub fn Queue.close(q: Queue) {
+    q.lines.with({ mut all => all.closed = true })
+    q.ready.release(q.threads)
+}
+
+pub fn Queue.release(move q: Queue) {
+    let Queue { lines, .. } = move q
+    let _ = std.sync.Mutex.into_inner(move lines)
+}
