@@ -1,0 +1,112 @@
+# Deploying blod
+
+A cluster is a Postgres database, any number of identical nodes, and a load balancer. Nodes keep nothing that
+matters, so they can be added, stopped and killed at any time. All of them need the same arguments.
+
+| | |
+|---|---|
+| Image | `docker build -f deploy/Dockerfile -t blod .` for linux/arm64 or linux/amd64, see [below](#the-image) |
+| One machine | `deploy/compose.yaml`: Postgres, two nodes, Caddy |
+| Operating it | [upgrades.md](upgrades.md), [backup.md](backup.md), [capacity.md](capacity.md) |
+
+## One machine
+
+```sh
+cd deploy
+cp env.example .env              # then set POSTGRES_PASSWORD, and the names of your domain
+docker compose up -d --build
+docker compose exec blod-1 blod deployment create main      # prints the admin key
+```
+
+Another node is one more line in `compose.yaml` (`blod-3: *node`) and one more upstream in each list of the `Caddyfile`.
+On one machine two nodes are for upgrades without a gap, not for speed.
+
+## Names
+
+A deployment is found in one of these ways, in this order:
+
+1. **By host name.** `--url 'https://{}.example.com'` says that `main.example.com` is the deployment `main`.
+   This is what apps use: a browser has no key. HTTP actions have names of their own, `--site-url 'https://{}.site.example.com'`.
+2. **By admin key**, at any other name that leads to the nodes, such as `https://example.com`. Keys begin with
+   the name of their deployment. This is enough for the CLI: one `CONVEX_SELF_HOSTED_URL` for all deployments.
+3. **`--deployment NAME`** is used when nothing else says which. With it a cluster for a single app needs no pattern at all.
+
+Every name that fits the pattern is a deployment's. With `https://{}.example.com`, `www.example.com` is the
+deployment `www`, so use a domain or subdomain for blod alone.
+
+The app gets `CONVEX_CLOUD_URL` and `CONVEX_SITE_URL` from these arguments, so they must be the addresses that
+clients really use.
+
+## Certificates
+
+TLS ends at the load balancer. Port 3210 and 3211 of the nodes speak plain HTTP and must be reachable for nobody
+else, because whoever reaches them can claim any `X-Forwarded-For`.
+
+- **Few deployments:** list each name in `API_HOSTS` and `SITE_HOSTS`. Caddy gets the certificates from Let's Encrypt
+  by itself, if port 80 or 443 is reachable from the internet and DNS points here.
+- **Many deployments:** a wildcard certificate each for `*.example.com` and `*.site.example.com` (one wildcard covers one
+  level). Let's Encrypt gives these only for proof through DNS, for example with certbot and a plugin for your DNS provider.
+  Put the files into `deploy/tls`, with a file `wildcard.caddy`
+  ```
+  tls /etc/caddy/tls/fullchain.pem /etc/caddy/tls/privkey.pem
+  ```
+  and `API_HOSTS="https://example.com, https://*.example.com"`, `SITE_HOSTS="https://*.site.example.com"`. One certificate may
+  have all three names. After renewing: `docker compose exec caddy caddy reload --config /etc/caddy/Caddyfile --force`.
+
+## Several machines
+
+Nothing in blod has to know about it. Every machine runs containers with the same command:
+
+```sh
+docker run -d --name blod --restart unless-stopped --stop-timeout 40 \
+  --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --env-file /etc/blod.env -p 10.0.0.11:3210:3210 -p 10.0.0.11:3211:3211 \
+  blod serve --host 0.0.0.0 --url 'https://{}.example.com' --site-url 'https://{}.site.example.com' --workers 16
+```
+
+`/etc/blod.env` belongs to root, has mode 600 and holds the secrets: `BLOD_DB`, and `AWS_ACCESS_KEY_ID` and
+`AWS_SECRET_ACCESS_KEY` if files go to S3. Do not use `--db` for a password: arguments are visible to every user of the
+machine. Where no registry is wanted, `docker save blod | ssh HOST docker load` moves the image.
+
+- **Postgres** on a machine of its own, with a standby on another one ([backup.md](backup.md#failover)). Version 18 is what the
+  compose file uses; the test suites ran with 19 beta. blod needs an ordinary role that owns an empty database, and no extension.
+  A connection pooler is not needed. One in transaction mode does not work: nodes prepare statements and change settings of their session.
+- **The connection to Postgres** is not encrypted with `sslmode=disable`. `sslmode=verify-full` works, but its TLS is the one of
+  the Blood packages, which nobody has audited. Until then, prefer a private network or WireGuard between the machines.
+- **The load balancer** is the `Caddyfile` with `10.0.0.11:3210 10.0.0.12:3210` instead of `blod-1:3210 blod-2:3210`. Two of them behind
+  one address, or that of your provider, so that it is no single point of failure.
+- **Clocks:** run NTP everywhere. Order comes from commits and scheduled functions follow the clock of Postgres, but the
+  `Date.now()` that functions see is that of their node.
+- **Files:** with more than a few gigabytes, use an S3-compatible store (`BLOD_S3_BUCKET`, `BLOD_S3_REGION`,
+  `BLOD_S3_ENDPOINT`, `BLOD_S3_PREFIX`), the same for all nodes, from the start. Files do not move when this changes.
+
+## What a load balancer must do
+
+`deploy/Caddyfile` does all of this. For another one:
+
+| | |
+|---|---|
+| Health | `GET /_blod/health` on port 3210, every second or two: 200 is well, 503 means stopping or without database. It is also the check for port 3211 |
+| Choice | Least connections: WebSockets live long. No stickiness |
+| Host | Pass on `Host` unchanged, and set `X-Forwarded-For` and `X-Forwarded-Proto` |
+| WebSocket | Upgrade on `/api/VERSION/sync`. The server pings every 5 seconds, so any idle timeout from 30 seconds on is fine |
+| Time limit for answers | None, or more than 10 minutes: an action may take that long before it says anything |
+| Bodies | No limit of its own, no buffering in either direction: uploads can be large, and HTTP actions answer in pieces |
+| Retries | Only when no connection could be made. Repeating a request that a node may have seen would run it twice |
+
+## Stopping a node
+
+On SIGTERM a node says 503 at `/_blod/health` and works on as before for `--notice` seconds (5). This must be longer than the load
+balancer needs to notice. Then it closes its ports, sends WebSocket clients elsewhere (they reconnect and lose nothing),
+finishes what runs for up to 30 more seconds, and ends with 0. So give it 40 seconds before SIGKILL. An action that takes longer is
+cut off; the client gets an error, as when a node dies. SIGINT skips the notice.
+
+## The image
+
+It has the node, V8 and Debian's libcurl and OpenSSL, runs as user 65532, writes no files and needs no capability.
+All versions are fixed: see the comments in `deploy/Dockerfile` and `deploy/toolchain.sh`. V8 is Homebrew's build for Linux, which
+is the version that macOS uses too. amd64 needs a processor from about 2013 on (x86-64-v3), arm64 one with Armv8.2 and dot product
+(Graviton2, Raspberry Pi 5).
+
+To take security fixes of Debian, move `DAY` and the digest of the base image in the Dockerfile and build again.
+`deploy/test-linux.sh` runs the full gate, or any other command, in a Linux container.
