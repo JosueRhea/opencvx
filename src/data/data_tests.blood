@@ -168,3 +168,52 @@ test "the validators of system functions are JSON" {
         assert raw_json(d.1)? is .Obj(_)
     }
 }
+
+/// `text` with a few bytes changed, dropped or doubled.
+@overflow(wrap)
+priv fn damaged(text: str, mut seed: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        seed = seed * 6364136223846793005 + 1442695040888963407
+        let r = seed >> 33
+        if r % 199 != 0 { out.push_byte(text.byte(i)); continue }
+        match r / 199 % 4 {
+            0 => ()
+            1 => { out.push_byte(text.byte(i)); out.push_byte(text.byte(i)) }
+            2 => out.push_byte("{}[]\",:$0-9e.x".byte(r / 796 % 14))
+            _ => out.push_byte((r / 796 % 128).to_u8())
+        }
+    }
+    out.into_str_lossy()
+}
+
+test "whatever user code sends is answered, never a crash" {
+    let meta = small_meta()
+    let texts: Vec<str> = [
+        "{\"query\":{\"source\":{\"type\":\"IndexRange\",\"indexName\":\"t.by_k\",\"range\":[{\"type\":\"Gt\",\"fieldPath\":\"k\",\"value\":{\"$$integer\":\"AQAAAAAAAAA=\"}},{\"type\":\"Lt\",\"fieldPath\":\"k\",\"value\":[1e300,-5,null]}],\"order\":\"desc\"},\"operators\":[{\"filter\":{\"$$and\":[{\"$$eq\":[{\"$$field\":\"a.b\"},{\"$$literal\":{\"$$undefined\":null}}]},{\"$$lt\":[{\"$$add\":[{\"$$field\":\"n\"},{\"$$literal\":1}]},{\"$$literal\":2}]}]}},{\"limit\":10}]},\"pageSize\":3,\"cursor\":null,\"version\":\"1.2.3\"}"
+        "{\"id\":\"j5712djvg2jwnvrm75f87a6dy8bkrhxg\",\"table\":\"t\",\"value\":{\"a\":{\"$$bytes\":\"AAA=\"},\"b\":[[[{\"c\":1}]]],\"d\":{\"$$float\":\"AAAAAAAA+H8=\"}},\"version\":\"1.31.0\"}"
+    ]
+    let seed = 1u64
+    let opened_ok = 0u64
+    let whole = writer()
+    open(mut whole, meta, 0, texts[0])
+    assert (if whole.streams[0].broken is .Some(e) { e.message.clone() } else { "" }) == ""
+    for round in 0..4000u64 {
+        let text = damaged(texts[round % 2], mut seed)
+        let tx = writer()
+        open(mut tx, meta, round, text)
+        if tx.streams[0].broken is .None { opened_ok += 1 }
+        let value: Option<(blod.Val, Vec<str>)> = try {
+            let a = Args.new("db.patch", text)?
+            let id = blod.store.text_of(a.raw, "id")
+            let _ = id_trouble(id)
+            .Some(a.object("value", true)?)
+        } catch { blod.UdfError { .. } => .None }
+        if value is .Some(v) {
+            let _ = show(v.0)
+            let wrong: Option<blod.UdfError> = try { let _ = finished(v.0.clone(), doc_id(1), 5.0)?; .None } catch { e => .Some(e) }
+            if wrong is .None { assert v.0 is .Obj(_) }
+        }
+    }
+    assert opened_ok > 0
+}
