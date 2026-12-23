@@ -283,7 +283,8 @@ pub fn act(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, asked: blod.Call,
 }
 
 priv fn begin(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then: Then, depth: u64, more: str, move body: Vec<u8>) needs { Env } fails { blod.StoreError } {
-    let .Some(id) = reserve(hub.acts, call.dep, std.sys.Clock.now() + MAX_ACTION_S * 1_000_000_000) else {
+    let place: Option<u64> = if Jsx.room() == 0 { .None } else { reserve(hub.acts, call.dep, std.sys.Clock.now() + MAX_ACTION_S * 1_000_000_000) }
+    let .Some(id) = place else {
         finish_act(hub, call, then, Ran { result: .Err(refused("Too many actions are running at once. Try again later.")) })
         return
     }

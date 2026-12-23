@@ -399,9 +399,11 @@
   }
   Object.setPrototypeOf(DOMException.prototype, Error.prototype);
   tag(DOMException);
-  for (const [name, code] of [...Object.entries(CODES), ["DOMStringSizeError", 2], ["NoDataAllowedError", 6], ["ValidationError", 16]]) {
-    const k = name.replace(/Error$/, "").replace(/URL/, "Url").replace(/([a-z])([A-Z])/g, "$1_$2").toUpperCase() + "_ERR";
-    for (const o of [DOMException, DOMException.prototype]) defineProperty(o, k, { value: code, enumerable: true });
+  // Spelled out, because a regular expression here would give every isolate native code.
+  const CONSTANTS = "INDEX_SIZE:1 HIERARCHY_REQUEST:3 WRONG_DOCUMENT:4 INVALID_CHARACTER:5 NO_MODIFICATION_ALLOWED:7 NOT_FOUND:8 NOT_SUPPORTED:9 IN_USE_ATTRIBUTE:10 INVALID_STATE:11 SYNTAX:12 INVALID_MODIFICATION:13 NAMESPACE:14 INVALID_ACCESS:15 TYPE_MISMATCH:17 SECURITY:18 NETWORK:19 ABORT:20 URL_MISMATCH:21 QUOTA_EXCEEDED:22 TIMEOUT:23 INVALID_NODE_TYPE:24 DATA_CLONE:25 DOMSTRING_SIZE:2 NO_DATA_ALLOWED:6 VALIDATION:16";
+  for (const x of CONSTANTS.split(" ")) {
+    const [k, code] = x.split(":");
+    for (const o of [DOMException, DOMException.prototype]) defineProperty(o, k + "_ERR", { value: +code, enumerable: true });
   }
   class QuotaExceededError extends DOMException {
     #quota;

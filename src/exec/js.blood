@@ -7,6 +7,8 @@ pub shareable extern service Jsx {
     fn ready_fd() -> i32 = "jsx_ready_fd"
     fn ready(mut dst: [u8]) -> u64 = "jsx_ready"
     fn new(heap_mb: u64) -> i64 = "jsx_new"
+    /// 0 if the isolates of this process have taken what they may.
+    fn room() -> i32 = "jsx_room"
     fn free(h: i64) = "jsx_free"
     fn begin(h: i64, bundle: [u8], init: [u8], cpu_ms: u64, tag: u64) -> i32 = "jsx_begin"
     fn event(h: i64, kind: i32, id: i64, text: [u8], bytes: [u8]) -> i32 = "jsx_event"
@@ -78,5 +80,5 @@ priv fn pool_take(mut p: Pool) -> i64 needs { Jsx } {
 
 priv fn pool_give(mut p: Pool, h: i64, healthy: bool) needs { Jsx } {
     Jsx.end(h)
-    if healthy && p.idle.len() < MAX_IDLE { p.idle.push(h) } else { Jsx.free(h) }
+    if healthy && p.idle.len() < MAX_IDLE && Jsx.room() != 0 { p.idle.push(h) } else { Jsx.free(h) }
 }
