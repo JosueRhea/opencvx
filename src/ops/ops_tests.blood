@@ -194,8 +194,11 @@ priv fn leases(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.A
     assert claim(mut c, "one", 10)?.len() == 0
     let done = two[0].clone()
     done.place = Place { seq: 7, skip: 3, ts: 5, key: [1, 2] }
+    done.began = 1_798_000_000_000_000_000
+    done.tries = 2
     done.put_back(mut c, "two", 0)?
     let three = claim(mut c, "one", 10)?
+    assert three[0].began == done.began && three[0].tries == 2
     assert three.len() == 1 && three[0].place.seq == 7 && three[0].place.skip == 3 && three[0].place.key == [1u8, 2]
     three[0].drop_it(mut c, "one")?
     assert claim(mut c, "one", 10)?.len() == 0

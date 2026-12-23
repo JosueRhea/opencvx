@@ -154,7 +154,7 @@ fn Claim.put_back(x: Claim, mut c: blod.store.Db, node: str, delay: u64) needs {
         blod.store.int(x.place.seq), blod.store.int(x.place.skip), blod.store.int(x.place.ts), blod.store.bytea(x.place.key), blod.store.int(x.tries), blod.store.int(x.began), blod.store.int(x.egress)
         blod.store.int(x.told_at), pg.Param.text(x.told), blod.store.int(delay)
     ] { params.push(p.clone()) }
-    let _ = blod.store.query(mut c, "UPDATE sinks SET lease_until = 0, holder = '', seq = $$5, skip = $$6, audit_ts = $$7, audit_key = $$8, tries = CASE WHEN $UNHEARD THEN $$9 ELSE 0 END, began = CASE WHEN $UNHEARD THEN $$10 ELSE 0 END, egress = $$11, told_at = $$12, told = $$13, due = CASE WHEN $UNHEARD THEN clock_ns() + $$14 ELSE least(due, clock_ns() + $$14) END WHERE $OURS", params)?
+    let _ = blod.store.query(mut c, "UPDATE sinks SET lease_until = 0, holder = '', seq = $$5, skip = $$6, audit_ts = $$7, audit_key = $$8, tries = CASE WHEN $UNHEARD THEN $$9::bigint ELSE 0 END, began = CASE WHEN $UNHEARD THEN $$10::bigint ELSE 0 END, egress = $$11, told_at = $$12, told = $$13, due = CASE WHEN $UNHEARD THEN clock_ns() + $$14 ELSE least(due, clock_ns() + $$14) END WHERE $OURS", params)?
 }
 
 /// Starts what a claimed stream needs.
