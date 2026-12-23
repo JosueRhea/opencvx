@@ -10,7 +10,7 @@ start)
   "$bin/pg_ctl" -D "$data" status >/dev/null 2>&1 && { echo "already running"; exit 0; }
   [ -f "$data/PG_VERSION" ] || { mkdir -p "$data"; "$bin/initdb" -D "$data" -U blod -A trust -E UTF8 --locale=C >/dev/null; }
   "$bin/pg_ctl" -D "$data" -w -l "$data/server.log" \
-    -o "-p 54329 -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c max_connections=300" start >/dev/null
+    -o "-p 54329 -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c max_connections=1000" start >/dev/null
   echo "started" ;;
 stop) "$bin/pg_ctl" -D "$data" -m fast stop ;;
 url) echo "postgres://blod@127.0.0.1:54329/postgres" ;;

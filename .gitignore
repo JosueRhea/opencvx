@@ -8,5 +8,5 @@ conformance/apps/*/convex/_generated/
 *.log
 conformance/.oracle/
 conformance/.out/
-.ref/
+.ref
 .wt/

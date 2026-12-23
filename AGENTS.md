@@ -7,7 +7,7 @@ stop and tell the lead. Do not work around it.
 
 ```sh
 git worktree add .wt/NAME -b wp/NAME && cd .wt/NAME     # the lead usually did this
-REF_FROM=/path/to/main/checkout/.ref scripts/setup.sh   # references, npm packages, V8 shim
+scripts/setup.sh                                        # references, npm packages, V8 shim
 scripts/pg.sh start                                     # shared Postgres; never stop it
 ```
 
