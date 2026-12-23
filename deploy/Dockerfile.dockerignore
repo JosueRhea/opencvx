@@ -1,0 +1,10 @@
+# Only what is compiled.
+*
+!native/*.cpp
+!native/build.sh
+!runtime
+!sql
+!src
+!package.blood
+!package.lock
+!deploy/toolchain.sh
