@@ -27,8 +27,8 @@ export default async (t) => {
     };
     const doc = async (importId) => (await send("POST", "/api/query", JSON.stringify({ path: "_system/cli/queryImport:default", args: { importId }, format: "json" }))).value;
     // Brings the table to a state in which the import waits for a yes.
-    const begin = async (first) => {
-      const body = Buffer.from(Array.from({ length: ROWS }, (_, n) => `{"box":"import","body":${first + n},"pad":"${PAD}"}\n`).join(""));
+    const begin = async (first, size) => {
+      const body = Buffer.from(Array.from({ length: size }, (_, n) => `{"box":"import","body":${first + n},"pad":"${PAD}"}\n`).join(""));
       const { uploadToken } = await send("POST", "/api/import/start_upload");
       const partTokens = [];
       for (let at = 0; at < body.length; at += PART) partTokens.push(await send("POST", `/api/import/upload_part?uploadToken=${encodeURIComponent(uploadToken)}&partNumber=${partTokens.length + 1}`, body.subarray(at, at + PART), "application/octet-stream"));
@@ -49,8 +49,8 @@ export default async (t) => {
         if (!(cursor = page.cursor)) return seen;
       }
     };
-    const run = async (first, disturb, ready) => {
-      const { importId, mb } = await begin(first);
+    const run = async (first, disturb, ready, size = ROWS) => {
+      const { importId, mb } = await begin(first, size);
       ready?.();
       const took = [], failed = [];
       let running = true;
@@ -101,6 +101,19 @@ export default async (t) => {
     t.check("the nodes took turns", took.every(([, ok]) => ok), JSON.stringify(took));
     t.check("an import whose nodes are paused and die completes", rough.state === "completed", JSON.stringify(rough));
     t.check("and each row is there once", ...(await once(2 * ROWS)));
+
+    // It takes longer than a node may take to end.
+    let ms = 0;
+    const handed = await run(2 * ROWS, async (id) => {
+      await until(async () => (await rows(id)) > 0, 60000, 100);
+      able = [third], third.signal("SIGCONT");
+      const from = performance.now(), gone = new Promise((r) => a.p.child.once("exit", r));
+      a.signal("SIGTERM");
+      await gone;
+      ms = performance.now() - from;
+    }, () => { able = [a], third.signal("SIGSTOP"); }, 3 * ROWS);
+    t.check("a node that is told to end hands an import over", ms > 0 && ms < 40000 && handed.state === "completed", `${ms.toFixed(0)} ms ${JSON.stringify(handed)}`);
+    t.check("and every row is there once", ...(await once(5 * ROWS)));
   } finally {
     await c.stop();
   }

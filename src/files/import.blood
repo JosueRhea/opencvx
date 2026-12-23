@@ -114,7 +114,7 @@ priv fn work_on_import(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job
     } catch {
         Refused { why } => .Some(why)
         blod.StoreError { why, unknown } => {
-            if j.tries <= MAX_FAILURES { fail blod.StoreError { why, unknown } }
+            if j.tries <= MAX_FAILURES || why == LEAVES { fail blod.StoreError { why, unknown } }
             std.sys.Stdio.eprintln("blod: an import is given up: $why")
             .Some("Hit an error while importing:\nYour request couldn't be completed. Try again later.")
         }
@@ -179,6 +179,8 @@ struct Importer {
     sheets: Vec<Sheet>
     /// Component and table of those whose rows are written the way exports write them.
     exported: Vec<(str, str)>
+    /// The metadata as it will be, made from the latest: large apps have megabytes of it. One or none.
+    after: Vec<blod.store.Meta>
 }
 
 priv fn begin_import_run(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, doc: blod.Val) -> Importer needs { blod.exec.Env } fails { blod.StoreError, Refused } {
@@ -188,7 +190,7 @@ priv fn begin_import_run(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64
     let src = Source.new(dep)
     for p in parts { src.add(blod.store.text_of(p, "$$file"), blod.store.num_of(p, "size")) }
     let want = options_of(doc)
-    let x = Importer { dep, id, doc: doc.clone(), want, src, zip: [], sheets: [], exported: [] }
+    let x = Importer { dep, id, doc: doc.clone(), want, src, zip: [], sheets: [], exported: [], after: [] }
     if x.want.format != "zip" {
         x.sheets.push(Sheet { component: x.want.component.clone(), table: x.want.table.clone(), entry: 0 })
         return x
@@ -852,18 +854,29 @@ priv fn written_of(doc: blod.Val, i: u64) -> Option<u64> {
     if sheet > i { .None } else if sheet == i { .Some(blod.store.num_of(at, "row")) } else { .Some(0) }
 }
 
+/// A transaction in which the tables are what they will be.
+fn Importer.step(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db) -> Step needs { blod.exec.Env } fails { blod.StoreError } {
+    for _ in 0..TRIES {
+        let (begin, changed) = blod.store.latest(mut c, x.dep)?
+        if (try x.after.pop()).ok() is .Some(meta) && meta.ts == changed {
+            return Step { tx: blod.data.Tx.new(x.dep, begin, "", now_ms().to_f64(), .Mutation, .None), meta }
+        }
+        let now = blod.exec.current_meta(mut k, mut c, x.dep)?
+        x.after = [blod.store.Meta.read(x.dep, afterwards(now.raw, plan_of(x.doc), x.want.mode == "ReplaceAll"), now.ts)]
+    }
+    fail trouble("the metadata keeps changing")
+}
+
 /// Inserts the rows of the sheet `i` after its first `from`, and changes the import's own document in the same
 /// commit. If the import is somewhere else, another node has it now, and this one must not write.
 fn Importer.insert(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, i: u64, from: u64, docs: [blod.Val], edit: blod.Val -> blod.Val) needs { blod.exec.Env } fails { blod.StoreError, Refused, Over } {
     let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
     for tries in 0..TRIES {
-        let s = Step.begin(mut k, mut c, x.dep, "")?
+        let s = x.step(mut k, mut c)?
         let doc = s.doc(mut c, x.id)? ?? fail Over {}
         if stage_of(doc) != "in_progress" || written_of(doc, i) != .Some(from) { fail Over {} }
-        let plan = plan_of(doc)
         let new = edit(doc)
         s.put(mut c, x.id, .Some(new.clone()))?
-        s.meta = blod.store.Meta.read(x.dep, afterwards(s.meta.raw, plan, x.want.mode == "ReplaceAll"), s.meta.ts)
         let target = match s.meta.component(component) { .Some(comp) => match comp.table(table) { .Some(t) => t.clone(), .None => fail trouble("a table that is being imported is gone") }, .None => fail trouble("a component that is being imported is gone") }
         let ids: Vec<(u32, blod.DocId)> = []
         for d in docs { if blod.DocId.decode(blod.store.text_of(d, "_id")) is .Some(id) && id.table == target.number { ids.push((target.tablet, id)) } }
@@ -881,7 +894,11 @@ fn Importer.insert(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.D
             end.push(0)
             s.tx.txn.reads.push(blod.KeyRange { ix: blod.store.IX_BY_ID, lo: key, hi: .Some(end) })
         }
-        if s.send_off(mut c, tries, entries)? {
+        let done = s.send_off(mut c, tries, entries)?
+        let Step { meta, .. } = move s
+        x.after = []
+        x.after.push(move meta)
+        if done {
             x.doc = new
             return
         }

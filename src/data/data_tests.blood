@@ -253,3 +253,22 @@ test "a deployment has a limited number of tables, in all components together" {
     let more = try { let _ = tx.table_for_insert(meta, "more")?; "" } catch { blod.UdfError { message, .. } => message.clone() }
     assert more.contains("Number of tables cannot exceed 10000.")
 }
+
+test "a document is checked without a copy of the schema" {
+    let fields = ""
+    for i in 0..30u64 { fields = "$fields${if i == 0 { "" } else { "," }}\"f$i\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true}" }
+    let tables = ""
+    for i in 0..300u64 { tables = "$tables${if i == 0 { "" } else { "," }}{\"tableName\":\"${if i == 0 { "t" } else { "t$i" }}\",\"documentType\":{\"type\":\"object\",\"value\":{$fields}}}" }
+    let meta = blod.store.Meta.read(1, js("{\"components\":{\"\":{\"schema\":{\"schemaValidation\":true,\"tables\":[$tables]},\"tables\":{}}}}"), 5)
+    let (tx, good, bad) = (writer(), js("{\"f1\":\"x\"}"), js("{\"f1\":1}"))
+    provide { std.sys.Host } {
+        let start = std.sys.Clock.now()
+        let size = 0u64
+        for _ in 0..20u64 { size += meta.raw.json().len() }
+        let copied = std.sys.Clock.now()
+        assert size > 0
+        for _ in 0..1000u64 { check_schema(tx, meta, "t", good)? }
+        assert std.sys.Clock.now() - copied < copied - start
+        assert (try check_schema(tx, meta, "t", bad)) is .Err(_)
+    }
+}

@@ -95,8 +95,8 @@ priv fn checked(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: s
 /// The path of the component whose document ID is `id`.
 pub fn component_path(meta: blod.store.Meta, id: str) -> Option<str> {
     let .Some(all) = meta.raw.field("components") else { return .None }
-    let .Obj(all) = all else { return .None }
-    for f in all { if blod.store.text_of(f.val, "id") == id { return .Some(f.key.clone()) } }
+    let .Some(all) = all.entries() else { return .None }
+    for i in 0..all.len() { if blod.store.text_of(all[i].val, "id") == id { return .Some(all[i].key.clone()) } }
     .None
 }
 

@@ -251,15 +251,16 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
     let after = known_to(c.node, dep, oldest)
     add(mut first, LOG_AFTER, [int(dep), int(after), int(MAX_LOG_ROWS)])
     add(mut first, FLOOR, [int(dep), bytea([0u8; 16])])
-    add(mut first, CURRENT_META, [int(dep), bytea([0u8; 16])])
     // One node whose clock is ahead would push everybody's timestamps into the future, and what one that
     // is behind writes could be older than the window at once.
     add(mut first, "SELECT clock_ns()", [])
+    // Megabytes for a large app, so only for those that change it.
+    if rs.any({ q => q.meta is .Some(_) }) { add(mut first, CURRENT_META, [int(dep), bytea([0u8; 16])]) }
     let seen = before_commit(mut c, move first)?
     if seen[1].rows.len() == 0 { roll_back(mut c); fail Trouble { why: NO_DEPLOYMENT, sent: false, again: false } }
     let last = num(seen[1], 0, 0)
     let low = num(seen[3], 0, 0)
-    let now = num(seen[5], 0, 0)
+    let now = num(seen[4], 0, 0)
     let log = log_rows(seen[2], 2)
     let upto = if log.len() == 0 { last } else { log[log.len() - 1].ts }
     learn(c.node, dep, std.num.max(after, low), upto, move log)
@@ -303,7 +304,7 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
     if group.due_ids.len() > 0 { add(mut second, NOTE_JOBS, [int(dep), array(group.due_pools), array(group.due_ids), array(group.due_ats), pg.Param.text("${std.time.wall_ns()}")]) }
     for i in accepted {
         let .Some(new) = rs[i].meta else { continue }
-        let old = try { parse_doc(cell(seen[4], 0, 0))? } catch { blod.StoreError { .. } => blod.Val.empty_obj() }
+        let old = try { parse_doc(cell(seen[5], 0, 0))? } catch { blod.StoreError { .. } => blod.Val.empty_obj() }
         let d = duties(old, new, ts)
         if d.bundles.len() > 0 { add(mut second, HAVE_BUNDLES, [pg.Param.text(hashes(d.bundles)), int(dep)]) }
         if d.over.len() > 0 { add(mut second, END_CHORES, [int(dep), pg.Param.text(byteas_text(d.over))]) }

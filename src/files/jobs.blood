@@ -14,6 +14,7 @@ const MISSING: u64 = 8
 /// How many jobs a node works on at once.
 pub const WORKERS: u64 = 3
 const POLL_MS: i64 = 200
+const LEAVES: str = "this node ends"
 
 /// A job that this node works on.
 @derive(Copy)
@@ -59,6 +60,7 @@ priv fn take(mut c: blod.store.Db, without: [u64]) -> Option<Job> needs { blod.s
 /// Keeps the job for this node. Call it often. It fails if somebody wants the document to be looked at
 /// again, or if this node was so slow that another one has the job now.
 fn Job.renew(mut j: Job, mut c: blod.store.Db) needs { blod.store.Io } fails { blod.StoreError } {
+    if c.ends() { fail trouble(LEAVES) }
     if std.sys.Clock.now() - j.renewed < LEASE_MS * 1_000_000 / 6 { return }
     let r = blod.store.query(mut c, "UPDATE file_jobs SET due = $NOW_MS + $$4 WHERE dep = $$1 AND id = $$2 AND due = $$3 RETURNING due", [blod.store.int(j.dep), pg.Param.text(j.id.encode()), blod.store.int(j.due), blod.store.int(LEASE_MS)])?
     if r.rows.len() == 0 { fail trouble("a job has to be looked at again") }
@@ -85,7 +87,7 @@ priv fn pause(tries: u64) -> u64 { std.num.min(500u64 << std.num.min(tries, 12).
 /// Works on jobs until the node stops.
 pub fn work_on_jobs(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
     let k = blod.exec.Caches.new()
-    while !hub.jobs.is_closed() {
+    while !hub.jobs.is_closed() && !c.ends() {
         let worked = try {
             // An import may take hours. The last thread is for others.
             let busy = hub.filing.with({ mut all => all.clone() })
@@ -118,7 +120,7 @@ priv fn work_once(mut k: blod.exec.Caches, mut c: blod.store.Db) -> bool needs {
 
 priv fn finish(mut k: blod.exec.Caches, mut c: blod.store.Db, job: Job) needs { blod.exec.Env } fails { blod.StoreError } {
     let j = job
-    let next = try { do_job(mut k, mut c, mut j)? } catch { e => {
+    let next = try { do_job(mut k, mut c, mut j)? } catch { e => if e.why == LEAVES { Next.After { ms: 0 } } else {
         std.sys.Stdio.eprintln("blod: an export or import is tried again: ${e.why}")
         Next.Again
     } }

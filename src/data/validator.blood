@@ -66,9 +66,9 @@ priv fn fit(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, top: bool,
         "record" => return fit_record(tx, meta, is, v, told)?
         "union" => {
             let .Some(all) = is.field("value") else { fail mismatch(v, is, top, told) }
-            let .List(all) = all else { fail mismatch(v, is, top, told) }
+            let .Some(all) = all.items() else { fail mismatch(v, is, top, told) }
             if all.len() == 1 { return fit(tx, meta, all[0], v, top, told)? }
-            for one in all { if (try fit(tx, meta, one, v, top, false)) is .Ok(_) { return } }
+            for i in 0..all.len() { if (try fit(tx, meta, all[i], v, top, false)) is .Ok(_) { return } }
             false
         }
         _ => false
@@ -96,23 +96,23 @@ priv fn fit_id(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, told: b
 priv fn fit_object(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, top: bool, told: bool) fails { Unfit } {
     let .Obj(have) = v else { fail mismatch(v, is, top, told) }
     if is_commit_ts(v) { fail mismatch(v, is, top, told) }
-    let .Some(want) = is.field("value") else { fail mismatch(v, is, top, told) }
-    let .Obj(want) = want else { fail mismatch(v, is, top, told) }
-    for w in want {
-        match v.field(w.key) {
+    let .Some(all) = is.field("value") else { fail mismatch(v, is, top, told) }
+    let .Some(want) = all.entries() else { fail mismatch(v, is, top, told) }
+    for i in 0..want.len() {
+        match v.field(want[i].key) {
             .Some(x) => {
-                let .Some(inner) = w.val.field("fieldType") else { continue }
-                try { fit(tx, meta, inner, x, false, told)? } catch { u => fail Unfit { path: ".${w.key}${u.path}", head: u.head.clone(), tail: u.tail.clone() } }
+                let .Some(inner) = want[i].val.field("fieldType") else { continue }
+                try { fit(tx, meta, inner, x, false, told)? } catch { u => fail Unfit { path: ".${want[i].key}${u.path}", head: u.head.clone(), tail: u.tail.clone() } }
             }
-            .None => if !blod.store.flag_of(w.val, "optional") {
+            .None => if !blod.store.flag_of(want[i].val, "optional") {
                 if !told { fail mismatch(v, is, top, told) }
-                fail Unfit { head: "Object is missing the required field `${w.key}`. Consider wrapping the field validator in `v.optional(...)` if this is expected.", path: "", tail: .Some("Object: ${show_top(v, top)}\nValidator: ${show_validator(is)}") }
+                fail Unfit { head: "Object is missing the required field `${want[i].key}`. Consider wrapping the field validator in `v.optional(...)` if this is expected.", path: "", tail: .Some("Object: ${show_top(v, top)}\nValidator: ${show_validator(is)}") }
             }
         }
     }
     for f in have {
         if top && (f.key == "_id" || f.key == "_creationTime") { continue }
-        if !want.any({ w => w.key == f.key }) {
+        if all.field(f.key) is .None {
             if !told { fail mismatch(v, is, top, told) }
             fail Unfit { head: "Object contains extra field `${f.key}` that is not in the validator.", path: "", tail: .Some("Object: ${show_top(v, top)}\nValidator: ${show_validator(is)}") }
         }
@@ -177,10 +177,10 @@ priv fn check_schema(tx: Tx, meta: blod.store.Meta, table: str, doc: blod.Val) f
     let .Some(schema) = c.field("schema") else { return }
     if !blod.store.flag_of(schema, "schemaValidation") { return }
     let .Some(tables) = schema.field("tables") else { return }
-    let .List(tables) = tables else { return }
-    for t in tables {
-        if blod.store.text_of(t, "tableName") != table { continue }
-        let .Some(is) = t.field("documentType") else { return }
+    let .Some(tables) = tables.items() else { return }
+    for i in 0..tables.len() {
+        if blod.store.text_of(tables[i], "tableName") != table { continue }
+        let .Some(is) = tables[i].field("documentType") else { return }
         if is is .Null { return }
         try { fit(tx, meta, is, doc, true, true)? } catch { u => fail refuse("Failed to insert or update a document in table \"$table\" because it does not match the schema: ${u.text()}") }
     }

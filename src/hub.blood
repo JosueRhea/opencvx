@@ -240,6 +240,7 @@ pub fn Hub.busy(h: Hub) -> bool { h.jobs.len() + h.actions.len() + h.acts.with({
 /// Tells every session that this node goes away.
 pub fn Hub.stop(h: Hub) needs { std.sys.Clock } {
     h.stopping.store(true, .SeqCst)
+    h.node.end()
     for conn in h.slots.with({ mut slots => slots.keys() }) { h.deliver(conn, .Stop) }
 }
 
