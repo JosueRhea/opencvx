@@ -27,7 +27,7 @@ pub struct Tx {
 }
 
 /// What a function has used of its limits. File and scheduler calls count themselves here.
-@derive(Copy, Eq, Show)
+@derive(Eq, Show)
 pub struct Usage {
     pub docs_read: u64 = 0
     pub bytes_read: u64 = 0

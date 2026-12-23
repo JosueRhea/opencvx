@@ -419,8 +419,8 @@ fn Tx.index_fields(tx: Tx, meta: blod.store.Meta, table: str, name: str) -> Opti
 }
 
 /// Why the clauses do not make a range of the index.
-priv fn index_trouble(name: str, steps: [blod.Val], fields: Option<Vec<str>>) -> Option<str> {
-    let .Some(fields) = fields else { return .Some("Index $name does not exist.") }
+priv fn index_trouble(name: str, steps: [blod.Val], of: Option<Vec<str>>) -> Option<str> {
+    let .Some(fields) = of else { return .Some("Index $name does not exist.") }
     if steps.len() > fields.len() { return .Some("Index $name has ${fields.len()} fields, but the query has ${steps.len()} clauses.") }
     let on = 0u64
     while on < steps.len() && blod.store.flag_of(steps[on], "enabled") { on += 1 }

@@ -183,7 +183,7 @@ priv fn check_schema(tx: Tx, meta: blod.store.Meta, table: str, doc: blod.Val) f
 /// A validator that a function exported: a string of JSON, or nothing.
 priv fn exported(f: blod.Val, key: str) -> Option<blod.Val> {
     let .Some(v) = f.field(key) else { return .None }
-    let is: blod.Val = match v { .Str(text) => raw_json(text.clone()) ?? .Null, _ => v.to_owned() }
+    let is: blod.Val = if v is .Str(_) { raw_json(blod.store.text_of(f, key)) ?? .Null } else { v.to_owned() }
     if is is .Null || kind_of(is) == "any" { .None } else { .Some(is) }
 }
 

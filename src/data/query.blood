@@ -127,7 +127,8 @@ priv fn compile(name: str, prefix: [u8], fields: [str], steps: [Step]) -> (Vec<u
         if (if is_lower { lower } else { upper }) is .Some(_) {
             fail twice(if is_lower { "lower" } else { "upper" }, s.field, match s.side { .Gt => ">", .Gte => ">=", .Lt => "<", _ => "<=" }, s.value)
         }
-        if bounded is .Some(first) && first != s.field {
+        let first = bounded.clone() ?? s.field.clone()
+        if first != s.field {
             fail refuse("Upper and lower bounds in `range` can only be applied to a single index field. This query against index $name attempted to set a range bound on both ${quoted(first)} and ${quoted(s.field)}. Consider using `filter` instead. See https://docs.convex.dev/using/indexes for more info.")
         }
         bounded = .Some(s.field.clone())
@@ -363,24 +364,21 @@ fn Tx.fetch(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, want: u64) needs { 
     }
     let out: Vec<blod.store.Row> = []
     let i = 0u64
-    let theirs = rows
-    theirs.reverse()
-    loop {
-        // The next key of either side; at the same key ours replaces theirs.
-        let next_mine = i < mine.len() && (theirs.len() == 0 || !comes_before(theirs[theirs.len() - 1].key, mine[i].0, s.desc))
-        if next_mine {
-            if limit is .Some(l) && comes_before(l, mine[i].0, s.desc) { break }
-            if theirs.len() > 0 && theirs[theirs.len() - 1].key == mine[i].0 { let _ = theirs.try_pop() }
-            let o = mine[i].1
-            if o.present && tx.txn.writes[o.slot].new is .Some(d) {
-                out.push(blod.store.Row { key: mine[i].0.clone(), tablet: tx.txn.writes[o.slot].tablet, id: tx.txn.writes[o.slot].id, doc: d.clone() })
-            }
-            i += 1
-            continue
-        }
-        let row = theirs.try_pop() ?? break
+    for row in move rows {
         if limit is .Some(l) && comes_before(l, row.key, s.desc) { break }
-        out.push(row)
+        // Ours come in between. At the same key ours replaces theirs.
+        let replaced = false
+        while i < mine.len() && !comes_before(row.key, mine[i].0, s.desc) {
+            if mine[i].0 == row.key { replaced = true }
+            if tx.own_row(mine[i]) is .Some(r) { out.push(r) }
+            i += 1
+        }
+        if !replaced { out.push(row) }
+    }
+    while i < mine.len() {
+        if limit is .Some(l) && comes_before(l, mine[i].0, s.desc) { break }
+        if tx.own_row(mine[i]) is .Some(r) { out.push(r) }
+        i += 1
     }
     match limit {
         .Some(l) => if s.desc { s.to = l } else { s.from = after(l) }
@@ -394,6 +392,14 @@ fn Tx.fetch(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, want: u64) needs { 
     out.reverse()
     s.dry = out.len() == 0
     s.ready = out
+}
+
+/// The document this transaction put at a key, or `None` if it took it away.
+fn Tx.own_row(tx: Tx, at: (Vec<u8>, Own)) -> Option<blod.store.Row> {
+    if !at.1.present { return .None }
+    let w = tx.txn.writes.get_view(at.1.slot) ?? return .None
+    let .Some(d) = w.new else { return .None }
+    .Some(blod.store.Row { key: at.0.clone(), tablet: w.tablet, id: w.id, doc: d.clone() })
 }
 
 priv fn comes_before(a: [u8], b: [u8], desc: bool) -> bool {
@@ -428,6 +434,17 @@ priv fn own_range(keys: std.BTreeMap<Vec<u8>, Own>, from: [u8], to: [u8], desc: 
     out
 }
 
+/// Whether `doc` passes every filter. A limit counts what the steps before it let through.
+priv fn Stream.admits(mut s: Stream, doc: blod.Val) -> bool fails { blod.UdfError } {
+    for i in 0..s.nodes.len() {
+        match s.nodes[i] {
+            .Limit(_) => s.passed[i] += 1
+            .Filter(e) => if !truth(eval(e, doc)?)? { return false }
+        }
+    }
+    true
+}
+
 /// The next document that passes every filter and limit.
 fn Tx.next(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, hint: u64) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError, Stop } {
     let want = hint
@@ -441,13 +458,6 @@ fn Tx.next(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, hint: u64) -> Option
     loop {
         for i in 0..s.nodes.len() { if s.nodes[i] is .Limit(n) && s.passed[i] >= n { return .None } }
         let doc = tx.pull(mut c, mut s, want)? ?? return .None
-        let good = true
-        for i in 0..s.nodes.len() {
-            match s.nodes[i] {
-                .Limit(_) => s.passed[i] += 1
-                .Filter(e) => if !truth(eval(e, doc)?)? { good = false; break }
-            }
-        }
-        if good { return .Some(doc) }
+        if s.admits(doc)? { return .Some(doc) }
     }
 }

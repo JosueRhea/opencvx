@@ -45,7 +45,7 @@ priv fn query_page(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, args
 }
 
 priv fn push_opt_quoted(mut out: std.bytes.Bytes, s: Option<str>) {
-    match s { .Some(s) => out.push_str("\"$s\""), .None => out.push_str("null") }
+    match s { .Some(text) => out.push_str("\"$text\""), .None => out.push_str("null") }
 }
 
 fn Tx.page(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, move q: Query, want: PageArgs) -> Page needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
