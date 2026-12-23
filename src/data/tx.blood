@@ -657,6 +657,43 @@ pub fn with_in(mut v: blod.Val, path: [str], move to: blod.Val) {
     v.set(path[0], .Some(inner))
 }
 
+/// What a function's log says about a limit that it came close to.
+pub fn nearly(what: str, n: u64, limit: u64, unit: str, help: str) -> Option<str> {
+    if n * 5 <= limit * 4 || n > limit { return .None }
+    .Some("[WARN] $what (actual: $n$unit, limit: $limit$unit).${if help == "" { "" } else { " $help" }}")
+}
+
+/// Such lines about the database, up to those about the scheduler.
+pub fn Tx.nearly_done(tx: Tx) -> Vec<str> {
+    let u = tx.usage.clone()
+    let out: Vec<str> = []
+    let all: [Option<str>] = [
+        nearly("Many documents read in a single function execution", u.docs_read, MAX_DOCS_READ, "", OVER_LIMIT)
+        nearly("Many reads in a single function execution", u.queries, MAX_QUERIES, "", OVER_LIMIT)
+        nearly("Many bytes read in a single function execution", u.bytes_read, MAX_BYTES_READ, " bytes", OVER_LIMIT)
+        nearly("Many writes in a single function execution", u.docs_written, MAX_DOCS_WRITTEN, "", "")
+        nearly("Many bytes written in a single function execution", u.bytes_written, MAX_BYTES_WRITTEN, " bytes", "")
+    ]
+    for x in all { if x is .Some(line) { out.push(line.clone()) } }
+    out
+}
+
+/// And about the largest and the deepest document as they are now, whoever wrote them.
+pub fn Tx.nearly_too_large(tx: Tx) -> Vec<str> {
+    let (size, deep, large, nested) = (0u64, 0u64, 0u64, 0u64)
+    for i in 0..tx.txn.writes.len() {
+        let .Some(d) = tx.txn.writes[i].new else { continue }
+        let (n, levels) = (d.size(), nesting(d))
+        if n > size { size = n; large = i }
+        if levels > deep { deep = levels; nested = i }
+    }
+    let out: Vec<str> = []
+    if size == 0 { return out }
+    if nearly("Large document written with ID \"${tx.txn.writes[large].id.encode()}\"", size, MAX_DOC_BYTES, " bytes", "") is .Some(line) { out.push(line) }
+    if nearly("Deeply nested document written with ID \"${tx.txn.writes[nested].id.encode()}\"", deep, MAX_DOC_NESTING, " levels", "") is .Some(line) { out.push(line) }
+    out
+}
+
 /// What `ctx.meta.getTransactionMetrics()` returns.
 pub fn Usage.metrics(u: Usage) -> str {
     let out = std.bytes.Bytes.new()

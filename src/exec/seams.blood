@@ -57,12 +57,29 @@ priv fn schedule_in_action(mut k: Caches, mut c: blod.store.Db, call: blod.Call,
     blod.sched.from_action(mut k, mut c, call, op, args)?
 }
 
-/// Lines at the end of a mutation's log about what it nearly used up.
-priv fn warn(mut ran: Ran, tx: blod.data.Tx) needs { std.sys.Clock } {
-    for w in blod.sched.warnings(tx.usage) {
+/// Lines at the end of a function's log about what it nearly used up. Functions that it called have counted too.
+priv fn warn(mut ran: Ran, tx: blod.data.Tx, args: blod.Val) needs { std.sys.Clock } {
+    let all: Vec<str> = []
+    if blod.data.nearly("Large size of the function arguments", args.size(), MAX_RESULT, " bytes", "") is .Some(line) { all.push(line) }
+    for w in tx.nearly_done() { all.push(w.clone()) }
+    for w in blod.sched.warnings(tx.usage) { all.push(w.clone()) }
+    for w in blod.files.nearly_full(tx.usage) { all.push(w.clone()) }
+    for w in tx.nearly_too_large() { all.push(w.clone()) }
+    if ran.result is .Ok(v) && blod.data.nearly("Large size of the function return value", v.size(), MAX_RESULT, " bytes", "") is .Some(line) { all.push(line) }
+    if slow(ran.user, QUERY_CPU_MS) is .Some(line) { all.push(line) }
+    for w in all {
         push_log(mut ran.logs, w, MAX_LOG_LINES)
         if ran.lines.len() < MAX_LOG_LINES { ran.lines.push(own_line("WARN", w["[WARN] ".len()..].clone())) }
     }
+}
+
+/// A line about a function that took more than four fifths of its time.
+priv fn slow(ns: u64, limit_ms: u64) -> Option<str> {
+    let limit = limit_ms * 1_000_000
+    if ns * 5 <= limit * 4 || ns > limit { return .None }
+    let part = "${1_000_000 + ns % 1_000_000}"[1..].clone()
+    while part.ends_with("0") { part = part[0..part.len() - 1].clone() }
+    .Some("[WARN] Function execution took a long time. (maximum duration: ${limit_ms / 1000}s, actual duration: ${ns / 1_000_000}${if part == "" { "" } else { ".$part" }}ms).")
 }
 
 /// JSON with doubles as the reference writes them: `7.0`.

@@ -34,4 +34,31 @@ export const scenarios = {
     await go("/api/v1/unpause_deployment");
     await t.try("running again", ask);
   },
+
+  // Functions that come close to a limit say so in their logs.
+  async realWarnings(t) {
+    const go = post(t);
+    const call = (kind, name, args = {}) => t.try(`${kind} ${name} ${JSON.stringify(args).slice(0, 60)}`, async () => {
+      const r = await go(`/api/${kind}`, { path: `realLimits:${name}`, args, format: "json" });
+      if (typeof r.body.value === "string") r.body.value = r.body.value.length;
+      r.body.logLines = r.body.logLines?.map((l) => l.replace(/"[0-9a-z]{32}"/, '"ID"')).filter((l) => !/took a long time/.test(l));
+      return r;
+    });
+    const clear = async () => { for (let i = 0; i < 9; i++) if ((await go("/api/mutation", { path: "realLimits:clear", args: {}, format: "json" })).body.value) return; };
+    await clear();
+    await call("mutation", "big", { size: 800_000, n: 1, fail: false });
+    await call("mutation", "big", { size: 850_000, n: 1, fail: false });
+    await call("mutation", "big", { size: 850_000, n: 1, fail: true });
+    for (const n of [9, 10, 11, 12, 13]) await call("mutation", "nested", { n });
+    await call("mutation", "patched");
+    await call("mutation", "around");
+    await clear();
+    await call("mutation", "big", { size: 1_000_000, n: 14, fail: false });
+    await call("query", "all");
+    await clear();
+    for (const n of [3000, 3300]) await call("query", "looks", { n });
+    await call("query", "large", { n: 13_000_000 });
+    await call("query", "large", { n: 14_000_000 });
+    await call("query", "given", { x: "x".repeat(14_000_000) });
+  },
 };

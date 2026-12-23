@@ -360,6 +360,7 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
         let wrong: Option<Fault> = try { check_return(tx, meta, t.about, v)?; .None } catch { e => .Some(refused_by(e)) }
         if wrong is .Some(e) { ran.result = .Err(e) }
     }
+    warn(mut ran, tx, f.call.args)
     ran
 }
 
@@ -566,7 +567,6 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         if !enter_job(mut tx, meta, mut c, call)? { return Settled { ran: Ran { result: .Err(refused("")) }, ts: begin, gone: true } }
         let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0 })?
         if ran.result is .Ok(_) { tx.fail_trials(mut c)? }
-        warn(mut ran, tx)
         if ran.result is .Ok(v) { leave_job(mut tx, meta, mut c, call, v, ran.logs, began)? }
         // Written down with the commit's timestamp still missing: the commit fills it in here too.
         if ran.result is .Ok(v) { remember(mut tx, call, if ran.text == "" { v.clone() } else { value_of(raw_of(ran.text) ?? .Null) ?? v.clone() }, ran.logs) }

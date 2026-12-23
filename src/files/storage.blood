@@ -188,6 +188,14 @@ priv fn add_file(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, compon
 const TRIES: u64 = 100
 priv fn too_busy() -> blod.StoreError { trouble("a change of files met with other changes too often") }
 
+/// What a mutation's log says when it stored almost as much as it may.
+pub fn nearly_full(u: blod.data.Usage) -> Vec<str> {
+    let out: Vec<str> = []
+    if blod.data.nearly("Many files stored by this mutation", u.files_written, MAX_FILES, "", "") is .Some(line) { out.push(line) }
+    if blod.data.nearly("Large total size of the files stored by this mutation", u.file_bytes_written, MAX_FILE_BYTES, " bytes", "") is .Some(line) { out.push(line) }
+    out
+}
+
 /// A transaction of the server's own.
 struct Step {
     tx: blod.data.Tx

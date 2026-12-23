@@ -20,6 +20,8 @@ const WINDOW_NS: u64 = 240_000_000_000
 const TICK_NS: u64 = 1_000_000_000
 const TICK_DEPLOYMENTS: u64 = 200
 const SWEEP_COMMITS: u64 = 200
+/// Each of these may cost several reads of a slow disk, and a statement has ten seconds.
+const SWEEP_KEYS: u64 = 1000
 const FILL_ROWS: u64 = 500
 const DROP_ROWS: u64 = 2000
 /// A pushed bundle that no metadata mentions after this long never will be.
@@ -397,19 +399,32 @@ priv fn sweep(mut c: Db, dep: u64, low: u64) -> bool needs { Io } fails { blod.S
     }
     let through = num(r, r.rows.len() - 1, 0)
     // Repeating any of these is harmless, and the log goes last.
-    let _ = query(mut c, "DELETE FROM idx i USING unnest($$2::int[], $$3::bytea[], $$4::bigint[]) AS u(x, k, s), $NEWEST_KEY WHERE i.dep = $$1 AND i.ix = u.x AND i.key = u.k AND i.ts <= n.ts AND (i.ts < n.ts OR n.gone)", keys.params(dep))?
-    let _ = query(mut c, "WITH d AS (DELETE FROM docs i USING unnest($$2::int[], $$3::bytea[], $$4::bigint[]) AS u(x, k, s), $NEWEST_DOC WHERE i.dep = $$1 AND i.tbl = u.x AND i.id = u.k AND i.ts <= n.ts AND (i.ts < n.ts OR n.gone) RETURNING i.body) $LET_GO", docs.params(dep))?
+    for part in keys.parts() { let _ = query(mut c, "DELETE FROM idx i USING unnest($$2::int[], $$3::bytea[], $$4::bigint[]) AS u(x, k, s), $NEWEST_KEY WHERE i.dep = $$1 AND i.ix = u.x AND i.key = u.k AND i.ts <= n.ts AND (i.ts < n.ts OR n.gone)", part.params(dep))? }
+    let few = docs.parts()
+    for part in few { let _ = query(mut c, "WITH d AS (DELETE FROM docs i USING unnest($$2::int[], $$3::bytea[], $$4::bigint[]) AS u(x, k, s), $NEWEST_DOC WHERE i.dep = $$1 AND i.tbl = u.x AND i.id = u.k AND i.ts <= n.ts AND (i.ts < n.ts OR n.gone) RETURNING i.body) $LET_GO", part.params(dep))? }
     if once {
         let id = bytea(chore_id("once", ""))
         let _ = query(mut c, "INSERT INTO docs SELECT $$1, 3, $$2, $$3::bigint + extract(epoch FROM clock_timestamp())::bigint, '{\"kind\":\"once\"}' WHERE NOT EXISTS (SELECT 1 FROM docs WHERE dep = $$1 AND tbl = 3 AND id = $$2) ON CONFLICT DO NOTHING", [int(dep), id, int(NO_SNAPSHOT + ONCE_PAUSE_S)])?
     }
-    let _ = query(mut c, "DELETE FROM search i USING unnest($$2::int[], $$3::bytea[], $$4::bigint[]) AS u(x, k, s) WHERE i.dep = $$1 AND i.id = u.k AND i.ts <= u.s AND (i.body IS NULL OR EXISTS (SELECT 1 FROM search n WHERE n.dep = $$1 AND n.id = u.k AND n.ix = i.ix AND n.ts > i.ts AND n.ts <= u.s))", docs.params(dep))?
+    for part in few { let _ = query(mut c, "DELETE FROM search i USING unnest($$2::int[], $$3::bytea[], $$4::bigint[]) AS u(x, k, s) WHERE i.dep = $$1 AND i.id = u.k AND i.ts <= u.s AND (i.body IS NULL OR EXISTS (SELECT 1 FROM search n WHERE n.dep = $$1 AND n.id = u.k AND n.ix = i.ix AND n.ts > i.ts AND n.ts <= u.s))", part.params(dep))? }
     let _ = query(mut c, "DELETE FROM commits WHERE dep = $$1 AND ts <= $$2", [int(dep), int(through)])?
     true
 }
 
 /// Keys, and when each was touched. The same key may come more than once.
 priv struct Touched { xs: Vec<u64>, keys: Vec<Vec<u8>>, ts: Vec<u64> }
+
+/// The same in pieces of at most `SWEEP_KEYS`.
+priv fn Touched.parts(t: Touched) -> Vec<Touched> {
+    let out: Vec<Touched> = []
+    let at = 0u64
+    while at < t.xs.len() {
+        let to = std.num.min(at + SWEEP_KEYS, t.xs.len())
+        out.push(Touched { xs: t.xs[at..to].to_vec(), keys: t.keys[at..to].to_vec(), ts: t.ts[at..to].to_vec() })
+        at = to
+    }
+    out
+}
 
 priv fn Touched.new() -> Touched { Touched { xs: [], keys: [], ts: [] } }
 

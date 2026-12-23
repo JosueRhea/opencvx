@@ -179,6 +179,8 @@ priv fn run(move config: Config, signals: std.sys.SignalWatcher, notice: u64) ne
         tasks.push_linear(fork { write_down(hub) })
         tasks.push_linear(fork { attend(hub) })
         failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows, signals, notice)?; .None } catch { e => .Some(e) }
+        // Without connections nobody was left to hear it from.
+        hub.stop()
         let patience = std.sys.Clock.now() + 5_000_000_000
         while hub.stopping.load(.SeqCst) && hub.busy() && std.sys.Clock.now() < patience { std.sys.Clock.sleep(std.time.millis(20)) }
         hub.jobs.close()

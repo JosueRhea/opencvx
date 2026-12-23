@@ -4,6 +4,7 @@ import { v } from "convex/values";
 const streamingFields = Object.fromEntries(Array.from({ length: 70 }, (_, i) => [`f${i}`, v.optional(v.number())]));
 
 export default defineSchema({
+  realLimits: defineTable({ k: v.number(), x: v.any() }).index("by_k", ["k"]),
   messages: defineTable({
     channel: v.string(),
     body: v.string(),
