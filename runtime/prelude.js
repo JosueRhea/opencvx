@@ -58,8 +58,10 @@
       if (!at) return null;
       where = `${at[0]}:${at[1]}:${at[2]}`;
     }
-    const fn = s.getFunctionName(), method = s.getMethodName();
-    const what = s.isConstructor() ? `new ${fn || "<anonymous>"}` : s.isToplevel() || s.isAsync() ? fn || "<anonymous>" : fn ? (method && !fn.endsWith("<computed>") ? `${fn} [as ${method}]` : fn) : "<anonymous>";
+    const fn = s.getFunctionName(), found = s.getMethodName();
+    // The reference's engine finds a method only under the function's own name.
+    const method = fn?.replace(/^[gs]et /, "") === found ? found : null;
+    const what = s.isConstructor() ? `new ${fn || "<anonymous>"}` : s.isToplevel() ? fn || "<anonymous>" : fn ? (method && !fn.endsWith("<computed>") ? `${fn} [as ${method}]` : fn) : "<anonymous>";
     return `${s.isAsync() ? "async " : ""}${what} (${where})`;
   };
   // `queryStream` returns before the server has looked at the query. If the query is wrong, the next

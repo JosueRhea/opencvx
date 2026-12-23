@@ -24,6 +24,16 @@ const later = async () => {
   await null;
   throw new Error("after await");
 };
+// Frames name the method, too, but only under the function's own name.
+class Slow {
+  async explode() { await later(); }
+  static async fail() { await later(); }
+  async ["comp" + "uted"]() { await later(); }
+  field = async () => { await later(); };
+  async outer() { await this.explode(); }
+}
+const renamed = { call: async function inner() { await later(); }, plain: async function () { await later(); }, arrow: async () => { await later(); }, now: function inner() { return deep(0); } };
+(Slow.prototype as any).alias = async function original() { await later(); };
 class Coded extends Error {
   code = 7;
   name = "CodedError";
@@ -36,6 +46,15 @@ const cases: Record<string, (ctx: any) => any> = {
   ctor: () => new Shape(true),
   deep: () => deep(12),
   later: () => later(),
+  asyncMethod: () => new Slow().outer(),
+  asyncStatic: () => Slow.fail(),
+  asyncComputed: () => (new Slow() as any).computed(),
+  asyncField: () => new Slow().field(),
+  asyncRenamed: () => renamed.call(),
+  renamed: () => renamed.now(),
+  asyncPlain: () => renamed.plain(),
+  asyncArrow: () => renamed.arrow(),
+  asyncAlias: () => (new Slow() as any).alias(),
   promiseAll: () => Promise.all([Promise.resolve(1), later()]),
   arrayCallback: () => [1].map(() => { throw new Error("in map"); }),
   jsonParse: () => JSON.parse("{bad"),
