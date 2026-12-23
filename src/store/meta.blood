@@ -160,6 +160,23 @@ pub fn index_key(fields: [str], doc: blod.Val) -> Vec<u8> {
     out.into_vec()
 }
 
+/// Where the key of a document has the commit's timestamp: where two timestamps make a difference.
+priv fn stamps(fields: [str], doc: Option<blod.Val>) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(d) = doc else { return out }
+    if !d.wants_commit_ts() { return out }
+    let a = index_key(fields, d.with_commit_ts(0))
+    let b = index_key(fields, d.with_commit_ts(-1))
+    let i = 0u64
+    while i < a.len() {
+        if a[i] == b[i] { i += 1 } else {
+            out.push(i)
+            i += 8
+        }
+    }
+    out
+}
+
 /// The index entries that `writes` add and remove.
 pub fn entries_of(m: Meta, writes: [blod.DocWrite]) -> Vec<Entry> {
     let out: Vec<Entry> = []
@@ -177,7 +194,7 @@ pub fn entries_of(m: Meta, writes: [blod.DocWrite]) -> Vec<Entry> {
                 let same = match new_key { .Some(k) => k == old_key, .None => false }
                 if !same { out.push(Entry { ix: x.ix, key: old_key, tablet: w.tablet, id: w.id, present: false }) }
             }
-            if new_key is .Some(k) { out.push(Entry { ix: x.ix, key: k.clone(), tablet: w.tablet, id: w.id, present: true }) }
+            if new_key is .Some(k) { out.push(Entry { ix: x.ix, key: k.clone(), tablet: w.tablet, id: w.id, present: true, stamps: stamps(x.fields, w.new) }) }
         }
     }
     out

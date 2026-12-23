@@ -322,7 +322,7 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64)
 
 priv fn outcome(result: Result<str, blod.UdfError>, logs: Vec<str>, ts: u64, reads: Vec<blod.KeyRange>, journal: Option<str>) -> blod.Outcome {
     let parsed: Result<blod.Val, blod.UdfError> = match result {
-        .Ok(s) => try { .Ok(blod.Val.parse(s)?) } catch { blod.BadValue { why } => .Err(failed("Function returned an invalid value: $why")) }
+        .Ok(s) => try { .Ok(blod.Val.parse(s.replace("{\"$$commitTs\":null}", blod.Val.Int(ts.to_i64()).json()))?) } catch { blod.BadValue { why } => .Err(failed("Function returned an invalid value: $why")) }
         .Err(e) => .Err(blod.UdfError { message: e.message.clone(), data: e.data.clone() })
     }
     blod.Outcome { result: parsed, logs: logs.clone(), ts, reads: reads.clone(), journal: journal.clone() }

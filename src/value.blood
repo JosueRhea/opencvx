@@ -75,6 +75,33 @@ pub fn Val.is_commit_ts(v: Val) -> bool {
     match v { .Obj(fields) => fields.len() == 1 && fields[0].key == "$$commitTs", _ => false }
 }
 
+/// Whether a commit has anything to fill in.
+pub fn Val.wants_commit_ts(v: Val) -> bool {
+    match v {
+        .List(items) => { for x in items { if x.wants_commit_ts() { return true } }; false }
+        .Obj(fields) => { for f in fields { if f.val.wants_commit_ts() { return true } }; v.is_commit_ts() }
+        _ => false
+    }
+}
+
+/// `v` as it is once `ts` is known.
+pub fn Val.with_commit_ts(v: Val, ts: i64) -> Val {
+    match v {
+        .List(items) => {
+            let out: Vec<Val> = []
+            for x in items { out.push(x.with_commit_ts(ts)) }
+            .List(out)
+        }
+        .Obj(fields) => {
+            if v.is_commit_ts() { return .Int(ts) }
+            let out: Vec<Field> = []
+            for f in fields { out.push(Field { key: f.key.clone(), val: f.val.with_commit_ts(ts) }) }
+            .Obj(out)
+        }
+        _ => v.clone()
+    }
+}
+
 pub fn Val.as_str(v: Val) -> Option<view str> { if v is .Str(s) { .Some(s) } else { .None } }
 
 pub fn Val.kind_name(v: Val) -> str {

@@ -55,7 +55,7 @@ export const scenarios = {
       { query: scan({ operators: Array(257).fill({ limit: 1 }) }) },
       { query: scan({ source: { type: "IndexRange", indexName: "dataDocs", range: [], order: null } }) }, { query: scan({ source: { type: "IndexRange", indexName: "dataDocs.a.b", range: [], order: null } }) }, { query: scan({ source: { type: "IndexRange", indexName: "dataDocs.b-d", range: [], order: null } }) },
       { query: scan({ source: { type: "IndexRange", indexName: "dataDocs.by_k", range: [{ type: "Between", fieldPath: "k", value: 1 }], order: null } }) }, { query: scan({ source: { type: "IndexRange", indexName: "dataDocs.by_k", range: [{ type: "Eq", fieldPath: "k..x", value: 1 }], order: null } }) }]
-      .map((a) => ["syncsys", "1.0/queryStream", J(a)]));
+      .map((a) => ["stream", J(a)]));
     await steps(t, "stream next", [["sys", "1.0/queryStreamNext", "{}"], ["sys", "1.0/queryStreamNext", J({ queryId: 99999 })], ["syncsys", "1.0/queryCleanup", J({ queryId: 99999 })], ["syncsys", "1.0/queryCleanup", "{}"]]);
     await steps(t, "page", [{}, { query: scan(), cursor: null, pageSize: -1 }, { query: scan(), cursor: null, pageSize: 1.5 }, { query: scan(), cursor: 5, pageSize: 1 }, { query: scan(), cursor: null, pageSize: 1, maximumRowsRead: 0 }, { query: scan(), cursor: null, pageSize: 1, maximumBytesRead: 0 }, { query: scan(), cursor: null, pageSize: 32001 }]
       .map((a) => ["sys", "1.0/queryPage", J(a)]));

@@ -48,6 +48,9 @@ const run = async (ctx: any, steps: any[]) => {
     metrics: () => ctx.meta.getTransactionMetrics(),
     sys: (op, args) => Convex.asyncSyscall(op, args).then((r: string) => JSON.parse(r)),
     syncsys: (op, args) => JSON.parse(Convex.syscall(op, args)),
+    // Reads one row of a raw query. Whether a bad query is refused when it is made or when it is
+    // first read is not something the convex package lets anyone see: it does both at once.
+    stream: async (args) => JSON.parse(await Convex.asyncSyscall("1.0/queryStreamNext", Convex.syscall("1.0/queryStream", args))),
     nestedM: (steps) => ctx.runMutation(internal.data.inner, { steps }),
     nestedQ: (steps) => ctx.runQuery(internal.data.innerQ, { steps }),
     now: () => Date.now(),

@@ -30,6 +30,17 @@ pub struct Entry {
     pub tablet: u32
     pub id: blod.DocId
     pub present: bool
+    /// Where the timestamp of the commit belongs in `key`: the places of eight bytes each.
+    pub stamps: Vec<u64> = []
+}
+
+/// Fills in the timestamp of the commit.
+pub fn Entry.stamp(mut e: Entry, ts: u64) {
+    if e.stamps.len() == 0 { return }
+    let field = std.bytes.Bytes.new()
+    blod.push_key(mut field, .Some(blod.Val.Int(ts.to_i64())))
+    let bytes = field.into_vec()
+    for at in e.stamps { for i in 0..8u64 { e.key[at + i] = bytes[1 + i] } }
 }
 
 pub fn unavailable(e: pg.Error) -> blod.StoreError { blod.StoreError { why: "$e", unknown: false } }
@@ -249,13 +260,15 @@ priv fn commit_open(mut c: Db, txn: blod.Txn, entries: [Entry], wall_ns: u64, to
         }
     }
     let ts = std.num.max(last + 1, wall_ns)
+    let entries: Vec<Entry> = entries.to_vec()
+    for e in mut entries { e.stamp(ts) }
     let tablets: Vec<u64> = []
     let ids: Vec<Vec<u8>> = []
     let bodies: Vec<Option<str>> = []
     for w in txn.writes {
         tablets.push(w.tablet.to_u64())
         ids.push(w.id.raw[0..16].to_vec())
-        bodies.push(match w.new { .Some(v) => .Some(v.json()), .None => .None })
+        bodies.push(match w.new { .Some(v) => .Some(if v.wants_commit_ts() { v.with_commit_ts(ts.to_i64()).json() } else { v.json() }), .None => .None })
     }
     let _ = run(mut c, "INSERT INTO docs SELECT $$1, t, i, $$2, b FROM unnest($$3::int[], $$4::bytea[], $$5::text[]) AS u(t, i, b)", [int(txn.dep), int(ts), ints(tablets), byteas(ids), pg.Param.text(pg.encode_text_array(bodies))])?
     let ixs: Vec<u64> = []
