@@ -161,8 +161,8 @@ priv fn place_of(f: blod.Val) -> u64 {
 }
 
 /// The functions of a component in the order of their places in the source.
-priv fn functions_of(comp: blod.Val) -> Vec<blod.Field> {
-    let all = fields(comp, "functions")
+priv fn functions_of(comp: blod.Val, module: str) -> Vec<blod.Field> {
+    let all = match comp.field("functions") { .Some(xs) => xs.starting("$module:"), .None => [] }
     all.sort_by({ a, b =>
         let (x, y) = (place_of(a.val), place_of(b.val))
         if x == y { a.key.cmp(b.key) } else { x.cmp(y) }
@@ -173,8 +173,7 @@ priv fn functions_of(comp: blod.Val) -> Vec<blod.Field> {
 /// Every function and route of the module `path`, or of all modules.
 priv fn api_entries(comp: blod.Val, path: str, parse: bool) -> Vec<blod.Val> {
     let out: Vec<blod.Val> = []
-    for f in functions_of(comp) {
-        if !f.key.starts_with("$path:") { continue }
+    for f in functions_of(comp, path) {
         let args = or_any(at(f.val, ["args"]))
         let returns = or_any(at(f.val, ["returns"]))
         out.push(jo([
@@ -230,8 +229,8 @@ priv fn module_list(comp: blod.Val) -> blod.Val {
     let in_node = blod.store.strings(at(comp, ["node"]), "modules")
     for m in listed_modules(comp) {
         let functions: Vec<blod.Val> = []
-        for f in functions_of(comp) {
-            if f.key.starts_with("$m:") { functions.push(jo_some([("name", js(f.key[m.len() + 1..].clone())), ("lineno", line_of(f.val)), ("udfType", at(f.val, ["kind"])), ("visibility", visibility(f.val))])) }
+        for f in functions_of(comp, m) {
+            functions.push(jo_some([("name", js(f.key[m.len() + 1..].clone())), ("lineno", line_of(f.val)), ("udfType", at(f.val, ["kind"])), ("visibility", visibility(f.val))]))
         }
         if m == "http.js" {
             for r in items(comp, "httpRoutes") {

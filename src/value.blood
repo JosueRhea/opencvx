@@ -29,6 +29,45 @@ const MAX_NESTING: u64 = 64
 
 pub fn Val.empty_obj() -> Val { .Obj([]) }
 
+/// Where the field `key` is among sorted fields, or would be. The body of a request keeps the order in which it was
+/// written, so this is only for documents.
+priv fn place_in(fields: [Field], key: str) -> u64 {
+    let (lo, hi) = (0u64, fields.len())
+    while lo < hi {
+        let mid = (lo + hi) / 2
+        if fields[mid].key.cmp(key) is .Less { lo = mid + 1 } else { hi = mid }
+    }
+    lo
+}
+
+/// The fields of an object, and the items of a list. To match on what `field` returns would copy all of them.
+pub fn Val.entries(v: Val) -> Option<view Vec<Field>> { match v { .Obj(fields) => .Some(fields), _ => .None } }
+pub fn Val.items(v: Val) -> Option<view Vec<Val>> { match v { .List(items) => .Some(items), _ => .None } }
+
+/// The fields of a document's object whose names start with `start`.
+pub fn Val.starting(v: Val, start: str) -> Vec<Field> {
+    let out: Vec<Field> = []
+    match v {
+        .Obj(fields) => {
+            let i = place_in(fields, start)
+            while i < fields.len() && fields[i].key.starts_with(start) { out.push(fields[i].clone()); i += 1 }
+        }
+        _ => ()
+    }
+    out
+}
+
+/// The field `key` of an object in a document. The metadata has objects with thousands of fields.
+pub fn Val.member(v: Val, key: str) -> Option<view Val> {
+    match v {
+        .Obj(fields) => {
+            let i = place_in(fields, key)
+            if i < fields.len() && fields[i].key == key { .Some(fields[i].val) } else { .None }
+        }
+        _ => .None
+    }
+}
+
 /// The field `key` of an object.
 pub fn Val.field(v: Val, key: str) -> Option<view Val> {
     match v {

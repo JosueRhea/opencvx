@@ -135,13 +135,13 @@ pub fn flag_of(v: blod.Val, key: str) -> bool {
 
 pub fn Meta.read(dep: u64, raw: blod.Val, ts: u64) -> Meta {
     let components: Vec<Component> = []
-    if raw.field("components") is .Some(cs) && cs is .Obj(fields) {
-        for f in fields {
+    if raw.field("components") is .Some(cs) && cs.entries() is .Some(fields) {
+        for i in 0..fields.len() {
             let tables: Vec<Table> = []
-            if f.val.field("tables") is .Some(all) && all is .Obj(all) {
-                for t in all { tables.push(read_table(t.key, t.val)) }
+            if fields[i].val.field("tables") is .Some(all) && all.entries() is .Some(all) {
+                for j in 0..all.len() { tables.push(read_table(all[j].key, all[j].val)) }
             }
-            components.push(Component { path: f.key.clone(), bundle: text_of(f.val, "bundle"), tables })
+            components.push(Component { path: fields[i].key.clone(), bundle: text_of(fields[i].val, "bundle"), tables })
         }
     }
     Meta { dep, ts, raw: raw.clone(), components }
@@ -170,8 +170,8 @@ priv fn read_table(name: str, v: blod.Val) -> Table {
 
 pub fn strings(v: blod.Val, key: str) -> Vec<str> {
     let out: Vec<str> = []
-    if v.field(key) is .Some(xs) && xs is .List(xs) {
-        for x in xs { if x is .Str(s) { out.push(s.clone()) } }
+    if v.field(key) is .Some(xs) && xs.items() is .Some(xs) {
+        for i in 0..xs.len() { if xs[i].as_str() is .Some(s) { out.push(s.to_owned()) } }
     }
     out
 }

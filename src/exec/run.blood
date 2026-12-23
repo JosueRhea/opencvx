@@ -122,7 +122,7 @@ priv fn resolve(m: blod.store.Meta, call: blod.Call) -> Target fails { Fault } {
     let about: blod.Val = .Null
     if call.kind is .HttpAction { if component.field("httpRoutes") is .None { fail refused(missing) } } else {
         let .Some(fs) = component.field("functions") else { fail refused(missing) }
-        let .Some(f) = fs.field("$path:$name") else { fail refused(missing) }
+        let .Some(f) = fs.member("$path:$name") else { fail refused(missing) }
         if !call.allow_internal && !blod.store.flag_of(f, "public") { fail refused(missing) }
         let kind = blod.store.text_of(f, "kind")
         if kind != kind_word(call.kind) { fail refused("Trying to execute $path:$name as ${kind_word(call.kind)}, but it is defined as $kind.") }
