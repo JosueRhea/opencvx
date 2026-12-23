@@ -156,6 +156,13 @@ priv fn known_to(n: Node, dep: u64, after: u64) -> u64 {
     }
 }
 
+/// Deployments whose recent commits this node has seen, up to a page of them.
+priv fn busy(n: Node) -> Vec<u64> {
+    let out: Vec<u64> = []
+    n.logs.with_mutex { mut all => all.of.for_each({ dep, l => if l.entries.len() > 0 && out.len() < TICK_DEPLOYMENTS { out.push(dep) } }) }
+    out
+}
+
 /// Remembers `rows`, which are all commits after `after` and up to `upto`.
 priv fn learn(n: Node, dep: u64, after: u64, upto: u64, move rows: Vec<LogEntry>) {
     n.logs.with_mutex { mut all => add_rows(mut all, dep, after, upto, rows) }
