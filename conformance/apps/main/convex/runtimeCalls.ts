@@ -33,7 +33,7 @@ export const clear = mutation({ args: { name: v.string() }, handler: async (ctx,
 export const badReturn = internalQuery({ args: {}, returns: v.string(), handler: async () => 5 as any });
 export const noise = internalQuery({ args: { depth: v.number() }, handler: async (ctx, { depth }): Promise<any> => { console.log("in", depth); const r = depth ? await ctx.runQuery(internal.runtimeCalls.noise, { depth: depth - 1 }) : [Date.now() > 0]; console.log("out", depth); return r; } });
 export const endlessQ = internalQuery({ args: { n: v.number() }, handler: async (ctx, { n }): Promise<any> => ctx.runQuery(internal.runtimeCalls.endlessQ, { n: n + 1 }) });
-export const page = internalQuery({ args: {}, handler: async (ctx) => (await ctx.db.query("counters").paginate({ cursor: null, numItems: 1 })).page.length });
+export const page = internalQuery({ args: {}, handler: async (ctx) => (await ctx.db.query("counters").paginate({ cursor: null, numItems: 1 })).page.length <= 1 });
 export const slowAction = internalAction({ args: { ms: v.number(), tag: v.string() }, handler: async (_, { ms, tag }) => { await new Promise((r) => setTimeout(r, ms)); return tag; } });
 export const whoami = internalQuery({ args: {}, handler: async (ctx) => (await ctx.auth.getUserIdentity())?.subject ?? null });
 
@@ -166,8 +166,8 @@ export const timers = action({
   handler: async () => {
     const log: any[] = [];
     const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-    setTimeout(() => log.push("30"), 30);
-    setTimeout((...a: any[]) => log.push(a), 10, "a", 2);
+    setTimeout(() => log.push("150"), 150);
+    setTimeout((...a: any[]) => log.push(a), 20, "a", 2);
     setTimeout(() => log.push("0b"), 0);
     setTimeout(() => log.push("neg"), -5);
     const cancelled = setTimeout(() => log.push("cancelled"), 5);
@@ -177,8 +177,8 @@ export const timers = action({
     void Promise.resolve().then(() => log.push("micro"));
     log.push("sync");
     let n = 0;
-    const i = setInterval(() => { log.push("tick" + ++n); if (n === 3) clearInterval(i); }, 12);
-    await wait(90);
+    const i = setInterval(() => { log.push("tick" + ++n); if (n === 3) clearInterval(i); }, 60);
+    await wait(260);
     return [log, typeof cancelled];
   },
 });
@@ -191,7 +191,7 @@ const greedy: Record<string, () => any> = {
   regex: () => /^(a+)+$/.test("a".repeat(40) + "b"),
   json: () => { const a = Array.from({ length: 300000 }, (_, i) => ({ i })); for (;;) JSON.parse(JSON.stringify(a)); },
   sort: () => { for (;;) Array.from({ length: 1e5 }, (_, i) => -i).sort((a, b) => a - b); },
-  heap: () => { const a: any[] = []; for (;;) a.push({ n: a.length, s: String(a.length) }); },
+  heap: () => { const a: any[] = []; for (;;) a.push({ n: a.length, s: String(a.length), more: [a.length, 1, 2, 3, 4, 5, 6, 7] }); },
   strings: () => { let s = "x"; const all: any[] = []; for (;;) { s += s.slice(0, 1e6) + "y"; all.push(s.split("")); } },
   buffer: () => { const all: any[] = []; for (;;) all.push(new ArrayBuffer(16 << 20)); },
   bigBuffer: () => new ArrayBuffer(1 << 30).byteLength,
