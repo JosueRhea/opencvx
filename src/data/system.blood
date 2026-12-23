@@ -82,7 +82,7 @@ priv fn checked(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: s
     let path = component_path(meta, id)
     let outside = tx.component.clone()
     if path is .Some(p) { tx.component = p.clone() }
-    try { fit(tx, meta, is, a, false)? } catch { u => fail refuse(u.text()) }
+    try { fit(tx, meta, is, a, false)? } catch { u => fail refuse("${u.text()}\n") }
     if id != "" && path is .None {
         let _ = try { decode_id(id)? } catch { blod.BadValue { why } => fail refuse("$NOT_A_COMPONENT$why") }
         fail refuse("Component $id not found")

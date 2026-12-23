@@ -197,6 +197,8 @@ priv fn check_checks(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails {
     assert unchecked(mut c, dep)?.len() == 0
     let _ = push_meta(mut c, dep, ON_TRIAL)?
     assert unchecked(mut c, dep)? == ["r1"]
+    // Many chores that must wait do not keep the check from its turn.
+    let _ = query(mut c, "INSERT INTO docs SELECT $$1, 3, decode(lpad(to_hex(n), 32, '0'), 'hex'), (SELECT last_ts FROM deployments WHERE id = $$1), '{\"kind\":\"drop_ids\",\"tablet\":999999}' FROM generate_series(1, 150) n", [int(dep)])?
     assert tick(mut c)? == [dep]
     // It keeps no old version alive, and lasts until somebody says it is done.
     let _ = housekeep(mut c, dep, 0, std.u64.MAX)?

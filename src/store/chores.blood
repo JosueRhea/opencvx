@@ -300,13 +300,17 @@ pub fn fillings(mut c: Db, dep: u64) -> Vec<(u64, u64)> needs { Io } fails { blo
     out
 }
 
+/// The chores that something can be done about now. Those that only wait must not count towards the
+/// limit: a hundred dropped tables wait for the whole window, and nothing else would get its turn.
+const WORTH_DOING: str = "SELECT id, ts, body, now_ms FROM docs, (SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS now_ms) t WHERE dep = $$1 AND tbl = 3 AND CASE body::json->>'kind' WHEN 'fill' THEN true WHEN 'check' THEN ts = $$3 WHEN 'once' THEN ts <= $$4::bigint + now_ms / 1000 WHEN 'pin' THEN (body::json->>'until')::numeric < now_ms WHEN 'bundle' THEN ts <= $$2 OR ts = $$4 AND (body::json->>'until')::numeric < now_ms ELSE ts <= $$2 END ORDER BY ts, id LIMIT 100"
+
 /// Everything there is to do for one deployment, until `stop`. True when nothing was left.
 pub fn housekeep(mut c: Db, dep: u64, window_ns: u64, stop: u64) -> bool needs { Io } fails { blod.StoreError } {
     let low = raise_floor(mut c, dep, window_ns)?
     let done = true
     let trouble: Option<blod.StoreError> = .None
     while sweep(mut c, dep, low)? { if std.sys.Clock.now() > stop { return false } }
-    let r = query(mut c, "SELECT id, ts, body, (extract(epoch FROM clock_timestamp()) * 1000)::bigint FROM docs WHERE dep = $$1 AND tbl = 3 ORDER BY ts, id LIMIT 100", [int(dep)])?
+    let r = query(mut c, WORTH_DOING, [int(dep), int(low), int(CHECKS), int(NO_SNAPSHOT)])?
     for i in 0..r.rows.len() {
         let text = cell(r, i, 2)
         let x = Chore { id: bytes_of(r, i, 0), at: num(r, i, 1), body: parse_doc(text)?, text }
