@@ -15,12 +15,12 @@ export function postgres(data, port) {
   const running = () => { try { run("pg_ctl", "-D", data, "status"); return true; } catch { return false; } };
   return {
     url: `postgres://blod@127.0.0.1:${port}`,
-    start() {
+    start(options = "") {
       if (!fs.existsSync(path.join(data, "PG_VERSION"))) {
         fs.mkdirSync(data, { recursive: true });
         run("initdb", "-D", data, "-U", "blod", "-A", "trust", "-E", "UTF8", "--locale=C");
       }
-      if (!running()) run("pg_ctl", "-D", data, "-w", "-l", path.join(data, "server.log"), "-o", `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c max_connections=1000`, "start");
+      if (!running()) run("pg_ctl", "-D", data, "-w", "-l", path.join(data, "server.log"), "-o", `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c max_connections=1000 ${options}`, "start");
     },
     stop() { if (running()) run("pg_ctl", "-D", data, "-w", "-m", "fast", "stop"); },
     remove() { this.stop(); fs.rmSync(data, { recursive: true, force: true }); },
