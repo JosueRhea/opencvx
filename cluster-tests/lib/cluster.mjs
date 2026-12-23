@@ -6,11 +6,12 @@ import path from "node:path";
 import pg from "pg";
 import { ROOT, track, waitFor } from "../../conformance/lib/targets.mjs";
 import { freePorts } from "../../conformance/lib/proxy.mjs";
+import { ours } from "./pg.mjs";
 import { balancer } from "./balancer.mjs";
 
 const here = path.resolve(import.meta.dirname, "..");
 export const BIN = process.env.BLOD_BIN ?? path.join(here, "../bin/blod");
-export const PG = process.env.BLOD_PG ?? "postgres://blod@127.0.0.1:54329";
+export const PG = process.env.BLOD_PG ?? ours().url;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const until = async (f, ms = 10000, step = 10) => {
   for (const end = Date.now() + ms; ; await sleep(step)) {
@@ -106,7 +107,7 @@ export async function deploy(url, key, app = path.join(here, "app")) {
 export async function call(url, kind, path, args = {}, { key, ms = 30000 } = {}) {
   const headers = { "content-type": "application/json" };
   if (key) headers.authorization = `Convex ${key}`;
-  const r = await fetch(`${url}/api/${kind}`, { method: "POST", headers, body: JSON.stringify({ path, args, format: "json" }), signal: AbortSignal.timeout(ms) });
+  const r = await fetch(`${url}/api/${kind}`, { method: "POST", headers, body: JSON.stringify({ path, args, format: "json" }), signal: AbortSignal.timeout(ms) }).catch((e) => { throw new Error(`${e.message}: ${e.cause?.code ?? e.cause?.message ?? ""}`); });
   const text = await r.text();
   if (r.status !== 200) throw Object.assign(new Error(`${r.status} ${text.slice(0, 300)}`), { status: r.status });
   const v = JSON.parse(text);

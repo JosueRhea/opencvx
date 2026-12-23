@@ -4,6 +4,7 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import { ours } from "./lib/pg.mjs";
 
 const here = import.meta.dirname;
 try { fs.symlinkSync("../conformance/node_modules", path.join(here, "node_modules")); } catch (e) { if (e.code !== "EEXIST") throw e; }
@@ -11,6 +12,11 @@ const all = fs.readdirSync(path.join(here, "tests")).filter((f) => f.endsWith(".
 const asked = process.argv.slice(2).filter((a) => !a.startsWith("-"));
 const flags = process.argv.slice(2).filter((a) => a.startsWith("-"));
 for (const n of asked) if (!all.includes(n)) { console.error(`no test ${n}; there are: ${all.join(", ")}`); process.exit(2); }
+if (!process.env.BLOD_PG) {
+  const pg = ours();
+  pg.start();
+  process.env.BLOD_PG = pg.url;
+}
 const bad = [];
 for (const name of asked.length ? asked : all) {
   const t0 = Date.now();

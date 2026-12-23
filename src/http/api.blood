@@ -25,9 +25,16 @@ pub fn may_refuse(r: blod.net.Request) -> bool { match route_of(r) { .Some(route
 /// Tells a client that its deployment has too much to do: `most` things at once are allowed.
 pub fn refuse_busy(hub: blod.Hub, r: blod.net.Request, most: u64) {
     let what = if r.site || r.path().starts_with("/http/") { "HTTP actions" } else if r.path().starts_with("/api/mutation") { "mutations" } else if r.path().starts_with("/api/query") { "queries" } else { "actions" }
-    let a = failure(blod.ApiError { status: 429, code: "TooManyConcurrentRequests", message: "Too many concurrent requests. Your backend is limited to $most concurrent $what. If you need more resources, please contact support." })
+    let a = busy(most, what)
     if !r.site { add_cors(mut a.head, r) }
     send(hub, r.conn, a)
+}
+
+/// The same for the HTTP action that would have answered `conn`.
+pub fn refuse_site(hub: blod.Hub, conn: u64, most: u64) { send(hub, conn, busy(most, "HTTP actions")) }
+
+priv fn busy(most: u64, what: str) -> Answer {
+    failure(blod.ApiError { status: 429, code: "TooManyConcurrentRequests", message: "Too many concurrent requests. Your backend is limited to $most concurrent $what. If you need more resources, please contact support." })
 }
 
 /// Answers one request. A request that called an action comes twice: the second time with what

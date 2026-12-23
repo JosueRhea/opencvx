@@ -1,12 +1,13 @@
 // One deployment makes all the noise it can; how does another one fare on the same node?
 // `--only=burn,waits` picks kinds of noise, `--seconds=N` sets how long each lasts.
+import { fork } from "node:child_process";
 import { Client } from "../lib/client.mjs";
 import { startCluster, deploy, call, sleep, until, quantile, load } from "../lib/cluster.mjs";
 
 const now = () => performance.now();
 
 export default async (t, flag) => {
-  const seconds = +flag("seconds", 5), only = flag("only")?.split(",");
+  const seconds = +flag("seconds", 3), only = flag("only")?.split(",");
   const c = await startCluster({ nodes: 1, workers: 4, deployments: ["quiet", "noisy"] });
   const Q = c.of("quiet"), N = c.of("noisy");
   try {
@@ -36,38 +37,15 @@ export default async (t, flag) => {
     const calm = await light(seconds * 1000);
     t.say(`alone, p50/p99 in ms: ${show(calm)}; load ${load()}`);
 
-    const told = {};
-    let on = true;
-    const many = (n, f) => Array.from({ length: n }, async (_, i) => { while (on) try { await f(i); told.ok = (told.ok ?? 0) + 1; } catch (e) { const why = e.message.split("\n").slice(0, 2).join(" ").replace(/\[Request.*?\] /, "").slice(0, 120); told[why] = (told[why] ?? 0) + 1; await sleep(20); } });
-    const noises = {
-      burn: () => many(100, () => call(N, "query", "work:burn", { ms: 500, salt: Math.random() })),
-      burnWrites: () => many(60, () => call(N, "mutation", "work:burnThenPut", { ms: 300, box: "x" })),
-      burnActions: () => many(60, () => call(N, "action", "work:burnAction", { ms: 1500 })),
-      waits: () => many(1500, () => call(N, "action", "work:wait", { ms: 3000 })),
-      floods: () => many(12, () => call(N, "mutation", "work:flood", { box: `f${Math.random()}`, rows: 4000, size: 500 })),
-      sessions: () => {
-        const all = Array.from({ length: 2000 }, (_, i) => { const s = new Client(N); s.watch("work:list", { box: "crowd" }); return s; });
-        const writes = many(8, (i) => call(N, "mutation", "work:poke", { box: "crowd", body: Math.random() }));
-        return [...writes, (async () => { while (on) await sleep(50); for (const s of all) s.close(); })()];
-      },
-      // 100,000 commits that a new subscription, a commit and housekeeping all have to deal with.
-      log: () => {
-        const go = (async () => {
-          await c.sql(`WITH d AS (UPDATE deployments SET last_ts = last_ts + 1000000 WHERE name = 'noisy' RETURNING id, last_ts) INSERT INTO commits SELECT id, last_ts - 1000000 + n * 10, gen_random_uuid(), decode(repeat('00', 200), 'hex') FROM d, generate_series(1, 100000) n`);
-        })();
-        return [go, ...many(20, () => call(N, "mutation", "work:poke", { box: "log", body: Math.random() }))];
-      },
-    };
-    for (const [name, start] of Object.entries(noises)) {
+    for (const name of ["burn", "burnWrites", "burnActions", "waits", "floods", "sessions", "log"]) {
       if (only && !only.includes(name)) continue;
-      for (const k of Object.keys(told)) delete told[k];
-      on = true;
-      const running = start();
-      await sleep(1500);
+      const noise = fork(new URL("../lib/noise.mjs", import.meta.url), [name, N]);
+      // 100,000 commits that a new subscription, a commit and housekeeping all have to deal with.
+      if (name === "log") await c.sql(`WITH d AS (UPDATE deployments SET last_ts = last_ts + 1000000 WHERE name = 'noisy' RETURNING id, last_ts) INSERT INTO commits SELECT id, last_ts - 1000000 + n * 10, gen_random_uuid(), decode(repeat('00', 200), 'hex') FROM d, generate_series(1, 100000) n`);
+      await sleep(2500);
       const r = await light(seconds * 1000);
-      on = false;
-      const { cpu, mb } = c.nodes[0].usage();
-      await Promise.all(running);
+      const { mb } = c.nodes[0].usage();
+      const told = await new Promise((done) => { noise.once("message", done); noise.once("exit", () => done("it died")); noise.send("stop"); });
       t.say(`${name}: ${show(r)}; load ${load()}; ${mb} MB; the noisy one was told ${JSON.stringify(told)}`);
       const worst = Math.max(...Object.values(r.took).map((xs) => quantile(xs, 0.99)));
       t.check(`under ${name} the quiet one is served`, r.failed.length === 0 && worst < 250, `p99 ${worst.toFixed(0)} ms ${r.failed.length ? `${r.failed.length} failed: ${r.failed[0]}` : ""}`);

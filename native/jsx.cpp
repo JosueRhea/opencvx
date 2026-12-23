@@ -1868,8 +1868,9 @@ int32_t call(Runner* r, const char* name, int argc, Local<Value>* argv) {
 
 // All isolates share 128 MB for native code and 4 GB for their heaps, and V8 ends the process when
 // either is full. A thread inside V8 can add its isolate's limit at most, so what the many isolates
-// hold that only wait has to stay well below.
-constexpr size_t kMaxCode = 80 << 20, kMuchCode = 32 << 20, kMaxCodeOfOne = 32 << 20, kMaxMemory = size_t{1} << 30, kSmall = 8 << 20;
+// hold that only wait has to stay well below. From `kMaxMemory` on, no more of those begin and
+// action.blood ends one of whoever holds the most. An isolate dies here only when that did not help.
+constexpr size_t kMaxCode = 80 << 20, kMuchCode = 32 << 20, kMaxCodeOfOne = 32 << 20, kMaxMemory = size_t{1} << 30, kTooMuchMemory = kMaxMemory * 3 / 2, kSmall = 8 << 20;
 std::atomic<size_t> g_code{0}, g_memory{0};
 
 void count(Runner* r, size_t code, size_t memory) {
@@ -1897,7 +1898,7 @@ bool affordable(Runner* r) {
     r->iso->LowMemoryNotification();
     code = stock();
   }
-  return code <= kMaxCodeOfOne && (g_memory <= kMaxMemory || r->memory <= kSmall);
+  return code <= kMaxCodeOfOne && (g_memory <= kTooMuchMemory || r->memory <= kSmall);
 }
 
 int32_t visit(Runner* r, const char* name, int64_t kind, int64_t id, const std::string& text, const std::string* bytes) {
@@ -2120,8 +2121,11 @@ void jsx_free(int64_t h) {
   delete r;
 }
 
-// Whether another run that may wait for long can begin.
-int32_t jsx_room() { return g_code < kMaxCode && g_memory < kMaxMemory; }
+// Whether there is room for the native code of another run that may wait for long.
+int32_t jsx_room() { return g_code < kMaxCode; }
+
+// The bytes an isolate holds, or without one: whether all together hold too much.
+uint64_t jsx_held(int64_t h) { return h ? reinterpret_cast<Runner*>(h)->memory : g_memory >= kMaxMemory; }
 
 // Starts a run in a fresh context. `cpu_ms` is the JavaScript CPU budget of the whole run. `tag`,
 // unless 0, is what jsx_ready reports when something arrives for it.
