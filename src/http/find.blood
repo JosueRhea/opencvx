@@ -48,7 +48,7 @@ priv fn authority(url: str) -> str {
 
 /// The host of `HOST:PORT`.
 priv fn host_of(s: str) -> str {
-    let host: str = s.clone().ascii_lower_str()
+    let host = s.ascii_lower_str()
     let port = host.rfind(":") ?? return host
     host[0..port].clone()
 }
@@ -64,7 +64,7 @@ priv fn name_of(hub: blod.Hub, r: blod.net.Request, key: Option<str>) -> str {
 /// The deployment `r` is for, as far as this node knows without asking: 0 if it does not. This only
 /// chooses the line in which the request waits.
 pub fn line_of(hub: blod.Hub, r: blod.net.Request) -> u64 {
-    let key = try { token_of(r)?.key() } catch { _ => .None }
+    let key = try { token_of(r)?.key() } catch { blod.ApiError { .. } => .None }
     let name = name_of(hub, r, key)
     hub.names.with({ mut all => all.get_cloned(name) }) ?? 0
 }

@@ -169,8 +169,8 @@ priv fn leave(hub: blod.Hub, id: u64) needs { std.sys.Clock } {
 priv fn park(a: std.sync.Mutex<Acts>, move p: Parked, now: u64) -> Option<Parked> {
     let held: Option<Parked> = .Some(p)
     a.with({ mut h => {
-        let ok = h.parked.len() < MAX_PARKED && (match held { .Some(p) => p.until > now, .None => false })
-        if ok && std.mem.replace(mut held, .None) is .Some(p) { h.parked.push(p) }
+        let ok = h.parked.len() < MAX_PARKED && (match held { .Some(x) => x.until > now, .None => false })
+        if ok && std.mem.replace(mut held, .None) is .Some(x) { h.parked.push(x) }
     } })
     held
 }

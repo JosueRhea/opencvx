@@ -56,9 +56,9 @@ priv fn manage(mut c: blod.store.Db, what: str, name: str) -> Result<u8, StoreEr
             loop {
                 let page = blod.cluster.list(mut c, after)?
                 if page.len() == 0 { return .Ok(0) }
-                for (name, paused) in page {
-                    say("$name${if paused { "\tpaused" } else { "" }}")
-                    after = name.clone()
+                for (each, paused) in page {
+                    say("$each${if paused { "\tpaused" } else { "" }}")
+                    after = each.clone()
                 }
             }
         }
@@ -107,7 +107,7 @@ priv fn await_database(db: str, signals: std.sys.SignalWatcher) -> bool needs { 
 }
 
 /// Runs a node until its sockets fail or it is told to stop.
-priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { StoreError, std.sys.IoError } {
+priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     // Before the threads begin: on Linux they inherit from this one that signals are read, not obeyed.
     let signals = std.sys.Signals.open([.Term, .Int])?
     let r: Result<(), std.sys.IoError> = try { .Ok(if await_database(config.db, signals)? { run(config, signals)? }) } catch { e => .Err(e) }

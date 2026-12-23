@@ -254,7 +254,7 @@ priv fn sent_for(method: str, site: bool, http10: bool, move answers: Vec<Out>) 
     let c = blank()
     c.id = 7
     c.site = site
-    let room = Room { now: 0, date: "D", held: 0, stopping: false }
+    let room = Room { now: 0, date: "D", held: 0, held_by: Map.new(), stopping: false }
     let into = std.sync.Channel.unbounded<In>()
     let flows = std.sync.Mutex.new<Map<u64, Flow>>(Map.new())
     take(mut c, std.bytes.of_str("$method /nope HTTP/1.${if http10 { "0" } else { "1" }}\r\nHost: x\r\n\r\n"), mut room, into, flows)
@@ -297,4 +297,16 @@ test "what a client may not say never reaches a head" {
     head.add("x-a", "b\r\nx-evil: 1")
     head.add("x b", "c")
     assert !sent_for("GET", true, false, [.Reply { conn: 7, head, body: [] }]).contains("|x-evil")
+}
+
+test "bodies for one host leave room for those of others" {
+    let m = Room { now: 0, date: "D", held: 0, held_by: Map.new(), stopping: false }
+    assert m.hold("a", MAX_HELD_OF_ONE)
+    assert !m.hold("a", 1)
+    assert m.hold("b", 1)
+    m.let_go("a", 10)
+    assert m.hold("a", 10) && !m.hold("a", 1)
+    m.let_go("a", MAX_HELD_OF_ONE)
+    m.let_go("b", 1)
+    assert m.held == 0 && m.held_by.len() == 0
 }
