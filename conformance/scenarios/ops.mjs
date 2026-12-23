@@ -341,7 +341,7 @@ export const scenarios = {
     const s = await make("made", { logStreamType: "webhook", url: hook.url + "/in", format: "json" });
     const seen = () => hook.got.filter((g) => g.ok).flatMap((g) => g.events);
     const of = (e) => e.function?.path ?? "";
-    const act = async () => { await run("query", "ops:read", { k: "hook" }); await run("query", "ops:quiet", { n: 77 }); await run("query", "ops:quiet", { n: 77 }); await run("mutation", "ops:write", { k: "hook" }); await run("mutation", "ops:fails", { how: "hook" }); await run("action", "ops:act", { k: "hook", fail: true }); await fetch(t.target.siteUrl + "/ops/page"); await run("query", "ops:long", {}); await run("query", "ops:quiet", { n: "x" }); await run("query", "ops:nope", {}); };
+    const act = async () => { await run("query", "ops:read", { k: "hook" }); await run("query", "ops:quiet", { n: 77 }); await run("query", "ops:quiet", { n: 77 }); await run("mutation", "ops:write", { k: "hook" }); await run("mutation", "ops:fails", { how: "hook" }); await run("action", "ops:act", { k: "hook", fail: true }); await fetch(t.target.siteUrl + "/ops/page"); await run("query", "ops:long", { fresh: Date.now() }); await run("query", "ops:quiet", { n: "x" }); await run("query", "ops:nope", {}); };
     await act();
     await until(() => seen().filter((e) => e.topic === "function_execution" && /^ops:(later|nope)$/.test(of(e))).length === 2, 20000);
     const n = namer();

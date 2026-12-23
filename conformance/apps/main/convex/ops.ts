@@ -26,7 +26,7 @@ export const write = mutation({
   },
 });
 export const quiet = query({ args: { n: v.number() }, handler: (_, a) => a.n });
-export const long = query({ args: {}, handler: () => { console.log("x".repeat(40000), "tail"); console.log("y".repeat(32766)); console.log("é".repeat(20000)); return null; } });
+export const long = query({ args: { fresh: v.optional(v.number()) }, handler: () => { console.log("x".repeat(40000), "tail"); console.log("y".repeat(32766)); console.log("é".repeat(20000)); return null; } });
 export const many = query({ args: { n: v.number() }, handler: (_, a) => { for (let i = 0; i < a.n; i++) console.log("line", i); return null; } });
 export const fails = mutation({ args: { how: v.string() }, handler: async (ctx, a) => {
   console.log("about to fail");
