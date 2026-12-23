@@ -214,9 +214,9 @@ priv fn is_shown_system_table(name: str) -> bool { name == "_storage" || name ==
 
 /// The numbers of the reference's system tables. Imports bring IDs and table numbers along, so ours must
 /// be where users' tables never are, and `_storage` must have the same number everywhere.
-const SYSTEM_NUMBERS: [(str, u32); 10] = [
+const SYSTEM_NUMBERS: [(str, u32); 11] = [
     ("_exports", 516), ("_cron_jobs", 531), ("_cron_job_logs", 533), ("_scheduled_functions", 539), ("_storage", 540), ("_snapshot_imports", 541), ("_cron_next_run", 547)
-    ("_scheduled_job_args", 550), ("_backup_schedule", 557), ("_snapshot_import_parts", 559)
+    ("_scheduled_job_args", 550), ("_data_sync_progress", 553), ("_backup_schedule", 557), ("_snapshot_import_parts", 559)
 ]
 
 priv fn number_of(name: str) -> Option<u32> {
@@ -238,6 +238,7 @@ priv fn indexes_of(name: str) -> Vec<(str, Vec<str>)> {
         "_exports" => { out.push(("by_state#system", ["state"])); out.push(("by_start#system", ["start_ts"])) }
         "_snapshot_import_parts" => { out.push(("by_import#system", ["import"])); out.push(("by_slot#system", ["slot"])) }
         "_snapshot_imports" => out.push(("by_state#system", ["state.state"]))
+        "_data_sync_progress" => { out.push(("by_sync_id#system", ["syncId"])); out.push(("by_last_updated#system", ["lastUpdatedMs"])) }
         _ => out.append_move(blod.sched.indexes_of(name))
     }
     out
@@ -506,8 +507,12 @@ pub fn Tx.fail_trials(mut tx: Tx, mut c: blod.store.Db) needs { blod.store.Io } 
 /// Completes `tx.txn` for the commit and returns the index entries that go with it.
 pub fn Tx.finish(mut tx: Tx, meta: blod.store.Meta) -> Vec<blod.store.Entry> {
     tx.txn.reads = tx.read_set()
-    // What appeared and disappeared within the transaction never was.
-    tx.txn.writes.retain({ w => w.old is .Some(_) || w.new is .Some(_) })
+    // A document that appeared and disappeared within the transaction never was, except that those who
+    // follow the log of a user's table are told of a deletion, as in the reference.
+    let own: Vec<u32> = []
+    for m in meta.components { for t in m.tables { if t.name.starts_with("_") { own.push(t.tablet) } } }
+    for t in tx.created { if t.table.name.starts_with("_") { own.push(t.table.tablet) } }
+    tx.txn.writes.retain({ w => w.old is .Some(_) || w.new is .Some(_) || !own.contains(w.tablet) })
     tx.txn.due = tx.due_now(meta)
     if tx.created.len() == 0 { return blod.store.entries_of(meta, tx.txn.writes) }
     let raw = meta.raw.clone()

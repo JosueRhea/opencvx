@@ -1,0 +1,44 @@
+/// The requests of tools that copy data out of a deployment or into it, such as Fivetran and Airbyte.
+namespace blod.streaming
+
+const IMPORT: str = "/api/streaming_import/"
+
+/// Whether a path is one of ours.
+pub fn has(path: str) -> bool {
+    match path {
+        "/api/document_deltas" | "/api/list_snapshot" | "/api/json_schemas" | "/api/get_table_column_names" | "/api/test_streaming_export_connection" | "/api/data_sync_cursor_from_deltas" => true
+        _ => path.starts_with("/api/v1/data/") || path.starts_with(IMPORT)
+    }
+}
+
+/// The deployment, or the error that the request has no key. The reference looks at the rest of the
+/// request before it complains about that, but not if the key is wrong.
+priv fn asking(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, q: blod.net.Request) -> Result<blod.store.Deployment, blod.ApiError> needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    try { .Ok(blod.http.administered(hub, mut c, mut f, q)?) } catch {
+        blod.ApiError { status, code, message } => {
+            if status != 403 { fail blod.ApiError { status, code, message } }
+            .Err(blod.ApiError { status, code, message })
+        }
+        _ => ?
+    }
+}
+
+/// Answers a request of ours. `path` is its route, and `cl` who sent it.
+pub fn answer(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, q: blod.net.Request, cl: blod.http.Client, path: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let who = asking(hub, mut c, mut f, q)?
+    match path {
+        "/api/document_deltas" => {
+            let ask = asked(q, true)?
+            document_deltas(mut k, mut c, who?.id, ask)?
+        }
+        "/api/list_snapshot" => {
+            let ask = asked(q, false)?
+            list_snapshot(mut k, mut c, who?.id, ask)?
+        }
+        "/api/test_streaming_export_connection" => {
+            let _ = who?
+            blod.http.json_text("null")
+        }
+        _ => fail blod.http.internal()
+    }
+}

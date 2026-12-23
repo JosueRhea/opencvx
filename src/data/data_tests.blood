@@ -109,8 +109,10 @@ test "a new table is part of the commit even when its documents are gone" {
     tx.put(meta, r, blod.DocId { table: number, raw: [1u8; 16] }, .None, .Some(doc.clone()))?
     tx.put(meta, r, blod.DocId { table: number, raw: [1u8; 16] }, .Some(doc), .None)?
     let _ = tx.finish(meta)
-    assert tx.txn.writes.len() == 1
-    let next = blod.store.Meta.read(1, tx.txn.writes[0].new ?? .Null, 6)
+    // The deletion stays, for those who follow the log.
+    assert tx.txn.writes.len() == 2
+    assert tx.txn.writes[0].old == .None && tx.txn.writes[0].new == .None
+    let next = blod.store.Meta.read(1, tx.txn.writes[1].new ?? .Null, 6)
     let found = 0u32
     if next.component("") is .Some(c) && c.table("made") is .Some(t) { found = t.number }
     assert found == 10009

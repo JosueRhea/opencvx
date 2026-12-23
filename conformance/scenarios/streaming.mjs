@@ -209,7 +209,7 @@ export const scenarios = {
     t.rec("a cursor of another table", { status: other.status, code: other.body.code });
     const without = await go("POST", "/api/list_snapshot", { cursor, tableName: "streamingMany" });
     t.rec("a cursor without its snapshot", { status: without.status, n: without.body.values?.length });
-    for (const bad of ["", "x", "{}", '{"tablet":"x","id":"y"}', JSON.stringify({ ...JSON.parse(cursor), id: "nonsense" }), JSON.stringify({ ...JSON.parse(cursor), tablet: "nonsense" }), 5]) rec(t, `cursor ${bad.toString().replace(JSON.parse(cursor).tablet, "TABLET").replace(JSON.parse(cursor).id, "ID")}`, await go("POST", "/api/list_snapshot", { cursor: bad, tableName: "streamingMany" }));
+    for (const bad of ["", "x", "{}", '{"tablet":"x","id":"y"}', JSON.stringify({ ...JSON.parse(cursor), id: "nonsense" }), JSON.stringify({ ...JSON.parse(cursor), tablet: "nonsense" }), 5]) rec(t, `cursor ${bad.toString().replace(JSON.parse(cursor).id, "ID").replace(JSON.parse(cursor).tablet, "TABLET")}`, await go("POST", "/api/list_snapshot", { cursor: bad, tableName: "streamingMany" }));
     // Snapshots nobody has given out.
     for (const s of [0, 1, -1, 1.5, "5", "abc", null, "@1000000000000000000", "@9223372036854775807", "@9223372036854775808"]) {
       const r = await go("POST", "/api/list_snapshot", { snapshot: s, tableName: "streamingRows" });
