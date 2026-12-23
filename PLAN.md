@@ -26,16 +26,16 @@ client library or a new dashboard. The CLI is used in its self-hosted mode.
 | Piece | State |
 |---|---|
 | Conformance harness | Works; the full gate takes about two minutes. Official backend against itself: identical |
-| Surface exercised by the scenarios | **181 of 275 items.** The rest belongs to wave 3 |
-| Checks equal to the official backend | **6177 of 6179**. The two left are OpenAPI documents whose licence is unclear |
-| The same checks against three nodes | As right as one node, except that each node asks an issuer for its keys itself |
-| Waves 1 and 2 | Merged, review running |
+| Surface exercised by the scenarios | **All 275 items** |
+| Checks equal to the official backend | **8656 of 8658** when the machine is quiet. The two left are OpenAPI documents whose licence is unclear. Under load the reference itself runs into its limits, and a scenario may differ: run it alone |
+| The same checks against three nodes | As right as one node, apart from the order of log entries and what each node remembers itself |
+| Waves 1 to 3 | Merged and reviewed by others than their authors |
 | Node failure | 3,000 scheduled mutations ran exactly once while nodes were killed. Histories of concurrent transactions on several nodes are serializable |
 | Tenants | Quiet tenant next to a flooding one: p99 17 to 61 ms. 10,000 idle deployments cost nothing measurable |
 | Query speed, one node | A repeated query 64,000 a second, a new one 5,600; p50 0.55 ms |
 | One deployment's writes | 740 to 3,300 commits a second with a real flush, depending on the number of workers |
 | Three nodes instead of one | 1.9 to 3.2 times the queries, all on one laptop. **The target of 2.5 is not proven**: that needs separate machines |
-| Wave 3 | Not started. No run on Linux, no real S3, no production-like measurement yet |
+| Not proven | See the end of the [README](README.md): several machines, a real S3, amd64, production |
 
 ## Architecture
 
@@ -160,7 +160,7 @@ Added by wave 3:
 | `sched` | `src/sched/` | Scheduled functions, crons, leases, retries, cancellation | 11 | scheduler |
 | `files` | `src/files/` | File storage (Postgres and S3), import, export, backups | 50 | storage, importExport |
 | `search` | `src/search/` | Full-text and vector search, matching the reference's ranking | 2 | textSearch, vectorSearch |
-| `auth` | `src/auth/` | JWT/OIDC and custom providers, identities, admin keys and roles, key rotation | 9 | none yet |
+| `auth` | `src/auth/` | JWT/OIDC and custom providers, identities, admin keys and roles, key rotation | 9 | auth\* |
 | `finish` | what wave 1 owned | Everything of wave 1 that still differs or is stubbed | none | all of wave 1's scenarios |
 | `cluster` | `src/cluster/`, `cluster-tests/` | Tenant lifecycle, fairness limits, node failure, serializability checker, load tests | none | cluster tests |
 
@@ -168,9 +168,9 @@ Added by wave 3:
 
 | Package | Owns | Builds | Inventory | Scenarios to turn green |
 |---|---|---|---|---|
-| `node` | `src/node/`, `node-executor/` | `"use node"` actions in a separate Node process, with callbacks | 17 | none yet |
-| `streaming` | `src/streaming/` | Streaming import and export (Airbyte, Fivetran), data sync | 20 | none yet |
-| `ops` | `src/ops/` | Function logs, metrics, log streams, audit log, usage limits, integrations; the official self-hosted dashboard works | 44 | none yet |
+| `node` | `src/node/`, `node-executor/` | `"use node"` actions in a separate Node process, with callbacks | 17 | node\* |
+| `streaming` | `src/streaming/` | Streaming import and export (Airbyte, Fivetran), data sync | 20 | streaming\* |
+| `ops` | `src/ops/` | Function logs, metrics, log streams, audit log, usage limits, integrations; the official self-hosted dashboard works | 44 | ops\* |
 | `release` | `deploy/`, `docs/` | Linux build, container image, runbooks, upgrades and restore | none | full gate on Linux |
 
 The inventory column adds up to 275. `conformance/owners.json` assigns each item, and the harness

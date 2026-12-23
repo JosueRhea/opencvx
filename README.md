@@ -58,6 +58,9 @@ important one compares every answer with the one of Convex's own backend.
   deployments ([numbers](docs/capacity.md)). All deployments of a cluster share one Postgres.
 - Teams, billing and Convex's hosted dashboard are not part of it.
 - The two OpenAPI documents that Convex's backend serves are missing.
+- **`"use node"` actions of tenants you do not trust** need Linux and the rights in `compose.yaml`: only there a firewall keeps them out of
+  your network. Elsewhere a guard inside the process does, which hostile code gets around ([details](docs/deploy.md)).
+- A node that dies loses about the last second of its function logs and usage counts. No acknowledged write.
 
 ## Licence
 
