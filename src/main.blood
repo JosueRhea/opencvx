@@ -66,7 +66,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
     let waker = blod.net.waker(mut poll)?
     let hub = Hub {
         jobs: std.sync.Channel.unbounded<Job>(), actions: std.sync.Channel.unbounded<Job>(), outs: std.sync.Channel.unbounded<blod.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, node: blod.store.Node.new(), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([])
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<blod.exec.Acts>(blod.exec.Acts.new()), node: blod.store.Node.new(), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([])
     }
     let arrived = std.sync.Channel.unbounded<blod.net.In>()
     std.sys.Stdio.eprintln("blod: listening on ${hub.config.port} and ${hub.config.site_port}")
@@ -77,6 +77,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
         for i in 0..32 { tasks.push_linear(fork { work(hub, hub.actions) }) }
         tasks.push_linear(fork { sort(hub, arrived) })
         tasks.push_linear(fork { tail(hub) })
+        tasks.push_linear(fork { watch(hub) })
         tasks.push_linear(fork { background(hub) })
         failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows)?; .None } catch { e => .Some(e) }
         hub.jobs.close()
@@ -102,6 +103,11 @@ priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) {
             .Gone(conn) => hub.deliver(conn, .Gone)
         }
     }
+}
+
+/// Gives actions a thread when something outside happened for them. Without this they would all hang.
+priv fn watch(hub: Hub) needs { blod.exec.Jsx, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    try { blod.exec.watch(hub)? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("blod: actions cannot run: $kind") }
 }
 
 priv fn connect_or_say(hub: Hub) -> Option<blod.store.Db> needs { blod.store.Io, std.sys.Stdio } {
@@ -132,9 +138,15 @@ priv fn work(hub: Hub, jobs: std.sync.Channel<Job>) needs { blod.exec.Env, std.s
         let conn = match job { .Session(conn) => conn, .SessionAction { conn, .. } => conn, .SessionMutation { conn, .. } => conn, _ => 0 }
         let failed: Option<StoreError> = try {
             match move job {
-                .Http(request) => blod.http.handle(hub, mut k, mut c, mut f, request)
+                .Http(request) => blod.http.handle(hub, mut k, mut c, mut f, request, .None)
+                .Work(work) => blod.exec.work(hub, mut k, mut c, work)?
+                .Acted { then, outcome } => match move then {
+                    .Http(request) => blod.http.handle(hub, mut k, mut c, mut f, request, .Some(outcome))
+                    .Session { conn, request_id } => blod.sync.acted(hub, conn, request_id, outcome)
+                    _ => ()
+                }
                 .Session(conn) => blod.sync.work(hub, mut c, conn)?
-                .SessionAction { conn, request_id, call } => blod.sync.run_action(hub, mut k, mut c, conn, request_id, call)?
+                .SessionAction { conn, request_id, call } => blod.exec.act(hub, mut k, mut c, call, .Session { conn, request_id })?
                 .SessionMutation { conn, request_id, call } => blod.sync.run_mutation(hub, mut k, mut c, conn, request_id, call)?
                 .Query(run) => blod.sync.run_query(hub, mut k, mut c, run)?
             }

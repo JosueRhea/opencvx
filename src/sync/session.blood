@@ -471,8 +471,8 @@ pub fn run_mutation(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
     hub.deliver(conn, .Mutated { text: response_text("Mutation", request_id, o), ts })
 }
 
-pub fn run_action(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, conn: u64, request_id: u64, call: blod.Call) needs { blod.exec.Env } fails { blod.StoreError } {
-    let o = blod.exec.run(mut k, mut c, call, .None)?
+/// An action of this session has ended.
+pub fn acted(hub: blod.Hub, conn: u64, request_id: u64, o: blod.Outcome) {
     hub.deliver(conn, .Acted(response_text("Action", request_id, o)))
 }
 

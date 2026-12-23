@@ -19,8 +19,9 @@ pub fn plan(r: blod.net.Request) -> blod.net.Plan {
 /// Whether a request belongs on the threads for things that wait.
 pub fn is_slow(r: blod.net.Request) -> bool { match route_of(r) { .Some(route) => route.slow, .None => false } }
 
-/// Answers one request.
-pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, move r: blod.net.Request) needs { blod.exec.Env } {
+/// Answers one request. A request that called an action comes twice: the second time with what
+/// became of it.
+pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, move r: blod.net.Request, done: Option<blod.Outcome>) needs { blod.exec.Env } {
     let .Some(route) = route_of(r) else {
         send(hub, r.conn, none(404))
         return
@@ -42,7 +43,7 @@ pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
     }
     let a: Option<Answer> = .None
     if lists_word(route.methods, r.method) {
-        a = try { answer_for(hub, mut k, mut c, mut f, r, route, cl)? } catch {
+        a = try { answer_for(hub, mut k, mut c, mut f, r, route, cl, done)? } catch {
             blod.ApiError { status, code, message } => .Some(failure(blod.ApiError { status, code, message }))
             blod.StoreError { why, .. } => .Some(failure(internal_error("store: $why")))
         }
@@ -76,7 +77,7 @@ priv fn none(status: u16) -> Answer {
 priv fn send(hub: blod.Hub, conn: u64, a: Answer) { hub.send(.Reply { conn, head: a.head.clone(), body: a.body.clone() }) }
 
 /// What each route does. `None` if it has answered, or will, by itself.
-priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, route: Route, cl: Client) -> Option<Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, route: Route, cl: Client, done: Option<blod.Outcome>) -> Option<Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     match route.path {
         "/" => .Some(answer(200, TEXT, "This Convex deployment is running. See https://docs.convex.dev/."))
         // The reference is not told its version either unless it is released.
@@ -85,10 +86,10 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
         "/echo" => { echo(hub, r); .None }
         "/http/**" | "/**" => { run_action(hub, mut k, mut c, mut f, r)?; .None }
         "/api/sync" | "/api/{}/sync" => { upgrade(hub, mut c, mut f, r)?; .None }
-        "/api/query" => .Some(if r.method == "POST" { call_function(hub, mut k, mut c, mut f, r, cl, .Query, false)? } else { query_by_get(r)? })
-        "/api/mutation" => .Some(call_function(hub, mut k, mut c, mut f, r, cl, .Mutation, false)?)
-        "/api/action" => .Some(call_function(hub, mut k, mut c, mut f, r, cl, .Action, false)?)
-        "/api/query_at_ts" => .Some(call_function(hub, mut k, mut c, mut f, r, cl, .Query, true)?)
+        "/api/query" => if r.method == "POST" { call_function(hub, mut k, mut c, mut f, r, cl, .Query, false, done)? } else { .Some(query_by_get(r)?) }
+        "/api/mutation" => call_function(hub, mut k, mut c, mut f, r, cl, .Mutation, false, done)?
+        "/api/action" => call_function(hub, mut k, mut c, mut f, r, cl, .Action, false, done)?
+        "/api/query_at_ts" => call_function(hub, mut k, mut c, mut f, r, cl, .Query, true, done)?
         "/api/query_ts" => .Some(query_ts(hub, mut c, mut f, r)?)
         "/api/query_batch" => .Some(query_batch(hub, mut k, mut c, mut f, r, cl)?)
         "/api/function" => .Some(call_as_admin(hub, mut k, mut c, mut f, r, cl)?)

@@ -9,6 +9,10 @@ pub enum Job {
     Session { conn: u64 }
     /// An action called over a WebSocket. It must not hold up its session.
     SessionAction { conn: u64, request_id: u64, call: Call }
+    /// Something of a running action.
+    Work { work: blod.exec.Work }
+    /// An action has ended.
+    Acted { then: blod.exec.Then, outcome: Outcome }
     /// A mutation called over a WebSocket. Its session goes on in the meantime.
     SessionMutation { conn: u64, request_id: u64, call: Call }
     /// A query that sessions of this node watch.
@@ -59,6 +63,7 @@ pub struct Hub {
     /// Bodies that move in pieces between a worker and its connection.
     pub flows: std.sync.Mutex<Map<u64, blod.net.Flow>>
     pub waker: std.sys.Waker
+    pub acts: std.sync.Mutex<blod.exec.Acts>
     pub config: Config
     pub node: blod.store.Node
     pub live: std.sync.Mutex<blod.sync.Live>
@@ -124,6 +129,24 @@ pub fn Hub.part(h: Hub, conn: u64, move bytes: Vec<u8>) -> bool needs { std.sys.
     }
     h.send(.Part { conn, bytes })
     true
+}
+
+/// Like `part`, but does not wait: `.None` when nobody is listening, or whether the piece was taken.
+pub fn Hub.try_part(h: Hub, conn: u64, bytes: [u8]) -> Option<bool> {
+    let n = bytes.len()
+    let room: Option<bool> = h.flows.with({ mut all => {
+        let out: Option<bool> = .None
+        let _ = all.modify(conn, { mut f => {
+            if !f.gone {
+                let free = f.sent - f.taken < blod.net.FLOW_ROOM
+                if free { f.sent += n }
+                out = .Some(free)
+            }
+        } })
+        out
+    } })
+    if room == .Some(true) { h.send(.Part { conn, bytes: bytes.to_vec() }) }
+    room
 }
 
 pub fn Hub.end(h: Hub, conn: u64) { h.send(.End(conn)) }
@@ -196,7 +219,7 @@ pub fn Slot.push(mut s: Slot, move given: Option<Event>) -> Pushed {
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { jobs, actions, outs, slots, flows, waker, node, live, late, .. } = move h
+    let Hub { jobs, actions, outs, slots, flows, waker, node, live, late, acts, .. } = move h
     jobs.release()
     actions.release()
     outs.release()
@@ -205,5 +228,6 @@ pub fn Hub.close(move h: Hub) {
     let _ = std.sync.Mutex.into_inner(move live)
     let _ = std.sync.Mutex.into_inner(move late)
     waker.release()
+    let _ = std.sync.Mutex.into_inner(move acts)
     node.release()
 }

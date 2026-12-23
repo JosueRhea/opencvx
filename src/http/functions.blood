@@ -111,15 +111,20 @@ struct Wish {
 }
 
 priv fn run(mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, caller: blod.Caller, w: Wish, at: Option<u64>) -> blod.Outcome needs { blod.exec.Env } fails { blod.StoreError } {
+    match wished(mut k, mut c, d, caller, w)? { .Ok(call) => blod.exec.run(mut k, mut c, call, at)?, .Err(o) => o }
+}
+
+/// The call that `w` describes, or why there is none.
+priv fn wished(mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, caller: blod.Caller, w: Wish) -> Result<blod.Call, blod.Outcome> needs { blod.exec.Env } fails { blod.StoreError } {
     let request_id = new_request_id()
     let args = try { read_args(w.args)? } catch { blod.BadValue { why } => {
         // The function comes first: if there is none, its arguments do not matter.
         let meta = blod.exec.current_meta(mut k, mut c, d.id)?
-        if kind_of(meta, w.component, w.path, w.internal) is .None { return refused(request_id, missing(w.path, w.internal)) }
+        if kind_of(meta, w.component, w.path, w.internal) is .None { return .Err(refused(request_id, missing(w.path, w.internal))) }
         let (module, name) = blod.exec.split_path(w.path)
-        return refused(request_id, "Invalid arguments for $module${if name == "default" { "" } else { ":$name" }}: $why")
+        return .Err(refused(request_id, "Invalid arguments for $module${if name == "default" { "" } else { ":$name" }}: $why"))
     } }
-    blod.exec.run(mut k, mut c, blod.Call { dep: d.id, component: w.component.clone(), path: w.path.clone(), kind: w.kind, args, caller: caller.clone(), request_id, allow_internal: w.internal, journal: .None }, at)?
+    .Ok(blod.Call { dep: d.id, component: w.component.clone(), path: w.path.clone(), kind: w.kind, args, caller: caller.clone(), request_id, allow_internal: w.internal, journal: .None })
 }
 
 priv fn wish_fields() -> Vec<Slot> { [need("path", .Text), need("args", .Any), may("format", .Text)] }
@@ -133,7 +138,7 @@ priv fn visitor(mut f: Finder, hub: blod.Hub, mut c: blod.store.Db, r: blod.net.
 }
 
 /// `POST /api/query`, `/api/mutation`, `/api/action`, and `/api/query_at_ts` when `timed`.
-priv fn call_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, cl: Client, kind: blod.UdfKind, timed: bool) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn call_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, cl: Client, kind: blod.UdfKind, timed: bool, done: Option<blod.Outcome>) -> Option<Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let t = token_of(r)?
     let fields: Vec<Slot> = if timed { [need("path", .Text), need("args", .Any), need("ts", .Text), may("format", .Text)] } else { wish_fields() }
     let got = read_body(r, if timed { "UdfPostWithTsRequest" } else { "UdfPostRequest" }, fields)?
@@ -141,8 +146,19 @@ priv fn call_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
     let path = check_path(text_at(got, 0))?
     let at: Option<u64> = if timed { .Some(readable_ts(mut c, d, text_at(got, 2))?) } else { .None }
     let internal = who is .Admin(_)
-    let o = run(mut k, mut c, d, who, Wish { path, args: text_at(got, 1), component: "", kind, internal }, at)?
-    outcome_answer(o, format_of(opt_text_at(got, fields.len() - 1), default_format(cl))?)
+    let format = format_of(opt_text_at(got, fields.len() - 1), default_format(cl))?
+    let w = Wish { path, args: text_at(got, 1), component: "", kind, internal }
+    if done is .Some(o) { return .Some(outcome_answer(o, format)) }
+    if kind is .Action {
+        match wished(mut k, mut c, d, who, w)? {
+            .Ok(call) => {
+                blod.exec.act(hub, mut k, mut c, call, .Http(r.clone()))?
+                return .None
+            }
+            .Err(o) => return .Some(outcome_answer(o, format))
+        }
+    }
+    .Some(outcome_answer(run(mut k, mut c, d, who, w, at)?, format))
 }
 
 /// The timestamp a client chose, if it can be read at.

@@ -12,6 +12,10 @@ priv fn close_tx(mut tx: blod.data.Tx, meta: blod.store.Meta) -> Vec<blod.store.
 
 priv fn journal_of(tx: blod.data.Tx) -> Option<str> { tx.journal.clone() }
 
+/// JSON as it was sent, and the Convex value it stands for.
+priv fn raw_of(text: str) -> blod.Val fails { blod.BadValue } { blod.data.raw_json(text)? }
+priv fn value_of(v: blod.Val) -> blod.Val fails { blod.BadValue } { blod.data.to_value(v.clone())? }
+
 /// Checks arguments and results against the validators in the function's metadata.
 priv fn check_args(tx: blod.data.Tx, meta: blod.store.Meta, about: blod.Val, args: blod.Val) fails { blod.UdfError } { blod.data.check_args(tx, meta, about, args)? }
 priv fn check_return(tx: blod.data.Tx, meta: blod.store.Meta, about: blod.Val, v: blod.Val) fails { blod.UdfError } { blod.data.check_return(tx, meta, about, v)? }
@@ -85,4 +89,64 @@ priv fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db
         _ => ?
     }
     match blod.deploy.system(mut tx, meta, mut c, call)? { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e) }
+}
+
+// ---- Answers to HTTP requests ---------------------------------------------------------------------
+
+/// Runs the HTTP action that `r` asks for. It answers on `r.conn` by itself.
+pub fn http_action(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, dep: u64, r: blod.http.HttpCall) needs { Env } fails { blod.StoreError } {
+    let method = if r.method == "HEAD" { "GET" } else { r.method.clone() }
+    let path = match (try std.url.parse(r.url)) { .Ok(u) => u.path.clone(), .Err(_) => "/" }
+    let meta = current_meta(mut k, mut c, dep)?
+    if standstill(meta) is .None && blod.deploy.route_http(meta, method, path) is .Some(found) {
+        let (component, route) = found
+        let body: Vec<u8> = match r.body { .Some(b) => b.clone(), .None => [] }
+        let call = blod.Call { dep, component, path: "http.js:default", kind: .HttpAction, args: .Null, caller: r.caller.clone(), request_id: r.request_id.clone(), allow_internal: true, journal: .None }
+        begin(hub, mut k, mut c, call, .Site(r.conn), 0, request_fields(r, method, route), body)?
+    } else {
+        let head = blod.net.Head.new(404)
+        head.add("content-type", "text/plain; charset=utf-8")
+        let why = standstill(meta) ?? "This Convex deployment does not have HTTP actions enabled."
+        hub.send(.Reply { conn: r.conn, head, body: std.bytes.of_str(why) })
+    }
+}
+
+/// What `start` in the prelude reads about a request.
+priv fn request_fields(r: blod.http.HttpCall, method: str, route: str) -> str {
+    let headers: Vec<blod.Val> = []
+    for h in r.headers { headers.push(.List([.Str(h.name.clone()), .Str(h.value.clone())])) }
+    let q = blod.Val.empty_obj()
+    q.set("url", .Some(.Str(r.url.clone())))
+    q.set("method", .Some(.Str(method.clone())))
+    q.set("headers", .Some(.List(headers)))
+    q.set("body", .Some(.Bool(r.body is .Some(_))))
+    let out = std.bytes.Bytes.new()
+    out.push_str(",\"request\":${q.json()}")
+    push_field(mut out, "route", route)
+    out.into_str_lossy()
+}
+
+priv fn site_start(hub: blod.Hub, conn: u64, o: Opening) {
+    let head = blod.net.Head.new(o.status)
+    for h in o.headers { head.add(h.0, h.1) }
+    if o.size is .Some(n) && head.headers.all({ h => !h.name.eq_ignore_ascii_case("content-length") }) { head.add("content-length", "$n") }
+    hub.start(conn, head)
+}
+priv fn site_part(hub: blod.Hub, conn: u64, bytes: [u8]) -> Fate { match hub.try_part(conn, bytes) { .None => .Gone, .Some(sent) => if sent { .Fine } else { .Slow } } }
+priv fn site_end(hub: blod.Hub, conn: u64) { hub.end(conn) }
+priv fn site_cut(hub: blod.Hub, conn: u64) { hub.abort(conn) }
+
+/// The answer to a request whose action failed before it had one.
+priv fn site_failure(hub: blod.Hub, conn: u64, request_id: str, text: str, frames: str) {
+    let body = std.bytes.Bytes.new()
+    body.push_str("{\"code\":")
+    std.json.push_str(mut body, "[Request ID: $request_id] Server Error: $text")
+    body.push_str(",\"trace\":")
+    std.json.push_str(mut body, "$text\n$frames")
+    body.push_byte('}')
+    let head = blod.net.Head.new(500)
+    head.add("content-type", "application/json")
+    hub.start(conn, head)
+    let _ = hub.try_part(conn, body)
+    hub.end(conn)
 }

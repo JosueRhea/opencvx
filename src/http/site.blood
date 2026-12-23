@@ -29,10 +29,7 @@ priv fn run_action(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
     }
     let body: Option<Vec<u8>> = if r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS" { .None } else { .Some(r.body.clone()) }
     let call = HttpCall { conn: r.conn, request_id: new_request_id(), caller, method: r.method.clone(), url, headers: r.headers.clone(), body }
-    // The runtime package brings `blod.exec.http_action(hub, mut k, mut c, d.id, call)`. Until then
-    // every HTTP action fails here.
-    std.sys.Stdio.eprintln("http: HTTP actions wait for blod.exec.http_action (${call.method}, deployment ${d.id})")
-    fail blod.ApiError { status: 501, code: "NotImplemented", message: "HTTP actions are not implemented" }
+    blod.exec.http_action(hub, mut k, mut c, d.id, call)?
 }
 
 /// The URL of a request, as far as anybody behind a proxy can know it. `port` is the node's own, for

@@ -1,0 +1,43 @@
+/// How an action answers an HTTP request by itself.
+namespace blod.exec
+
+enum Fate {
+    /// Everything so far has left.
+    Fine
+    /// The client is behind.
+    Slow
+    /// Nobody wants the rest.
+    Gone
+}
+
+/// Sends what there is of the answer, as far as the client takes it. The head waits for the first
+/// piece of the body: as long as that may still fail, the client can be told properly.
+fn Act.flush(mut a: Act, hub: blod.Hub, conn: u64) -> Fate {
+    let s = std.mem.replace(mut a.sending, Sending { parts: std.VecDeque.new() })
+    let fate: Fate = .Fine
+    if !s.begun && (s.parts.len() > 0 || s.ended) && s.head is .Some(o) {
+        site_start(hub, conn, o)
+        s.begun = true
+    }
+    while s.begun && s.parts.pop_front() is .Some(bytes) {
+        match site_part(hub, conn, bytes) {
+            .Fine => ()
+            .Slow => {
+                s.parts.push_front(bytes)
+                fate = .Slow
+                break
+            }
+            .Gone => {
+                fate = .Gone
+                break
+            }
+        }
+    }
+    if s.begun && s.parts.len() == 0 && fate is .Fine {
+        if s.broken { site_cut(hub, conn) } else if s.ended { site_end(hub, conn) }
+        s.ended = false
+        s.broken = false
+    }
+    a.sending = s
+    fate
+}
