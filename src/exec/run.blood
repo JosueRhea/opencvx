@@ -487,7 +487,8 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         if recalled(mut c, mut tx, call)? is .Some(s) { return s }
         let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0 })?
         let entries = close_tx(mut tx, meta)
-        if ran.result is .Ok(v) { remember(mut tx, call, v, ran.logs) }
+        // Written down with the commit's timestamp still missing: the commit fills it in here too.
+        if ran.result is .Ok(v) { remember(mut tx, call, if ran.text == "" { v.clone() } else { value_of(raw_of(ran.text) ?? .Null) ?? v.clone() }, ran.logs) }
         if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {
             return Settled { ran, ts: begin, reads: tx.txn.reads.clone(), journal: journal_of(tx) }
         }
