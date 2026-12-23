@@ -18,6 +18,8 @@ pub shareable extern service Jsx {
     fn blob_copy(h: i64, i: u64, mut dst: [u8]) = "jsx_blob_copy"
     fn bundle_has(id: [u8]) -> i32 = "jsx_bundle_has"
     fn bundle_put(id: [u8], pack: [u8]) -> i32 = "jsx_bundle_put"
+    fn wrappers_len() -> u64 = "jsx_wrappers_len"
+    fn wrappers_copy(mut dst: [u8]) = "jsx_wrappers_copy"
     fn schema_len() -> u64 = "jsx_schema_len"
     fn schema_copy(mut dst: [u8]) = "jsx_schema_copy"
 }

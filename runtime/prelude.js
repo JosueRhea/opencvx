@@ -59,16 +59,21 @@
       where = `${at[0]}:${at[1]}:${at[2]}`;
     }
     const fn = s.getFunctionName(), method = s.getMethodName();
-    const what = s.isConstructor() ? `new ${fn || "<anonymous>"}` : s.isToplevel() || s.isAsync() ? fn || "<anonymous>" : fn ? (method ? `${fn} [as ${method}]` : fn) : "<anonymous>";
+    const what = s.isConstructor() ? `new ${fn || "<anonymous>"}` : s.isToplevel() || s.isAsync() ? fn || "<anonymous>" : fn ? (method && !fn.endsWith("<computed>") ? `${fn} [as ${method}]` : fn) : "<anonymous>";
     return `${s.isAsync() ? "async " : ""}${what} (${where})`;
   };
+  // `queryStream` returns before the server has looked at the query. If the query is wrong, the next
+  // read says so, and convex/server makes a new error of that. It gets the frames that it would have
+  // if `queryStream` had failed: message -> frames.
+  const broken = new Map();
   const stack = (error, sites) => {
     // What the engine calls on behalf of this file is as invisible as the file.
     const ours = (s) => !s || s.getFileName() === "blod:runtime";
     const lines = sites.map((s, i) => (!s.getFileName() && !s.isAsync() && ours(sites[i + 1]) ? null : frame(s))).filter((x) => x !== null);
     while (lines.length && IMPL.test(lines[0])) lines.shift();
     while (lines.length && IMPL.test(lines[lines.length - 1])) lines.pop();
-    const text = lines.map((x) => `    at ${x}`).join("\n");
+    const early = broken.size ? broken.get(Object.getOwnPropertyDescriptor(error, "message")?.value) : undefined;
+    const text = early ?? lines.map((x) => `    at ${x}`).join("\n");
     try {
       defineProperty(error, FRAMES, { value: text, configurable: true });
     } catch {}
@@ -3722,17 +3727,22 @@
       newTables = parse(text).tables;
       return;
     }
+    const { message: why, data: more } = text[0] === "-" ? parse(text.slice(1)) : {};
+    if (open.has(id)) {
+      // The query could not be opened: `queryStream` failed, though nobody knew yet.
+      broken.set(why, open.get(id).stack);
+      return;
+    }
     const c = calls.get(id);
     if (!c) return;
     calls.delete(id);
     if (text[0] === "+") return c.resolve(text.slice(1));
-    const { message, data } = parse(text.slice(1));
-    const e = new Error(message);
-    if (data !== undefined) e.data = data;
+    const e = new Error(why);
+    if (more !== undefined) e.data = more;
     c.reject(e);
   };
 
-  const open = new Set();
+  const open = new Map();
   let newTables = {};
   const wrongJson = (kind) => {
     throw new Error(`Received invalid json: ${kind}`);
@@ -3790,7 +3800,7 @@
     // The server says what is wrong with the query when its first row is asked for.
     "1.0/queryStream": (a, text) => {
       const queryId = ++callId;
-      open.add(queryId);
+      open.set(queryId, new Error());
       post({ t: "stream", id: queryId, args: text });
       return { queryId };
     },

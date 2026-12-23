@@ -39,9 +39,10 @@ priv fn table_numbers(tx: blod.data.Tx, meta: blod.store.Meta) -> str { "{}" }
 priv fn tables_made(tx: blod.data.Tx) -> u64 { 0 }
 priv fn new_tables(tx: blod.data.Tx) -> str { "{}" }
 
-priv fn open_stream(mut tx: blod.data.Tx, meta: blod.store.Meta, id: u64, args: str) {
+priv fn open_stream(mut tx: blod.data.Tx, meta: blod.store.Meta, id: u64, args: str) -> Option<blod.UdfError> {
     let q: blod.Val = match blod.Val.parse(args) ?? .Null { .Obj(fields) => if fields.len() > 0 { fields[0].val.clone() } else { .Null }, _ => .Null }
     blod.data.open(mut tx, meta, id, q) ?? ()
+    .None
 }
 priv fn close_stream(mut tx: blod.data.Tx, id: u64) { tx.streams.retain({ s => s.id != id }) }
 

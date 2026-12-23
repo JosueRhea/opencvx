@@ -109,9 +109,12 @@ size_t g_bundle_bytes = 0;
 constexpr size_t kMaxBundles = 256;
 constexpr size_t kMaxBundleBytes = 512u << 20;
 
-// Blood cannot embed files, so the two texts the binary carries live here.
+// Blood cannot embed files, so the texts the binary carries live here.
 constexpr char kPreludeText[] = {
 #embed "../runtime/prelude.js"
+};
+constexpr char kWrappersText[] = {
+#embed "../runtime/wrappers.js"
 };
 constexpr char kSchemaText[] = {
 #embed "../sql/schema.sql"
@@ -321,6 +324,8 @@ void throw_error(Isolate* iso, const std::string& msg) { iso->ThrowException(Exc
 Runner* runner_of(Isolate* iso) { return static_cast<Runner*>(iso->GetData(0)); }
 
 std::string normalize(const std::string& base, const std::string& spec) {
+  constexpr std::string_view root = "convex:/";
+  if (spec.starts_with(root)) return spec.substr(root.size());
   if (spec.empty() || spec[0] != '.') return spec;
   std::vector<std::string> parts;
   auto push = [&](const std::string& p) {
@@ -2160,6 +2165,10 @@ void jsx_blob_copy(int64_t h, uint64_t i, uint8_t* dst, size_t n) {
   auto* r = reinterpret_cast<Runner*>(h);
   if (i < r->blobs.size()) memcpy(dst, r->blobs[i].data(), std::min(n, r->blobs[i].size()));
 }
+
+uint64_t jsx_wrappers_len() { return sizeof kWrappersText; }
+
+void jsx_wrappers_copy(uint8_t* dst, size_t n) { memcpy(dst, kWrappersText, std::min(n, sizeof kWrappersText)); }
 
 uint64_t jsx_schema_len() { return sizeof kSchemaText; }
 
