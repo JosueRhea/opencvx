@@ -598,7 +598,7 @@ struct Scanner {
       else if (c == '{' || c == '[') depth++, i++;
       else if (c == '}' || c == ']') depth--, i++;
       else if (c == ',' || c == ':') i++;
-      else while (i < s.size() && !strchr(",:]}[{\" \n\r\t", s[i])) i++;
+      else while (i < s.size() && std::string_view(",:]}[{\" \n\r\t").find(s[i]) == std::string_view::npos) i++;
     } while (depth > 0 && !bad);
   }
 };

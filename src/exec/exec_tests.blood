@@ -143,7 +143,7 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             push_module(mut mapped, "f.js.map", "{\"version\":3,\"sources\":[\"../convex/f.ts\"],\"names\":[],\"mappings\":\"AAEA\"}")
             assert evaluate(mut k, mapped, "f.js", "", "{}", 1000) == .Ok("[\"../convex/f.ts\",2,0]")
             // A map that makes no sense is no map.
-            for junk in ["", "{", "[]", "{\"mappings\":5}", "{\"version\":3,\"sources\":[],\"mappings\":\"AAAA;;;zzzzzzzzzzzzzzzzzz,,\"}"] {
+            for junk in ["", "{", "[]", "{\"mappings\":5}", "{\"version\":3,\"sources\":[],\"mappings\":\"AAAA;;;zzzzzzzzzzzzzzzzzz,,\"}", "{\"x\":[\0]}", "{\"sources\":[\0]}"] {
                 let broken = pack_of(source)
                 push_module(mut broken, "f.js.map", junk)
                 assert evaluate(mut k, broken, "f.js", "", "{}", 1000) == .Ok("null")
