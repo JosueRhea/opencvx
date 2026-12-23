@@ -2077,8 +2077,9 @@ bool affordable(Runner* r) {
   }
   // Most of what a busy node holds is garbage that nobody has collected: with a large app two thirds of
   // it, right after its modules have loaded. An action may now wait for minutes, and nobody comes by
-  // later. So it is collected before there are too many, but not again where there is little new.
-  bool much = g_memory > max_memory() / 4 && r->memory > 4 * kSmall && r->memory > r->live / 2 * 3;
+  // later. So it is collected before there are too many, but not again where there is little new. That
+  // takes a tenth of a second and forgets compiled code, so not before half of the room is taken.
+  bool much = g_memory > max_memory() / 2 && r->memory > 4 * kSmall && r->memory > r->live / 2 * 3;
   if (!r->warm && (much || (g_memory > max_memory() && r->memory > r->live + kSmall))) {
     r->iso->LowMemoryNotification();
     code = stock();

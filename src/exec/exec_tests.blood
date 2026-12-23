@@ -172,7 +172,7 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             let all = 0u64
             for h in hs { all += Jsx.held(h) }
             for h in hs { Jsx.end(h); Jsx.free(h) }
-            assert all < 700_000_000
+            assert all < 1_000_000_000
         }
         .Positions => {
             let source = "export const run = { async invokeAction() { return JSON.stringify(globalThis.__position(run.invokeAction, 'f.js') ?? null); } };"
