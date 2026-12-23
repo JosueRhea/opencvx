@@ -228,7 +228,7 @@ pub fn TextIndex.compact(mut t: TextIndex, base: u64) {
         if t.docs[i].to <= base { moved.push(NONE); continue }
         moved.push(docs.len().to_u32())
         for f in t.filters[i * t.stride..(i + 1) * t.stride] { filters.push(f) }
-        let d = t.docs[i].clone()
+        let d = t.docs[i]
         if d.before != NONE { d.before = moved[d.before.to_u64()] }
         docs.push(d)
     }

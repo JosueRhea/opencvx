@@ -21,9 +21,9 @@ priv struct Shelf { dep: u64, ix: u32, used: u64, bytes: u64, large_until: u64 }
 /// An index with every version that snapshots from `base` to `upto` can see.
 priv struct Held { dep: u64, ix: u32, base: u64, upto: u64, text: blod.search.TextIndex, vectors: blod.search.VectorIndex }
 
-priv fn Held.new(dep: u64, ix: u32, size: u32) -> Held { Held { dep, ix, base: 0, upto: 0, text: blod.search.TextIndex.new(.None), vectors: blod.search.VectorIndex.new(size) } }
+fn Held.new(dep: u64, ix: u32, size: u32) -> Held { Held { dep, ix, base: 0, upto: 0, text: blod.search.TextIndex.new(.None), vectors: blod.search.VectorIndex.new(size) } }
 
-priv fn Held.add(mut h: Held, id: blod.search.Id, ts: u64, body: Option<Vec<u8>>, kind: blod.search.Kind) {
+fn Held.add(mut h: Held, id: blod.search.Id, ts: u64, body: Option<Vec<u8>>, kind: blod.search.Kind) {
     match kind { .Text => h.text.add(id, ts, body), .Vector => h.vectors.add(id, ts, body, h.base) }
 }
 
