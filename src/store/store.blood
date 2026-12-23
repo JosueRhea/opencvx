@@ -62,16 +62,6 @@ pub fn stored_key(key: [u8]) -> Vec<u8> {
     out
 }
 
-/// Creates the tables of an empty database. Nodes starting together take turns.
-pub fn prepare(mut c: Db, schema: str) needs { Io } fails { blod.StoreError } {
-    try {
-        let _ = c.conn.simple_query("SELECT pg_advisory_lock(7236518)")?
-        let have = c.conn.simple_query("SELECT to_regclass('deployments') IS NOT NULL")?
-        if cell(have[0], 0, 0) != "t" { let _ = c.conn.simple_query("BEGIN; $schema; COMMIT")? }
-        let _ = c.conn.simple_query("SELECT pg_advisory_unlock(7236518)")?
-    } catch { e => fail unavailable(e) }
-}
-
 /// Creates a deployment with its first metadata document, or returns the one of that name.
 pub fn create_deployment(mut c: Db, name: str, secret: [u8], meta: str) -> Deployment needs { Io } fails { blod.StoreError } {
     let _ = query(mut c, "WITH d AS (INSERT INTO deployments (name, secret, last_ts) VALUES ($$1, $$2, 1) ON CONFLICT (name) DO NOTHING RETURNING id) INSERT INTO docs SELECT id, 1, $$3::bytea, 1, $$4 FROM d", [pg.Param.text(name), bytea(secret), bytea([0u8; 16]), pg.Param.text(meta)])?

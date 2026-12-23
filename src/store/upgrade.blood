@@ -1,0 +1,90 @@
+/// The schema of the database, and how it changes while nodes of two versions run.
+///
+/// `sql/schema.sql` is a list of steps. A line that begins with `--@` begins the next one, and what comes before the
+/// first such line is version 1. A new database takes all steps, an old one those it lacks. Steps that a release
+/// has contained never change again. See docs/upgrades.md for how to write one.
+namespace blod.store
+
+/// Why a node must not work with this database.
+pub const TOO_NEW: str = "this blod is too old for the database"
+
+priv struct Step {
+    sql: str
+    /// Not in a transaction, one statement at a time. It must be possible to run it again from the start.
+    alone: bool
+    /// The oldest version of blod that can work with the result. 0: no change.
+    oldest: u64
+}
+
+/// The steps of a schema: the first is `sql/schema.sql` up to the first line with `--@ 2`.
+priv fn steps(schema: str) -> Vec<Step> {
+    let out: Vec<Step> = [Step { sql: "", alone: false, oldest: 1 }]
+    for line in schema.lines() {
+        if line.starts_with("--@") {
+            let step = Step { sql: "", alone: false, oldest: 0 }
+            for word in line.replace(",", "").split(" ") {
+                if word == "alone" { step.alone = true }
+                if word.starts_with("oldest=") { step.oldest = std.num.parse_u64(word["oldest=".len()..]) ?? 0 }
+            }
+            out.push(move step)
+        } else {
+            let last = out.len() - 1
+            out[last].sql.push(line)
+            out[last].sql.push("\n")
+        }
+    }
+    out
+}
+
+/// Brings the database to the schema of this version, unless it is newer already. Nodes that start together
+/// take turns, and whoever dies in the middle leaves the rest to the next.
+pub fn prepare(mut c: Db, schema: str) needs { Io } fails { blod.StoreError } {
+    let all = steps(schema)
+    let too_new = try {
+        take_turn(mut c)?
+        let have = c.conn.simple_query("SELECT to_regclass('schema_version') IS NOT NULL, to_regclass('deployments') IS NOT NULL")?
+        if cell(have[0], 0, 0) != "t" {
+            // A database from before there were versions has the first one.
+            let first: u64 = if cell(have[0], 0, 1) == "t" { 1 } else { 0 }
+            let _ = c.conn.simple_query("BEGIN; CREATE TABLE schema_version (version integer NOT NULL, oldest integer NOT NULL); INSERT INTO schema_version VALUES ($first, 1); COMMIT")?
+        }
+        let at = c.conn.simple_query("SELECT version, oldest FROM schema_version")?
+        let too_new = num(at[0], 0, 1) > all.len()
+        if !too_new { for i in num(at[0], 0, 0)..all.len() { take(mut c, all[i], i + 1)? } }
+        let _ = c.conn.simple_query("SELECT pg_advisory_unlock(7236518)")?
+        too_new
+    } catch {
+        blod.StoreError { why, unknown } => fail blod.StoreError { why: why.clone(), unknown }
+        e => fail unavailable(e)
+    }
+    if too_new { fail blod.StoreError { why: TOO_NEW, unknown: false } }
+}
+
+/// Waits for the others by asking again and again. One that waits inside a statement would hold a snapshot,
+/// and an index that is built concurrently waits for every snapshot: both would wait for ever.
+priv fn take_turn(mut c: Db) needs { Io } fails { pg.Error, blod.StoreError } {
+    for i in 0u64..50 {
+        if cell(c.conn.simple_query("SELECT pg_try_advisory_lock(7236518)")?[0], 0, 0) == "t" { return }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    fail blod.StoreError { why: "another node is changing the schema", unknown: false }
+}
+
+priv fn take(mut c: Db, step: Step, version: u64) needs { Io } fails { pg.Error } {
+    let note = "UPDATE schema_version SET version = $version, oldest = greatest(oldest, ${step.oldest})"
+    if !step.alone {
+        // Whoever waits for a lock on a table makes everybody wait who comes later. So it waits only briefly,
+        // and the node tries again.
+        let _ = c.conn.simple_query("BEGIN; SET LOCAL lock_timeout = 2000; SET LOCAL statement_timeout = 0; ${step.sql}; $note; COMMIT")?
+        return
+    }
+    let _ = c.conn.simple_query("SET statement_timeout = 0; SET lock_timeout = 0")?
+    for one in step.sql.split(";\n") { if one.trim() != "" { let _ = c.conn.simple_query(one)? } }
+    let _ = c.conn.simple_query(note)?
+    let _ = c.conn.simple_query("SET statement_timeout = 10000; SET lock_timeout = 5000")?
+}
+
+/// Whether the database has moved on to something that this version cannot work with. Every node asks every second.
+pub fn outdated(mut c: Db, schema: str) -> bool needs { Io } fails { blod.StoreError } {
+    num(query(mut c, "SELECT oldest FROM schema_version", [])?, 0, 0) > steps(schema).len()
+}

@@ -1,0 +1,98 @@
+/// Databases that are older or newer than the program.
+namespace blod.store
+
+/// Runs statements that must work.
+priv fn sure(url: str, all: [str]) needs { Io } fails { blod.StoreError } {
+    let c = connect(url)?
+    let bad = try { for sql in all { let _ = execute(mut c, sql, [])? }; Option<blod.StoreError>.None } catch { e => .Some(e) }
+    c.close()
+    if bad is .Some(e) { fail e }
+}
+
+/// An empty database.
+priv fn bare() -> str needs { Io, std.sys.Fs } fails { blod.StoreError } {
+    let url = rig()?
+    sure(url, ["DROP SCHEMA public CASCADE", "CREATE SCHEMA public"])?
+    url
+}
+
+priv fn is_outdated(url: str, schema: str) -> bool needs { Io } fails { blod.StoreError } {
+    let c = connect(url)?
+    let r: Result<bool, blod.StoreError> = try { .Ok(outdated(mut c, schema)?) } catch { e => .Err(e) }
+    c.close()
+    r?
+}
+
+const FIRST: str = "CREATE TABLE deployments (id bigint);\n"
+const SECOND: str = "--@ 2 a column\nALTER TABLE deployments ADD COLUMN extra text;\nINSERT INTO deployments VALUES (7, 'x;y');\n"
+const THIRD: str = "--@ 3 alone, an index\nDROP INDEX IF EXISTS deployments_extra;\nCREATE INDEX CONCURRENTLY deployments_extra ON deployments (extra);\n"
+const FOURTH: str = "--@ 4 oldest=4 what version 3 still used\nALTER TABLE deployments DROP COLUMN extra;\n"
+
+/// What became of a node with this schema that starts, and what it finds then.
+priv fn starts(url: str, schema: str) -> str needs { Io } {
+    let c = try { connect(url)? } catch { e => return e.why.clone() }
+    let said = try {
+        prepare(mut c, schema)?
+        let r = query(mut c, "SELECT version || ' ' || oldest || ' ' || (SELECT count(*) FROM deployments) || ' ' || (SELECT count(*) FROM pg_indexes WHERE indexname = 'deployments_extra') FROM schema_version", [])?
+        cell(r, 0, 0)
+    } catch { e => e.why }
+    c.close()
+    said
+}
+
+test "a database takes the steps it lacks, once, however many nodes start" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let url = bare()?
+        assert starts(url, FIRST) == "1 1 0 0"
+        assert starts(url, FIRST) == "1 1 0 0"
+        let next = "$FIRST$SECOND$THIRD"
+        let all: Vec<str> = []
+        scope {
+            let a = fork { starts(url, next) }
+            let b = fork { starts(url, next) }
+            let c = fork { starts(url, next) }
+            all.push(std.tasks.Task.join_ok(move a))
+            all.push(std.tasks.Task.join_ok(move b))
+            all.push(std.tasks.Task.join_ok(move c))
+        }
+        for said in all { assert said == "3 1 1 1" }
+        // The version before may still start, and the one after ends that.
+        assert starts(url, FIRST) == "3 1 1 1"
+        assert starts(url, "$next$FOURTH") == "4 4 1 0"
+        assert starts(url, next) == TOO_NEW
+        assert is_outdated(url, next)?
+        assert !is_outdated(url, "$next$FOURTH")?
+        drop_rig(url)?
+    }
+}
+
+test "a step that fails leaves nothing behind and is tried again" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let url = bare()?
+        assert starts(url, FIRST) == "1 1 0 0"
+        assert starts(url, "$FIRST${SECOND}SELECT 1 / 0;\n").contains("division by zero")
+        assert starts(url, "$FIRST$SECOND") == "2 1 1 0"
+        drop_rig(url)?
+    }
+}
+
+test "a database from before there were versions has the first one" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let url = bare()?
+        sure(url, ["CREATE TABLE deployments (id bigint)"])?
+        assert starts(url, "$FIRST$SECOND") == "2 1 1 0"
+        drop_rig(url)?
+    }
+}
+
+test "the steps of our schema are numbered as they are counted" {
+    provide { std.sys.Host } {
+        let n = 1u64
+        for line in (std.sys.Fs.read_text("sql/schema.sql")?).lines() {
+            if !line.starts_with("--@") { continue }
+            n += 1
+            assert line == "--@ $n" || line.starts_with("--@ $n ")
+        }
+        assert steps(std.sys.Fs.read_text("sql/schema.sql")?).len() == n
+    }
+}
