@@ -128,7 +128,7 @@ test "pauses grow, but not for ever" {
 // ---- With a database -------------------------------------------------------------------------------
 
 @derive(Copy)
-priv enum Case { Kept, Leases, Entries }
+priv enum Case { Kept, Leases, Entries, Errors }
 
 priv fn in_rig(what: Case) needs { blod.store.Io, std.sys.Fs, std.sys.Stdio, std.test.Asserts } fails { blod.StoreError } {
     let name = "blod_ops_test_${std.bytes.load_u32_le(blod.store.new_token()?, 0)}"
@@ -137,7 +137,7 @@ priv fn in_rig(what: Case) needs { blod.store.Io, std.sys.Fs, std.sys.Stdio, std
     let r: Option<blod.StoreError> = try {
         blod.store.prepare(mut c, std.sys.Fs.read_text("sql/schema.sql") ?? "")?
         let d = blod.store.create_deployment(mut c, "d", [1], blod.store.first_meta())?
-        match what { .Kept => logs_are_kept(mut c, d.id)?, .Leases => leases(mut c, d.id)?, .Entries => entries(mut c, d.id)? }
+        match what { .Kept => logs_are_kept(mut c, d.id)?, .Leases => leases(mut c, d.id)?, .Entries => entries(mut c, d.id)?, .Errors => errors_in_order(mut c, d.id)? }
         .None
     } catch { e => .Some(e) }
     c.close()
@@ -230,3 +230,15 @@ priv fn entries(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.
     assert seen == ["a1", "a2", "a3"]
 }
 test "no entry of the audit log is passed over" { provide { std.sys.Host } { in_rig(.Entries)? } }
+
+/// Of two equal errors the later one is shown, also if its node wrote it first.
+priv fn errors_in_order(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+    let now = std.time.wall_ns()
+    for x in [("second", 1_000_000i64), ("first", 900_000_000), ("other", 500_000_000)] {
+        write_logs(mut c, [Note { began: now - x.1, ran: true, error: .Some("Error: ${x.0}\n    at ${if x.0 == "other" { "g" } else { "f" }}"), stack: "    at ${if x.0 == "other" { "g" } else { "f" }}", ..a_note(dep, 0, "m:f") }])?
+    }
+    let r = blod.store.query(mut c, "SELECT head FROM fnerrors WHERE dep = $$1 ORDER BY seq", [blod.store.int(dep)])?
+    assert r.rows.len() == 2
+    assert blod.store.cell(r, 0, 0).contains("other") && blod.store.cell(r, 1, 0).contains("second")
+}
+test "errors are in the order in which they happened" { provide { std.sys.Host } { in_rig(.Errors)? } }

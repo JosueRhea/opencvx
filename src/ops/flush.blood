@@ -128,12 +128,13 @@ priv fn random_id(bytes: u64) -> str needs { std.sys.Random } { std.enc.hex_str(
 priv fn new_execution() -> str needs { std.sys.Random } { match (try std.Uuid.v4()) { .Ok(id) => std.Uuid.text(id), .Err(_) => "" } }
 
 const PUT_LOGS: str = "SELECT put_logs($$1, $$2, $$3, $$4, $$5, $$6)"
-const PUT_ERRORS: str = "WITH put AS (INSERT INTO fnerrors SELECT d, k, clock_ns() / 1000 + o, h FROM unnest($$1::bigint[], $$2::text[], $$3::text[], $$4::bigint[]) AS u(d, k, h, o) ON CONFLICT (dep, key) DO UPDATE SET seq = excluded.seq, head = excluded.head RETURNING dep) SELECT DISTINCT dep FROM put"
+// Nodes write at different moments, so an error's place comes from how long ago it happened.
+const PUT_ERRORS: str = "WITH put AS (INSERT INTO fnerrors SELECT d, k, clock_ns() / 1000 - age, h FROM unnest($$1::bigint[], $$2::text[], $$3::text[], $$4::bigint[]) AS u(d, k, h, age) ON CONFLICT (dep, key) DO UPDATE SET seq = excluded.seq, head = excluded.head WHERE excluded.seq >= fnerrors.seq RETURNING dep) SELECT DISTINCT dep FROM put"
 const TRIM_ERRORS: str = "DELETE FROM fnerrors WHERE dep = $$1 AND key IN (SELECT key FROM fnerrors WHERE dep = $$1 ORDER BY seq DESC OFFSET 100)"
 
 priv fn write_logs(mut c: blod.store.Db, notes: [Note]) needs { blod.store.Io } fails { blod.StoreError } {
     let at = 0u64
-    let errors: Map<str, (u64, str, u64)> = Map.new()
+    let errors: Map<str, (u64, str, i64)> = Map.new()
     while at < notes.len() {
         let deps: Vec<u64> = []
         let kinds: Vec<Option<str>> = []
@@ -153,13 +154,14 @@ priv fn write_logs(mut c: blod.store.Db, notes: [Note]) needs { blod.store.Io } 
             if n.error is .Some(e) && !n.again {
                 let key = "${n.dep} ${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(if n.stack == "" { e } else { n.stack })))}"
                 let message: str = if e.ends_with(n.stack) { e[0..e.len() - n.stack.len()].clone() } else { e.clone() }
-                errors.insert(key, (n.dep, Note { error: .Some("${cut(message, MAX_ERROR_PART)}${cut(n.stack, MAX_ERROR_PART)}"), ..n.clone() }.head(), at))
+                errors.insert(key, (n.dep, Note { error: .Some("${cut(message, MAX_ERROR_PART)}${cut(n.stack, MAX_ERROR_PART)}"), ..n.clone() }.head(), n.ended()))
             }
         }
         let _ = blod.store.query(mut c, PUT_LOGS, [pg.Param.text(blod.store.ints_text(deps)), texts(kinds), texts(roots), texts(heads), texts(lines), texts(more)])?
     }
     if errors.len() == 0 { return }
-    let (deps, places): (Vec<u64>, Vec<u64>) = ([], [])
+    let (deps, ages): (Vec<u64>, Vec<u64>) = ([], [])
+    let now = std.time.wall_ns()
     let (keys, heads): (Vec<Option<str>>, Vec<Option<str>>) = ([], [])
     // In one order everywhere, so that two nodes never wait for each other.
     let order = errors.keys()
@@ -168,9 +170,9 @@ priv fn write_logs(mut c: blod.store.Db, notes: [Note]) needs { blod.store.Io } 
         deps.push(e.0)
         keys.push(.Some(key.clone()))
         heads.push(.Some(e.1.clone()))
-        places.push(e.2)
+        ages.push(std.num.max(now - e.2, 0).to_u64() / 1000)
     } }
-    let r = blod.store.query(mut c, PUT_ERRORS, [pg.Param.text(blod.store.ints_text(deps)), texts(keys), texts(heads), pg.Param.text(blod.store.ints_text(places))])?
+    let r = blod.store.query(mut c, PUT_ERRORS, [pg.Param.text(blod.store.ints_text(deps)), texts(keys), texts(heads), pg.Param.text(blod.store.ints_text(ages))])?
     for i in 0..r.rows.len() { let _ = blod.store.query(mut c, TRIM_ERRORS, [blod.store.int(blod.store.num(r, i, 0))])? }
 }
 
