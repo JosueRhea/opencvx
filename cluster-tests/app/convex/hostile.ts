@@ -97,3 +97,9 @@ export const a = action({ args, handler: async (ctx, a) => run(await record(asyn
   await ctx.storage.getUrl("kg2a").catch(() => null);
   await ctx.auth.getUserIdentity();
 }), a.seed, a.rounds, a.forge) });
+// Imports a private key and signs with it.
+export const rsa = query({ args: { format: v.string(), key: v.any() }, handler: async (_, { format, key }) => {
+  const name = "RSASSA-PKCS1-v1_5";
+  const k = await crypto.subtle.importKey(format as any, key, { name, hash: "SHA-256" }, true, ["sign"]);
+  return (await crypto.subtle.sign(name, k, new Uint8Array(3))).byteLength;
+} });

@@ -1536,6 +1536,30 @@ void n_kdf(const Args& a) {
   set_result(a, ok, out);
 }
 
+// Whether the numbers of a private RSA key belong together. OpenSSL's own check also asks whether the
+// factors are prime, which takes minutes for large ones and cannot be interrupted, and it uses keys
+// that were read from DER without any check, also with exponents of millions of digits.
+bool rsa_fits(EVP_PKEY* k) {
+  const char* const names[] = {OSSL_PKEY_PARAM_RSA_N, OSSL_PKEY_PARAM_RSA_E, OSSL_PKEY_PARAM_RSA_D, OSSL_PKEY_PARAM_RSA_FACTOR1, OSSL_PKEY_PARAM_RSA_FACTOR2,
+                               OSSL_PKEY_PARAM_RSA_EXPONENT1, OSSL_PKEY_PARAM_RSA_EXPONENT2, OSSL_PKEY_PARAM_RSA_COEFFICIENT1};
+  std::vector<Big> v;
+  for (const char* name : names) {
+    BIGNUM* b = nullptr;
+    bool ok = EVP_PKEY_get_bn_param(k, name, &b);
+    v.emplace_back(b);
+    if (!ok || BN_num_bits(b) > OPENSSL_RSA_MAX_MODULUS_BITS) return false;
+  }
+  BIGNUM *n = v[0].get(), *e = v[1].get(), *d = v[2].get(), *p = v[3].get(), *q = v[4].get();
+  std::unique_ptr<BN_CTX, decltype(&BN_CTX_free)> c(BN_CTX_new(), BN_CTX_free);
+  Big x(BN_new()), less(BN_new());
+  // `d` undoes `e` for this factor, and `part` is what is left of `d`.
+  auto half = [&](const BIGNUM* prime, const BIGNUM* part) {
+    return BN_is_odd(prime) && BN_copy(less.get(), prime) && BN_sub_word(less.get(), 1) && BN_mod_mul(x.get(), d, e, less.get(), c.get()) && BN_is_one(x.get()) &&
+           BN_nnmod(x.get(), d, less.get(), c.get()) && BN_cmp(x.get(), part) == 0;
+  };
+  return BN_mul(x.get(), p, q, c.get()) && BN_cmp(x.get(), n) == 0 && half(p, v[5].get()) && half(q, v[6].get()) && BN_mod_mul(x.get(), q, v[7].get(), p, c.get()) && BN_is_one(x.get());
+}
+
 Pkey key_of(const In& der, bool priv) {
   const uint8_t* p = der.p;
   EVP_PKEY* k = nullptr;
@@ -1550,7 +1574,9 @@ Pkey key_of(const In& der, bool priv) {
       k = nullptr;
     }
   }
-  return Pkey(k);
+  Pkey own(k);
+  if (priv && k && EVP_PKEY_is_a(k, "RSA") && !rsa_fits(k)) own.reset();
+  return own;
 }
 
 Bytes der_of(EVP_PKEY* k, bool priv) {
@@ -1734,7 +1760,8 @@ void n_key_from(const Args& a) {
   EVP_PKEY* k = nullptr;
   ok = ok && params && x && EVP_PKEY_fromdata_init(x.get()) > 0 && EVP_PKEY_fromdata(x.get(), &k, priv ? EVP_PKEY_KEYPAIR : EVP_PKEY_PUBLIC_KEY, params.get()) > 0;
   Pkey own(k);
-  if (ok && (kind == "RSA" ? priv : type == "EC")) {
+  if (ok && kind == "RSA" && priv) ok = rsa_fits(k);
+  if (ok && type == "EC") {
     PkeyCtx check(EVP_PKEY_CTX_new_from_pkey(nullptr, k, nullptr));
     ok = check && (priv ? EVP_PKEY_pairwise_check(check.get()) : EVP_PKEY_public_check(check.get())) > 0;
   }
