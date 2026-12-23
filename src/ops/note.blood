@@ -234,21 +234,21 @@ fn Note.size(n: Note) -> u64 {
     size
 }
 
-/// The size of `v` as the JSON that the reference stores.
-pub fn json_size(v: blod.Val) -> u64 {
+/// The size of `v` as JSON. What the reference has kept as a value has `7.0` where clients write `7`.
+pub fn json_size(v: blod.Val, kept: bool) -> u64 {
     match v {
         .List(items) => {
             let n = 2 + items.len().saturating_sub(1)
-            for x in items { n += json_size(x) }
+            for x in items { n += json_size(x, kept) }
             n
         }
         .Obj(fields) => {
             let n = 2 + fields.len().saturating_sub(1)
-            for f in fields { n += text_size(f.key) + 1 + json_size(f.val) }
+            for f in fields { n += text_size(f.key) + 1 + json_size(f.val, kept) }
             n
         }
         .Str(s) => text_size(s)
-        .Num(_) => blod.exec.float_json(v).len()
+        .Num(_) if kept => blod.exec.float_json(v).len()
         other => other.json().len()
     }
 }

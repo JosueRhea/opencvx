@@ -146,6 +146,8 @@ int64_t jsx_send_open(const char* url, size_t n, const char* headers, size_t hn,
     if (end > at) g->f->headers.push_back(all.substr(at, end - at));
     at = end + 1;
   }
+  // Otherwise curl says that the body is a form.
+  if (all.find("content-type:") == std::string::npos) g->f->headers.push_back("content-type:");
   g->f->box = std::make_shared<Inbox>();
   auto f = g->f;
   int64_t id;

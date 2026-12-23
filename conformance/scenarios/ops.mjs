@@ -126,7 +126,9 @@ export const scenarios = {
     // A progress entry may hold one line or several.
     const lines = new Map();
     for (const e of entries.filter((e) => e.kind === "Progress")) { const x = lines.get(e.executionId) ?? { ...e, logLines: [] }; x.logLines.push(...e.logLines); lines.set(e.executionId, x); }
-    const known = entries.filter((e) => e.kind === "Completion");
+    // What the action schedules may end before it or after it.
+    const ended = entries.filter((e) => e.kind === "Completion"), later = (e) => e.identifier === "ops:later";
+    const known = [...ended.filter((e) => !later(e)), ...ended.filter(later)];
     known.forEach((e, i) => { t.rec(`end ${i}: ${e.identifier}`, plain(e, n)); if (lines.has(e.executionId)) t.rec(`lines ${i}: ${e.identifier}`, plain(lines.get(e.executionId), n)); });
     const texts = await follow(t, "/api/stream_udf_execution?", from, ends("ops:many"));
     const m = namer();
@@ -384,7 +386,8 @@ export const scenarios = {
     const strip = (v, names = namer()) => JSON.parse(JSON.stringify(v).replace(/"[0-9]{19}"/g, '"<ns>"').replace(/"\d{4}-\d\d-\d\dT[0-9:.]+(Z|\+00:00)"/g, '"<iso>"').replace(/\b[0-9a-f]{16}\b/g, (x) => names("request", x)), (k, x) => (k === "event_id" ? "<event>" : /^(lineno|colno)$/.test(k) ? typeof x : /^(filename|\$exception_sources)$/.test(k) ? typeof x : x));
     const heads = (g) => Object.fromEntries(Object.entries(g.headers).filter(([k]) => /^(authorization|content-type|x-|user-agent)/.test(k)).map(([k, v]) => [k, v.replace(/sentry_timestamp=[0-9.]+/, "sentry_timestamp=<s>")]));
     for (const p of ["/decide", "/api/7", "/i/v1/logs", "/i/v0/e/"]) t.rec(`to ${p}`, { url: all(p)[0].url, method: all(p)[0].method, headers: heads(all(p)[0]) });
-    t.rec("errors", all("/i/v0/e/").flatMap((g) => JSON.parse(g.text)).map((b) => strip(b)).flatMap((b) => b.batch.map((e) => [b.api_key, e])).filter(([, e]) => /^ops/.test(e.properties.convex_function)));
+    const one = namer();
+    t.rec("errors", all("/i/v0/e/").flatMap((g) => JSON.parse(g.text)).map((b) => strip(b, one)).flatMap((b) => b.batch.map((e) => [b.api_key, e])).filter(([, e]) => /^ops/.test(e.properties.convex_function)));
     const envelopes = all("/api/7").flatMap((g) => g.text.split("\n").filter(Boolean)).map((l) => JSON.parse(l)).filter((x) => x.exception && /^ops:/.test(x.tags?.func));
     envelopes.forEach((x, i) => t.rec(`sentry ${i}`, strip({ ...x, timestamp: typeof x.timestamp })));
     const logs = all("/i/v1/logs").flatMap((g) => JSON.parse(g.text).resourceLogs);

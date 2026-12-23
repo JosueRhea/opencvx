@@ -19,8 +19,8 @@ priv fn plain_note(call: blod.Call, ran: Ran, began: i64, took: u64) -> Option<b
         began, took, user: .Some(ran.user), lines: ran.lines.clone(), ran: ran.ran
         error: match ran.result { .Ok(_) => .None, .Err(e) => .Some("${e.text}\n${e.frames}") }
         stack: match ran.result { .Ok(_) => "", .Err(e) => e.frames.clone() }
-        args: if http { .None } else { .Some(blod.ops.json_size(call.args)) }
-        returned: match ran.result { .Ok(v) => if http { .None } else { .Some(blod.ops.json_size(v)) }, .Err(_) => .None }
+        args: if http { .None } else { .Some(blod.ops.json_size(call.args, call.job is .Some(_))) }
+        returned: match ran.result { .Ok(v) => if http { .None } else { .Some(blod.ops.json_size(v, true)) }, .Err(_) => .None }
         job: match call.job { .Some(j) => if j.whole && !j.cron { j.id.clone() } else { "" }, .None => "" }
         why: call.via.why.clone()
     }
@@ -85,7 +85,7 @@ priv fn ask_for(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.C
                 let o = blod.sync.outcome_of(answer, at)?
                 let .Ok(v) = o.result else { fail blod.StoreError { why: "a kept result cannot be read", unknown: false } }
                 if note is .Some(n) {
-                    tell_of(mut k.notes, .Some(blod.ops.Note { cached: true, by: call.via.by.clone(), request: call.request_id.clone(), execution: "", parent: call.via.parent.clone(), root: "", why: "", began: std.time.wall_ns(), took: now - since, cost: blod.ops.Cost {}, touches: [], ..n.clone() }))
+                    tell_of(mut k.notes, .Some(blod.ops.Note { cached: true, by: call.via.by.clone(), request: call.request_id.clone(), execution: "", parent: call.via.parent.clone(), root: "", why: "", began: std.time.wall_ns() - now.saturating_sub(since).to_i64(), took: now.saturating_sub(since), cost: blod.ops.Cost {}, touches: [], ..n.clone() }))
                 }
                 return Ran { result: .Ok(v.clone()), logs: o.logs.clone() }
             }

@@ -5,7 +5,7 @@ namespace blod.ops
 
 const PAUSE_MS: i64 = 100
 /// A thread hands in its notes a moment after it has answered, so what came later may be here before it.
-const SETTLING: i64 = 10_000_000
+const SETTLING: i64 = 20_000_000
 const SECOND: u64 = 1_000_000_000
 /// How much goes to the database at once.
 const MAX_STATEMENT: u64 = 8_000_000
