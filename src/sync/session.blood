@@ -13,6 +13,7 @@ pub struct Session {
     id: str
     /// Large transitions may be sent in pieces: older clients do not know how to join them.
     chunked: bool
+    from: blod.Origin
     caller: blod.Caller
     /// What the client has told us; `sent` is what we have told it.
     query_set: u64
@@ -76,9 +77,9 @@ const MAX_UNWRITTEN: u64 = 1000
 const SILENCE: u64 = 15_000_000_000
 
 /// `id` is a random UUID, for clients that never say who they are.
-pub fn Session.new(conn: u64, dep: u64, admin_key: str, id: str, chunked: bool) -> Session {
+pub fn Session.new(conn: u64, dep: u64, admin_key: str, id: str, chunked: bool, from: blod.Origin) -> Session {
     Session {
-        conn, dep, admin_key: admin_key.clone(), id: id.clone(), chunked, caller: .Anonymous, query_set: 0, identity: 0
+        conn, dep, admin_key: admin_key.clone(), id: id.clone(), chunked, from: from.clone(), caller: .Anonymous, query_set: 0, identity: 0
         sent: Version { query_set: 0, identity: 0, ts: 0 }, known: Map.new(), pending: [], queries: Map.new(), recast: false
         owed: false, fresh: false, floor: 0, stirred: false, step: .None, mutations: std.VecDeque.new(), current: .None, actions: 0
         skew: .None, full: false, spoke: 0
@@ -259,7 +260,7 @@ priv fn Session.call_of(s: Session, a: Ask, kind: blod.UdfKind) -> blod.Call fai
     if a.component != "" && !(s.caller is .Admin) { fail broken() }
     blod.Call {
         dep: s.dep, component: a.component.clone(), path: a.path.clone(), kind, args: a.args.clone(), caller: s.caller.clone(), request_id: ""
-        allow_internal: s.caller is .Admin, journal: a.journal.clone()
+        allow_internal: s.caller is .Admin, journal: a.journal.clone(), from: s.from.clone()
     }
 }
 

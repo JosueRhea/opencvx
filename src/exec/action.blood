@@ -418,13 +418,7 @@ priv fn action_call(mut k: Caches, mut c: blod.store.Db, call: blod.Call, ask: A
         _ => return .Now(try { about_call(meta, call, ask.op, ask.args)?.ok_or(refusal("Unknown async operation ${ask.op}")) } catch { e => .Err(e) })
     }
     if depth >= MAX_DEPTH { return .Now(.Err(refusal("Cross component call depth limit exceeded. Do you have an infinite loop in your app?"))) }
-    try { .Run(action_target(meta, call, kind, ask.args, what)?) } catch { e => .Now(.Err(e)) }
-}
-
-priv fn action_target(meta: blod.store.Meta, call: blod.Call, kind: blod.UdfKind, args: str, what: str) -> blod.Call fails { blod.UdfError } {
-    let inner = inner_call(meta, call, kind, read_call(args, what)?, what)?
-    if !exists(meta, inner.component, inner.path) { fail refusal("Couldn't resolve ${spelled(inner)}") }
-    inner
+    try { .Run(inner_call(meta, call, kind, read_call(ask.args, what)?, what)?) } catch { e => .Now(.Err(e)) }
 }
 
 /// Notices what happens outside, and gives the actions concerned a thread. One thread of the node

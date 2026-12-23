@@ -9,14 +9,16 @@ const AUTH_DOCS: str = "To learn more, see the auth documentation at https://doc
 
 /// `run` takes `{kind, paths}`. It answers with JSON: what it found, or `{error, code?}`.
 const DRIVER: str = r#"
-const later = globalThis.setTimeout, C = globalThis.Convex;
+const later = globalThis.setTimeout, C = globalThis.Convex, { __position: position, __frames: framesOf } = globalThis;
+delete globalThis.__position;
+delete globalThis.__frames;
 const logs = [], missing = new Set();
 const show = (v) => (typeof v === "string" ? `'${v}'` : typeof v === "object" && v !== null ? (() => { try { return JSON.stringify(v); } catch { return String(v); } })() : String(v));
 for (const k of ["log", "debug", "info", "warn", "error", "trace"]) globalThis.console[k] = (...a) => void logs.push(a.map(show).join(" "));
 C.syscall = (op) => { throw new Error(`Syscall ${op} unsupported at import time`); };
 class Refused extends Error {}
 const refuse = (error, code) => { const e = new Refused(error); e.answer = { error, code }; throw e; };
-const uncaught = (e) => { let s; try { s = String(e); } catch { s = "[object Object]"; } return `Uncaught ${s}\n${logs.length ? "\n" + logs.join("\n") + "\n" : ""}`; };
+const uncaught = (e) => { let s; try { s = String(e); } catch { s = "[object Object]"; } return `Uncaught ${s}\n${e instanceof Error ? framesOf(e) : ""}${logs.length ? "\n" + logs.join("\n") + "\n" : ""}`; };
 const guarded = (f) => { try { return f(); } catch (e) { if (e instanceof Refused) throw e; refuse(uncaught(e), "Error"); } };
 // Microtasks run before any timer, so a module that is not done by then awaits something.
 const load = async (path) => {
@@ -24,6 +26,13 @@ const load = async (path) => {
   import("./" + path).then((m) => { state = 1; value = m; }, (e) => { state = 2; value = e; });
   await new Promise((r) => later(r, 0));
   return { state, value };
+};
+const AWAITS = "Top-level awaits in source files are unsupported";
+const awaits = (state, e) => state === 0 || (state === 2 && e instanceof Error && e.message === AWAITS);
+// Where the code of a function begins, unless it comes from another module.
+const placeOf = (f, path) => {
+  const at = position(typeof f === "function" ? f : f._handler, path);
+  return at ? { path, start_lineno: at[1], start_col: at[2] } : null;
 };
 const isObject = (v) => (typeof v === "object" && v !== null) || typeof v === "function";
 const validator = (id, f, name) => {
@@ -34,6 +43,8 @@ const validator = (id, f, name) => {
   if (typeof r !== "string") refuse(`Invalid ${name} return value: ${id}.${name}() didn't return a string.\n`, "Error");
   return r;
 };
+// In the order of the source. Those without a place come first.
+const byPlace = (a, b) => (a.pos?.start_lineno ?? -1) - (b.pos?.start_lineno ?? -1) || (a.pos?.start_col ?? -1) - (b.pos?.start_col ?? -1);
 const functionsOf = (path, m) => {
   const out = [];
   for (const name of Object.keys(m)) {
@@ -45,12 +56,12 @@ const functionsOf = (path, m) => {
     const args = validator(id, f, "exportArgs"), returns = validator(id, f, "exportReturns");
     if (f._handler !== undefined && typeof f._handler !== "function") refuse(`${id}.handler is not a function.\n`);
     if (f._handler === undefined && typeof f !== "function") refuse(`${id} is not a function.\n`);
-    out.push({ name, pos: null, udfType: kinds[0], visibility: pub ? { kind: "public" } : internal ? { kind: "internal" } : null, args, returns });
+    out.push({ name, pos: placeOf(f._handler ?? f, path), udfType: kinds[0], visibility: pub ? { kind: "public" } : internal ? { kind: "internal" } : null, args, returns });
   }
-  return out;
+  return out.sort(byPlace);
 };
 const METHODS = ["GET", "POST", "PUT", "DELETE", "PATCH", "OPTIONS"];
-const routesOf = (m) => {
+const routesOf = (module, m) => {
   if (!("default" in m)) refuse("`convex/http.js` must have a default export of a Router.\n");
   const r = m.default;
   if (!isObject(r) || !("isRouter" in r)) refuse("The default export of `convex/http.js` is not a Router.\n");
@@ -67,8 +78,8 @@ const routesOf = (m) => {
     const served = method === "HEAD" ? "GET" : method;
     if (!METHODS.includes(served)) bad(`'${method}' is not not a routable method (one of ${METHODS.join(", ")})`);
     if (!isObject(handler)) bad(`arr[${i}][2] not an HttpAction`);
-    return { route: { path, method: served }, pos: null };
-  });
+    return { route: { path, method: served }, pos: placeOf(handler._handler ?? handler, module) };
+  }).sort(byPlace);
 };
 const cronsOf = (m) => {
   if (!("default" in m)) refuse("`convex/crons.js` must have a default export of a Crons object.\n");
@@ -83,16 +94,16 @@ const jobs = {
     const modules = {};
     for (const path of paths) {
       const { state, value } = await load(path);
-      if (state === 0) refuse(`Failed to analyze ${path}: Top-level awaits in source files are unsupported\n`);
+      if (awaits(state, value)) refuse(`Failed to analyze ${path}: ${AWAITS}\n`);
       if (state === 2) refuse(`Failed to analyze ${path}: ${uncaught(value)}`);
-      modules[path] = { functions: functionsOf(path, value), httpRoutes: path === "http.js" ? routesOf(value) : null, crons: path === "crons.js" ? cronsOf(value) : null };
+      modules[path] = { functions: functionsOf(path, value), httpRoutes: path === "http.js" ? routesOf(path, value) : null, crons: path === "crons.js" ? cronsOf(value) : null };
     }
     return { modules };
   },
   // One module whose default export is wanted: a schema, an auth config or a component definition.
   async value([path], how) {
     const { state, value } = await load(path);
-    if (state === 0) refuse("Top-level awaits in source files are unsupported\n", "threw");
+    if (awaits(state, value)) refuse(`${AWAITS}\n`, "threw");
     if (state === 2) refuse(uncaught(value), "threw");
     if (!("default" in value)) return { missing: true };
     const d = value.default;

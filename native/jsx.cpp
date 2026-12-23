@@ -2189,6 +2189,12 @@ int32_t jsx_pump(int64_t h) {
   }
 }
 
+void jsx_loaded(int64_t h) {
+  auto* r = reinterpret_cast<Runner*>(h);
+  r->out.clear();
+  for (auto& [path, m] : r->modules) r->out += path + '\n';
+}
+
 // Drops the context and cancels whatever the run left in flight.
 void jsx_end(int64_t h) {
   auto* r = reinterpret_cast<Runner*>(h);

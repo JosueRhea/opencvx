@@ -239,7 +239,25 @@
   // ---- Environment and time ----------------------------------------------------------------------
   let vars = {};
   // What an app assigns to a variable is kept, but never read back.
-  const env = new Proxy({}, { get: (own, k) => (typeof k !== "string" ? own[k] : hasOwn(vars, k) ? vars[k] : undefined) });
+  // The server counts the variables a query has asked for, so its next message names the new ones.
+  const known = new Set();
+  let asked = [];
+  const env = new Proxy({}, {
+    get: (own, k) => {
+      if (typeof k !== "string") return own[k];
+      if (!known.has(k) && known.size < 5000) {
+        known.add(k);
+        asked.push(k);
+      }
+      return hasOwn(vars, k) ? vars[k] : undefined;
+    },
+  });
+  const askedFor = () => {
+    if (!asked.length) return undefined;
+    const vars = asked;
+    asked = [];
+    return vars;
+  };
   const process = { env };
   const now = Date.now;
   let began = 0;
@@ -3732,7 +3750,7 @@
     new Promise((resolve, reject) => {
       const id = ++callId;
       calls.set(id, { op, resolve, reject });
-      post({ t: "sys", id, op, args });
+      post({ t: "sys", id, op, args, vars: askedFor() });
     });
   const answered = (id, text) => {
     if (id === 0) {
@@ -3813,7 +3831,7 @@
     "1.0/queryStream": (a, text) => {
       const queryId = ++callId;
       open.set(queryId, new Error());
-      post({ t: "stream", id: queryId, args: text });
+      post({ t: "stream", id: queryId, args: text, vars: askedFor() });
       return { queryId };
     },
     "1.0/queryCleanup": (a) => {
@@ -3970,7 +3988,7 @@
       if (names.length)
         log("WARN", `${names.length} unawaited operation${names.length > 1 ? "s" : ""}: [${[...new Set(names)].sort().join(", ")}]. Async operations should be awaited or they might not run. See https://docs.convex.dev/functions/actions#dangling-promises for more information.`);
     }
-    post({ t: "done", time: N.looked(), ...result });
+    post({ t: "done", time: N.looked(), vars: askedFor(), ...result });
   };
   const failed = (e) => settle({ err: describe(e) });
   const invoke = {
@@ -3993,6 +4011,7 @@
       if (init.kind === "analyze") {
         N.mayImport(true);
         define(G, "__position", N.position);
+        define(G, "__frames", framesOf);
       } else {
         N.clock(init.pushed);
         N.seed(init.bundle);

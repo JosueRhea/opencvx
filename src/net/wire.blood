@@ -42,6 +42,8 @@ pub struct Request {
     pub keep_alive: bool
     /// The client waits for `100 Continue` before it sends the body.
     pub expects: bool
+    /// The address at the other end of the connection.
+    pub peer: str = ""
 }
 
 pub fn Request.header(r: Request, name: str) -> Option<view str> {

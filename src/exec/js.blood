@@ -13,6 +13,8 @@ pub shareable extern service Jsx {
     fn begin(h: i64, bundle: [u8], init: [u8], cpu_ms: u64, tag: u64) -> i32 = "jsx_begin"
     fn event(h: i64, kind: i32, id: i64, text: [u8], bytes: [u8]) -> i32 = "jsx_event"
     fn pump(h: i64) -> i32 = "jsx_pump"
+    /// Leaves the names of the modules that the run has loaded for `out_copy`, one on each line.
+    fn loaded(h: i64) = "jsx_loaded"
     fn end(h: i64) = "jsx_end"
     fn out_len(h: i64) -> u64 = "jsx_out_len"
     fn out_copy(h: i64, mut dst: [u8]) = "jsx_out_copy"

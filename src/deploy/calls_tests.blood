@@ -29,6 +29,26 @@ test "addresses" {
     assert aim("", r#"{"reference":"nonsense"}"#) == "Invalid reference: nonsense"
 }
 
+priv fn told(address: str, in_action: bool) -> str {
+    try {
+        let (c, f) = target_for(sample(), "", blod.Val.parse(address) ?? .Null, "it", in_action)?
+        "$c|$f"
+    } catch { e => e.message }
+}
+
+test "what callers hear of bad addresses" {
+    // Unreadable addresses are bad arguments. The others name nothing, and actions learn no more than that.
+    for in_action in [false, true] {
+        assert told(r#"{"functionHandle":"nope"}"#, in_action) == "Invalid arguments for `it`: Invalid function handle nope"
+        assert told(r#"{"functionHandle":"function://nope"}"#, in_action) == "Invalid arguments for `it`: Unable to decode ID: Invalid ID length 4"
+        assert told(r#"{"reference":"_reference/x"}"#, in_action) == "Invalid arguments for `it`: Invalid reference _reference/x"
+    }
+    let hidden = r#"{"reference":"_reference/childComponent/one/lib/m/h"}"#
+    assert told(hidden, false) == "Child component 'one' does not export 'lib.m.h'"
+    assert told(hidden, true) == "Couldn't resolve one.lib.m.h"
+    assert told(r#"{"name":"dir/none"}"#, true) == "Couldn't resolve api.dir.none.default"
+}
+
 test "handles" {
     let m = sample()
     let h = handle_of(m, "one", "lib/m:g") ?? ""

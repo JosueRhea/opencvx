@@ -7,11 +7,17 @@ namespace blod.deploy
 /// or absent, `string|null`.
 const COMPONENT_ARG: str = "componentId:string?"
 
+/// The modules that are all here and in src/data/system.blood. What is here of them are queries.
+const MODULES: str = "cli/convexUrl.js cli/modules.js cli/queryEnvironmentVariables.js cli/queryTable.js cli/tableData.js cli/tableSize.js cli/tables.js frontend/addDocument.js frontend/backendState.js frontend/clearTablePage.js frontend/components.js frontend/convexCloudUrl.js frontend/convexSiteUrl.js frontend/createTable.js frontend/deleteDocuments.js frontend/deploymentState.js frontend/getById.js frontend/getSchemas.js frontend/getTableMapping.js frontend/getVersion.js frontend/indexes.js frontend/listById.js frontend/listEnvironmentVariables.js frontend/listTableScan.js frontend/modules.js frontend/paginatedTableDocuments.js frontend/patchDocumentsFields.js frontend/replaceDocument.js frontend/tableSize.js"
+
 /// Runs the system function `call` names. Another package adds its own with one line in the match.
 pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> Result<blod.Val, blod.UdfError> needs { blod.store.Io } fails { blod.StoreError } {
     if !(call.caller is .Admin(_)) { return .Err(refusal("You don't have permission to perform this operation.")) }
-    if call.component != "" && meta.raw_component(call.component) is .None { return .Err(refusal("Component path '${call.component}' not found")) }
     let (module, name) = blod.exec.split_path(call.path)
+    let own: str = module["_system/".len()..].clone()
+    let known = MODULES.split(" ").contains(own)
+    let mistaken = known && !(call.kind is .Query)
+    let other_kind = refusal("Function $module:$name is registered as a query but is being run as a mutation.")
     let args = match call.args { .List(xs) => if xs.len() > 0 { xs[0].clone() } else { blod.Val.empty_obj() }, _ => blod.Val.empty_obj() }
     let answer: Option<blod.Val> = try {
         match "$module:$name" {
@@ -52,15 +58,18 @@ pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
             _ => .None
         }
     } catch {
-        blod.UdfError { message, data } => return .Err(blod.UdfError { message, data })
+        blod.UdfError { message, data } => return .Err(if mistaken { other_kind } else { blod.UdfError { message, data } })
         _ => ?
     }
-    match answer { .Some(v) => .Ok(v), .None => .Err(refusal(unknown_system(call.path, module, name))) }
+    match answer {
+        .Some(v) => if mistaken { .Err(other_kind) } else { .Ok(v) }
+        .None => {
+            .Err(refusal(if known { "Couldn't find \"$name\" in module \"$module\"." } else { "Couldn't find system module '\"$own\"'." }))
+        }
+    }
 }
 
 priv fn refusal(message: str) -> blod.UdfError { blod.UdfError { message: message.clone(), data: .None } }
-
-priv fn unknown_system(_path: str, module: str, _name: str) -> str { "Couldn't find system module '\"${module["_system/".len()..]}\"'." }
 
 /// Checks the arguments of a system function.
 priv fn expect(args: blod.Val, shape: str) fails { blod.UdfError } {
@@ -82,6 +91,7 @@ priv fn component_named(meta: blod.store.Meta, id: blod.Val) -> blod.Field fails
     let wanted = match id { .Str(s) => s.clone(), _ => "" }
     for x in fields(meta.raw, "components") { if (wanted == "" && x.key == "") || (wanted != "" && text(x.val, "id") == wanted) { return x.clone() } }
     if wanted == "" { return blod.Field { key: "", val: blod.Val.empty_obj() } }
+    let _ = try { blod.data.decode_id(wanted)? } catch { e => fail refusal("Uncaught Error: Invalid arguments for `runUdf`: ${e.why}") }
     fail refusal("Component $wanted not found")
 }
 
@@ -110,13 +120,26 @@ priv fn one_variable(meta: blod.store.Meta, name: str) -> blod.Val fails { blod.
 
 // ---- Modules and functions --------------------------------------------------------------------
 
+/// An object without the fields that are null.
+priv fn jo_some(all: [(str, blod.Val)]) -> blod.Val {
+    let out = blod.Val.empty_obj()
+    for f in all { if !(f.1 is .Null) { out.set(f.0, .Some(f.1.clone())) } }
+    out
+}
+
 priv fn line_of(x: blod.Val) -> blod.Val { at(x, ["pos", "start_lineno"]) }
+
+/// What to sort by. What has no place comes first.
+priv fn place_of(f: blod.Val) -> u64 {
+    let pos = at(f, ["pos"])
+    if pos is .Null { 0 } else { ((blod.store.num_of(pos, "start_lineno") + 1) << 32) + std.num.min(blod.store.num_of(pos, "start_col"), 0xffff_ffff) }
+}
 
 /// The functions of a component in the order of their places in the source.
 priv fn functions_of(comp: blod.Val) -> Vec<blod.Field> {
     let all = fields(comp, "functions")
     all.sort_by({ a, b =>
-        let (x, y) = (blod.store.num_of(at(a.val, ["pos"]), "start_lineno"), blod.store.num_of(at(b.val, ["pos"]), "start_lineno"))
+        let (x, y) = (place_of(a.val), place_of(b.val))
         if x == y { a.key.cmp(b.key) } else { x.cmp(y) }
     })
     all
@@ -179,18 +202,18 @@ priv fn api_spec_page(meta: blod.store.Meta, args: blod.Val) -> blod.Val fails {
 
 priv fn module_list(comp: blod.Val) -> blod.Val {
     let out: Vec<blod.Val> = []
-    let package = package_id(text(comp, "bundle"))
     for m in listed_modules(comp) {
         let functions: Vec<blod.Val> = []
         for f in functions_of(comp) {
-            if f.key.starts_with("$m:") { functions.push(jo([("name", js(f.key[m.len() + 1..].clone())), ("lineno", line_of(f.val)), ("udfType", at(f.val, ["kind"])), ("visibility", visibility(f.val))])) }
+            if f.key.starts_with("$m:") { functions.push(jo_some([("name", js(f.key[m.len() + 1..].clone())), ("lineno", line_of(f.val)), ("udfType", at(f.val, ["kind"])), ("visibility", visibility(f.val))])) }
         }
         if m == "http.js" {
             for r in items(comp, "httpRoutes") {
-                functions.push(jo([("name", js("${text(at(r, ["route"]), "method")} ${text(at(r, ["route"]), "path")}")), ("lineno", line_of(r)), ("udfType", js("HttpAction")), ("visibility", jo([("kind", js("public"))]))]))
+                functions.push(jo_some([("name", js("${text(at(r, ["route"]), "method")} ${text(at(r, ["route"]), "path")}")), ("lineno", line_of(r)), ("udfType", js("HttpAction")), ("visibility", jo([("kind", js("public"))]))]))
             }
         }
-        let entry = jo([("functions", .List(functions)), ("sourcePackageId", js(package))])
+        let bundle = if is_set(at(comp, ["packages"]), m) { text(at(comp, ["packages"]), m) } else { text(comp, "bundle") }
+        let entry = jo([("functions", .List(functions)), ("sourcePackageId", js(package_id(text(comp, "id"), bundle)))])
         if m == "crons.js" {
             let specs: Vec<blod.Val> = []
             for x in items(comp, "crons") { specs.push(.List([at(x, ["identifier"]), shown_cron(at(x, ["spec"]))])) }
@@ -201,9 +224,9 @@ priv fn module_list(comp: blod.Val) -> blod.Val {
     .List(out)
 }
 
-/// The ID of the code package with this hash.
-priv fn package_id(bundle: str) -> str {
-    let digest = std.crypto.sha256("package:$bundle")
+/// The ID of a code package. Every component has its own, even of equal code.
+priv fn package_id(component: str, bundle: str) -> str {
+    let digest = std.crypto.sha256("package:$component:$bundle")
     let raw = [0u8; 16]
     for i in 0..16 { raw[i] = digest[i] }
     blod.DocId { table: PACKAGES_NUMBER, raw }.encode()
