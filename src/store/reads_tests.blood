@@ -1,0 +1,97 @@
+namespace blod.store
+
+/// The largest number of rows that one step of a statement took from table `on`.
+priv fn most_rows(mut c: Db, sql: str, types: str, args: str, on: str) -> u64 needs { Io } fails { blod.StoreError } {
+    let _ = execute(mut c, "PREPARE p($types) AS $sql", [])?
+    let r = execute(mut c, "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) EXECUTE p($args)", [])?
+    let _ = execute(mut c, "DEALLOCATE p", [])?
+    let most = 0u64
+    for i in 0..r.rows.len() {
+        let line = cell(r, i, 0)
+        if !line.contains(" on $on ") || !line.contains("actual rows=") { continue }
+        let from = (line.find("actual rows=") ?? 0) + 12
+        let to = line.find_from(".", from) ?? from
+        let loops = (line.find("loops=") ?? 0) + 6
+        let end = line.find_from(")", loops) ?? loops
+        most = std.num.max(most, (std.num.parse_u64(line[from..to].clone()) ?? 999_999) * (std.num.parse_u64(line[loops..end].clone()) ?? 1))
+        if line.contains("Seq Scan") { most = 999_999 }
+    }
+    most
+}
+
+test "a page costs a page, also when Postgres knows nothing about the table yet" {
+    provide { std.sys.Host } {
+        let url = rig()?
+        let c = connect(url)?
+        let costs: Result<Vec<u64>, blod.StoreError> = try {
+            let out: Vec<u64> = []
+            // Planned while the tables are empty, as in a new deployment.
+            let _ = scan(mut c, 2, everything(16), 3, false, 10)?
+            for t in ["idx SELECT d, 16, int4send(k), t, 1, int4send(k)", "docs SELECT d, 1, int4send(k), t, '{}'"] {
+                let _ = execute(mut c, "INSERT INTO $t FROM generate_series(1, 3) d, generate_series(1, 8000) k, generate_series(1, 5) t", [])?
+            }
+            let args = "2, 16, '\\x00000010', '\\x00001000', 3, 100"
+            for sql in [SCAN_ASC, SCAN_DESC] {
+                for on in ["idx", "docs"] { out.push(most_rows(mut c, sql, "bigint, int, bytea, bytea, bigint, int", args, on)?) }
+            }
+            out.push(most_rows(mut c, GET_MANY, "bigint, int[], bytea[], bigint", "2, '{1,1}', '{\"\\\\x00000010\",\"\\\\x00000020\"}', 3", "docs")?)
+            .Ok(out)
+        } catch { e => .Err(e) }
+        c.close()
+        let got = costs?
+        assert got.len() == 5
+        // Three versions of each key are visible, so a page of 100 needs about 300 entries.
+        for i in 0..4 { assert got[i] > 0 && got[i] <= 400 }
+        assert got[4] == 2
+        drop_rig(url)?
+    }
+}
+
+test "many documents come back in the order asked for" {
+    provide { std.sys.Host } { in_rig(.Reads)? }
+}
+
+test "a node that stops in the middle of a commit loses its lock" {
+    provide { std.sys.Host } { in_rig(.Stuck)? }
+}
+
+priv fn check_reads(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+    let _ = push_meta(mut c, dep, meta_text(PLAIN))?
+    write_docs(mut c, dep, 0, 50, 0)?
+    let old = latest(mut c, dep)?.0
+    write_docs(mut c, dep, 0, 50, 100)?
+    let got = get_many(mut c, dep, [(T, doc_id(9)), (T, doc_id(500)), (T, doc_id(3)), (T, doc_id(9))], old)?
+    let ns: Vec<u64> = []
+    for g in got { ns.push(match g { .Some(d) => num_of(d, "n"), .None => 999 }) }
+    assert ns == [9, 999, 3, 9]
+}
+
+priv fn check_stuck(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+    let stuck = connect(url)?
+    let held = try {
+        let _ = execute(mut stuck, "BEGIN", [])?
+        let _ = execute(mut stuck, LOCK, [int(dep)])?
+        true
+    } catch { blod.StoreError { .. } => false }
+    let start = std.sys.Clock.now()
+    let wrote = try { write_docs(mut c, dep, 0, 1, 0)?; true } catch { blod.StoreError { .. } => false }
+    let took = std.sys.Clock.now() - start
+    stuck.close()
+    assert held && wrote
+    assert took > 1_000_000_000 && took < 12_000_000_000
+}
+
+test "a tick finds the deployments that need work" {
+    provide { std.sys.Host } { in_rig(.Tick)? }
+}
+
+priv fn check_tick(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+    let _ = push_meta(mut c, dep, meta_text(PLAIN))?
+    write_docs(mut c, dep, 0, 200, 0)?
+    let _ = push_meta(mut c, dep, meta_text(WITH_N))?
+    for i in 0..5 { let _ = create_deployment(mut c, "other$i", [1], first_meta())? }
+    for _i in 0..3 { tick(mut c)? }
+    assert current(mut c, dep)?.components[0].tables[0].indexes.len() == 2
+    // Nothing is old enough to be forgotten.
+    assert log_since(mut c, dep, 1)?.len() >= 6
+}

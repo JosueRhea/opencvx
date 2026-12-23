@@ -76,6 +76,28 @@ pub fn get(mut c: Db, dep: u64, tablet: u32, id: [u8], at: u64) -> Option<blod.V
     .Some(parse_doc(cell(r, 0, 0))?)
 }
 
+/// Many documents as of `at`, in the order asked for, with one query. `wanted` holds tablets and IDs.
+pub fn get_many(mut c: Db, dep: u64, wanted: [(u32, blod.DocId)], at: u64) -> Vec<Option<blod.Val>> needs { Io } fails { blod.StoreError } {
+    let out: Vec<Option<blod.Val>> = []
+    if wanted.len() == 0 { return out }
+    let tablets: Vec<u64> = []
+    let ids: Vec<Vec<u8>> = []
+    for w in wanted {
+        tablets.push(w.0.to_u64())
+        ids.push(w.1.raw[0..16].to_vec())
+        out.push(.None)
+    }
+    let r = query(mut c, GET_MANY, [int(dep), pg.Param.text(ints_text(tablets)), pg.Param.text(byteas_text(ids)), int(at)])?
+    for i in 0..r.rows.len() {
+        let n = num(r, i, 0)
+        if n == 0 || n > out.len() || is_null(r, i, 1) { continue }
+        out[n - 1] = .Some(parse_doc(cell(r, i, 1))?)
+    }
+    out
+}
+
+const GET_MANY: str = "SELECT u.n, d.body FROM unnest($$2::int[], $$3::bytea[]) WITH ORDINALITY AS u(t, i, n), LATERAL (SELECT body FROM docs WHERE dep = $$1 AND tbl = u.t AND id = u.i AND ts <= $$4 ORDER BY ts DESC LIMIT 1) d"
+
 priv fn parse_doc(text: str) -> blod.Val fails { blod.StoreError } {
     try { blod.Val.parse(text)? } catch { blod.BadValue { why } => fail blod.StoreError { why: "corrupt document: $why", unknown: false } }
 }
