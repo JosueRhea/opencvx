@@ -20,12 +20,12 @@ priv fn strs(xs: [str]) -> blod.Val {
 }
 
 /// The value under `keys` inside `v`, or null.
-priv fn at(v: blod.Val, keys: [str]) -> blod.Val {
-    let here = v.clone()
-    for k in keys {
-        here = match here.field(k) { .Some(x) => x.to_owned(), .None => .Null }
-    }
-    here
+priv fn at(v: blod.Val, keys: [str]) -> blod.Val { at_from(v, keys, 0) }
+
+/// Copies only what it finds: `v` may be all metadata of a deployment.
+priv fn at_from(v: blod.Val, keys: [str], from: u64) -> blod.Val {
+    if from >= keys.len() { return v.clone() }
+    match v.field(keys[from]) { .Some(x) => at_from(x, keys, from + 1), .None => .Null }
 }
 
 priv fn text(v: blod.Val, key: str) -> str { blod.store.text_of(v, key) }
