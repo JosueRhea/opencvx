@@ -11,6 +11,7 @@ pub struct Version {
 }
 
 /// The history is not kept that far back any more.
+@derive(Copy)
 pub struct Gone {}
 
 /// A stretch of the log.

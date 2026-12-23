@@ -1,0 +1,128 @@
+namespace blod.streaming
+
+priv fn target(tablet: u32) -> Target { Target { component: "", table: "t$tablet", tablet, number: 10000 + tablet, columns: all_columns() } }
+priv fn doc_id(first: u8) -> blod.DocId { blod.DocId { table: 10001, raw: [first, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8] } }
+/// `done|tablet in progress`.
+priv fn shown(p: Progress) -> str {
+    let out: Vec<str> = []
+    for t in p.done.keys_cloned() { out.push("$t") }
+    "${std.text.join(out, ",")}|${p.tablet ?? 0}"
+}
+
+test "a sync goes through the tables that are wanted now" {
+    let p = Progress { ts: 5, done: std.BTreeMap.new(), name: "n" }
+    p.reconcile([target(1), target(2)])
+    assert shown(p) == "|1"
+    assert !p.has(1, doc_id(1))
+    p.id = .Some(doc_id(3))
+    assert p.has(1, doc_id(1)) && p.has(1, doc_id(3)) && !p.has(1, doc_id(4)) && !p.has(2, doc_id(1))
+    p.done.insert(1, true)
+    p.advance([target(1), target(2)])
+    assert shown(p) == "1|2" && p.id == .None
+    assert p.has(1, doc_id(9))
+    // Table 2 was replaced by 7 while it was read, and nobody wants 1 any more.
+    p.id = .Some(doc_id(3))
+    p.reconcile([target(7)])
+    assert shown(p) == "|7" && p.id == .None
+    p.done.insert(7, true)
+    p.advance([target(7)])
+    assert shown(p) == "7|0"
+    // A table that comes later is read too.
+    p.reconcile([target(7), target(8)])
+    assert shown(p) == "7|8"
+}
+
+test "a sync cursor is only good as we made it" {
+    let secret: Vec<u8> = [1, 2, 3]
+    let p = Progress { ts: 1_700_000_000_000_000_001, done: std.BTreeMap.new(), tablet: .Some(4), id: .Some(doc_id(9)), here: 2, count: 12, name: "airbyte-x" }
+    p.done.insert(2, true)
+    p.done.insert(3, true)
+    let token = p.cursor(secret)
+    let .Some(again) = progress_of(secret, token) else { assert false; return }
+    assert again.cursor(secret) == token
+    assert shown(again) == "2,3|4" && again.ts == p.ts && again.id == p.id && again.here == 2 && again.count == 12 && again.name == "airbyte-x"
+    assert progress_of([1, 2, 4], token) is .None
+    for bad in ["", "00", "x", "0$token", "${token}00", token[2..].clone()] { assert progress_of(secret, bad) is .None }
+    // A cursor for the list of syncs is not one of a sync.
+    assert progress_of(secret, signed(secret, LIST_CURSOR, "1 5     0 0 n")) is .None
+    assert progress_of(secret, signed(secret, CURSOR, "1 5    0 0 n")) is .Some(_)
+    for text in ["", "2 5    0 0 n", "1 -5    0 0 n", "1 5 99999999999   0 0 n", "1 5   zz 0 0 n"] { assert progress_of(secret, signed(secret, CURSOR, text)) is .None }
+}
+
+/// What a consumer has, by table and ID.
+priv struct Copy { tables: std.BTreeMap<str, std.BTreeMap<str, str>>, cursor: Option<str> = .None, up_to_date: bool = false }
+
+/// Reads one small page and does with it what it says.
+priv fn Copy.pull(mut own: Copy, mut c: blod.store.Db, dep: u64) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let k = blod.exec.Caches.new()
+    let ask = SyncAsk { cursor: own.cursor.clone(), selection: everything() }
+    let answer = data_sync(mut k, mut c, dep, ask, "", 3)?
+    let page: blod.Val = blod.http.parse_json(answer.body) ?? .Null
+    for t in parts(page, "truncates") { own.tables.insert(blod.store.text_of(t, "table"), std.BTreeMap.new()) }
+    for v in parts(page, "values") {
+        let name = blod.store.text_of(v, "table")
+        let rows = own.tables.get_cloned(name) ?? std.BTreeMap.new()
+        let doc = part(v, "value")
+        let id = blod.store.text_of(doc, "_id")
+        if blod.store.flag_of(v, "deleted") { let _ = rows.remove(id) } else { rows.insert(id, doc.json()) }
+        own.tables.insert(name, rows)
+    }
+    own.cursor = .Some(blod.store.text_of(part(page, "pagination"), "nextCursor"))
+    own.up_to_date = blod.store.text_of(part(page, "status"), "type") == "upToDate"
+}
+
+priv fn Copy.text(own: Copy) -> str {
+    let out = ""
+    for t in own.tables.keys_cloned() {
+        let rows = own.tables.get_cloned(t) ?? std.BTreeMap.new()
+        if rows.keys_cloned().len() == 0 { continue }
+        out.push("$t:")
+        for id in rows.keys_cloned() { out.push(rows.get_cloned(id) ?? "") }
+    }
+    out
+}
+
+/// Pages of three documents each while documents are added, changed and removed, and a table is replaced.
+priv fn check_syncs(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std.test.Asserts } fails { blod.StoreError, blod.ApiError } {
+    let k = blod.exec.Caches.new()
+    let slow = Copy { tables: std.BTreeMap.new() }
+    let ids: Vec<blod.DocId> = []
+    for round in 0u64..40 {
+        let s = blod.files.Step.begin(mut k, mut c, dep, "")?
+        try {
+            for i in 0u64..3 {
+                let name = if (round + i) % 2 == 0 { "a" } else { "b" }
+                if round < 25 { ids.push(s.tx.insert(s.meta, name, object([("n", .Num((round * 10 + i).to_f64()))]))?) }
+            }
+            if round % 3 == 1 && ids.len() > 8 {
+                let gone = ids.remove((round * 7) % ids.len()) ?? break
+                s.tx.change(s.meta, mut c, gone, .None)?
+                let other = ids[(round * 5) % ids.len()]
+                let old = s.tx.read(s.meta, mut c, other)? ?? blod.Val.empty_obj()
+                old.set("n", .Some(.Num(-1.0)))
+                s.tx.change(s.meta, mut c, other, .Some(old))?
+            }
+        } catch { blod.UdfError { message, .. } => fail blod.StoreError { why: message, unknown: false }, _ => ? }
+        assert s.commit(mut c, 0)?
+        if round == 20 {
+            let number = 0u32
+            for t in everything().targets(blod.files.Step.begin(mut k, mut c, dep, "")?.meta) { if t.table == "a" { number = t.number } }
+            empty_tables(mut k, mut c, dep, ["a"])?
+            ids.retain({ id => id.table != number })
+        }
+        slow.pull(mut c, dep)?
+    }
+    for _ in 0..200 { if slow.up_to_date { break }; slow.pull(mut c, dep)? }
+    assert slow.up_to_date
+    let fresh = Copy { tables: std.BTreeMap.new() }
+    for _ in 0..200 { if fresh.up_to_date { break }; fresh.pull(mut c, dep)? }
+    assert fresh.up_to_date
+    assert slow.text() == fresh.text()
+    let count = 0u64
+    for t in fresh.tables.keys_cloned() { count += (fresh.tables.get_cloned(t) ?? std.BTreeMap.new()).keys_cloned().len() }
+    assert count == ids.len() && count > 20
+}
+
+test "a slow sync ends with what a fresh one gets" {
+    provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Syncs)? }
+}

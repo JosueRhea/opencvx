@@ -57,7 +57,7 @@ pub fn answer(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
         "/api/data_sync_cursor_from_deltas" => cursor_from_deltas(mut k, mut c, q, who, cl.name)?
         "/api/v1/data/sync" => {
             let ask = sync_ask(q)?
-            data_sync(mut k, mut c, who?.id, ask, cl.name)?
+            data_sync(mut k, mut c, who?.id, ask, cl.name, PAGE)?
         }
         "/api/v1/data/list_active_syncs" => {
             let got = blod.http.parameters(q.query(), ["limit", "cursor"])?

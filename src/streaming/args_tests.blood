@@ -1,0 +1,52 @@
+namespace blod.streaming
+
+/// The table names in a body like that of clear_tables, or the answer to a bad one.
+priv fn tables_from(body: str) -> str {
+    let b = std.bytes.of_str(body)
+    let r = Reader { b }
+    try {
+        let o = r.object("Args", ["tableNames"])?
+        let out: Vec<str> = []
+        while r.next(mut o)? is .Some(_) { out = r.texts()? }
+        r.need(o, 0)?
+        std.text.join(out, ",")
+    } catch { w => misread(r, w).message.replace("Failed to deserialize the JSON body into the target type: ", "") }
+}
+
+test "bodies are read with the place of the mistake" {
+    assert tables_from("{\"x\":{\"y\":[1,\"]\"]}, \"tableNames\" : [\"a\", \"b\\\"c\"] }") == "a,b\"c"
+    assert tables_from("[[\"a\"]]") == "a"
+    assert tables_from("{\"tableNames\":[]}") == ""
+    assert tables_from("{}") == "missing field `tableNames` at line 1 column 2"
+    assert tables_from("{\"tableNames\":[\"a\",5]}") == "tableNames[1]: invalid type: integer `5`, expected a string at line 1 column 20"
+    assert tables_from("{\n\"tableNames\":true}") == "tableNames: invalid type: boolean `true`, expected a sequence at line 2 column 17"
+    assert tables_from("{\"tableNames\":[],\"tableNames\":[]}").contains("duplicate field `tableNames` at line 1")
+}
+
+test "broken bodies end the reading, never the server" {
+    let body = "{\"tableNames\":[\"a\\u00e9\",\"b\"],\"x\":[{\"y\":-1.5e3}]}"
+    for n in 0..body.len() {
+        let _ = tables_from(body[0..n])
+        let _ = tables_from(body[n..])
+        let _ = tables_from("${body[0..n]}]${body[n..]}")
+    }
+    assert tables_from(body) == "a\u{e9},b"
+}
+
+priv fn chosen(body: str) -> Option<Selection> {
+    let b = std.bytes.of_str(body)
+    let r = Reader { b }
+    (try r.selection()).ok()
+}
+
+test "what a selection takes" {
+    let .Some(s) = chosen("{\"_other\":\"excl\",\"\":{\"_other\":\"incl\",\"a\":\"excl\",\"b\":{\"_other\":\"excluded\",\"_id\":\"incl\",\"x\":\"included\"}},\"c\":\"excl\"}") else { assert false; return }
+    assert s.has("") && !s.has("c") && !s.has("d")
+    assert s.columns("", "a") is .None && s.columns("", "z") is .Some(_) && s.columns("", "_storage") is .None && s.columns("c", "z") is .None
+    let .Some(b) = s.columns("", "b") else { assert false; return }
+    assert b.has("x") && !b.has("y")
+    assert s.trouble() == .None
+    let .Some(no_id) = chosen("{\"_other\":\"incl\",\"\":{\"_other\":\"incl\",\"b\":{\"_other\":\"excl\"}}}") else { assert false; return }
+    assert no_id.trouble() == .Some("`_id` must be included in the column selection")
+    for bad in ["{}", "5", "{\"_other\":\"maybe\"}", "{\"_other\":\"incl\",\"a\":{}}", "{\"_other\":\"incl\",\"_other\":\"incl\"}"] { assert chosen(bad) is .None }
+}

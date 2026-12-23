@@ -126,8 +126,8 @@ priv fn new_name(client: str) -> str needs { std.sys.Random } fails { blod.Store
     "$front${id.text()}"
 }
 
-/// `POST /api/v1/data/sync`.
-priv fn data_sync(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ask: SyncAsk, client: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+/// `POST /api/v1/data/sync`, with up to `most` documents in the page.
+priv fn data_sync(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ask: SyncAsk, client: str, most: u64) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let secret = blod.store.secret(mut c, dep)?
     let given: Option<Progress> = match ask.cursor { .Some(token) => .Some(progress_of(secret, token) ?? fail blod.http.bad("InvalidDataSyncCursor", "Could not parse the data sync cursor")), .None => .None }
     check_selection(ask.selection)?
@@ -148,10 +148,10 @@ priv fn data_sync(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ask: 
     p.reconcile(targets)
     let out = std.bytes.Bytes.new()
     let is_read = p.tablet is .Some(_) && last - p.ts < FRESH_NS
-    if is_read { is_read = read_on(mut c, dep, mut p, targets, mut out)? }
+    if is_read { is_read = read_on(mut c, dep, mut p, targets, most, mut out)? }
     // The old versions are gone, or the time is too far behind for them to stay.
     if !is_read {
-        if targets.len() == 0 { p.ts = last } else { move_on(mut c, dep, mut p, last, targets, places, mut out)? }
+        if targets.len() == 0 { p.ts = last } else { move_on(mut c, dep, mut p, last, targets, places, most, mut out)? }
     }
     blod.store.follow_from(mut c, dep, p.ts)?
     let state = state_of(mut c, meta, p, last, targets)?
@@ -191,14 +191,14 @@ priv fn push_change(mut out: std.bytes.Bytes, t: Target, v: blod.store.Version) 
 }
 
 /// Reads on in the table in progress. False, with nothing changed, if its old versions are gone.
-priv fn read_on(mut c: blod.store.Db, dep: u64, mut p: Progress, targets: [Target], mut out: std.bytes.Bytes) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn read_on(mut c: blod.store.Db, dep: u64, mut p: Progress, targets: [Target], most: u64, mut out: std.bytes.Bytes) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
     let at = targets.find_index({ t => p.tablet is .Some(x) && x == t.tablet }) ?? return false
     let t = targets[at]
     let n = 0u64
     let id = p.id
     let more = true
-    while more && n < PAGE && out.len() < PAGE_BYTES {
-        let page: Option<(Vec<blod.store.Version>, bool)> = try { .Some(blod.store.table_page(mut c, dep, t.tablet, t.number, id, p.ts, std.num.min(PIECE, PAGE - n), PAGE_BYTES - out.len())?) } catch { blod.store.Gone {} => .None, _ => ? }
+    while more && n < most && out.len() < PAGE_BYTES {
+        let page: Option<(Vec<blod.store.Version>, bool)> = try { .Some(blod.store.table_page(mut c, dep, t.tablet, t.number, id, p.ts, std.num.min(PIECE, most - n), PAGE_BYTES - out.len())?) } catch { blod.store.Gone {} => .None, _ => ? }
         let .Some(page) = page else {
             out.clear()
             return false
@@ -221,12 +221,12 @@ priv fn read_on(mut c: blod.store.Db, dep: u64, mut p: Progress, targets: [Targe
 }
 
 /// Moves the time forward and tells of the changes to what the consumer has.
-priv fn move_on(mut c: blod.store.Db, dep: u64, mut p: Progress, last: u64, targets: [Target], places: Map<u32, u64>, mut out: std.bytes.Bytes) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn move_on(mut c: blod.store.Db, dep: u64, mut p: Progress, last: u64, targets: [Target], places: Map<u32, u64>, most: u64, mut out: std.bytes.Bytes) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     if p.ts == last { return }
     let tablets: Set<u32> = Set.new()
     for t in p.done.keys_cloned() { let _ = tablets.insert(t) }
     if p.tablet is .Some(t) && p.id is .Some(_) { let _ = tablets.insert(t) }
-    let found = try { blod.store.changes(mut c, dep, p.ts, last, tablets, PAGE, DELTA_BYTES)? } catch { blod.store.Gone {} => fail expired(), _ => ? }
+    let found = try { blod.store.changes(mut c, dep, p.ts, last, tablets, most, DELTA_BYTES)? } catch { blod.store.Gone {} => fail expired(), _ => ? }
     for v in found.rows {
         if !p.has(v.tablet, v.id) { continue }
         let at = places.get_cloned(v.tablet) ?? continue

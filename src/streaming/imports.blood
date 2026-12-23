@@ -260,7 +260,7 @@ priv fn Reader.airbyte(mut r: Reader, mut keys: std.BTreeMap<str, Option<Vec<Vec
         }
         r.list()?
         let n = 0u64
-        while r.item(mut n)? {
+        while r.item(mut n) {
             let m = r.object("AirbyteRecordMessage", ["tableName", "data"])?
             let found = Message { table: "", from: 0, to: 0 }
             while r.next(mut m)? is .Some(j) {
@@ -284,7 +284,7 @@ priv fn Reader.paths(mut r: Reader) -> Vec<Vec<str>> fails { Wrong } {
     r.list()?
     let out: Vec<Vec<str>> = []
     let n = 0u64
-    while r.item(mut n)? { out.push(r.texts()?) }
+    while r.item(mut n) { out.push(r.texts()?) }
     out
 }
 
@@ -344,7 +344,7 @@ priv fn apply_fivetran(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blod.ne
 priv fn Reader.operations(mut r: Reader, mut all: Vec<Operation>) fails { Wrong } {
     r.list()?
     let n = 0u64
-    while r.item(mut n)? {
+    while r.item(mut n) {
         let o = r.object("BatchWriteRow", ["table", "operation", "row"])?
         let made = Operation { table: "", word: "", from: 0, to: 0 }
         while r.next(mut o)? is .Some(i) {
@@ -422,7 +422,7 @@ priv fn Reader.table_definition(mut r: Reader) -> blod.Val fails { Wrong } {
 priv fn Reader.indexes(mut r: Reader, names: [str]) fails { Wrong } {
     r.list()?
     let n = 0u64
-    while r.item(mut n)? {
+    while r.item(mut n) {
         let o = r.object(match names.len() { 2 => "IndexSchemaJson", 3 => "TextIndexSchemaJson", _ => "VectorIndexSchemaJson" }, names)?
         while r.next(mut o)? is .Some(i) {
             match i {
@@ -478,7 +478,7 @@ priv fn cut_fivetran_table(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blo
 }
 
 /// A time as RFC 3339 has it, in milliseconds.
-priv fn Reader.date(mut r: Reader) -> i64 fails { Wrong } {
+fn Reader.date(mut r: Reader) -> i64 fails { Wrong } {
     if r.peek() != '"' { fail r.unlike("an RFC 3339 formatted date and time string") }
     let text = r.text()?
     try { (std.time.parse_rfc3339(text)?.ns).div_floor(1_000_000) } catch { std.Malformed { at } => {
@@ -582,7 +582,7 @@ priv fn table_entry(raw: blod.Val, table: str) -> blod.Val {
 struct Wanted { table: str, index: str, fields: Vec<str> }
 
 /// Adds indexes that belong to the system, and the tables they are for. One with other fields is replaced.
-priv fn add_indexes(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, all: [Wanted]) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn add_indexes(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, all: [Wanted]) needs { blod.exec.Env } fails { blod.StoreError } {
     for tries in 0..TRIES {
         let s = blod.files.Step.begin(mut k, mut c, dep, "")?
         let raw = s.meta.raw.clone()

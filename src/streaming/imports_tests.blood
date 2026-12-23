@@ -1,0 +1,97 @@
+namespace blod.streaming
+
+priv fn named(name: str) -> str { try { table_named(name)? } catch { e => "${e.status}" } }
+priv fn renamed_text(text: str) -> str { try { renamed(plain_numbers(blod.http.parse_json(text)?))?.json() } catch { blod.ApiError { status, .. } => "$status", blod.BadValue { why } => why } }
+
+test "names from elsewhere become ours" {
+    assert named("users") == "users"
+    assert named("_users") == "source_users"
+    assert named("My Table--2") == "source_my_table_2"
+    assert named("Größe") == "source_grosse"
+    assert named("Ёлка") == "source_iolka"
+    // A letter whose spelling we do not know is an error, not a guess.
+    assert named("漢") == "500"
+    assert renamed_text("{\"_a\":1,\"b c\":[{\"$$x\":2}]}") == "{\"b c\":[{\"source_x\":2}],\"source_a\":1}"
+    // The new name is taken, so it gets the prefix once more.
+    assert renamed_text("{\"_a\":1,\"source_a\":2}").contains("source_source_a")
+}
+
+test "keys that an index can have" {
+    assert key_paths([["a"], ["b", "c"]]) == .Some(["a", "b.c"])
+    assert key_paths([]) == .Some([])
+    assert key_paths([["a"], ["a"]]) == .None
+    assert key_paths([["_id"]]) == .None
+    assert key_paths([["a b"]]) == .None
+    assert key_paths([[]]) == .None
+    let many: Vec<Vec<str>> = []
+    for i in 0..17 { many.push(["f$i"]) }
+    assert key_paths(many) == .None
+}
+
+/// The milliseconds, or the error.
+priv fn date_in(text: str) -> str {
+    let b = std.bytes.of_str(text)
+    let r = Reader { b }
+    try { "${r.date()?}" } catch { w => w.why }
+}
+
+test "times of a truncation" {
+    assert date_in("\"1970-01-01T00:00:01.5Z\"") == "1500"
+    assert date_in("\"1969-12-31T23:59:59.9995Z\"") == "-1"
+    assert date_in("\"1970-01-01T01:00:00+01:00\"") == "0"
+    assert date_in("\"1970-01-01\"") == "premature end of input"
+    assert date_in("\"1970-13-01T00:00:00Z\"") == "input is out of range"
+    assert date_in("\"yesterday\"") == "input contains invalid characters"
+    assert date_in("5") == "invalid type: integer `5`, expected an RFC 3339 formatted date and time string"
+}
+
+/// Adds an operation of Fivetran to a request.
+priv fn add_row(mut b: std.bytes.Bytes, mut all: Vec<Operation>, word: str, k: u64, v: u64) {
+    let from = b.len()
+    b.push_str("{\"k\":$k,\"v\":$v,\"fivetran\":{\"synced\":$k,\"deleted\":false}}")
+    all.push(Operation { table: "t", word: word.clone(), from, to: b.len() })
+}
+
+/// How many rows are marked as deleted, or are not.
+priv fn rows_with(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, deleted: bool) -> u64 needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let n = 0u64
+    let after: Option<blod.Val> = .None
+    loop {
+        let s = blod.files.Step.begin(mut k, mut c, dep, "")?
+        let rows = try { s.tx.matching(s.meta, mut c, "t", "$SYNCED_INDEX$HIDDEN", [("fivetran.deleted", .Bool(deleted))], .None, after, false, 1000)? } catch { blod.UdfError { message, .. } => fail refusal(message), _ => ? }
+        // Only the second value of each row may be there.
+        for x in rows { if part(x, "v") == .Num(2.0) { n += 1 } }
+        after = .Some(rows.try_pop() ?? return n)
+    }
+}
+
+/// Rows as Fivetran sends them, more than one transaction can take.
+priv fn check_imports(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std.test.Asserts } fails { blod.StoreError, blod.ApiError } {
+    let k = blod.exec.Caches.new()
+    empty_tables(mut k, mut c, dep, ["t"])?
+    add_indexes(mut k, mut c, dep, [
+        Wanted { table: "t", index: FIVETRAN_INDEX, fields: ["fivetran.deleted", "k", "_creationTime"] }
+        Wanted { table: "t", index: SYNCED_INDEX, fields: ["fivetran.deleted", "fivetran.synced", "_creationTime"] }
+    ])?
+    for _ in 0..50 {
+        if are_ready(mut k, mut c, dep, ["t"], FIVETRAN_INDEX)? && are_ready(mut k, mut c, dep, ["t"], SYNCED_INDEX)? { break }
+    }
+    let b = std.bytes.Bytes.new()
+    let all: Vec<Operation> = []
+    for i in 0u64..9000 { add_row(mut b, mut all, "Upsert", i, 1) }
+    // Once more, as after an answer that was lost, with other values.
+    for i in 0u64..9000 { add_row(mut b, mut all, "Upsert", i, 2) }
+    add_row(mut b, mut all, "HardDelete", 0, 0)
+    write_all(mut k, mut c, dep, Batch { fivetran: all, b })?
+    assert rows_with(mut k, mut c, dep, false)? == 8999
+    // Marking goes on in the next transaction where the last one was full.
+    cut_rows(mut k, mut c, dep, "t", .Some(8500), true)?
+    assert rows_with(mut k, mut c, dep, false)? == 500
+    assert rows_with(mut k, mut c, dep, true)? == 8499
+    cut_rows(mut k, mut c, dep, "t", .None, false)?
+    assert rows_with(mut k, mut c, dep, false)? == 0
+}
+
+test "imports larger than one transaction" {
+    provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Imports)? }
+}

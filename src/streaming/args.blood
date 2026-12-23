@@ -139,7 +139,7 @@ fn Reader.object(mut r: Reader, name: str, names: [str]) -> Fields fails { Wrong
 /// Goes to the value of the next field and says which one it is, or `None` after the last.
 fn Reader.next(mut r: Reader, mut o: Fields) -> Option<u64> fails { Wrong } {
     if o.list {
-        if !r.item(mut o.n)? {
+        if !r.item(mut o.n) {
             if o.n < o.names.len() { fail wrong(r.at, "invalid length ${o.n}, expected struct ${o.name} with ${o.names.len()} element${if o.names.len() == 1 { "" } else { "s" }}") }
             return .None
         }
@@ -189,7 +189,7 @@ fn Reader.key(mut r: Reader, mut inside: bool) -> Option<str> fails { Wrong } {
 }
 
 /// Goes to the next item of a list of which `n` have been read. False after the last.
-fn Reader.item(mut r: Reader, mut n: u64) -> bool fails { Wrong } {
+fn Reader.item(mut r: Reader, mut n: u64) -> bool {
     if n > 0 { r.leave() }
     if r.peek() == ',' { r.at += 1 }
     let x = r.peek()
@@ -218,7 +218,7 @@ fn Reader.texts(mut r: Reader) -> Vec<str> fails { Wrong } {
     r.list()?
     let out: Vec<str> = []
     let n = 0u64
-    while r.item(mut n)? { out.push(r.text()?) }
+    while r.item(mut n) { out.push(r.text()?) }
     out
 }
 
