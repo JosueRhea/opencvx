@@ -57,7 +57,7 @@ priv fn value(mut k: Caches, expression: str) -> str needs { Env } {
 }
 
 @derive(Copy)
-priv enum Check { Hostile, Values, Limits, Leaks, Garbage, Waiting, Positions }
+priv enum Check { Hostile, Values, Limits, Leaks, Garbage, Waiting, Warm, Positions }
 
 priv fn check(what: Check) needs { Env, std.test.Asserts } {
     Jsx.init(0)
@@ -136,6 +136,27 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             assert late == 200
             for h in hs { Jsx.end(h); Jsx.free(h) }
         }
+        .Warm => {
+            // A thread has one, and what may wait counts with all that does.
+            let pack = pack_of("export default { invokeQuery: async () => 'x', invokeAction: async () => { await new Promise((r) => setTimeout(r, 60000)); } };")
+            assert Jsx.bundle_put("warm", pack) == 0
+            let t = Target { path: "f.js", name: "default", bundle: "warm", env: "{}", pushed: 0.0, about: .Null }
+            let (a, b) = (Jsx.new(HEAP_MB), Jsx.new(HEAP_MB))
+            let _ = Jsx.begin(a, "warm", init_text("query", "[]", t, "", ""), 1000, 0)
+            let _ = Jsx.begin(b, "warm", init_text("query", "[]", t, "", ""), 1000, 0)
+            assert Jsx.warm(a) == 1 && Jsx.warm(b) == 0
+            Jsx.end(b)
+            Jsx.end(a)
+            assert Jsx.warm(a) == 1 && Jsx.warm(b) == 0
+            let _ = Jsx.begin(a, "warm", init_text("action", "[]", t, "", ""), 1000, 7)
+            assert Jsx.warm(a) == 0
+            Jsx.end(b)
+            assert Jsx.warm(b) == 1
+            Jsx.free(b)
+            Jsx.end(a)
+            assert Jsx.warm(a) == 1
+            Jsx.free(a)
+        }
         .Positions => {
             let source = "export const run = { async invokeAction() { return JSON.stringify(globalThis.__position(run.invokeAction, 'f.js') ?? null); } };"
             assert evaluate(mut k, pack_of(source), "f.js", "", "{}", 1000) == .Ok("null")
@@ -158,6 +179,7 @@ test "a greedy function is stopped, and the next one runs" { provide { std.sys.H
 test "a run leaves nothing behind" { provide { std.sys.Host, blod.exec.Jsx } { check(.Leaks) } }
 test "the host takes any bytes" { provide { std.sys.Host, blod.exec.Jsx } { check(.Garbage) } }
 test "waiting costs no thread" { provide { std.sys.Host, blod.exec.Jsx } { check(.Waiting) } }
+test "a thread keeps one isolate warm" { provide { std.sys.Host, blod.exec.Jsx } { check(.Warm) } }
 test "positions come from source maps" { provide { std.sys.Host, blod.exec.Jsx } { check(.Positions) } }
 
 test "paths of functions" {

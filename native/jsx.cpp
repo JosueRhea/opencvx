@@ -209,8 +209,12 @@ struct Runner {
   bool may_import = false;
   double clock = std::numeric_limits<double>::quiet_NaN();
   bool looked = false;
-  // What this isolate has of `g_code` and `g_memory`.
+  // What this isolate has of `g_code`, and of `g_warm` if it is the warm one of a thread or else of
+  // `g_memory`.
   size_t code = 0, memory = 0;
+  bool warm = false;
+  // Tells isolates apart, also those that are gone.
+  uint64_t number = 0;
   // Bytes of messages that Blood has not taken yet.
   size_t queued = 0;
   // CPU accounting: only time spent inside V8 counts against the budget, and only while the machine
@@ -2006,11 +2010,43 @@ int32_t call(Runner* r, const char* name, int argc, Local<Value>* argv) {
 constexpr size_t kMaxCode = 80 << 20, kMuchCode = 32 << 20, kMaxCodeOfOne = 32 << 20, kMaxMemory = size_t{1} << 30, kTooMuchMemory = kMaxMemory * 3 / 2, kSmall = 8 << 20;
 std::atomic<size_t> g_code{0}, g_memory{0};
 
+// The thread inside V8 has room of its own, so the one isolate that it uses again and again for what
+// never waits does not count with those that do. If it did, a dozen busy threads with a large app would
+// fill `kMaxMemory`, and each run would end with a collection that forgets all compiled code. There are
+// limits to this too: many threads, or a small machine.
+constexpr size_t kMaxWarm = size_t{3} << 29;
+std::atomic<size_t> g_warm{0};
+thread_local uint64_t t_warm = 0;
+
+// What this process may use: the limit of its container, if it has one.
+size_t machine_memory() {
+  size_t all = static_cast<size_t>(sysconf(_SC_PHYS_PAGES)) * static_cast<size_t>(sysconf(_SC_PAGESIZE));
+#ifdef __linux__
+  if (FILE* f = fopen("/sys/fs/cgroup/memory.max", "r")) {
+    unsigned long long n = 0;
+    if (fscanf(f, "%llu", &n) == 1 && n > 0) all = std::min<size_t>(all, n);
+    fclose(f);
+  }
+#endif
+  return all;
+}
+
 void count(Runner* r, size_t code, size_t memory) {
   g_code += code - r->code;
-  g_memory += memory - r->memory;
+  (r->warm ? g_warm : g_memory) += memory - r->memory;
   r->code = code;
   r->memory = memory;
+}
+
+// Makes `r` the warm isolate of this thread if it has none, or lets it count with the others.
+void set_warm(Runner* r, bool warm) {
+  static const size_t most = std::min(kMaxWarm, machine_memory() / 8 * 3);
+  if (warm && t_warm != r->number && (t_warm || g_warm + r->memory > most)) warm = false;
+  if (warm) t_warm = r->number; else if (t_warm == r->number) t_warm = 0;
+  if (warm == r->warm) return;
+  (r->warm ? g_warm : g_memory) -= r->memory;
+  r->warm = warm;
+  (r->warm ? g_warm : g_memory) += r->memory;
 }
 
 // Takes stock after a visit to V8. False if this isolate has to go for the others to go on.
@@ -2033,11 +2069,11 @@ bool affordable(Runner* r) {
   }
   // Most of what a busy node holds is garbage that nobody has collected. Only what is in use counts
   // against a function.
-  if (g_memory > kMaxMemory && r->memory > kSmall) {
+  if (!r->warm && g_memory > kMaxMemory && r->memory > kSmall) {
     r->iso->LowMemoryNotification();
     code = stock();
   }
-  return code <= kMaxCodeOfOne && (g_memory <= kTooMuchMemory || r->memory <= kSmall);
+  return code <= kMaxCodeOfOne && (r->warm || g_memory <= kTooMuchMemory || r->memory <= kSmall);
 }
 
 int32_t visit(Runner* r, const char* name, int64_t kind, int64_t id, const std::string& text, const std::string* bytes) {
@@ -2272,7 +2308,9 @@ int32_t jsx_bundle_put(const char* id, size_t n, const uint8_t* pack, size_t len
 
 int64_t jsx_new(uint64_t heap_mb) {
   std::call_once(g_snapshot_once, take_snapshot);
+  static std::atomic<uint64_t> made{0};
   auto* r = new Runner();
+  r->number = ++made;
   r->alloc = std::make_unique<Buffers>(r);
   Isolate::CreateParams p;
   p.array_buffer_allocator = r->alloc.get();
@@ -2300,6 +2338,7 @@ void jsx_free(int64_t h) {
     reset_run(r);
   }
   r->iso->Dispose();
+  set_warm(r, false);
   count(r, 0, 0);
   EVP_CIPHER_CTX_free(r->rng);
   delete r;
@@ -2308,7 +2347,10 @@ void jsx_free(int64_t h) {
 // Whether there is room for the native code of another run that may wait for long.
 int32_t jsx_room() { return g_code < kMaxCode; }
 
-// The bytes an isolate holds, or without one: whether all together hold too much.
+// Whether it is the warm isolate of its thread, which keeps it.
+int32_t jsx_warm(int64_t h) { return reinterpret_cast<Runner*>(h)->warm; }
+
+// The bytes an isolate holds, or without one: whether those that count together hold too much.
 uint64_t jsx_held(int64_t h) { return h ? reinterpret_cast<Runner*>(h)->memory : g_memory >= kMaxMemory; }
 
 // Starts a run in a fresh context. `cpu_ms` is the JavaScript CPU budget of the whole run. `tag`,
@@ -2322,6 +2364,7 @@ int32_t jsx_begin(int64_t h, const char* bundle, size_t bn, const char* init, si
     std::lock_guard<std::mutex> l(r->inbox->mu);
     r->inbox->tag = tag;
   }
+  set_warm(r, !tag);
   r->budget_ns = static_cast<int64_t>(cpu_ms) * 1000000;
   r->timed_out = r->oom = r->refused = false;
   r->alloc->failed = 0;
@@ -2385,6 +2428,7 @@ void jsx_end(int64_t h) {
   Entered entered(r->iso);
   if (!death(r)) keep_code(r);
   reset_run(r);
+  if (!r->warm) set_warm(r, true);
 }
 
 uint64_t jsx_out_len(int64_t h) { return reinterpret_cast<Runner*>(h)->out.size(); }
