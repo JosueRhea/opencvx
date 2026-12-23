@@ -98,7 +98,7 @@ priv fn count_known(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
         for h in t.hits {
             for x in h.first {
                 let id = random_id(8)
-                notes.push(Note { cached: true, by: if x.session { "SyncWorker" } else { "HttpApi" }, request: id, execution: "", parent: "", root: "", began: wall - now.saturating_sub(x.at).to_i64(), took: x.took, cost: Cost {}, touches: [], ..h.note.clone() })
+                notes.push(Note { cached: true, by: if x.session { "SyncWorker" } else { "HttpApi" }, request: id, execution: "", parent: "", root: "", why: "", began: wall - now.saturating_sub(x.at).to_i64(), took: x.took, cost: Cost {}, touches: [], ..h.note.clone() })
             }
         }
         let spoiled: Vec<(str, u64)> = []
@@ -136,7 +136,7 @@ priv fn write_logs(mut c: blod.store.Db, notes: [Note]) needs { blod.store.Io } 
     let errors: Map<str, (u64, str, u64)> = Map.new()
     while at < notes.len() {
         let deps: Vec<u64> = []
-        let kinds: Vec<u64> = []
+        let kinds: Vec<Option<str>> = []
         let (roots, heads, lines, more): (Vec<Option<str>>, Vec<Option<str>>, Vec<Option<str>>, Vec<Option<str>>) = ([], [], [], [])
         let size = 0u64
         while at < notes.len() && size < MAX_STATEMENT {
@@ -144,7 +144,7 @@ priv fn write_logs(mut c: blod.store.Db, notes: [Note]) needs { blod.store.Io } 
             at += 1
             if n.execution == "" { n.execution = new_execution() }
             deps.push(n.dep)
-            kinds.push(if n.progress { 0 } else { 1 })
+            kinds.push(.Some(if n.file != "" { "-1" } else if n.progress { "0" } else { "1" }))
             roots.push(.Some(plain(n.root)))
             heads.push(.Some(n.head()))
             lines.push(.Some(n.said()))
@@ -156,7 +156,7 @@ priv fn write_logs(mut c: blod.store.Db, notes: [Note]) needs { blod.store.Io } 
                 errors.insert(key, (n.dep, Note { error: .Some("${cut(message, MAX_ERROR_PART)}${cut(n.stack, MAX_ERROR_PART)}"), ..n.clone() }.head(), at))
             }
         }
-        let _ = blod.store.query(mut c, PUT_LOGS, [pg.Param.text(blod.store.ints_text(deps)), pg.Param.text(blod.store.ints_text(kinds)), texts(roots), texts(heads), texts(lines), texts(more)])?
+        let _ = blod.store.query(mut c, PUT_LOGS, [pg.Param.text(blod.store.ints_text(deps)), texts(kinds), texts(roots), texts(heads), texts(lines), texts(more)])?
     }
     if errors.len() == 0 { return }
     let (deps, places): (Vec<u64>, Vec<u64>) = ([], [])

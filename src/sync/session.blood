@@ -486,6 +486,7 @@ priv fn Session.apply(mut s: Session, mut l: Live, me: str, now: u64) -> Vec<u64
             let old = w.entry
             w.call.caller = s.caller.clone()
             w.call.allow_internal = s.caller is .Admin
+            w.call.via.why = "identityChange"
             w.entry = l.watch(s.conn, w.call, me, now)
             l.unwatch(s.dep, s.conn, old)
             s.queries.insert(q, move w)

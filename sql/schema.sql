@@ -200,7 +200,8 @@ CREATE INDEX file_jobs_due ON file_jobs (due);
 CREATE UNLOGGED TABLE fnlogs (
   dep   bigint  NOT NULL,
   seq   bigint  NOT NULL,
-  -- 0 is something an action said, 1 the end of a run.
+  -- 0 is something an action said, 1 the end of a run. -1 is of interest to log streams only, and is not
+  -- kept if there are none.
   kind  smallint NOT NULL,
   -- The request of a client that this is the answer to.
   root  text    NOT NULL,
@@ -244,11 +245,11 @@ BEGIN
     INSERT INTO log_heads AS p VALUES (g.dep, t + g.n, g.n, g.size)
       ON CONFLICT (dep) DO UPDATE SET last = greatest(p.last, t) + g.n, rows = p.rows + g.n, size = p.size + g.size
       RETURNING last, rows, size INTO top, have, much;
-    INSERT INTO fnlogs SELECT g.dep, top - g.n + row_number() OVER (ORDER BY x.o), x.k, x.r, x.h, x.l, x.m FROM unnest(d, k, r, h, l, m) WITH ORDINALITY AS x(d, k, r, h, l, m, o) WHERE x.d = g.dep;
+    INSERT INTO fnlogs SELECT g.dep, top - g.n + row_number() OVER (ORDER BY x.o), x.k, x.r, x.h, x.l, x.m FROM unnest(d, k, r, h, l, m) WITH ORDINALITY AS x(d, k, r, h, l, m, o) WHERE x.d = g.dep AND (x.k >= 0 OR EXISTS (SELECT 1 FROM sinks s WHERE s.dep = g.dep));
     IF have > 3000 OR much > 64000000 THEN
       SELECT w.seq INTO cut FROM (SELECT f.seq, row_number() OVER (ORDER BY f.seq DESC) AS n, sum(octet_length(f.head) + octet_length(f.lines) + 200) OVER (ORDER BY f.seq DESC) AS s FROM fnlogs f WHERE f.dep = g.dep) w WHERE w.n > 1500 OR w.s > 32000000 ORDER BY w.seq DESC LIMIT 1;
       -- A log stream that is behind gets some time to catch up.
-      cut := least(cut, (SELECT CASE WHEN have > 12000 OR much > 128000000 THEN NULL ELSE s.behind END FROM sinks s WHERE s.dep = g.dep));
+      cut := least(cut, (SELECT CASE WHEN have > 12000 OR much > 128000000 THEN NULL ELSE min(s.seq) END FROM sinks s WHERE s.dep = g.dep AND s.seq > 0));
       DELETE FROM fnlogs f WHERE f.dep = g.dep AND f.seq <= cut;
       UPDATE log_heads p SET (rows, size) = (SELECT count(*), coalesce(sum(octet_length(f.head) + octet_length(f.lines) + 200), 0) FROM fnlogs f WHERE f.dep = g.dep) WHERE p.dep = g.dep;
     END IF;
@@ -268,15 +269,28 @@ CREATE UNLOGGED TABLE stats (
 );
 CREATE INDEX stats_old ON stats (minute);
 
--- Deployments with log streams: which node sends, until when, and when there is something to do again (all
--- in nanoseconds of this server's clock). `behind` is the row of `fnlogs` up to which everything was sent.
+-- Log streams, one row for each that has something to do: which node sends, until when, and when it is due
+-- again, all in nanoseconds of this server's clock.
 CREATE TABLE sinks (
-  dep         bigint PRIMARY KEY,
+  dep         bigint NOT NULL,
+  id          text   NOT NULL,
   due         bigint NOT NULL,
   lease_until bigint NOT NULL DEFAULT 0,
-  behind      bigint NOT NULL DEFAULT 0,
-  -- By the ID of the log stream, where it is and what went wrong.
-  state       text   NOT NULL DEFAULT '{}'
+  holder      text   NOT NULL DEFAULT '',
+  -- How far everything was sent: the row of `fnlogs`, how many events of the next one, and the entry of the
+  -- audit log. A `seq` of 0 means that the stream has not begun.
+  seq         bigint NOT NULL DEFAULT 0,
+  skip        bigint NOT NULL DEFAULT 0,
+  audit_ts    bigint NOT NULL DEFAULT 0,
+  audit_key   bytea  NOT NULL DEFAULT '',
+  -- Failures in a row, and when it was first asked whether the service listens.
+  tries       bigint NOT NULL DEFAULT 0,
+  began       bigint NOT NULL DEFAULT 0,
+  -- Bytes sent since the state of the deployment was told last, when that was, and what it was.
+  egress      bigint NOT NULL DEFAULT 0,
+  told_at     bigint NOT NULL DEFAULT 0,
+  told        text   NOT NULL DEFAULT '',
+  PRIMARY KEY (dep, id)
 );
 CREATE INDEX sinks_due ON sinks (due);
 

@@ -112,6 +112,8 @@ pub struct Via {
     /// `METHOD /path` of a request for an HTTP action, and the same with the path of the route that took it.
     pub asked: str = ""
     pub route: str = ""
+    /// Why a query of a session runs once more: `dataChange` or `identityChange`.
+    pub why: str = ""
 }
 
 pub struct Call {

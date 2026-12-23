@@ -612,7 +612,9 @@ priv fn Entry.start(mut e: Entry, run: u64) -> Option<Started> {
     for r in mut e.runs {
         if r.id != run { continue }
         r.started = true
-        return .Some(Started { call: e.call.clone(), at: r.at, who: e.who.clone() })
+        let call = e.call.clone()
+        if e.note is .Some(_) { call.via.why = "dataChange" }
+        return .Some(Started { call, at: r.at, who: e.who.clone() })
     }
     .None
 }

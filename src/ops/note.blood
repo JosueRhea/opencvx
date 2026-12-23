@@ -62,6 +62,14 @@ pub struct Note {
     pub tries: u64 = 0
     /// The scheduled function.
     pub job: str = ""
+    /// Why a query of a session ran once more.
+    pub why: str = ""
+    /// Of a run that failed: where the call came from, whose it was, and what a ConvexError carries.
+    pub ip: str = ""
+    pub caller: str = ""
+    pub data: Option<blod.Val> = .None
+    /// Set if this is no run at all, but somebody who has loaded this file.
+    pub file: str = ""
 }
 
 /// The most that one note keeps of what a function has said.
@@ -137,6 +145,10 @@ pub fn Note.head(n: Note) -> str {
     push_texts(mut out, "componentPath", or_none(n.component))
     push_text(mut out, "identifier", n.shown)
     push_text(mut out, "requestId", n.request)
+    if n.file != "" {
+        push_text(mut out, "file", n.file)
+        push_count(mut out, "bytes", n.cost.file_bytes_read)
+    }
     if n.progress {
         push_text(mut out, "executionId", n.execution)
         push_seconds(mut out, "timestamp", n.began.to_f64())
@@ -189,6 +201,13 @@ pub fn Note.more(n: Note) -> str {
     if n.args is .Some(size) { push_count(mut out, "args", size) } else { push_raw(mut out, "args", "null") }
     if n.job != "" { push_text(mut out, "job", n.job) }
     if n.tries > 0 { push_count(mut out, "tries", n.tries) }
+    if n.why != "" { push_text(mut out, "why", n.why) }
+    if n.error is .Some(_) {
+        push_count(mut out, "stack", n.stack.len())
+        if n.ip != "" { push_text(mut out, "ip", n.ip) }
+        if n.caller != "" { push_text(mut out, "user", n.caller) }
+        if n.data is .Some(v) { push_raw(mut out, "data", v.json()) }
+    }
     out.push_byte('}')
     out.into_str_lossy()
 }
@@ -209,6 +228,7 @@ pub fn Note.said(n: Note) -> str {
 /// Roughly the memory it takes.
 fn Note.size(n: Note) -> u64 {
     let size = 1000u64
+    if n.data is .Some(v) { size += v.json().len() }
     for l in n.lines { size += l.len() }
     if n.error is .Some(e) { size += e.len() }
     size

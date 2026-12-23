@@ -42,7 +42,7 @@ priv fn bare(move path: str, move methods: str) -> Route { Route { path, methods
 priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", size: .Site, slow: true, cors: false } }
 
 /// The first that fits counts.
-const ROUTES: [Route; 100] = [
+const ROUTES: [Route; 109] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -141,6 +141,15 @@ const ROUTES: [Route; 100] = [
     api("/api/v1/create_usage_limit", "POST", .Large, false)
     api("/api/v1/update_usage_limit/{}", "POST", .Large, false)
     api("/api/v1/delete_usage_limit/{}", "POST", .None, false)
+    api("/api/v1/integrations", "GET,HEAD,POST", .Large, false)
+    api("/api/v1/integrations/{}", "GET,HEAD,DELETE,PATCH", .Large, false)
+    api("/api/v1/integrations/{}/rotate_webhook_secret", "POST", .None, false)
+    api("/api/v1/list_log_streams", "GET,HEAD", .None, false)
+    api("/api/v1/get_log_stream/{}", "GET,HEAD", .None, false)
+    api("/api/v1/create_log_stream", "POST", .Large, false)
+    api("/api/v1/update_log_stream/{}", "POST", .Large, false)
+    api("/api/v1/delete_log_stream/{}", "POST", .None, false)
+    api("/api/v1/rotate_webhook_secret/{}", "POST", .None, false)
     // Everything that is not below /api.
     api("/", "GET,HEAD", .None, false)
     api("/api/check_admin_key", "GET,HEAD", .None, false)

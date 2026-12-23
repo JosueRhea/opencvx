@@ -56,6 +56,12 @@ pub fn add(hub: blod.Hub, notes: [Note]) needs { std.sys.Clock } {
     } })
 }
 
+/// Notes for log streams that somebody has loaded a file by its address.
+pub fn note_file(hub: blod.Hub, dep: u64, id: str, bytes: u64) needs { std.sys.Clock } {
+    let n = Note { dep, progress: true, udf: .Action, component: "", shown: "", name: "", by: "", request: "", began: std.time.wall_ns(), file: id.clone(), cost: Cost { file_bytes_read: bytes } }
+    hub.book.with({ mut b => b.write(n) })
+}
+
 /// The same for what a thread has collected during one job.
 pub fn take(hub: blod.Hub, mut k: blod.exec.Caches) needs { std.sys.Clock } {
     k.by = .System

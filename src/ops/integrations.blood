@@ -1,0 +1,505 @@
+/// Integrations, which used to be called log streams: where a deployment sends its logs, its audit log and
+/// its errors. Here people create and change them. `deliver.blood` does what they ask for.
+namespace blod.ops
+
+const TYPES: [str; 7] = ["datadog", "webhook", "axiom", "sentry", "postHogLogs", "postHogErrorTracking", "s3Export"]
+/// How they are called in errors.
+const TITLES: [str; 7] = ["a Datadog", "a Webhook", "an Axiom", "a Sentry", "a PostHog Logs", "a PostHog Error Tracking", "an S3 export"]
+const MOST_SINKS: u64 = 8
+const MAX_ATTRIBUTES: u64 = 1024
+
+const SITES: [str; 9] = ["US1", "US3", "US5", "EU", "US1_FED", "US2_FED", "AP1", "AP2", "UK1"]
+const INGESTS: [str; 3] = ["https://api.axiom.co", "https://us-east-1.aws.edge.axiom.co", "https://eu-central-1.aws.edge.axiom.co"]
+const POSTHOG: str = "https://us.i.posthog.com"
+
+/// What an event is about, in the order in which clients see them.
+const TOPICS: [str; 14] = [
+    "verification", "console", "function_execution", "exception", "audit_log", "scheduler_stats", "scheduled_job_lag", "current_storage_usage", "concurrency_stats"
+    "storage_api_bandwidth", "ai_gateway_usage", "log_stream_egress", "custom_audit", "s3_export_stats"
+]
+
+@derive(Copy)
+priv enum Kind { Text, Site, Format, Texts, Topics, Attributes, Tags, Selection }
+
+priv struct Part {
+    name: str
+    kind: Kind
+    /// It must be there when an integration is made.
+    needed: bool = true
+    /// In a change, null takes it away. Elsewhere null is as if it were not there.
+    clears: bool = false
+}
+
+priv fn must(name: str, kind: Kind) -> Part { Part { name: name.clone(), kind } }
+priv fn can(name: str, kind: Kind) -> Part { Part { name: name.clone(), kind, needed: false, clears: true } }
+
+/// What people can say about an integration of this type.
+priv fn parts_of(sort: str) -> Vec<Part> {
+    match sort {
+        "datadog" => [must("siteLocation", .Site), must("ddApiKey", .Text), must("ddTags", .Texts), can("service", .Text), can("topics", .Topics)]
+        "webhook" => [must("url", .Text), must("format", .Format), can("topics", .Topics)]
+        "axiom" => [must("apiKey", .Text), must("datasetName", .Text), must("attributes", .Attributes), can("ingestUrl", .Text), can("topics", .Topics)]
+        "sentry" => [must("dsn", .Text), can("tags", .Tags)]
+        "postHogLogs" => [must("apiKey", .Text), can("host", .Text), can("serviceName", .Text), can("topics", .Topics)]
+        "postHogErrorTracking" => [must("apiKey", .Text), can("host", .Text)]
+        _ => [must("bucket", .Text), must("region", .Text), can("prefix", .Text), Part { needed: false, ..must("roleArn", .Text) }, Part { needed: false, ..must("selection", .Selection) }]
+    }
+}
+
+priv fn names_of(all: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for x in all { out.push(x.clone()) }
+    out
+}
+
+priv fn place_of(all: [str], x: str) -> Option<u64> {
+    for i in 0..all.len() { if all[i] == x { return .Some(i) } }
+    .None
+}
+
+// ---- Bodies --------------------------------------------------------------------------------------
+
+priv fn bad_shape(why: str) -> blod.ApiError { blod.http.bad("BadJsonBody", "Failed to deserialize the JSON body into the target type: $why") }
+
+/// The type that a body names, and its fields by name.
+priv fn read_body_of(r: blod.net.Request) -> (str, Vec<blod.Field>) fails { blod.ApiError } {
+    let got = blod.http.read_body(r, "LogStreamArgs", [blod.http.need("logStreamType", .Choice { names: names_of(TYPES) })])?
+    let v = blod.http.parse_json(r.body) ?? fail bad_shape("not an object")
+    let .Obj(fields) = v else { fail bad_shape("invalid type: sequence, expected a map") }
+    for i in 0..fields.len() { for j in 0..i { if fields[i].key == fields[j].key { fail bad_shape("duplicate field `${fields[i].key}`") } } }
+    (blod.http.text_at(got, 0), fields.clone())
+}
+
+priv fn kind_word(v: blod.Val) -> str {
+    match v {
+        .Null => "null"
+        .Bool(b) => "boolean `$b`"
+        .Int(n) => "integer `$n`"
+        .Num(_) => "floating point `${v.json()}`"
+        .Str(s) => "string ${blod.http.debug(s)}"
+        .List(_) => "sequence"
+        _ => "map"
+    }
+}
+
+priv fn mistaken(v: blod.Val, want: str) -> blod.ApiError { bad_shape("invalid type: ${kind_word(v)}, expected $want") }
+
+priv fn as_text(v: blod.Val) -> str fails { blod.ApiError } {
+    let .Str(s) = v else { fail mistaken(v, "a string") }
+    s.clone()
+}
+
+priv fn as_word(v: blod.Val, names: [str]) -> str fails { blod.ApiError } {
+    let .Str(s) = v else { fail mistaken(v, "string or map") }
+    if place_of(names, s) is .None { fail bad_shape(blod.http.unknown_variant(s, names_of(names))) }
+    s.clone()
+}
+
+priv fn as_list(v: blod.Val) -> Vec<blod.Val> fails { blod.ApiError } {
+    let .List(all) = v else { fail mistaken(v, "a sequence") }
+    all.clone()
+}
+
+/// Checks a value and puts it into the form in which it is kept.
+priv fn read_part(v: blod.Val, kind: Kind) -> blod.Val fails { blod.ApiError } {
+    match kind {
+        .Text => .Str(as_text(v)?)
+        .Site => .Str(as_word(v, SITES)?)
+        .Format => .Str(as_word(v, ["json", "jsonl"])?)
+        .Texts => {
+            for x in as_list(v)? { let _ = as_text(x)? }
+            v.clone()
+        }
+        .Topics => {
+            for x in as_list(v)? { let _ = as_word(x, TOPICS)? }
+            v.clone()
+        }
+        .Attributes => {
+            let out: Vec<blod.Val> = []
+            for x in as_list(v)? {
+                if !(x is .Obj(_)) { fail mistaken(x, "struct AxiomAttribute") }
+                let pair: Vec<(str, blod.Val)> = []
+                for name in ["key", "value"] {
+                    let .Some(y) = x.field(name) else { fail bad_shape("missing field `$name`") }
+                    pair.push((name.clone(), .Str(as_text(y.to_owned())?)))
+                }
+                out.push(map_of(pair))
+            }
+            .List(out)
+        }
+        .Tags => {
+            let .Obj(all) = v else { fail mistaken(v, "a map") }
+            for f in all {
+                if blod.data.field_name_error(f.key) is .Some(why) { fail bad_shape(why) }
+                let _ = as_text(f.val)?
+            }
+            v.clone()
+        }
+        .Selection => {
+            let .Obj(all) = v else { fail mistaken(v, "struct Selection") }
+            selected(all, 0) ?? fail bad_shape(if (v.field("_other") is .None) { "missing field `_other`" } else { "data did not match any variant of untagged enum ComponentSelection" })
+        }
+    }
+}
+
+/// Which components (at `depth` 0), tables (1) or fields (2) to export. `None` if it is no selection.
+priv fn selected(all: [blod.Field], depth: u64) -> Option<blod.Val> {
+    let out = blod.Val.empty_obj()
+    let rest = false
+    for f in all {
+        let v: blod.Val = match f.val {
+            .Str("excluded" | "excl") => .Str("excluded")
+            .Str("included" | "incl") if depth == 2 || f.key == "_other" => .Str("included")
+            .Obj(inner) if depth < 2 && f.key != "_other" => selected(inner, depth + 1)?
+            _ => return .None
+        }
+        if f.key == "_other" { rest = true }
+        out.set(f.key, .Some(v))
+    }
+    if rest { .Some(out) } else { .None }
+}
+
+/// The parts that a body holds: null for one that is to be taken away.
+priv fn read_parts(sort: str, fields: [blod.Field], changes: bool) -> blod.Val fails { blod.ApiError } {
+    let parts = parts_of(sort)
+    // An export stays where it is, because what it has written there is not written again.
+    if changes && sort == "s3Export" { parts.retain({ p => p.name == "roleArn" || p.name == "selection" }) }
+    let out = blod.Val.empty_obj()
+    for f in fields {
+        if f.key == "logStreamType" { continue }
+        let .Some(i) = parts.find_index({ p => p.name == f.key }) else {
+            if sort != "s3Export" { continue }
+            let names: Vec<str> = []
+            for p in parts { names.push("`${p.name}`") }
+            fail bad_shape("unknown field `${f.key}`, expected ${if names.len() == 2 { "${names[0]} or ${names[1]}" } else { "one of ${std.text.join(names, ", ")}" }}")
+        }
+        if f.val is .Null && (changes || parts[i].clears || parts[i].name == "selection") {
+            if changes && parts[i].clears { out.set(f.key, .Some(.Null)) }
+            continue
+        }
+        out.set(f.key, .Some(read_part(f.val, parts[i].kind)?))
+    }
+    if !changes { for p in parts { if p.needed && out.field(p.name) is .None { fail bad_shape("missing field `${p.name}`") } } }
+    out
+}
+
+// ---- Configurations ------------------------------------------------------------------------------
+
+/// The key of a Sentry project and where it is.
+priv struct Dsn { url: str, scheme: str, host: str, key: str, secret: str, path: str, project: str }
+
+priv fn dsn_of(s: str) -> Option<Dsn> {
+    let u = std.url.parse(s) ?? return .None
+    let path = u.path.clone()
+    while path.starts_with("/") { path = path[1..].clone() }
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    let cut: Option<u64> = (try path.rfind("/")).ok()
+    let project: str = if cut is .Some(i) { path[i + 1..].clone() } else { path.clone() }
+    let folder = if cut is .Some(i) { "/${path[0..i]}/" } else { "/" }
+    let key: str = u.username().to_owned()
+    if (u.scheme != "http" && u.scheme != "https") || u.host == "" || key == "" || project == "" { return .None }
+    let secret: str = u.password().to_owned()
+    let host = if u.port is .Some(p) { "${u.host}:$p" } else { u.host.clone() }
+    .Some(Dsn { url: "${u.scheme}://$key:$secret@$host$folder$project", scheme: u.scheme.clone(), host, key, secret, path: folder, project })
+}
+
+/// Only the origin of an address may be told: anything else in it may be a secret.
+priv fn origin_text(url: str) -> blod.Val {
+    let u = std.url.parse(url) ?? return .Null
+    let o = u.origin()
+    if o == "null" { .Null } else { .Str(o) }
+}
+
+priv fn text_or(v: blod.Val, other: str) -> str { if v is .Str(s) { s.clone() } else { other.clone() } }
+
+/// The configuration that `given` makes of `old`, which is empty for a new integration.
+priv fn configured(sort: str, given: blod.Val, old: blod.Val) -> blod.Val fails { blod.ApiError } {
+    let out = map_of([("type", .Str(sort.clone()))])
+    for p in parts_of(sort) { out.set(p.name, .Some(match given.field(p.name) { .Some(v) => v.to_owned(), .None => part(old, p.name) })) }
+    match sort {
+        "webhook" => {
+            if given.field("url") is .Some(_) { out.set("url", .Some(.Str((std.url.parse(blod.store.text_of(out, "url")) ?? fail blod.http.bad("InvalidWebhookUrl", "The URL passed was invalid")).href()))) }
+            out.set("hmacSecret", .Some(part(old, "hmacSecret")))
+        }
+        "axiom" => {
+            if out.field("attributes") is .Some(.List(all)) && all.len() > MAX_ATTRIBUTES { fail blod.http.internal() }
+            if part(out, "ingestUrl") is .Str(url) && place_of(INGESTS, url) is .None { fail blod.http.bad("InvalidAxiomIngestUrl", "Invalid Axiom ingest URL: $url. Must be one of: ${std.text.join(names_of(INGESTS), ", ")}") }
+        }
+        "sentry" => if given.field("dsn") is .Some(_) { out.set("dsn", .Some(.Str((dsn_of(blod.store.text_of(out, "dsn")) ?? fail blod.http.bad("InvalidSentryDsn", "The Sentry DSN passed was invalid")).url))) }
+        "postHogLogs" | "postHogErrorTracking" => if part(out, "host") is .Str(host) && (try std.url.parse(host)) is .Err(_) { fail blod.http.bad("InvalidPostHogHost", "Invalid PostHog host URL: $host") }
+        "s3Export" => {
+            check_bucket(out)?
+            if part(out, "roleArn") is .Null { out.set("roleArn", .Some(.Str(""))) }
+            if part(out, "selection") is .Null { out.set("selection", .Some(map_of([("_other", .Str("included"))]))) }
+            if filters_fields(part(out, "selection")) { fail blod.http.bad("FieldFiltersUnsupported", "S3 exports can't filter fields within a table yet. Select whole tables instead.") }
+            out.set("roleExternalId", .Some(part(old, "roleExternalId")))
+        }
+        _ => ()
+    }
+    if sort == "datadog" || sort == "axiom" || sort == "sentry" { out.set("version", .Some(.Str("2"))) }
+    if given.field("topics") is .Some(_) { out.set("topics", checked_topics(part(given, "topics"))?) } else if part(out, "topics") is .Null { out.set("topics", .None) }
+    out
+}
+
+/// The topics in their order. `None` stands for all, present and future.
+priv fn checked_topics(v: blod.Val) -> Option<blod.Val> fails { blod.ApiError } {
+    let .List(all) = v else { return .None }
+    if all.len() == 0 { fail blod.http.bad("EmptyLogTopics", "A log stream must be subscribed to at least one topic.") }
+    for t in all { if t is .Str(name) && (name == "verification" || name == "exception") { fail blod.http.bad("InvalidLogTopic", "Log stream topic `$name` cannot be subscribed to") } }
+    let out: Vec<blod.Val> = []
+    for i in 0..TOPICS.len() { if all.contains(blod.Val.Str(TOPICS[i].clone())) { out.push(.Str(TOPICS[i].clone())) } }
+    if all.contains(blod.Val.Str("custom_audit")) {
+        fail blod.ApiError { status: 403, code: "CustomAuditLogsInLogStreamsNotEnabled", message: "Subscribing a log stream to the custom_audit topic is not available on your current subscription. See https://www.convex.dev/plans to upgrade." }
+    }
+    .Some(.List(out))
+}
+
+/// Refuses what S3 would refuse.
+priv fn check_bucket(config: blod.Val) fails { blod.ApiError } {
+    let bucket = blod.store.text_of(config, "bucket")
+    let ok = bucket.len() >= 3 && bucket.len() <= 63 && !bucket.contains("..")
+    if ok {
+        for b in std.bytes.of_str(bucket) { if !is_low(b) && b != '-' && b != '.' { ok = false } }
+        ok = ok && is_low(bucket.byte(0)) && is_low(bucket.byte(bucket.len() - 1))
+        for p in ["xn--", "sthree-"] { if bucket.starts_with(p) { ok = false } }
+        for p in ["-s3alias", "--ol-s3"] { if bucket.ends_with(p) { ok = false } }
+        if is_address(bucket) { ok = false }
+    }
+    if !ok { fail blod.http.bad("InvalidS3Bucket", "`$bucket` is not a valid S3 bucket name") }
+    let area = blod.store.text_of(config, "region")
+    if area.len() < 1 || area.len() > 63 { fail blod.http.bad("InvalidS3Region", "Region must be between 1 and 63 bytes") }
+    for b in std.bytes.of_str(blod.store.text_of(config, "prefix")) { if b == '*' || b == '?' || b == '$' { fail blod.http.bad("InvalidS3Prefix", "Prefixes may not contain `*`, `?` or `$$`") } }
+}
+
+priv fn is_low(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') }
+
+/// Whether `s` is an IPv4 address.
+priv fn is_address(s: str) -> bool {
+    let parts = s.split(".")
+    if parts.len() != 4 { return false }
+    for p in parts {
+        let n: Option<u8> = try std.num.parse_u8(p)
+        if n is .None || (p.len() > 1 && p.starts_with("0")) { return false }
+    }
+    true
+}
+
+/// Whether the selection leaves out a field of a table.
+priv fn filters_fields(selection: blod.Val) -> bool {
+    let .Obj(components) = selection else { return false }
+    for c in components { if c.val is .Obj(tables) { for t in tables { if t.val is .Obj(fields) { for f in fields { if f.val == blod.Val.Str("excluded") { return true } } } } } }
+    false
+}
+
+/// What the audit log says about a configuration, which must hold no secrets.
+priv fn audited(config: blod.Val) -> blod.Val {
+    let sort = blod.store.text_of(config, "type")
+    let out: blod.Val = match sort {
+        "datadog" => map_of([("site", part(config, "siteLocation")), ("service", part(config, "service")), ("tags", part(config, "ddTags")), ("format_version", part(config, "version")), ("topics", part(config, "topics"))])
+        "webhook" => map_of([("url_origin", origin_text(blod.store.text_of(config, "url"))), ("format", part(config, "format")), ("topics", part(config, "topics"))])
+        "axiom" => map_of([("dataset", part(config, "datasetName")), ("ingest_origin", origin_text(text_or(part(config, "ingestUrl"), INGESTS[0]))), ("attributes", part(config, "attributes")), ("format_version", part(config, "version")), ("topics", part(config, "topics"))])
+        "sentry" => {
+            let dsn = blod.store.text_of(config, "dsn")
+            map_of([("dsn_origin", origin_text(dsn)), ("project_id", match dsn_of(dsn) { .Some(d) => .Str(d.project), .None => .Null }), ("tags", part(config, "tags")), ("format_version", part(config, "version"))])
+        }
+        "postHogLogs" => map_of([("host_origin", origin_text(text_or(part(config, "host"), POSTHOG))), ("service_name", part(config, "serviceName")), ("topics", part(config, "topics"))])
+        "postHogErrorTracking" => map_of([("host_origin", origin_text(text_or(part(config, "host"), POSTHOG)))])
+        _ => map_of([("bucket", part(config, "bucket")), ("region", part(config, "region")), ("prefix", part(config, "prefix")), ("selection", part(config, "selection"))])
+    }
+    out.set("type", .Some(.Str(sort)))
+    out
+}
+
+/// Which secrets differ between two configurations.
+priv fn secrets_changed(old: blod.Val, new: blod.Val) -> blod.Val {
+    let sort = blod.store.text_of(new, "type")
+    let names: Vec<(str, str)> = match sort {
+        "datadog" => [("api_key_changed", "ddApiKey")]
+        "webhook" => [("hmac_secret_changed", "hmacSecret"), ("url_changed", "url")]
+        "axiom" => [("api_key_changed", "apiKey"), ("ingest_url_changed", "ingestUrl")]
+        "sentry" => [("dsn_changed", "dsn")]
+        "s3Export" => [("access_key_id_changed", "accessKeyId"), ("secret_access_key_changed", "secretAccessKey"), ("role_arn_changed", "roleArn")]
+        _ => [("api_key_changed", "apiKey"), ("host_changed", "host")]
+    }
+    let out = map_of([("type", .Str(sort))])
+    for n in names { out.set(n.0, .Some(.Bool(part(old, n.1) != part(new, n.1)))) }
+    out
+}
+
+/// An integration as clients see it.
+priv fn shown_sink(doc: blod.Val) -> str {
+    let config = config_of(doc)
+    let sort = blod.store.text_of(config, "type")
+    let out: Vec<str> = ["\"logStreamType\":${blod.sync.quote(sort)}", "\"id\":${blod.sync.quote(blod.store.text_of(doc, "_id"))}", "\"status\":${part(doc, "status").json()}"]
+    // Keys never leave the server again.
+    let shown: Vec<str> = match sort {
+        "datadog" => ["siteLocation", "ddTags", "service"]
+        "webhook" => ["url", "format", "hmacSecret"]
+        "axiom" => ["datasetName", "attributes", "ingestUrl"]
+        "sentry" => ["tags"]
+        "postHogLogs" => ["host", "serviceName"]
+        "postHogErrorTracking" => ["host"]
+        _ => ["bucket", "region", "prefix", "roleArn", "roleExternalId", "selection"]
+    }
+    for name in shown {
+        let v = part(config, name)
+        if !(v is .Null) { out.push("${blod.sync.quote(name)}:${v.json()}") }
+    }
+    if parts_of(sort).any({ p => p.name == "topics" }) { out.push("\"topics\":${part(config, "topics").json()}") }
+    "{${std.text.join(out, ",")}}"
+}
+
+priv fn pending() -> blod.Val { map_of([("type", .Str("pending"))]) }
+
+// ---- Requests ------------------------------------------------------------------------------------
+
+/// The integration that a request names, and its ID.
+priv fn named_sink(mut t: Turn, mut c: blod.store.Db, id: str) -> (blod.DocId, blod.Val) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let unknown = blod.http.bad("InvalidLogStreamId", "The log stream id is invalid")
+    let .Some(key) = blod.DocId.decode(id) else { fail unknown }
+    if blod.data.system_table(key.table) != .Some(SINKS) { fail unknown }
+    let doc = t.read(mut c, key)?
+    (key, doc ?? fail blod.ApiError { status: 404, code: "LogStreamDoesntExist", message: "No log stream with the given id $id exists for this deployment." })
+}
+
+/// `GET /api/v1/integrations`, in the order of the IDs.
+priv fn list_sinks(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let d = blod.http.administered(hub, mut c, mut f, r)?
+    let t = Turn.begin(mut k, mut c, d.id)?
+    let out: Vec<(str, str)> = []
+    for x in all_of(mut c, t.meta, SINKS, t.tx.txn.begin)? { out.push((blod.store.text_of(x.doc, "_id"), shown_sink(x.doc))) }
+    out.sort()
+    let texts: Vec<str> = []
+    for x in out { texts.push(x.1.clone()) }
+    blod.http.json_text("[${std.text.join(texts, ",")}]")
+}
+
+priv fn get_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, id: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let d = blod.http.administered(hub, mut c, mut f, r)?
+    let t = Turn.begin(mut k, mut c, d.id)?
+    blod.http.json_text(shown_sink(named_sink(mut t, mut c, id)?.1))
+}
+
+const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+/// 32 random letters and digits.
+priv fn random_name() -> str needs { std.sys.Random } fails { blod.StoreError } {
+    let out = ""
+    while out.len() < 32 {
+        let more = std.sys.Random.bytes(48) ?? fail blod.StoreError { why: "no entropy", unknown: false }
+        for b in more {
+            // Without the last few values, so that every letter is as likely.
+            if b < 248 && out.len() < 32 { out.push(LETTERS[(b % 62).to_u64()..(b % 62).to_u64() + 1]) }
+        }
+    }
+    out
+}
+
+priv fn random_secret() -> str needs { std.sys.Random } fails { blod.StoreError } { std.enc.hex_str(std.sys.Random.bytes(16) ?? fail blod.StoreError { why: "no entropy", unknown: false }) }
+
+priv fn create_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let (sort, fields) = read_body_of(r)?
+    let given = read_parts(sort, fields, false)?
+    let d = blod.http.administered(hub, mut c, mut f, r)?
+    let first = blod.Val.empty_obj()
+    if sort == "webhook" { first.set("hmacSecret", .Some(.Str(random_secret()?))) }
+    if sort == "s3Export" { first.set("roleExternalId", .Some(.Str(random_name()?))) }
+    for tries in 0..MAX_TURNS {
+        let t = Turn.begin(mut k, mut c, d.id)?
+        let all = t.all(mut c, SINKS)?
+        if all.any({ x => blod.store.text_of(config_of(x), "type") == sort }) { fail blod.ApiError { status: 409, code: "LogStreamAlreadyExists", message: "This deployment already has this integration. Delete the existing one first." } }
+        let config = configured(sort, given, first)?
+        if all.len() >= MOST_SINKS { fail blod.http.bad("LogSinkQuotaExceeded", "Cannot add more integrations, the quota for this project has been reached.") }
+        let id = t.insert(SINKS, map_of([("status", pending()), ("config", config.clone())]))?
+        t.tell(Event.new(k.by, "create_integration", [("id", .Str(id.clone())), ("type", .Str(sort.clone())), ("config", audited(config))]))?
+        announce(mut c, d.id, id, LATER)?
+        if !t.commit(mut c, tries)? { continue }
+        announce(mut c, d.id, id, 0)?
+        let more = ""
+        for f in ["hmacSecret", "roleExternalId"] { if config.field(f) is .Some(.Str(s)) { more = ",\"$f\":${blod.sync.quote(s)}" } }
+        return blod.http.json_text("{\"logStreamType\":${blod.sync.quote(sort)},\"id\":${blod.sync.quote(id)}$more}")
+    }
+    fail too_busy()
+}
+
+/// Puts another configuration in the place of an integration's old one.
+priv fn replace_sink(mut k: blod.exec.Caches, mut c: blod.store.Db, mut t: Turn, dep: u64, tries: u64, id: blod.DocId, old: blod.Val, config: blod.Val, again: bool) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+    let before = config_of(old)
+    let doc = bare(old)
+    doc.set("config", .Some(config.clone()))
+    if again { doc.set("status", .Some(pending())) }
+    t.write(mut c, id, .Some(doc))?
+    let name = id.encode()
+    t.tell(Event.new(k.by, "update_integration", [("id", .Str(name.clone())), ("type", part(config, "type")), ("previous", audited(before)), ("current", audited(config)), ("credential_changes", secrets_changed(before, config))]))?
+    if again { announce(mut c, dep, name, LATER)? }
+    if !t.commit(mut c, tries)? { return false }
+    if again { announce(mut c, dep, name, 0)? }
+    true
+}
+
+priv fn update_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, id: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let (sort, fields) = read_body_of(r)?
+    let given = read_parts(sort, fields, true)?
+    let d = blod.http.administered(hub, mut c, mut f, r)?
+    for tries in 0..MAX_TURNS {
+        let t = Turn.begin(mut k, mut c, d.id)?
+        let (id, old) = named_sink(mut t, mut c, id)?
+        let is = blod.store.text_of(config_of(old), "type")
+        if is != sort {
+            let title: str = if place_of(TYPES, is) is .Some(i) { TITLES[i].clone() } else { "a" }
+            fail blod.http.bad("LogStreamTypeMismatch", if is == "s3Export" { "Cannot update $title integration with arguments for a different integration type" } else { "Cannot update $title log stream with arguments for a different log stream type" })
+        }
+        let config = configured(sort, given, config_of(old))?
+        if replace_sink(mut k, mut c, mut t, d.id, tries, id, old, config, sort != "s3Export" || given.field("roleArn") is .Some(_))? { return blod.http.empty(200) }
+    }
+    fail too_busy()
+}
+
+priv fn rotate_secret(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, id: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let d = blod.http.administered(hub, mut c, mut f, r)?
+    let secret = random_secret()?
+    for tries in 0..MAX_TURNS {
+        let t = Turn.begin(mut k, mut c, d.id)?
+        let (id, old) = named_sink(mut t, mut c, id)?
+        let config = config_of(old)
+        if blod.store.text_of(config, "type") != "webhook" { fail blod.http.bad("NoSecretToRotate", "This log stream does not have a secret to rotate.") }
+        config.set("hmacSecret", .Some(.Str(secret.clone())))
+        // Whoever sends reads the secret anew for every request, so nothing has to start again.
+        if replace_sink(mut k, mut c, mut t, d.id, tries, id, old, config, false)? { return blod.http.json_text("{\"logStreamType\":\"webhook\",\"hmacSecret\":${blod.sync.quote(secret)}}") }
+    }
+    fail too_busy()
+}
+
+priv fn delete_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, id: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let d = blod.http.administered(hub, mut c, mut f, r)?
+    for tries in 0..MAX_TURNS {
+        let t = Turn.begin(mut k, mut c, d.id)?
+        let (id, old) = named_sink(mut t, mut c, id)?
+        let config = config_of(old)
+        t.write(mut c, id, .None)?
+        t.tell(Event.new(k.by, "delete_integration", [("id", .Str(id.encode())), ("type", part(config, "type")), ("config", audited(config))]))?
+        if t.commit(mut c, tries)? { return blod.http.empty(200) }
+    }
+    fail too_busy()
+}
+
+/// Requests under the present and the old names.
+priv fn sinks_route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let path = r.path()
+    let id = blod.http.segment(path, 3)
+    match blod.http.stem(path) {
+        "/api/v1/list_log_streams" => list_sinks(hub, mut k, mut c, mut f, r)?
+        "/api/v1/get_log_stream" => get_sink(hub, mut k, mut c, mut f, r, id)?
+        "/api/v1/create_log_stream" => create_sink(hub, mut k, mut c, mut f, r)?
+        "/api/v1/update_log_stream" => update_sink(hub, mut k, mut c, mut f, r, id)?
+        "/api/v1/delete_log_stream" => delete_sink(hub, mut k, mut c, mut f, r, id)?
+        "/api/v1/rotate_webhook_secret" => rotate_secret(hub, mut k, mut c, mut f, r, id)?
+        _ if path.ends_with("/rotate_webhook_secret") => rotate_secret(hub, mut k, mut c, mut f, r, id)?
+        _ if id == "" => if r.method == "POST" { create_sink(hub, mut k, mut c, mut f, r)? } else { list_sinks(hub, mut k, mut c, mut f, r)? }
+        _ => match r.method {
+            "PATCH" => update_sink(hub, mut k, mut c, mut f, r, id)?
+            "DELETE" => delete_sink(hub, mut k, mut c, mut f, r, id)?
+            _ => get_sink(hub, mut k, mut c, mut f, r, id)?
+        }
+    }
+}

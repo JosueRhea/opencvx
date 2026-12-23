@@ -117,7 +117,10 @@ pub fn download(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mu
     if doc.field("contentType") is .Some(.Str(_)) { head.add("content-type", blod.store.text_of(doc, "contentType")) }
     if range is .Part { from, last } && size > 0 { head.add("content-range", "bytes $from-${last ?? size - 1}/$size") }
     if !part { head.add("digest", "sha-256=${blod.store.text_of(doc, "sha256")}") }
-    if r.method != "HEAD" { blod.ops.count_use(hub, d.id, blod.ops.Used { calls: 1, egress: to.saturating_sub(from) }) }
+    if r.method != "HEAD" {
+        blod.ops.count_use(hub, d.id, blod.ops.Used { calls: 1, egress: to.saturating_sub(from) })
+        blod.ops.note_file(hub, d.id, blod.store.text_of(doc, "_id"), to.saturating_sub(from))
+    }
     give(hub, mut c, r, head, d.id, blod.store.text_of(doc, "$$file"), from, to)?
 }
 

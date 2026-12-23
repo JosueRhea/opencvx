@@ -36,7 +36,7 @@ bool digest_verify(EVP_PKEY* k, const EVP_MD* md, const uint8_t* sig, size_t sn,
   return EVP_DigestVerifyInit(x.get(), nullptr, md, nullptr, k) > 0 && EVP_DigestVerify(x.get(), sig, sn, d, dn) == 1;
 }
 
-// A GET that is on its way. `box` belongs to no run, so nobody is told: `jsx_get_poll` looks.
+// A request that is on its way. `box` belongs to no run, so nobody is told: `jsx_get_poll` looks.
 struct Get {
   std::shared_ptr<Fetch> f;
   std::string head, body;
@@ -120,6 +120,32 @@ int64_t jsx_get_open(const char* url, size_t n, uint64_t limit) {
   g->f->method = "GET";
   g->f->url.assign(url, n);
   g->f->headers = {"accept: application/json", "user-agent: blod"};
+  g->f->box = std::make_shared<Inbox>();
+  auto f = g->f;
+  int64_t id;
+  {
+    std::lock_guard<std::mutex> l(g_gets_mu);
+    id = ++g_get_id;
+    g_gets[id] = std::move(g);
+  }
+  order(Order::kAdd, f);
+  return id;
+}
+
+// Starts a POST. `headers` are lines. The caller looks and ends it as it does for a GET.
+int64_t jsx_send_open(const char* url, size_t n, const char* headers, size_t hn, const char* body, size_t bn, uint64_t limit) {
+  auto g = std::make_unique<Get>();
+  g->limit = limit;
+  g->f = std::make_shared<Fetch>();
+  g->f->method = "POST";
+  g->f->url.assign(url, n);
+  g->f->fixed.assign(body, bn);
+  std::string all(headers, hn);
+  for (size_t at = 0; at < all.size();) {
+    size_t end = std::min(all.find('\n', at), all.size());
+    if (end > at) g->f->headers.push_back(all.substr(at, end - at));
+    at = end + 1;
+  }
   g->f->box = std::make_shared<Inbox>();
   auto f = g->f;
   int64_t id;

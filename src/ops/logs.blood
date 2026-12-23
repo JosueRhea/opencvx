@@ -86,8 +86,9 @@ priv fn recent_errors(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Find
     page(out, 0.0)
 }
 
-const OWN_PATHS: [str; 6] = [
+const OWN_PATHS: [str; 13] = [
     "/api/v1/list_audit_log_events", "/api/v1/get_current_usage", "/api/v1/list_usage_limits", "/api/v1/create_usage_limit", "/api/v1/update_usage_limit", "/api/v1/delete_usage_limit"
+    "/api/v1/integrations", "/api/v1/list_log_streams", "/api/v1/get_log_stream", "/api/v1/create_log_stream", "/api/v1/update_log_stream", "/api/v1/delete_log_stream", "/api/v1/rotate_webhook_secret"
 ]
 
 priv fn is_own(path: str) -> bool {
@@ -112,6 +113,7 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f
         "/api/v1/create_usage_limit" => .Some(put_limit(hub, mut k, mut c, mut f, r, .None)?)
         _ if path.starts_with("/api/v1/update_usage_limit/") => .Some(put_limit(hub, mut k, mut c, mut f, r, .Some(blod.http.segment(path, 3)))?)
         _ if path.starts_with("/api/v1/delete_usage_limit/") => .Some(delete_limit(hub, mut k, mut c, mut f, r, blod.http.segment(path, 3))?)
+        _ if path.contains("log_stream") || path.starts_with("/api/v1/integrations") || path.starts_with("/api/v1/rotate_webhook_secret/") => .Some(sinks_route(hub, mut k, mut c, mut f, r)?)
         "/api/recent_errors" => .Some(recent_errors(hub, mut c, mut f, r)?)
         _ => .Some(metrics(hub, mut c, mut f, r, path["/api/app_metrics/".len()..].clone())?)
     }
