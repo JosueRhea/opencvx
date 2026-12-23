@@ -29,6 +29,7 @@ struct Ran {
     result: Result<blod.Val, Fault>
     logs: Vec<str> = []
     saw_identity: bool = false
+    saw_time: bool = false
     /// The result as text, if its commit time is still missing in it.
     text: str = ""
 }
@@ -247,7 +248,7 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
     }
     let t = try { resolve(meta, f.call)? } catch { e => return Ran { result: .Err(e) } }
     let bundle = load_bundle(mut c, f.call.dep, t.bundle)?
-    try { check_args(mut tx, meta, t.about, f.call.args)? } catch { e => return Ran { result: .Err(refused_by(e)) } }
+    try { check_args(tx, meta, t.about, f.call.args)? } catch { e => return Ran { result: .Err(refused_by(e)) } }
     let more = std.bytes.Bytes.new()
     more.push_str(",\"now\":")
     blod.push_num(mut more, f.now)
@@ -300,7 +301,7 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
     pool_give(mut pool, h, healthy)
     ran.take(t, result ?? .Err(refused("no result")))
     if ran.result is .Ok(v) {
-        let wrong: Option<Fault> = try { check_return(mut tx, meta, t.about, v)?; .None } catch { e => .Some(refused_by(e)) }
+        let wrong: Option<Fault> = try { check_return(tx, meta, t.about, v)?; .None } catch { e => .Some(refused_by(e)) }
         if wrong is .Some(e) { ran.result = .Err(e) }
     }
     ran
@@ -435,7 +436,9 @@ struct Settled {
 
 fn Settled.outcome(s: Settled, call: blod.Call) -> blod.Outcome {
     let result: Result<blod.Val, blod.UdfError> = match s.ran.result { .Ok(v) => .Ok(v.clone()), .Err(e) => .Err(e.outer(call.request_id)) }
-    blod.Outcome { result, logs: s.ran.logs.clone(), ts: s.ts, reads: s.reads.clone(), journal: s.journal.clone() }
+    let o = blod.Outcome { result, logs: s.ran.logs.clone(), ts: s.ts, reads: s.reads.clone(), journal: s.journal.clone() }
+    tell(mut o, s.ran)
+    o
 }
 
 /// Random bytes in hex: the seed of one attempt, or a request ID.
@@ -461,8 +464,10 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         let .Some(meta) = k.metas.get_view(call.dep) else { fail vanished() }
         let now = wall_ms()
         let tx = new_tx(call, begin, now)
+        if recalled(mut c, mut tx, call)? is .Some(s) { return s }
         let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0 })?
         let entries = close_tx(mut tx, meta)
+        if ran.result is .Ok(v) { remember(mut tx, call, v, ran.logs) }
         if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {
             return Settled { ran, ts: begin, reads: tx.txn.reads.clone(), journal: journal_of(tx) }
         }

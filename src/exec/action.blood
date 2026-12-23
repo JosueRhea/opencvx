@@ -13,7 +13,7 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64)
     let t = try { resolve(meta, call)? } catch { e => return Ran { result: .Err(e) } }
     let bundle = load_bundle(mut c, call.dep, t.bundle)?
     let tx = new_tx(call, last, wall_ms())
-    try { check_args(mut tx, meta, t.about, call.args)? } catch { e => return Ran { result: .Err(refused_by(e)) } }
+    try { check_args(tx, meta, t.about, call.args)? } catch { e => return Ran { result: .Err(refused_by(e)) } }
     let h = pool_take(mut k.pool)
     let ran = Ran { result: .Err(refused("")) }
     let result: Option<Result<str, Fault>> = .None
@@ -46,7 +46,7 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64)
     pool_give(mut k.pool, h, healthy)
     ran.take(t, result ?? .Err(refused("no result")))
     if ran.result is .Ok(v) && k.metas.get_view(call.dep) is .Some(meta) {
-        let wrong: Option<Fault> = try { check_return(mut tx, meta, t.about, v)?; .None } catch { e => .Some(refused_by(e)) }
+        let wrong: Option<Fault> = try { check_return(tx, meta, t.about, v)?; .None } catch { e => .Some(refused_by(e)) }
         if wrong is .Some(e) { ran.result = .Err(e) }
     }
     ran

@@ -13,14 +13,21 @@ priv fn close_tx(mut tx: blod.data.Tx, meta: blod.store.Meta) -> Vec<blod.store.
 priv fn journal_of(tx: blod.data.Tx) -> Option<str> { .None }
 
 /// Checks arguments and results against the validators in the function's metadata.
-priv fn check_args(mut tx: blod.data.Tx, meta: blod.store.Meta, about: blod.Val, args: blod.Val) fails { blod.UdfError } {}
-priv fn check_return(mut tx: blod.data.Tx, meta: blod.store.Meta, about: blod.Val, v: blod.Val) fails { blod.UdfError } {}
+priv fn check_args(tx: blod.data.Tx, meta: blod.store.Meta, about: blod.Val, args: blod.Val) fails { blod.UdfError } {}
+priv fn check_return(tx: blod.data.Tx, meta: blod.store.Meta, about: blod.Val, v: blod.Val) fails { blod.UdfError } {}
 
 /// What a nested function has written can be undone.
 priv struct Mark { writes: Vec<blod.DocWrite> }
 priv fn mark(mut tx: blod.data.Tx, kind: blod.UdfKind) -> Mark { Mark { writes: tx.txn.writes.clone() } }
 priv fn keep(mut tx: blod.data.Tx, move m: Mark) fails { blod.UdfError } {}
 priv fn undo(mut tx: blod.data.Tx, move m: Mark) { tx.txn.writes = m.writes }
+
+/// What a mutation answered when it was sent before, and what it answers now for the next time.
+priv fn recalled(mut c: blod.store.Db, mut tx: blod.data.Tx, call: blod.Call) -> Option<Settled> needs { Env } fails { blod.StoreError } { .None }
+priv fn remember(mut tx: blod.data.Tx, call: blod.Call, v: blod.Val, logs: [str]) {}
+
+/// Tells whoever caches results what this one depends on.
+priv fn tell(mut o: blod.Outcome, r: Ran) {}
 
 /// The numbers of the component's tables as JSON, for `normalizeId`, which answers without asking.
 priv fn table_numbers(tx: blod.data.Tx, meta: blod.store.Meta) -> str { "{}" }
