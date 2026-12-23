@@ -50,6 +50,8 @@ pub struct Session {
     /// The node goes away.
     stopping: bool
     unpacker: blod.net.Unpacker
+    /// What compressed messages have become in this turn.
+    unpacked: u64 = 0
 }
 
 /// What makes the caller of a session who it is.
@@ -96,6 +98,8 @@ const MAX_MUTATIONS: u64 = 1000
 const MAX_ACTIONS: u64 = 1000
 /// Messages on their way to the thread that writes them.
 const MAX_UNWRITTEN: u64 = 1000
+/// Compressed messages of one turn, unpacked.
+const MAX_UNPACKED: u64 = 134_217_728
 const SILENCE: u64 = 15_000_000_000
 
 /// `id` is a random UUID, for clients that never say who they are.
@@ -122,6 +126,7 @@ pub fn work(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, conn: 
         let s = move session
         let gone = false
         let lost: Option<blod.StoreError> = .None
+        s.unpacked = 0
         try {
             for e in move events { if s.hear(hub, mut k, mut c, move e)? { gone = true } }
             if !gone { s.advance(hub, mut c)? }
@@ -224,7 +229,13 @@ fn Session.mutation_ended(mut s: Session, ts: Option<u64>) {
 priv fn Session.hear(mut s: Session, hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, move e: blod.Event) -> bool needs { blod.exec.Env } fails { End, blod.StoreError } {
     match move e {
         .Text(text) => s.on_message(hub, mut k, mut c, text)?
-        .Packed(data) => s.on_message(hub, mut k, mut c, s.unpacker.text(data) ?? fail broken())?
+        .Packed(data) => {
+            // A few bytes may stand for a message of the largest size, and thousands may wait.
+            let text = s.unpacker.text(data) ?? fail broken()
+            s.unpacked += text.len()
+            if s.unpacked > MAX_UNPACKED { fail broken() }
+            s.on_message(hub, mut k, mut c, text)?
+        }
         .Binary => fail broken()
         .Gone => return true
         .Full => s.full = true

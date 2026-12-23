@@ -1014,6 +1014,8 @@ struct Fetch {
   // Shared with the thread that runs the JavaScript.
   std::mutex mu;
   std::string down, up;
+  // How much of `up` is sent. Moving the rest after every piece would take minutes for a large one.
+  size_t up_at = 0;
   bool wanted = false, down_paused = false, done = false;
   bool up_end = false, up_paused = false, up_full = false;
   std::string failure;
@@ -1123,15 +1125,18 @@ size_t on_read(char* p, size_t s, size_t n, void* u) {
   size_t k;
   {
     std::lock_guard<std::mutex> l(f->mu);
-    if (f->up.empty()) {
+    size_t left = f->up.size() - f->up_at;
+    if (!left) {
       if (f->up_end) return 0;
       f->up_paused = true;
       return CURL_READFUNC_PAUSE;
     }
-    k = std::min(s * n, f->up.size());
-    memcpy(p, f->up.data(), k);
-    f->up.erase(0, k);
-    if (f->up_full && f->up.size() < kRoom / 2) f->up_full = false, room = true;
+    k = std::min(s * n, left);
+    memcpy(p, f->up.data() + f->up_at, k);
+    f->up_at += k;
+    left -= k;
+    if (!left) std::string().swap(f->up), f->up_at = 0;
+    if (f->up_full && left < kRoom / 2) f->up_full = false, room = true;
   }
   if (room) deliver(f->box, f->epoch, {kDrain, f->id, {}, {}});
   return k;
@@ -1270,6 +1275,24 @@ uint64_t epoch_of(Runner* r) {
   return r->inbox->epoch;
 }
 
+// Bodies on their way out, which no allocator of V8 counts.
+size_t bodies_of(Runner* r) {
+  size_t held = 0;
+  for (auto& [id, f] : r->fetches) {
+    std::lock_guard<std::mutex> l(f->mu);
+    held += f->fixed.size() + f->up.size();
+  }
+  return held;
+}
+
+// Whether `n` more bytes are more than one run may have there. Then it has ended.
+bool too_much(Runner* r, size_t n) {
+  if (bodies_of(r) + n <= 2 * kMaxBuffers) return false;
+  r->oom = true;
+  r->iso->TerminateExecution();
+  return true;
+}
+
 // fetch(id, method, url, [name, value, ..], body bytes | true for a stream | null)
 void n_fetch(const Args& a) {
   Isolate* iso = a.GetIsolate();
@@ -1294,15 +1317,7 @@ void n_fetch(const Args& a) {
   if (a[4]->IsTrue()) f->streams = true;
   else if (bytes_of(a[4], &p, &n)) {
     // A request keeps its body until the answer is complete, outside of what the allocator counts.
-    size_t held = n;
-    for (auto& [id, other] : r->fetches) {
-      std::lock_guard<std::mutex> l(other->mu);
-      held += other->fixed.size();
-    }
-    if (held > 2 * kMaxBuffers) {
-      r->oom = true;
-      return iso->TerminateExecution();
-    }
+    if (too_much(r, n)) return;
     f->fixed.assign(reinterpret_cast<const char*>(p), n);
   }
   f->box = r->inbox;
@@ -1350,10 +1365,14 @@ void n_fetch_write(const Args& a) {
   if (!f) return a.GetReturnValue().Set(false);
   const uint8_t* p;
   size_t n;
+  const bool more = bytes_of(a[1], &p, &n);
+  if (more && too_much(runner_of(a.GetIsolate()), n)) return;
   bool full, resume;
   {
     std::lock_guard<std::mutex> l(f->mu);
-    if (bytes_of(a[1], &p, &n)) f->up.append(reinterpret_cast<const char*>(p), n);
+    // What was sent goes before more is added.
+    if (f->up_at) f->up.erase(0, f->up_at), f->up_at = 0;
+    if (more) f->up.append(reinterpret_cast<const char*>(p), n);
     else f->up_end = true;
     full = f->up_full = !f->up_end && !f->done && f->up.size() >= kRoom;
     resume = f->up_paused && (f->up_end || !f->up.empty());
@@ -1600,6 +1619,9 @@ const char* curve_of(const std::string& name) {
 
 size_t coordinate(EVP_PKEY* k) { return (static_cast<size_t>(EVP_PKEY_get_bits(k)) + 7) / 8; }
 
+// The search for primes takes seconds, and V8 cannot interrupt it.
+int keep_searching(EVP_PKEY_CTX* x) { return static_cast<Runner*>(EVP_PKEY_CTX_get_app_data(x))->timed_out ? 0 : 1; }
+
 // keygen(algorithm, curve | bits, public exponent) -> [public, private]
 void n_keygen(const Args& a) {
   Isolate* iso = a.GetIsolate();
@@ -1613,8 +1635,11 @@ void n_keygen(const Args& a) {
     int64_t bits = int_of(iso, a[1]);
     PkeyCtx x(EVP_PKEY_CTX_new_from_name(nullptr, "RSA", nullptr));
     if (bits >= 1024 && bits <= 4096 && EVP_PKEY_keygen_init(x.get()) > 0 && EVP_PKEY_CTX_set_rsa_keygen_bits(x.get(), static_cast<int>(bits)) > 0 &&
-        EVP_PKEY_CTX_set1_rsa_keygen_pubexp(x.get(), ex.get()) > 0)
+        EVP_PKEY_CTX_set1_rsa_keygen_pubexp(x.get(), ex.get()) > 0) {
+      EVP_PKEY_CTX_set_app_data(x.get(), runner_of(iso));
+      EVP_PKEY_CTX_set_cb(x.get(), keep_searching);
       (void)EVP_PKEY_generate(x.get(), &k);
+    }
   } else {
     k = EVP_PKEY_Q_keygen(nullptr, nullptr, alg.c_str());
   }
@@ -1997,7 +2022,7 @@ bool affordable(Runner* r) {
     size_t code = 0;
     for (size_t i = 0; i < r->iso->NumberOfHeapSpaces(); i++)
       if (r->iso->GetHeapSpaceStatistics(&space, i) && strstr(space.space_name(), "code")) code += space.space_size();
-    count(r, code, all.total_physical_size() + r->alloc->used);
+    count(r, code, all.total_physical_size() + r->alloc->used + bodies_of(r));
     return code;
   };
   size_t code = stock();

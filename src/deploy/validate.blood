@@ -193,26 +193,36 @@ pub fn document_mismatch(validator: blod.Val, doc: blod.Val, tables: Option<view
 
 // ---- Comparing validators ---------------------------------------------------------------------
 
+/// Unions of unions could be compared for ever.
+const MAX_COMPARED: u64 = 1_000_000
+
 /// Whether everything `a` accepts is accepted by `b`. It may say no when the answer is yes: then
 /// documents are checked that need not be.
 priv fn accepts_no_more(a: blod.Val, b: blod.Val) -> bool {
+    let left = MAX_COMPARED
+    fits(a, b, mut left)
+}
+
+priv fn fits(a: blod.Val, b: blod.Val, mut left: u64) -> bool {
     if a == b || is_type(b, "any") { return true }
+    if left == 0 { return false }
+    left -= 1
     let ka = text(a, "type")
     let kb = text(b, "type")
     if ka == "union" {
-        match a.field("value") { .Some(all) => return all_fit(all, b), .None => return true }
+        match a.field("value") { .Some(all) => return all_fit(all, b, mut left), .None => return true }
     }
     if kb == "union" {
-        if b.field("value") is .Some(all) && fits_one(a, all) { return true }
-        return ka == "boolean" && accepts_no_more(boolean(true), b) && accepts_no_more(boolean(false), b)
+        if b.field("value") is .Some(all) && fits_one(a, all, mut left) { return true }
+        return ka == "boolean" && fits(boolean(true), b, mut left) && fits(boolean(false), b, mut left)
     }
     match ka {
-        "array" => kb == "array" && inner_fits(a, b, "value")
+        "array" => kb == "array" && inner_fits(a, b, "value", mut left)
         "object" => {
             if kb != "object" { return false }
             let .Some(old) = a.field("value") else { return false }
             let .Some(new) = b.field("value") else { return false }
-            fields_fit(old, new)
+            fields_fit(old, new, mut left)
         }
         "literal" => match at(a, ["value"]) { .Str(_) => kb == "string", .Num(_) => kb == "number", .Int(_) => kb == "bigint" || kb == "commitTs", .Bool(_) => kb == "boolean", _ => false }
         "id" => kb == "string"
@@ -225,7 +235,7 @@ priv fn accepts_no_more(a: blod.Val, b: blod.Val) -> bool {
 // Matching what a parameter is does not copy it. Matching what `field` found copies all of it, so each
 // of these takes a parameter.
 
-priv fn fields_fit(old: blod.Val, new: blod.Val) -> bool {
+priv fn fields_fit(old: blod.Val, new: blod.Val, mut left: u64) -> bool {
     match old {
         .Obj(all) => { for i in 0..all.len() { if new.field(all[i].key) is .None { return false } } }
         _ => ()
@@ -235,7 +245,7 @@ priv fn fields_fit(old: blod.Val, new: blod.Val) -> bool {
             for i in 0..all.len() {
                 let ok = match old.field(all[i].key) {
                     .None => is_optional(all[i].val)
-                    .Some(o) => (is_optional(all[i].val) || !is_optional(o)) && inner_fits(o, all[i].val, "fieldType")
+                    .Some(o) => (is_optional(all[i].val) || !is_optional(o)) && inner_fits(o, all[i].val, "fieldType", mut left)
                 }
                 if !ok { return false }
             }
@@ -245,27 +255,27 @@ priv fn fields_fit(old: blod.Val, new: blod.Val) -> bool {
     true
 }
 
-priv fn all_fit(list: blod.Val, b: blod.Val) -> bool {
+priv fn all_fit(list: blod.Val, b: blod.Val, mut left: u64) -> bool {
     match list {
-        .List(all) => { for i in 0..all.len() { if !accepts_no_more(all[i], b) { return false } } }
+        .List(all) => { for i in 0..all.len() { if !fits(all[i], b, mut left) { return false } } }
         _ => ()
     }
     true
 }
 
-priv fn fits_one(a: blod.Val, list: blod.Val) -> bool {
+priv fn fits_one(a: blod.Val, list: blod.Val, mut left: u64) -> bool {
     match list {
-        .List(all) => { for i in 0..all.len() { if accepts_no_more(a, all[i]) { return true } } }
+        .List(all) => { for i in 0..all.len() { if fits(a, all[i], mut left) { return true } } }
         _ => ()
     }
     false
 }
 
 /// The same for what `a` and `b` have at `key`.
-priv fn inner_fits(a: blod.Val, b: blod.Val, key: str) -> bool {
+priv fn inner_fits(a: blod.Val, b: blod.Val, key: str, mut left: u64) -> bool {
     let .Some(x) = a.field(key) else { return false }
     let .Some(y) = b.field(key) else { return false }
-    accepts_no_more(x, y)
+    fits(x, y, mut left)
 }
 
 priv fn boolean(b: bool) -> blod.Val { jo([("type", js("literal")), ("value", .Bool(b))]) }

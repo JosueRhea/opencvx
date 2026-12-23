@@ -13,6 +13,9 @@
 (nodes) {
 	import tls/*.caddy
 	reverse_proxy {args[:]} {
+		# Caddy sets its own X-Forwarded-* but lets this one through, and an HTTP action would believe it.
+		header_up -Forwarded
+
 		lb_policy least_conn
 
 		# A node that stops says 503 here and takes no new connections, and one that died takes none either. Then

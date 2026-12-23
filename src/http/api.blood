@@ -236,8 +236,20 @@ priv fn unpacked(r: blod.net.Request, most: u64) -> str fails { blod.ApiError } 
     std.bytes.to_str(r.body) ?? fail bad("BadJsonBody", "The body is not UTF-8")
 }
 
+/// Of the threads that move files, `/echo` gets this many. Nobody needs it, and it asks for no key.
+const ECHOES: u64 = 4
+
 /// `POST /echo`: the body comes back while it is still arriving.
 priv fn echo(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock } {
+    if !hub.echoes.with({ mut n => { let free = n < ECHOES; if free { n += 1 }; free } }) {
+        send(hub, r.conn, answer(503, TEXT, "too many echoes"))
+        return
+    }
+    echo_body(hub, r)
+    hub.echoes.with({ mut n => n -= 1 })
+}
+
+priv fn echo_body(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock } {
     let head = blod.net.Head.new(200)
     head.add("content-type", "application/octet-stream")
     head.add("x-content-type-options", "nosniff")

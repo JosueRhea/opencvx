@@ -7,7 +7,7 @@ namespace blod.deploy
 pub fn route_http(meta: blod.store.Meta, method: str, path: str) -> Option<(str, str)> {
     let component = ""
     let routed = path.clone()
-    // Mounts cannot form a circle, components being a tree.
+    // Every step goes one component deeper. A push may claim anything, so also when it says otherwise.
     loop {
         let comp: blod.Val = match meta.raw_component(component) { .Some(c) => c.to_owned(), .None => return .None }
         let mounts = fields(comp, "mounts")
@@ -37,6 +37,7 @@ pub fn route_http(meta: blod.store.Meta, method: str, path: str) -> Option<(str,
         }
         if next is .None { return if has_routes && own is .Some(p) { .Some((component, p.clone())) } else { .None } }
         if next is .Some(n) {
+            if n.0 == "" { return .None }
             component = if component == "" { n.0.clone() } else { "$component/${n.0}" }
             routed = n.1.clone()
         }

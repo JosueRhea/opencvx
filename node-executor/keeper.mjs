@@ -21,9 +21,11 @@ import { pipeline } from "node:stream";
 
 const { root, port, open } = JSON.parse(process.argv[2]);
 const MEGA = 1048576;
-const MOST = Math.min(256, Math.max(8, Math.floor(os.totalmem() / (128 * MEGA))));
+// A container may have less than the machine.
+const MEMORY = (() => { try { return Math.min(os.totalmem(), Number(fs.readFileSync("/sys/fs/cgroup/memory.max", "utf8")) || Infinity); } catch { return os.totalmem(); } })();
+const MOST = Math.min(256, Math.max(8, Math.floor(MEMORY / (128 * MEGA))));
 const MOST_OF_ONE = Math.min(64, Math.floor(MOST / 2));
-const MOST_MEMORY = os.totalmem() / 2;
+const MOST_MEMORY = MEMORY / 2;
 const IDLE_MS = 60_000, PATIENCE_MS = 5_000, GRACE_MS = 5_000, UNUSED_MS = 600_000, UNPACK_MS = 120_000;
 const MAX_LINE = 64 * MEGA, MAX_LOGS = 8 * MEGA;
 const MAX_UNPACKED = 240 * MEGA, MAX_ARCHIVE = 128 * MEGA;
@@ -414,7 +416,16 @@ const installed = (w, code, said, size, archive) => {
 };
 
 // The archive is what such scripts have made of it, so it is unpacked behind the same walls.
-const unpack = (dep, dir, archive) => new Promise((ok, no) => {
+const unpacking = new Set();
+const unpack = async (dep, dir, archive) => {
+  unpacking.add(user(dep));
+  try { await extract(dep, dir, archive); } finally { unpacking.delete(user(dep)); }
+  if (!separate) return;
+  // Actions only read them: what one could change, all later ones would run.
+  await command("/bin/chown", ["-RhP", "0:0", dir]);
+  await command("/bin/chmod", ["-R", "a+rX,go-w", dir]);
+};
+const extract = (dep, dir, archive) => new Promise((ok, no) => {
   hand(dir, dep);
   const p = launch(dep, dir, [], "/usr/bin/tar", ["-xf", "-"], bare(), ["pipe", "ignore", "pipe", "ignore"]);
   let said = "", size = 0;
@@ -484,16 +495,26 @@ const everyone = async () => {
     try {
       // The name, in parentheses, may contain anything.
       const stat = fs.readFileSync(`/proc/${pid}/stat`, "latin1"), rest = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      out.push([+pid, +rest[1], +rest[2], 1024 * (/^VmRSS:\s+(\d+)/m.exec(fs.readFileSync(`/proc/${pid}/status`, "latin1"))?.[1] ?? 0)]);
+      const status = fs.readFileSync(`/proc/${pid}/status`, "latin1");
+      out.push([+pid, +rest[1], +rest[2], 1024 * (/^VmRSS:\s+(\d+)/m.exec(status)?.[1] ?? 0), +(/^Uid:\s+(\d+)/m.exec(status)?.[1] ?? 0)]);
     } catch {}
   }
   return out;
 };
 
+// A process that left its group, and whose parents ended before anybody looked, belongs to no worker. It still has the
+// user of its deployment, and nobody else has: once no worker of that user is left, nothing of it may run.
+let leftovers = false;
+const disown = (all) => {
+  const busy = new Set([...workers].map((w) => user(w.dep)).concat([...unpacking]));
+  const lost = all.filter((p) => p[4] >= FIRST_USER && p[4] < FIRST_USER + USERS && !busy.has(p[4]));
+  for (const p of lost) try { process.kill(p[0], "SIGKILL"); } catch {}
+  leftovers = lost.length > 0 || busy.size > 0;
+};
+
 // The limit of the heap does not hold for buffers and for processes that an action starts.
 const weigh = async () => {
-  if (!workers.size) return;
-  const all = await everyone(), children = new Map(), members = new Map();
+  const all = workers.size || leftovers ? await everyone() : [], children = new Map(), members = new Map();
   for (const p of all) {
     for (const [map, key] of [[children, p[1]], [members, p[2]]]) if (map.has(key)) map.get(key).push(p); else map.set(key, [p]);
   }
@@ -513,6 +534,7 @@ const weigh = async () => {
     of.set(w.dep, (of.get(w.dep) ?? 0) + w.held);
     if (w.held > (w.memory + 256) * MEGA) over(w, `The action ran out of memory (maximum memory usage: ${w.memory} MB)`);
   }
+  if (separate) disown(all);
   if (sum <= MOST_MEMORY) return;
   const idle = oldest();
   if (idle) return over(idle);

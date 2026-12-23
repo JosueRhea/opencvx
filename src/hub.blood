@@ -106,6 +106,10 @@ pub struct Hub {
     pub names: std.sync.Mutex<Map<str, u64>>
     /// What has run here, on its way to the logs and the metrics.
     pub book: std.sync.Mutex<blod.ops.Book>
+    /// Whose exports and imports run here, once for each thread.
+    pub filing: std.sync.Mutex<Vec<u64>>
+    /// How many threads are busy with `/echo`, which anybody may ask for.
+    pub echoes: std.sync.Mutex<u64>
     /// When the database last answered, by this machine's clock.
     pub database_seen: std.sync.Atomic<u64>
     /// This node has been told to stop. Nothing that could wait for another node should begin here.
@@ -277,7 +281,7 @@ pub fn Slot.push(mut s: Slot, move given: Option<Event>) -> Pushed {
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { jobs, actions, transfers, outs, slots, flows, waker, node, live, late, acts, held, keys, names, book, .. } = move h
+    let Hub { jobs, actions, transfers, outs, slots, flows, waker, node, live, late, acts, held, keys, names, book, filing, echoes, .. } = move h
     jobs.release()
     actions.release()
     transfers.release()
@@ -292,5 +296,7 @@ pub fn Hub.close(move h: Hub) {
     let _ = std.sync.Mutex.into_inner(move book)
     waker.release()
     let _ = std.sync.Mutex.into_inner(move acts)
+    let _ = std.sync.Mutex.into_inner(move filing)
+    let _ = std.sync.Mutex.into_inner(move echoes)
     node.release()
 }

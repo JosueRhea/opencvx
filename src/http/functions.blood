@@ -1,6 +1,9 @@
 /// The public function API: `/api/query` and its relatives.
 namespace blod.http
 
+/// One request keeps one thread, which all deployments share.
+const BATCH_NS: u64 = 30_000_000_000
+
 /// How values are written.
 @derive(Copy, Eq)
 enum Format {
@@ -230,7 +233,10 @@ priv fn query_batch(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
     let (at, _) = blod.store.latest(mut c, d.id)?
     let out = std.bytes.Bytes.new()
     out.push_str("{\"results\":[")
+    let give_up = std.sys.Clock.now() + BATCH_NS
     for i in 0..items.len() {
+        // Every query has its own second, and nothing limits how many there are.
+        if std.sys.Clock.now() > give_up { fail bad("QueryBatchTimedOut", "The queries of a batch may take ${BATCH_NS / 1_000_000_000} seconds together") }
         if i > 0 { out.push_byte(',') }
         let o = run(mut k, mut c, d, who, Wish { path: paths[i].clone(), args: text_at(items[i], 1), component: "", kind: .Query, internal: who is .Admin(_), from: origin_of(r) }, .Some(at))?
         push_outcome(mut out, o, formats[i])

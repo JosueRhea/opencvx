@@ -21,7 +21,12 @@ export function postgres(data, port) {
         fs.mkdirSync(data, { recursive: true });
         run("initdb", "-D", data, "-U", "blod", "-A", "trust", "-E", "UTF8", "--locale=C");
       }
-      if (running()) return;
+      if (running()) {
+        // Its programs belong to the worktree that started it. Without them it answers, but can no longer load anything.
+        const pid = fs.readFileSync(path.join(data, "postmaster.pid"), "utf8").split("\n")[0];
+        if (fs.existsSync(execFileSync("ps", ["-o", "args=", "-p", pid]).toString().split(" ")[0])) return;
+        run("pg_ctl", "-D", data, "-w", "-m", "fast", "stop");
+      }
       try { run("pg_ctl", "-D", data, "-w", "-l", path.join(data, "server.log"), "-o", `-p ${port} -c listen_addresses=127.0.0.1 -c unix_socket_directories='' -c max_connections=1000 ${options}`, "start"); }
       // Another test may have started it at the same moment.
       catch (e) { for (let i = 0; !running(); i++) { if (i === 20) throw e; execFileSync("sleep", ["0.5"]); } }

@@ -128,7 +128,7 @@ priv fn check_takeover(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, st
     let id = add_import(mut k, mut c, dep, Options { format: "jsonl", mode: "Append", table: "notes", component: "" }, [Piece { number: 1, key: content.key, size: content.size }], true)?
     let _ = work_once(mut k, mut c)?
     try { move_on(mut k, mut c, dep, id, true)? } catch { blod.ApiError { message, .. } => fail trouble(message), _ => ? }
-    let j = take(mut c)? ?? fail trouble("no job")
+    let j = take(mut c, [])? ?? fail trouble("no job")
     let over = 0u64
     try {
         let doc = look_at(mut k, mut c, dep, id)? ?? .Null

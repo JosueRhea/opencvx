@@ -44,10 +44,13 @@ priv fn announce(mut c: blod.store.Db, dep: u64, id: blod.DocId, ms: u64) needs 
     let _ = blod.store.query(mut c, "INSERT INTO file_jobs VALUES ($$1, $$2, $NOW_MS + $$3) ON CONFLICT (dep, id) DO UPDATE SET due = LEAST(file_jobs.due, excluded.due)", [blod.store.int(dep), pg.Param.text(id.encode()), blod.store.int(ms)])?
 }
 
-const TAKE: str = "UPDATE file_jobs j SET due = $NOW_MS + $$1, tries = tries + 1 FROM (SELECT dep, id FROM file_jobs WHERE due <= $NOW_MS ORDER BY due LIMIT 1 FOR UPDATE SKIP LOCKED) d WHERE j.dep = d.dep AND j.id = d.id RETURNING j.dep, j.id, j.due, j.tries"
+const TAKE: str = "UPDATE file_jobs j SET due = $NOW_MS + $$1, tries = tries + 1 FROM (SELECT dep, id FROM file_jobs WHERE due <= $NOW_MS AND NOT (dep = ANY($$2::bigint[])) ORDER BY due LIMIT 1 FOR UPDATE SKIP LOCKED) d WHERE j.dep = d.dep AND j.id = d.id RETURNING j.dep, j.id, j.due, j.tries"
 
-priv fn take(mut c: blod.store.Db) -> Option<Job> needs { blod.store.Io } fails { blod.StoreError } {
-    let r = blod.store.query(mut c, TAKE, [blod.store.int(LEASE_MS)])?
+/// A job of a deployment that is not among `without`.
+priv fn take(mut c: blod.store.Db, without: [u64]) -> Option<Job> needs { blod.store.Io } fails { blod.StoreError } {
+    let list = ""
+    for d in without { list = if list == "" { "$d" } else { "$list,$d" } }
+    let r = blod.store.query(mut c, TAKE, [blod.store.int(LEASE_MS), pg.Param.text("{$list}")])?
     if r.rows.len() == 0 { return .None }
     let id = blod.DocId.decode(blod.store.cell(r, 0, 1)) ?? fail trouble("a job without an ID")
     .Some(Job { dep: blod.store.num(r, 0, 0), id, due: blod.store.num(r, 0, 2), tries: blod.store.num(r, 0, 3), renewed: std.sys.Clock.now() })
@@ -83,7 +86,22 @@ priv fn pause(tries: u64) -> u64 { std.num.min(500u64 << std.num.min(tries, 12).
 pub fn work_on_jobs(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
     let k = blod.exec.Caches.new()
     while !hub.jobs.is_closed() {
-        let worked = try { work_once(mut k, mut c)? } catch { e => {
+        let worked = try {
+            // An import may take hours. The last thread is for others.
+            let busy = hub.filing.with({ mut all => all.clone() })
+            let full: Vec<u64> = []
+            for d in busy { if busy.filter({ x => x == d }).len() + 1 >= WORKERS && !full.contains(d) { full.push(d) } }
+            match take(mut c, full)? {
+                .Some(j) => {
+                    hub.filing.with({ mut all => all.push(j.dep) })
+                    let done = try { finish(mut k, mut c, j)?; blod.StoreError { why: "", unknown: false } } catch { e => e }
+                    hub.filing.with({ mut all => { for i in 0..all.len() { if all[i] == j.dep { let _ = all.swap_remove(i) ?? 0; break } } } })
+                    if done.why != "" { fail done }
+                    true
+                }
+                .None => false
+            }
+        } catch { e => {
             std.sys.Stdio.eprintln("blod: ${e.why}")
             false
         } }
@@ -93,13 +111,18 @@ pub fn work_on_jobs(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env }
 
 /// Works on one job. False if there is none.
 priv fn work_once(mut k: blod.exec.Caches, mut c: blod.store.Db) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
-    let .Some(j) = take(mut c)? else { return false }
+    let .Some(j) = take(mut c, [])? else { return false }
+    finish(mut k, mut c, j)?
+    true
+}
+
+priv fn finish(mut k: blod.exec.Caches, mut c: blod.store.Db, job: Job) needs { blod.exec.Env } fails { blod.StoreError } {
+    let j = job
     let next = try { do_job(mut k, mut c, mut j)? } catch { e => {
         std.sys.Stdio.eprintln("blod: an export or import is tried again: ${e.why}")
         Next.Again
     } }
     j.settle(mut c, next)?
-    true
 }
 
 priv fn do_job(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) -> Next needs { blod.exec.Env } fails { blod.StoreError } {
