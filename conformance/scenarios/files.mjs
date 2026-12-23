@@ -135,7 +135,13 @@ const tables = (t, ...names) => t.http.query("files:tables", { names });
 // ---- Exports ---------------------------------------------------------------------------------
 const latestExport = async (t) => (await system(t)("_system/cli/exports:getLatest")).value;
 async function exported(t, includeStorage = false) {
-  const r = await admin(t)("POST", `/api/export/request/zip?includeStorage=${includeStorage}`);
+  let r;
+  // One of an earlier scenario may still be at work.
+  for (let i = 0; i < 100; i++) {
+    r = await admin(t)("POST", `/api/export/request/zip?includeStorage=${includeStorage}`);
+    if (r.body?.code !== "ExportInProgress") break;
+    await new Promise((ok) => setTimeout(ok, 200));
+  }
   if (r.status !== 200) throw new Error(`export: ${r.status} ${J(r.body)}`);
   for (let i = 0; i < 400; i++) {
     const e = await latestExport(t);
