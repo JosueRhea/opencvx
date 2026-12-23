@@ -101,6 +101,23 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
             blod.data.delete_tables(mut k, mut c, d.id, unpacked(r)?)?
             .Some(empty(200))
         }
+        "/api/cancel_job" => {
+            let d = administered(hub, mut c, mut f, r)?
+            let got = read_body(r, "CancelJobRequest", [need("id", .Text), may("componentId", .Text)])?
+            blod.sched.cancel_job(mut k, mut c, d.id, text_at(got, 1), text_at(got, 0))?
+            .Some(empty(200))
+        }
+        "/api/cancel_all_jobs" => {
+            let d = administered(hub, mut c, mut f, r)?
+            let got = read_body(r, "CancelAllJobsRequest", [may("componentId", .Text), may("componentPath", .Text), may("udfPath", .Text), may("startNextTs", .Whole), may("endNextTs", .Whole)])?
+            blod.sched.cancel_all_jobs(mut k, mut c, d.id, text_at(got, 0), text_at(got, 1), opt_text_at(got, 2), whole_at(got, 3), whole_at(got, 4))?
+            .Some(empty(200))
+        }
+        "/api/delete_scheduled_functions_table" => {
+            let d = administered(hub, mut c, mut f, r)?
+            blod.sched.delete_table(mut k, mut c, d.id, text_at(read_body(r, "DeleteScheduledFunctionsTableRequest", [may("componentId", .Text)])?, 0))?
+            .Some(empty(200))
+        }
         _ => {
             let text = if r.method == "GET" { "" } else { unpacked(r)? }
             let body: blod.Val = blod.Val.parse(text) ?? .Null

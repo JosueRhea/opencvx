@@ -1935,6 +1935,12 @@ bool affordable(Runner* r) {
     r->iso->LowMemoryNotification();
     code = stock();
   }
+  // Most of what a busy node holds is garbage that nobody has collected. Only what is in use counts
+  // against a function.
+  if (g_memory > kMaxMemory && r->memory > kSmall) {
+    r->iso->LowMemoryNotification();
+    code = stock();
+  }
   return code <= kMaxCodeOfOne && (g_memory <= kMaxMemory || r->memory <= kSmall);
 }
 

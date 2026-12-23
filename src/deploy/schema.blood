@@ -217,6 +217,8 @@ priv fn wanted(schema: blod.Val) -> Vec<Ix> {
 priv fn installed(component: blod.Val) -> Vec<Ix> {
     let out: Vec<Ix> = []
     for t in fields(component, "tables") {
+        // The server's own tables are in no schema.
+        if t.key.starts_with("_") { continue }
         for x in fields(t.val, "indexes") {
             if x.key == "by_creation_time" { continue }
             let def = x.val.clone()

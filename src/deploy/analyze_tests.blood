@@ -1,10 +1,5 @@
 namespace blod.deploy
 
-test "cron expressions" {
-    for good in ["* * * * *", "*/5 0-6 1,15 JAN mon", "0 0 L * 5L", "0 0 LW * ?", "0 12 * * 1#3"] { assert is_cron(good) }
-    for wrong in ["", "* * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *", "*/0 * * * *", "a * * * *", "1- * * * *", "* * * ANF *", "é * * * *", "18446744073709551615 * * * *"] { assert !is_cron(wrong) }
-}
-
 test "the import that leads nowhere is found" {
     let m = Module { path: "dir/a.js", source: "import x from \"../b\";\n  import y from './c.js';", map: "", environment: "isolate" }
     let (wanted, place) = missing_module("Uncaught Error: Couldn't find JavaScript module 'dir/c.js'", [m]) ?? ("", "")

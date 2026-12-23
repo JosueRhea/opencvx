@@ -66,7 +66,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
     let waker = blod.net.waker(mut poll)?
     let hub = Hub {
         jobs: std.sync.Channel.unbounded<Job>(), actions: std.sync.Channel.unbounded<Job>(), outs: std.sync.Channel.unbounded<blod.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<blod.exec.Acts>(blod.exec.Acts.new()), node: blod.store.Node.new(), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([])
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<blod.exec.Acts>(blod.exec.Acts.new()), node: blod.store.Node.new(), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), held: std.sync.Mutex.new<blod.sched.Held>(blod.sched.Held.new())
     }
     let arrived = std.sync.Channel.unbounded<blod.net.In>()
     std.sys.Stdio.eprintln("blod: listening on ${hub.config.port} and ${hub.config.site_port}")
@@ -79,6 +79,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
         tasks.push_linear(fork { tail(hub) })
         tasks.push_linear(fork { watch(hub) })
         tasks.push_linear(fork { background(hub) })
+        tasks.push_linear(fork { seek(hub) })
         failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows)?; .None } catch { e => .Some(e) }
         hub.jobs.close()
         hub.actions.close()
@@ -111,10 +112,13 @@ priv fn watch(hub: Hub) needs { blod.exec.Jsx, std.sys.Poll, std.sys.Clock, std.
 }
 
 priv fn connect_or_say(hub: Hub) -> Option<blod.store.Db> needs { blod.store.Io, std.sys.Stdio } {
-    try { .Some(hub.node.connect(hub.config.db)?) } catch { e => {
-        std.sys.Stdio.eprintln("blod: ${e.why}")
-        .None
-    } }
+    // A server that has no connection to spare has one later. Without this thread the node would be
+    // up, and never do what this thread is for.
+    while !hub.jobs.is_closed() {
+        try { return .Some(hub.node.connect(hub.config.db)?) } catch { e => std.sys.Stdio.eprintln("blod: ${e.why}") }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    .None
 }
 
 /// Everything that happens on its own: one pass a second. Every node runs it, so each task must
@@ -130,6 +134,13 @@ priv fn background(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
         if failed is .Some(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }
         std.sys.Clock.sleep(std.time.seconds(1))
     }
+    c.close()
+}
+
+/// Finds the scheduled functions whose time has come.
+priv fn seek(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
+    let .Some(c) = connect_or_say(hub) else { return }
+    blod.sched.seek(hub, mut c)
     c.close()
 }
 
@@ -152,6 +163,8 @@ priv fn work(hub: Hub, jobs: std.sync.Channel<Job>) needs { blod.exec.Env, std.s
                 .Session(conn) => blod.sync.work(hub, mut c, conn)?
                 .SessionAction { conn, request_id, call } => blod.exec.act(hub, mut k, mut c, call, .Session { conn, request_id })?
                 .SessionMutation { conn, request_id, call } => blod.sync.run_mutation(hub, mut k, mut c, conn, request_id, call)?
+                .Due(claim) => blod.sched.work(hub, mut k, mut c, claim)
+                .Ended { run, result, logs } => blod.sched.ended(hub, mut k, mut c, run, result, logs)
                 .Query(run) => blod.sync.run_query(hub, mut k, mut c, run)?
             }
             .None

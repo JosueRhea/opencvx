@@ -1,0 +1,137 @@
+/// Jobs and crons against a database of their own. What functions see of them is in the `sched` scenarios.
+namespace blod.sched
+
+const SERVER: str = "postgres://blod@127.0.0.1:54329/"
+
+@derive(Copy)
+priv enum Case { Leases, Skew, Fair, Skipped }
+
+/// Runs a check with a fresh database, and cleans up when it succeeds.
+priv fn in_rig(what: Case) needs { blod.store.Io, std.sys.Fs, std.sys.Stdio, std.test.Asserts } fails { blod.StoreError } {
+    let salt = std.bytes.load_u32_le(blod.store.new_token()?, 0)
+    let name = "blod_sched_$salt"
+    let s = blod.store.connect("${SERVER}postgres")?
+    let made: Option<blod.StoreError> = try { let _ = blod.store.execute(mut s, "CREATE DATABASE $name", [])?; .None } catch { e => .Some(e) }
+    s.close()
+    if made is .Some(e) { fail e }
+    let c = blod.store.connect("$SERVER$name")?
+    let r: Option<blod.StoreError> = try {
+        blod.store.prepare(mut c, std.sys.Fs.read_text("sql/schema.sql") ?? "")?
+        match what { .Leases => leases(mut c)?, .Skew => skew(mut c)?, .Fair => fair(mut c)?, .Skipped => skipped(mut c)? }
+        .None
+    } catch { e => .Some(e) }
+    c.close()
+    if r is .Some(e) { std.sys.Stdio.eprintln(e.why); fail e }
+    let t = blod.store.connect("${SERVER}postgres")?
+    let gone: Option<blod.StoreError> = try { let _ = blod.store.query(mut t, "DROP DATABASE IF EXISTS $name WITH (FORCE)", [])?; .None } catch { e => .Some(e) }
+    t.close()
+    if gone is .Some(e) { fail e }
+}
+
+priv fn number(mut c: blod.store.Db, sql: str) -> i64 needs { blod.store.Io } fails { blod.StoreError } {
+    let r = blod.store.query(mut c, "SELECT ($sql)::text", [])?
+    std.num.parse_i64(blod.store.cell(r, 0, 0)) ?? 0
+}
+
+/// Tells the store about `n` jobs of `dep` that are due now.
+priv fn give(mut c: blod.store.Db, dep: u64, pool: u64, n: u64) needs { blod.store.Io } fails { blod.StoreError } {
+    let _ = blod.store.query(mut c, "SELECT note_jobs($$1, array_agg($$2::smallint), array_agg(int4send(i)), array_agg(clock_ns() - 1000000::bigint * i), clock_ns()) FROM generate_series(1, $$3::int) i", [blod.store.int(dep), blod.store.int(pool), blod.store.int(n)])?
+}
+
+/// The jobs one claim gets, by deployment.
+priv fn taken(mut c: blod.store.Db, lease: u64) -> Vec<u64> needs { blod.store.Io } fails { blod.StoreError } {
+    let r = blod.store.query(mut c, "SELECT o_dep FROM claim_jobs(48, $$1::bigint) WHERE o_dep IS NOT NULL ORDER BY 1", [blod.store.int(lease)])?
+    let out: Vec<u64> = []
+    for i in 0..r.rows.len() { out.push(blod.store.num(r, i, 0)) }
+    out
+}
+
+/// A job is leased once, and again when whoever had it says nothing.
+priv fn leases(mut c: blod.store.Db) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+    give(mut c, 1, 0, 3)?
+    assert taken(mut c, 300_000_000)? == [1, 1, 1]
+    assert taken(mut c, 300_000_000)?.len() == 0
+    std.sys.Clock.sleep(std.time.millis(350))
+    assert taken(mut c, 60_000_000_000)? == [1, 1, 1]
+    // A commit that says when a job is due next ends its lease, one that ends the job removes it.
+    let _ = blod.store.query(mut c, "SELECT note_jobs(1, '{0,0}', ARRAY[int4send(1), int4send(2)], ARRAY[NULL, clock_ns()], clock_ns())", [])?
+    assert number(mut c, "SELECT count(*) FROM jobs")? == 2
+    assert taken(mut c, 60_000_000_000)? == [1]
+    // One that was given back is left alone for a while.
+    let _ = blod.store.query(mut c, "SELECT park_job(1, 0::smallint, int4send(2), 200000000)", [])?
+    assert taken(mut c, 60_000_000_000)?.len() == 0
+    std.sys.Clock.sleep(std.time.millis(250))
+    assert taken(mut c, 60_000_000_000)? == [1]
+}
+
+/// What a function puts off by a second comes a second later, even if its node's clock is an hour
+/// off. Crons are due when the server's clock says so.
+priv fn skew(mut c: blod.store.Db) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+    for off in [3600 * SECOND, 0 - 3600 * SECOND] {
+        let _ = blod.store.query(mut c, "SELECT note_jobs(1, '{0,1}', ARRAY[int4send(1), int4send(1)], ARRAY[clock_ns() + $off + 1000000000, clock_ns() + 1000000000], clock_ns() + $off)", [])?
+        for pool in 0..2u64 {
+            let left = number(mut c, "SELECT due - clock_ns() FROM jobs WHERE pool = $pool")?
+            assert left > 500_000_000 && left <= 1_001_000_000
+        }
+    }
+}
+
+/// However many jobs a deployment has, others get their turn at once.
+priv fn fair(mut c: blod.store.Db) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+    give(mut c, 1, 0, 20000)?
+    give(mut c, 2, 0, 2)?
+    give(mut c, 3, 1, 1)?
+    assert taken(mut c, 60_000_000_000)? == [1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 3]
+    assert taken(mut c, 60_000_000_000)?.len() == 0
+    // A place that gets free is taken by the one due the longest.
+    let _ = blod.store.query(mut c, "SELECT note_jobs(1, '{0}', ARRAY[int4send(20000)], '{NULL}', clock_ns())", [])?
+    assert taken(mut c, 60_000_000_000)? == [1]
+    assert number(mut c, "SELECT count(*) FROM jobs WHERE lease_until > 0 AND dep = 1 AND id = int4send(19992)")? == 1
+}
+
+/// Intervals that passed while nothing ran are one line in the log, and only the last logs stay.
+priv fn skipped(mut c: blod.store.Db) needs { blod.store.Io, std.sys.Stdio, std.test.Asserts } fails { blod.StoreError } {
+    let raw = blod.Val.parse("{\"next\":{\"ix\":20,\"tablet\":20,\"number\":10001},\"env\":{},\"components\":{\"\":{\"tables\":{}}}}") ?? .Null
+    let meta = blod.store.Meta.read(1, raw, 1)
+    let tx = blod.data.Tx.new(1, 5, "", 0.0, .Mutation, .None)
+    let crons = blod.Val.parse("[{\"identifier\":\"tick\",\"spec\":{\"udfPath\":\"a.js:f\",\"udfArgs\":[91,93],\"cronSchedule\":{\"type\":\"interval\",\"seconds\":10}}}]") ?? .Null
+    let .List(list) = crons else { return }
+    assert apply_crons(mut tx, meta, mut c, "", list)?
+    let ok = try {
+        let _ = tx.step_aside("")
+        let all = tx.look_up(meta, mut c, CRONS, "by_name", [], [], "asc", 10)?
+        assert all.len() == 1
+        let key = raw_of(all[0]) ?? [0u8; 16]
+        let due = std.time.wall_ns() - 35 * SECOND
+        for i in 0..7i64 {
+            let .Some(t) = load_timer(mut tx, meta, mut c, key)? else { return }
+            let t = t
+            t.next.set("nextTs", .Some(.Int(due + i)))
+            conclude_run(mut tx, meta, mut c, t, Ending { result: .Ok(.Null), lines: [], seconds: 0.5 })?
+            // A slow node that still believes in the last run changes nothing.
+            end_run(mut tx, meta, mut c, Run { dep: 1, pool: CRONS_POOL, key: [], component: "", raw: key, request_id: "", execution: "", due: due + i, started: false, began: 0 }, failure("late"))?
+            let .Some(after) = load_timer(mut tx, meta, mut c, key)? else { return }
+            assert whole_of(after.next, "prevTs") == .Some(due + i)
+            assert whole_of(after.next, "nextTs") == .Some(due + i + 40 * SECOND)
+            let last = tx.look_up(meta, mut c, LOGS, "by_name", [], [], "desc", 10)?
+            assert last.len() == std.num.min(2 * i.to_u64() + 2, KEPT_LOGS)
+            assert last[0].field("ts") is .Some(ts) && ts == blod.Val.Int(due + i + 10 * SECOND)
+            assert whole_of(part(last[0], "status"), "num_canceled") == .Some(3)
+        }
+        true
+    } catch { blod.UdfError { message, .. } => { std.sys.Stdio.eprintln(message); false }, _ => ? }
+    assert ok
+    // Taking a cron out of the code takes all of it away.
+    let other = blod.Val.parse("[{\"identifier\":\"tock\",\"spec\":{\"udfPath\":\"a.js:f\",\"udfArgs\":[91,93],\"cronSchedule\":{\"type\":\"interval\",\"seconds\":10}}}]") ?? .Null
+    let .List(list) = other else { return }
+    assert apply_crons(mut tx, meta, mut c, "", list)?
+    let _ = tx.finish(meta)
+    assert tx.txn.due.len() == 1
+    // The cron, its next run, and the metadata with their tables.
+    assert tx.txn.writes.len() == 3
+}
+
+test "a job is leased by one node at a time" { provide { std.sys.Host } { in_rig(.Leases)? } }
+test "jobs come when they should whatever the clocks say" { provide { std.sys.Host } { in_rig(.Skew)? } }
+test "a crowd of one deployment leaves room for others" { provide { std.sys.Host } { in_rig(.Fair)? } }
+test "runs that a cron missed are one line" { provide { std.sys.Host } { in_rig(.Skipped)? } }

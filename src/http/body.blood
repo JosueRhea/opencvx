@@ -6,6 +6,8 @@ namespace blod.http
 /// What a field of a body must hold.
 pub enum Want {
     Text
+    /// An integer that fits into a `u64`. It is kept as text.
+    Whole
     /// Any JSON. It is kept as text, because only its user knows what it means.
     Any
     /// An object. Its name appears in errors.
@@ -39,6 +41,8 @@ pub fn text_at(got: Vec<Got>, i: u64) -> str { opt_text_at(got, i) ?? "" }
 pub fn opt_text_at(got: Vec<Got>, i: u64) -> Option<str> {
     match got.get_view(i) { .Some(g) => match g { .Text(text) => .Some(text.clone()), .Any(json) => .Some(json.clone()), _ => .None }, .None => .None }
 }
+
+pub fn whole_at(got: Vec<Got>, i: u64) -> Option<u64> { (try std.num.parse_u64(opt_text_at(got, i)?)).ok() }
 
 /// Reads the body of `r` as the object `name`.
 pub fn read_body(r: blod.net.Request, name: str, fields: Vec<Slot>) -> Vec<Got> fails { blod.ApiError } {
@@ -187,6 +191,14 @@ priv fn value(b: [u8], mut at: u64, mut path: Vec<str>, s: Slot) -> Got fails { 
         .Text => {
             if c != '"' { fail other(b, mut at, "a string")? }
             .Text(string(b, mut at)?)
+        }
+        .Whole => {
+            let from = at
+            let wrong = other(b, mut at, "u64")?
+            let given = std.bytes.to_str(b[from..at]) ?? ""
+            if (try std.num.parse_u64(given)).ok() is .Some(_) { return .Text(given) }
+            if (try std.num.parse_i64(given)).ok() is .Some(n) && n < 0 { fail shape(at, "invalid value: integer `$given`, expected u64") }
+            fail wrong
         }
         .Any => {
             let from = at

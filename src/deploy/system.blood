@@ -238,7 +238,7 @@ priv fn package_id(component: str, bundle: str) -> str {
 }
 
 /// A cron as the dashboard reads it: whole numbers are 64 bit integers, arguments are bytes.
-priv fn shown_cron(spec: blod.Val) -> blod.Val {
+pub fn shown_cron(spec: blod.Val) -> blod.Val {
     let bytes: Vec<u8> = []
     for b in items(spec, "udfArgs") { if b is .Num(n) { bytes.push(n.to_u8()) } }
     let schedule = blod.Val.empty_obj()

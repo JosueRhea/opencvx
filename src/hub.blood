@@ -15,6 +15,10 @@ pub enum Job {
     Acted { then: blod.exec.Then, outcome: Outcome }
     /// A mutation called over a WebSocket. Its session goes on in the meantime.
     SessionMutation { conn: u64, request_id: u64, call: Call }
+    /// Scheduled functions, crons or results to forget whose time has come.
+    Due { claim: blod.sched.Claim }
+    /// A scheduled action has ended.
+    Ended { run: blod.sched.Run, result: Result<Val, str>, logs: Vec<str> }
     /// A query that sessions of this node watch.
     Query { run: blod.sync.Job }
 }
@@ -69,6 +73,8 @@ pub struct Hub {
     pub live: std.sync.Mutex<blod.sync.Live>
     /// Sessions that wait until the sockets have caught up.
     pub late: std.sync.Mutex<Vec<u64>>
+    /// Jobs that this node works on.
+    pub held: std.sync.Mutex<blod.sched.Held>
 }
 
 pub struct Config {
@@ -219,7 +225,7 @@ pub fn Slot.push(mut s: Slot, move given: Option<Event>) -> Pushed {
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { jobs, actions, outs, slots, flows, waker, node, live, late, acts, .. } = move h
+    let Hub { jobs, actions, outs, slots, flows, waker, node, live, late, acts, held, .. } = move h
     jobs.release()
     actions.release()
     outs.release()
@@ -227,6 +233,7 @@ pub fn Hub.close(move h: Hub) {
     let _ = std.sync.Mutex.into_inner(move flows)
     let _ = std.sync.Mutex.into_inner(move live)
     let _ = std.sync.Mutex.into_inner(move late)
+    let _ = std.sync.Mutex.into_inner(move held)
     waker.release()
     let _ = std.sync.Mutex.into_inner(move acts)
     node.release()

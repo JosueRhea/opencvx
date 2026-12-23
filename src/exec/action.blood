@@ -25,6 +25,8 @@ pub enum Then {
     /// The action answers this connection by itself.
     Site { conn: u64 }
     Act { act: u64, call: u64 }
+    /// A scheduled function.
+    Job { run: blod.sched.Run }
 }
 
 /// Something for a function thread to do.
@@ -110,6 +112,16 @@ pub fn Acts.new() -> Acts { Acts { seats: Map.new(), next: 1 } }
 
 /// How many actions are running here.
 pub fn Acts.len(a: Acts) -> u64 { a.seats.len() }
+
+/// Whether another action of `dep` could begin here now.
+pub fn has_room(hub: blod.Hub, dep: u64) -> bool needs { Jsx } {
+    if Jsx.room() == 0 { return false }
+    hub.acts.with({ mut h => {
+        let own = 0u64
+        h.seats.for_each({ _, s => if s.dep == dep { own += 1 } })
+        h.seats.len() < MAX_ACTS && own < MAX_ACTS_OF_ONE
+    } })
+}
 
 /// Takes a place for an action of `dep`, if there is one.
 priv fn reserve(a: std.sync.Mutex<Acts>, dep: u64, end: u64) -> Option<u64> {
@@ -379,6 +391,7 @@ priv fn finish_act(hub: blod.Hub, call: blod.Call, move then: Then, ran: Ran) {
             poke(hub, act, .Some(Poke { kind: REPLY, id, text: reply_text(r), logs: ran.logs.clone() }))
         }
         .Site(conn) => { if ran.result is .Err(e) { site_failure(hub, conn, call.request_id, e) } }
+        .Job(run) => { let _ = hub.actions.send(.Ended { run, result: ran.shown(), logs: ran.logs.clone() }) }
         other => { let _ = hub.jobs.send(.Acted { then: other, outcome: Settled { ran: ran.clone(), ts: 0 }.outcome(call) }) }
     }
 }
@@ -406,6 +419,7 @@ enum Meant {
 }
 
 priv fn action_call(mut k: Caches, mut c: blod.store.Db, call: blod.Call, ask: Ask, depth: u64) -> Meant needs { Env } fails { blod.StoreError } {
+    if schedule_in_action(mut k, mut c, call, ask.op, ask.args)? is .Some(r) { return .Now(r) }
     let (last, meta_ts) = blod.store.latest(mut c, call.dep)?
     load_meta(mut k, mut c, call.dep, last, meta_ts)?
     let .Some(meta) = k.metas.get_view(call.dep) else { fail vanished() }

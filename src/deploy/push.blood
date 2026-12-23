@@ -14,7 +14,7 @@ priv fn start_shape() -> str {
 /// The prefix that errors of a push have.
 priv fn while_pushing(e: blod.ApiError) -> blod.ApiError {
     // Problems with the request itself come before the push.
-    if e.code == "InvalidConfig" || e.message.starts_with(PUSHING) { return blod.ApiError { status: e.status, code: e.code.clone(), message: e.message.clone() } }
+    if e.code == "InvalidConfig" || e.status == 500 || e.message.starts_with(PUSHING) { return blod.ApiError { status: e.status, code: e.code.clone(), message: e.message.clone() } }
     blod.ApiError { status: e.status, code: e.code.clone(), message: "$PUSHING${e.message}" }
 }
 
@@ -485,7 +485,18 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, hub: blod.Hub
         raw.set("auth", .Some(auth))
         raw.set("authConfig", .Some(.Bool(has_str(blod.store.strings(contents, ""), "auth.config.js"))))
         raw.set("origin", .Some(origin_of(hub)))
-        if put_meta(mut c, meta, begin, raw, reads, more)? is .Some(_) {
+        // The documents of the crons follow, in tables that may have to be made for them.
+        let pushed = blod.store.Meta.read(dep, raw, meta.ts)
+        let tx = blod.data.Tx.new(dep, begin, "", 0.0, .Mutation, .None)
+        for x in fields(raw, "components") { if !blod.sched.apply_crons(mut tx, pushed, mut c, x.key, items(x.val, "crons"))? { fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } } }
+        let _ = tx.finish(pushed)
+        let txn = tx.txn.clone()
+        if (try txn.writes.pop()).ok() is .Some(w) { if w.tablet == blod.store.META_TABLET { raw = w.new ?? raw } else { txn.writes.push(w) } }
+        for w in more { txn.writes.push(w.clone()) }
+        txn.writes.push(blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(raw.clone()) })
+        for r in reads { txn.reads.push(r.clone()) }
+        txn.reads.push(blod.store.meta_range())
+        if put(mut c, blod.store.Meta.read(dep, raw, meta.ts), txn)? is .Some(_) {
             return jo([("authDiff", auth_diff), ("definitionDiffs", definition_diffs), ("componentDiffs", diffs)])
         }
     }

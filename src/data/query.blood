@@ -241,7 +241,7 @@ fn Stream.empty(id: u64) -> Stream {
 fn Tx.stream(tx: Tx, meta: blod.store.Meta, id: u64, move q: Query) -> Stream fails { blod.UdfError } {
     let s = Stream.empty(id)
     let full = "${q.table}.${q.index ?? "by_creation_time"}"
-    let hidden = q.table.starts_with("_") && !is_shown_system_table(q.table)
+    let hidden = q.table.starts_with("_") && !is_shown_system_table(q.table) && !tx.aside
     let r: Option<TableRef> = if hidden { .None } else { tx.table(meta, q.table) }
     let name = q.index.clone() ?? "by_creation_time"
     let prefix: Vec<u8> = []
@@ -250,7 +250,7 @@ fn Tx.stream(tx: Tx, meta: blod.store.Meta, id: u64, move q: Query) -> Stream fa
         .None => {
             // A system table is always there, even before it has anything in it.
             let built_in = is_shown_system_table(q.table) && (name == "by_id" || name == "by_creation_time")
-            if q.index is .Some(_) && !built_in { fail refuse("Index $full not found.") }
+            if q.index is .Some(_) && !built_in && !tx.aside { fail refuse("Index $full not found.") }
             if name == "by_id" { s.fields = [] }
         }
         .Some(r) => {

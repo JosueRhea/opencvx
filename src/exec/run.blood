@@ -335,6 +335,7 @@ priv fn tx_call(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut
         "1.0/getRequestMetadata" => if f.call.kind is .Query { fail refusal("Cannot get request metadata in a Query") } else { request_json(f.call) }
         _ => {
             if about_call(meta, f.call, op, args)? is .Some(json) { return json }
+            if schedule_call(mut tx, meta, mut c, f.call, op, args)? is .Some(json) { return json }
             data_call(mut tx, meta, mut c, op, args)? ?? fail refusal("Unknown async operation $op")
         }
     }
@@ -396,7 +397,7 @@ priv fn inner_call(meta: blod.store.Meta, outer: blod.Call, kind: blod.UdfKind, 
         .None => .List([])
     }
     let args = try { value_of(args)? } catch { blod.BadValue { why } => fail refusal("Invalid argument `args` for `$what`: $why") }
-    blod.Call { dep: outer.dep, component, path, kind, args, caller: outer.caller.clone(), request_id: outer.request_id.clone(), allow_internal: true, journal: .None, from: outer.from.clone() }
+    blod.Call { dep: outer.dep, component, path, kind, args, caller: outer.caller.clone(), request_id: outer.request_id.clone(), allow_internal: true, journal: .None, from: outer.from.clone(), job: part_of(outer.job) }
 }
 
 /// What `ctx.auth.getUserIdentity()` sees.
@@ -421,7 +422,11 @@ priv fn request_json(call: blod.Call) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"ip\":${quoted_or_null(call.from.ip)},\"userAgent\":${quoted_or_null(call.from.user_agent)}")
     push_field(mut out, "requestId", call.request_id)
-    out.push_str(",\"scheduledFunctionId\":null,\"authToken\":null}")
+    match call.job {
+        .Some(j) if !j.cron => push_field(mut out, "scheduledFunctionId", j.id)
+        _ => out.push_str(",\"scheduledFunctionId\":null")
+    }
+    out.push_str(",\"authToken\":null}")
     out.into_str_lossy()
 }
 
@@ -434,6 +439,10 @@ struct Settled {
     ts: u64
     reads: Vec<blod.KeyRange> = []
     journal: Option<str> = .None
+    /// Others were always faster.
+    conflicts: bool = false
+    /// It was a job that is no longer to be run.
+    gone: bool = false
 }
 
 fn Settled.outcome(s: Settled, call: blod.Call) -> blod.Outcome {
@@ -483,8 +492,12 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         let now = wall_ms()
         let tx = new_tx(call, begin, now)
         if recalled(mut c, mut tx, call)? is .Some(s) { return s }
+        let began = std.sys.Clock.now()
+        if !enter_job(mut tx, meta, mut c, call)? { return Settled { ran: Ran { result: .Err(refused("")) }, ts: begin, gone: true } }
         let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0 })?
         if ran.result is .Ok(_) { tx.fail_trials(mut c)? }
+        warn(mut ran.logs, tx)
+        if ran.result is .Ok(v) { leave_job(mut tx, meta, mut c, call, v, ran.logs, began)? }
         let entries = close_tx(mut tx, meta)
         if ran.result is .Ok(v) { remember(mut tx, call, v, ran.logs) }
         if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {
@@ -501,8 +514,19 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         tries += 1
         if tries >= MAX_ATTEMPTS {
             ran.result = .Err(refused("Documents read from or written to the table changed while this mutation was being run and on every subsequent retry."))
-            return Settled { ran, ts: begin }
+            return Settled { ran, ts: begin, conflicts: true }
         }
         std.sys.Clock.sleep(std.time.millis(std.num.min(tries * 2, 50).to_i64()))
     }
 }
+
+/// How the mutation of a job ended. Its error is what `_scheduled_functions` shows.
+pub struct JobEnd { pub result: Result<blod.Val, str>, pub logs: Vec<str>, pub conflicts: bool, pub gone: bool }
+
+/// Runs the mutation of a job, which ends the job in the same transaction if it succeeds.
+pub fn run_job(mut k: Caches, mut c: blod.store.Db, call: blod.Call) -> JobEnd needs { Env } fails { blod.StoreError } {
+    let s = settle(mut k, mut c, call, .None, .None)?
+    JobEnd { result: s.ran.shown(), logs: s.ran.logs.clone(), conflicts: s.conflicts, gone: s.gone }
+}
+
+fn Ran.shown(r: Ran) -> Result<blod.Val, str> { match r.result { .Ok(v) => .Ok(v.clone()), .Err(e) => .Err(if e.ran || e.text.contains("\n") { "${e.text}\n${e.frames}" } else { e.text.clone() }) } }
