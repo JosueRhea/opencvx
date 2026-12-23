@@ -117,8 +117,10 @@ export const scenarios = {
     const lone = [...letters].filter((c) => c > 0x7f && String.fromCodePoint(c).toLowerCase() !== String.fromCodePoint(c));
     await fresh(t);
     for (let i = 0; i < lone.length; i += 400) await put(t, lone.slice(i, i + 400).map((c) => ({ n: c, text: `z${String.fromCodePoint(c)}z`, kind: 1 })));
+    // The word at the end keeps the others from being prefixes. The lower case of U+0130 leaves a lone "z", and which
+    // 64 words that begins depends in the reference on what other scenarios deleted.
     const found = [];
-    for (let i = 0; i < lone.length; i += 100) found.push(...(await t.http.query("search:many", { texts: lone.slice(i, i + 100).map((c) => `z${String.fromCodePoint(c).toLowerCase()}z`) })));
+    for (let i = 0; i < lone.length; i += 100) found.push(...(await t.http.query("search:many", { texts: lone.slice(i, i + 100).map((c) => `z${String.fromCodePoint(c).toLowerCase()}z nothing`) })));
     t.rec("lower case", found.map(([w, ns]) => `${w}:${ns}`).join(" "));
     await fresh(t);
   },
