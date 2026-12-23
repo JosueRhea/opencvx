@@ -57,7 +57,7 @@ priv fn value(mut k: Caches, expression: str) -> str needs { Env } {
 }
 
 @derive(Copy)
-priv enum Check { Hostile, Values, Limits, Leaks, Garbage, Waiting, Warm, Litter, Positions }
+priv enum Check { Hostile, Values, Limits, Leaks, Garbage, Waiting, Warm, Litter, Letters, Positions }
 
 priv fn check(what: Check) needs { Env, std.test.Asserts } {
     Jsx.init(0)
@@ -182,6 +182,14 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             for h in hs { Jsx.end(h); Jsx.free(h) }
             assert all < 1_000_000_000
         }
+        .Letters => {
+            // V8 reads the source of a module where the node keeps it, in one of three forms. Hundreds of modules come and
+            // go here, in one isolate, and each has to be read as itself for as long as anything of it is left.
+            for i in 0..300u64 {
+                let word: str = ["plain", "caf\u{e9}", "\u{2713} \u{1f600}"][i % 3].clone()
+                assert value(mut k, "'$word $i' + (function named() { return '$word'; }).toString().length") == "$word $i${31 + [5u64, 4, 4][i % 3]}"
+            }
+        }
         .Positions => {
             let source = "export const run = { async invokeAction() { return JSON.stringify(globalThis.__position(run.invokeAction, 'f.js') ?? null); } };"
             assert evaluate(mut k, pack_of(source), "f.js", "", "{}", 1000) == .Ok("null")
@@ -206,6 +214,7 @@ test "the host takes any bytes" { provide { std.sys.Host, blod.exec.Jsx } { chec
 test "waiting costs no thread" { provide { std.sys.Host, blod.exec.Jsx } { check(.Waiting) } }
 test "a thread keeps a few isolates warm" { provide { std.sys.Host, blod.exec.Jsx } { check(.Warm) } }
 test "actions that wait do not keep their garbage" { provide { std.sys.Host, blod.exec.Jsx } { check(.Litter) } }
+test "code may be in any alphabet" { provide { std.sys.Host, blod.exec.Jsx } { check(.Letters) } }
 test "positions come from source maps" { provide { std.sys.Host, blod.exec.Jsx } { check(.Positions) } }
 
 test "paths of functions" {

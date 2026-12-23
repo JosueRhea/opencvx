@@ -98,13 +98,17 @@ struct SourceMap {
 struct Module_ {
   std::string source;
   std::mutex mu;
+  // The source as V8 wants it, for all isolates together: `source` itself if it is ASCII, or else one of these.
+  enum class Text : uint8_t { kUnknown, kAscii, kLatin1, kWide } text = Text::kUnknown;
+  std::string latin1;
+  std::u16string wide;
   std::shared_ptr<std::vector<uint8_t>> cache;
   bool map_read = false;
   std::shared_ptr<SourceMap> map;
 };
 
 struct Bundle {
-  std::unordered_map<std::string, std::unique_ptr<Module_>> modules;
+  std::unordered_map<std::string, std::shared_ptr<Module_>> modules;
   size_t bytes = 0;
 };
 
@@ -200,6 +204,8 @@ struct Runner {
   std::shared_ptr<Bundle> bundle;
   std::unordered_map<std::string, Global<Module>> modules;
   std::unordered_multimap<int, std::string> module_names;
+  // Sources that this isolate has seen and not collected yet. V8 finds the compiled code of the same string at once.
+  std::unordered_map<Module_*, Global<String>> sources;
   std::vector<std::string> out_msgs;
   std::vector<std::string> blobs;
   std::string out;
@@ -405,7 +411,7 @@ std::string normalize(const std::string& base, const std::string& spec) {
 // ---- Module loading --------------------------------------------------------------------------
 
 MaybeLocal<Module> load_module(Local<Context> ctx, const std::string& path);
-Module_* find_module(Runner* r, const std::string& path);
+std::shared_ptr<Module_> find_module(Runner* r, const std::string& path);
 
 MaybeLocal<Module> resolve(Local<Context> ctx, Local<String> spec, Local<FixedArray>, Local<Module> referrer) {
   Isolate* iso = Isolate::GetCurrent();
@@ -431,11 +437,75 @@ MaybeLocal<Module> resolve(Local<Context> ctx, Local<String> spec, Local<FixedAr
   return load_module(ctx, path);
 }
 
-Module_* find_module(Runner* r, const std::string& path) {
+std::shared_ptr<Module_> find_module(Runner* r, const std::string& path) {
   if (!r->bundle) return nullptr;
   auto it = r->bundle->modules.find(path);
   if (it == r->bundle->modules.end()) it = r->bundle->modules.find(path + ".js");
-  return it == r->bundle->modules.end() ? nullptr : it->second.get();
+  return it == r->bundle->modules.end() ? nullptr : it->second;
+}
+
+// Text outside of the heap, which lives as long as a string of an isolate needs it.
+struct Narrow : String::ExternalOneByteStringResource {
+  std::shared_ptr<Module_> of;
+  const std::string& text;
+  Narrow(std::shared_ptr<Module_> m, const std::string& t) : of(std::move(m)), text(t) {}
+  const char* data() const override { return text.data(); }
+  size_t length() const override { return text.size(); }
+};
+struct Wide : String::ExternalStringResource {
+  std::shared_ptr<Module_> of;
+  explicit Wide(std::shared_ptr<Module_> m) : of(std::move(m)) {}
+  const uint16_t* data() const override { return reinterpret_cast<const uint16_t*>(of->wide.data()); }
+  size_t length() const override { return of->wide.size(); }
+};
+
+// Copying the code of a large app into each new context took longer than running most of its functions.
+Local<String> source_of(Runner* r, const std::shared_ptr<Module_>& mod) {
+  Isolate* iso = r->iso;
+  auto hit = r->sources.find(mod.get());
+  if (hit != r->sources.end() && !hit->second.IsEmpty()) return hit->second.Get(iso);
+  if (mod->source.empty()) return String::Empty(iso);
+  Module_::Text text;
+  {
+    std::lock_guard<std::mutex> l(mod->mu);
+    if (mod->text == Module_::Text::kUnknown) {
+      if (std::all_of(mod->source.begin(), mod->source.end(), [](char c) { return static_cast<unsigned char>(c) < 128; })) {
+        mod->text = Module_::Text::kAscii;
+      } else {
+        // V8 decodes it, so that what is not UTF-8 becomes what it always did.
+        Local<String> s = v8s(iso, mod->source);
+        uint32_t n = static_cast<uint32_t>(s->Length());
+        if (!n) return s;
+        if (s->ContainsOnlyOneByte()) {
+          mod->latin1.resize(n);
+          s->WriteOneByteV2(iso, 0, n, reinterpret_cast<uint8_t*>(mod->latin1.data()));
+          mod->text = Module_::Text::kLatin1;
+        } else {
+          mod->wide.resize(n);
+          s->WriteV2(iso, 0, n, reinterpret_cast<uint16_t*>(mod->wide.data()));
+          mod->text = Module_::Text::kWide;
+        }
+      }
+    }
+    text = mod->text;
+  }
+  Local<String> out;
+  bool ok;
+  if (text == Module_::Text::kWide) {
+    auto* w = new Wide(mod);
+    ok = String::NewExternalTwoByte(iso, w).ToLocal(&out);
+    if (!ok) delete w;
+  } else {
+    auto* w = new Narrow(mod, text == Module_::Text::kAscii ? mod->source : mod->latin1);
+    ok = String::NewExternalOneByte(iso, w).ToLocal(&out);
+    if (!ok) delete w;
+  }
+  if (!ok) return String::Empty(iso);
+  std::erase_if(r->sources, [](const auto& e) { return e.second.IsEmpty(); });
+  auto& kept = r->sources[mod.get()];
+  kept.Reset(iso, out);
+  kept.SetWeak();
+  return out;
 }
 
 MaybeLocal<Module> load_module(Local<Context> ctx, const std::string& path) {
@@ -443,7 +513,7 @@ MaybeLocal<Module> load_module(Local<Context> ctx, const std::string& path) {
   Runner* r = runner_of(iso);
   auto hit = r->modules.find(path);
   if (hit != r->modules.end()) return hit->second.Get(iso);
-  Module_* mod = find_module(r, path);
+  auto mod = find_module(r, path);
   if (!mod) {
     throw_error(iso, "Couldn't find JavaScript module '" + path + "'");
     return {};
@@ -456,11 +526,11 @@ MaybeLocal<Module> load_module(Local<Context> ctx, const std::string& path) {
   }
   Local<Module> m;
   if (cache) {
-    ScriptCompiler::Source src(v8s(iso, mod->source), origin,
+    ScriptCompiler::Source src(source_of(r, mod), origin,
                                new ScriptCompiler::CachedData(cache->data(), static_cast<int>(cache->size())));
     if (!ScriptCompiler::CompileModule(iso, &src, ScriptCompiler::kConsumeCodeCache).ToLocal(&m)) return {};
   } else {
-    ScriptCompiler::Source src(v8s(iso, mod->source), origin);
+    ScriptCompiler::Source src(source_of(r, mod), origin);
     if (!ScriptCompiler::CompileModule(iso, &src).ToLocal(&m)) return {};
   }
   r->modules.emplace(path, Global<Module>(iso, m));
@@ -473,7 +543,7 @@ void keep_code(Runner* r) {
   if (!r->bundle) return;
   HandleScope hs(r->iso);
   for (auto& [path, g] : r->modules) {
-    Module_* mod = find_module(r, path);
+    auto mod = find_module(r, path);
     if (!mod) continue;
     std::lock_guard<std::mutex> l(mod->mu);
     if (mod->cache) continue;
@@ -673,9 +743,9 @@ std::shared_ptr<SourceMap> read_map(const std::string& text) {
 
 // Where `line`, `col` of a module (both as V8 counts them for a call site) came from.
 const Token* look_up(Runner* r, const std::string& path, uint32_t line, uint32_t col, std::shared_ptr<SourceMap>& map) {
-  Module_* mod = find_module(r, path);
+  auto mod = find_module(r, path);
   if (!mod) return nullptr;
-  Module_* text = find_module(r, path + ".map");
+  auto text = find_module(r, path + ".map");
   if (!text) return nullptr;
   {
     std::lock_guard<std::mutex> l(mod->mu);
@@ -2304,7 +2374,7 @@ int32_t jsx_bundle_put(const char* id, size_t n, const uint8_t* pack, size_t len
     memcpy(&sl, pack + at + 4, 4);
     at += 8;
     if (len - at < static_cast<size_t>(pl) + sl) return -1;
-    auto m = std::make_unique<Module_>();
+    auto m = std::make_shared<Module_>();
     std::string path(reinterpret_cast<const char*>(pack + at), pl);
     m->source.assign(reinterpret_cast<const char*>(pack + at + pl), sl);
     b->modules[path] = std::move(m);
@@ -2355,6 +2425,7 @@ void jsx_free(int64_t h) {
   {
     Entered in(r->iso);
     reset_run(r);
+    r->sources.clear();
   }
   r->iso->Dispose();
   set_warm(r, false);
