@@ -23,6 +23,8 @@ pub fn accept_key(key: str) -> str {
 pub enum Frame {
     More
     Text { text: str }
+    /// A message as the client has compressed it. An `Unpacker` makes text of it, but not on this thread.
+    Packed { data: Vec<u8> }
     Ping { data: Vec<u8> }
     Pong
     /// The peer is done. 0 stands for no code at all.
@@ -48,12 +50,24 @@ pub struct Frames {
     /// A message has begun and its last frame has not come.
     priv open: bool
     priv packed: bool
+}
+
+/// Decompresses the messages of one client, in their order.
+pub struct Unpacker {
     /// The end of what the client has sent so far, uncompressed. New data may refer to it.
     priv window: Vec<u8>
 }
 
+pub fn Unpacker.new() -> Unpacker { Unpacker { window: [] } }
+
+/// The text of a message, if it is one.
+pub fn Unpacker.text(mut f: Unpacker, data: Vec<u8>) -> Option<str> {
+    let raw = f.unpack(data) ?? return .None
+    .Some(raw.into_str() ?? return .None)
+}
+
 pub fn Frames.new(deflate: bool) -> Frames {
-    Frames { deflate, head: [], payload: false, left: 0, op: 0, fin: false, mask: [0, 0, 0, 0], turn: 0, control: [], message: [], open: false, packed: false, window: [] }
+    Frames { deflate, head: [], payload: false, left: 0, op: 0, fin: false, mask: [0, 0, 0, 0], turn: 0, control: [], message: [], open: false, packed: false }
 }
 
 pub fn Frames.step(mut f: Frames, input: [u8], mut at: u64) -> Frame {
@@ -77,11 +91,14 @@ pub fn Frames.step(mut f: Frames, input: [u8], mut at: u64) -> Frame {
         if f.fin {
             f.open = false
             let data = std.mem.replace(mut f.message, [])
-            if f.packed { data = f.unpack(data) ?? return .Bad }
+            if f.packed { return .Packed(data) }
             return .Text(data.into_str() ?? return .Bad)
         }
     }
 }
+
+/// What the message that is still coming occupies.
+fn Frames.size(f: Frames) -> u64 { f.message.len() }
 
 /// How long the header is, judging by the part that is here.
 priv fn Frames.head_size(f: Frames) -> u64 {
@@ -148,7 +165,7 @@ priv fn may_close_with(code: u16) -> bool { (code >= 1000 && code <= 1003) || (c
 
 /// Decompresses one message. The standard library has no decoder that keeps its history, so the
 /// history goes in front of the message as uncompressed data, and off the result again.
-priv fn Frames.unpack(mut f: Frames, data: Vec<u8>) -> Option<Vec<u8>> {
+priv fn Unpacker.unpack(mut f: Unpacker, data: Vec<u8>) -> Option<Vec<u8>> {
     let seen = f.window.len()
     let input: Vec<u8> = Vec.with_capacity(seen + data.len() + 14)
     input.push_byte(0)

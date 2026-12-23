@@ -111,6 +111,7 @@ priv fn client_frame(b0: u8, data: [u8]) -> Vec<u8> {
 
 priv fn frames_all(input: [u8], cuts: Vec<u64>, deflate: bool) -> str {
     let f = Frames.new(deflate)
+    let u = Unpacker.new()
     let out = std.bytes.Bytes.new()
     let from = 0u64
     for i in 0..cuts.len() + 1 {
@@ -123,6 +124,13 @@ priv fn frames_all(input: [u8], cuts: Vec<u64>, deflate: bool) -> str {
                     break
                 }
                 .Text(text) => out.push_str("text $text|")
+                .Packed(data) => match u.text(data) {
+                    .Some(text) => out.push_str("text $text|")
+                    .None => {
+                        out.push_str("bad")
+                        return out.into_str_lossy()
+                    }
+                }
                 .Ping(data) => out.push_str("ping ${data.len()}|")
                 .Pong => out.push_str("pong|")
                 .Close { code, reason } => out.push_str("close $code $reason|")
@@ -302,6 +310,51 @@ test "what a client may not say never reaches a head" {
         head.add("x-a", "b\r\nx-evil: 1")
         head.add("x b", "c")
         assert !sent_for("GET", true, false, [.Reply { conn: 7, head, body: [] }]).contains("|x-evil")
+    }
+}
+
+/// What the workers get when `c` receives `input`: the bodies of requests, or why there is none.
+priv fn arrives(mut c: Conn, mut room: Room, input: str) -> str needs { std.sys.Clock } {
+    let into = std.sync.Channel.unbounded<In>()
+    let flows = std.sync.Mutex.new<Map<u64, Flow>>(Map.new())
+    take(mut c, std.bytes.of_str(input), mut room, into, flows)
+    let out = ""
+    let got: Vec<In> = []
+    let _ = into.drain(mut got)
+    for m in got { if m is .Http(r) { out.push(if r.fault == .None { "${r.body.len()} bytes" } else { "refused" }) } }
+    into.release()
+    let _ = std.sync.Mutex.into_inner(move flows)
+    out
+}
+
+test "an ordinary request needs no room, and neither does an ordinary message" {
+    provide { std.sys.Host } {
+        let room = Room { now: 0, date: "D", held: MAX_HELD, held_by: Map.new(), stopping: false }
+        let c = blank()
+        assert arrives(mut c, mut room, "POST /api/query HTTP/1.1\r\nHost: x\r\nContent-Length: $FREE\r\n\r\n${"x".repeat(FREE)}") == "$FREE bytes"
+        let large = blank()
+        assert arrives(mut large, mut room, "POST /api/query HTTP/1.1\r\nHost: x\r\nContent-Length: ${FREE + 1}\r\n\r\n${"x".repeat(FREE + 1)}") == "refused"
+        assert make_room(mut c, FREE, mut room) && !make_room(mut c, FREE + 1, mut room) && room.held == MAX_HELD
+    }
+}
+
+test "an unfinished message takes room until it is complete" {
+    provide { std.sys.Host } {
+        let room = Room { now: 0, date: "D", held: 0, held_by: Map.new(), stopping: false }
+        let c = blank()
+        c.ws = true
+        let into = std.sync.Channel.unbounded<In>()
+        let at = 0u64
+        while take_frame(mut c, client_frame(1, std.bytes.of_str("x".repeat(FREE + 5))), mut at, mut room, into) {}
+        assert room.held == 5 && c.ending == .No
+        at = 0
+        while take_frame(mut c, client_frame(0x80, "x"), mut at, mut room, into) {}
+        assert room.held == 0 && c.ending == .No
+        room.held = MAX_HELD
+        at = 0
+        while take_frame(mut c, client_frame(1, std.bytes.of_str("x".repeat(FREE + 5))), mut at, mut room, into) {}
+        assert room.held == MAX_HELD && c.ending == .Linger && c.frames.size() == 0
+        into.release()
     }
 }
 

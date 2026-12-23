@@ -7,6 +7,9 @@ pub enum In {
     Http { request: Request }
     /// A whole text message on an upgraded connection.
     Text { conn: u64, text: str }
+    /// The same, still compressed. One small message can take a tenth of a second to unpack, so its
+    /// session does that.
+    Packed { conn: u64, data: Vec<u8> }
     /// An upgraded connection does not take what it is sent, or takes it again. A session that keeps
     /// writing to a full one is cut off at `MAX_UNSENT`.
     Full { conn: u64 }
@@ -79,9 +82,13 @@ const READ: u64 = 262_144
 const MAX_UNSENT: u64 = 134_217_728
 /// What pipelined requests may occupy while an earlier one is being answered.
 const MAX_AHEAD: u64 = 65_536
-/// What all collected bodies of a node may occupy, and how much of it those for one host.
+/// What all collected bodies and unfinished messages of a node may occupy, and how much of it those for
+/// one host.
 const MAX_HELD: u64 = 536_870_912
 const MAX_HELD_OF_ONE: u64 = 268_435_456
+/// What each connection may hold without counting. Otherwise a few strangers who fill the common room
+/// would stop everybody's ordinary requests.
+const FREE: u64 = 65_536
 
 const SECOND: u64 = 1_000_000_000
 const HEAD_TIME: u64 = 30_000_000_000
@@ -179,7 +186,7 @@ priv fn blank() -> Conn {
 struct Room {
     now: u64
     date: str
-    /// Bytes in collected bodies.
+    /// Bytes in collected bodies and unfinished messages, without those that are free.
     held: u64
     held_by: Map<str, u64>
     /// The node goes away: every connection ends with what it is doing now.
@@ -453,7 +460,7 @@ priv fn take(mut c: Conn, input: [u8], mut room: Room, into: std.sync.Channel<In
     let at = 0u64
     while c.ending == .No {
         if c.ws {
-            if !take_frame(mut c, input, mut at, room.now, into) { return }
+            if !take_frame(mut c, input, mut at, mut room, into) { return }
             continue
         }
         if c.busy && c.whole {
@@ -499,13 +506,13 @@ priv fn begin(mut c: Conn, move request: Request, mut room: Room, into: std.sync
     c.keep = r.keep_alive
     c.connection = if r.http10 { if r.keep_alive { "keep-alive" } else { "" } } else if r.keep_alive { "" } else { "close" }
     c.plan = blod.http.plan(r)
+    c.host = (r.header("host") ?? "").to_owned()
     let max = match c.plan { .Whole { max } => max, .Stream { max } => max, .Skip => 0 }
     // A body that is too large is still read up to the limit. A client that sends only a little too
     // much then gets its answer on a connection that it can go on using.
     let too_large = (r.length ?? 0) > max
     if c.plan != .Skip && r.expects && r.has_body() { c.outbox.push_str("HTTP/1.1 100 Continue\r\n\r\n") }
     if c.plan is .Whole { .. } {
-        c.host = (r.header("host") ?? "").to_owned()
         c.hopeless = too_large
         c.request = .Some(r)
         return
@@ -541,11 +548,11 @@ priv fn on_body(mut c: Conn, piece: [u8], mut room: Room, into: std.sync.Channel
         .Skip => ()
         .Whole { max } => {
             if c.got <= max && c.hopeless { return }
-            if c.got > max || !room.hold(c.host, piece.len()) {
+            if c.got > max || !make_room(mut c, c.got, mut room) {
                 hand_over(mut c, .TooLarge, into)
+                let _ = make_room(mut c, 0, mut room)
                 return
             }
-            c.held += piece.len()
             c.body.push_bytes(piece)
         }
         .Stream { max } => {
@@ -556,11 +563,29 @@ priv fn on_body(mut c: Conn, piece: [u8], mut room: Room, into: std.sync.Channel
     }
 }
 
+/// Counts `size` bytes for `c` instead of what it held before. False if there is no room for them.
+priv fn make_room(mut c: Conn, size: u64, mut room: Room) -> bool {
+    let held = size.saturating_sub(FREE)
+    if held > c.held && !room.hold(c.host, held - c.held) { return false }
+    if held < c.held { room.let_go(c.host, c.held - held) }
+    c.held = held
+    true
+}
+
 /// One frame. False means the input is used up or the connection is over.
-priv fn take_frame(mut c: Conn, input: [u8], mut at: u64, now: u64, into: std.sync.Channel<In>) -> bool {
-    c.since = now
-    match move c.frames.step(input, mut at) {
+priv fn take_frame(mut c: Conn, input: [u8], mut at: u64, mut room: Room, into: std.sync.Channel<In>) -> bool {
+    c.since = room.now
+    let frame = c.frames.step(input, mut at)
+    if !make_room(mut c, c.frames.size(), mut room) {
+        c.frames = Frames.new(false)
+        let _ = make_room(mut c, 0, mut room)
+        push_close(mut c.outbox, 1013, "TooManyMessages")
+        c.ending = .Linger
+        return false
+    }
+    match move frame {
         .More => return false
+        .Packed(data) => { let _ = into.send(.Packed { conn: c.id, data }) }
         .Text(text) => { let _ = into.send(.Text { conn: c.id, text }) }
         .Ping(data) => push_frame(mut c.outbox, OP_PONG, data)
         .Pong => ()

@@ -177,6 +177,7 @@ priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) needs { std.sys.C
                 blod.http.queue(hub, dep, request)
             }
             .Text { conn, text } => hub.deliver(conn, .Text(text))
+            .Packed { conn, data } => hub.deliver(conn, .Packed(data))
             .Full(conn) => hub.deliver(conn, .Full)
             .Drained(conn) => hub.deliver(conn, .Drained)
             .Gone(conn) => hub.deliver(conn, .Gone)
