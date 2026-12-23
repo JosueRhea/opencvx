@@ -59,6 +59,7 @@ export default defineSchema({
     .searchIndex("by_deep", { searchField: "o.text" }),
   searchVecs: defineTable(v.any()).index("by_n", ["n"])
     .vectorIndex("by_v", { vectorField: "v", dimensions: 4, filterFields: ["tag", "kind", "o.p"] })
+    .vectorIndex("by_mid", { vectorField: "mid", dimensions: 27 })
     .vectorIndex("by_wide", { vectorField: "o.wide", dimensions: 100 })
     .vectorIndex("by_large", { vectorField: "large", dimensions: 1536, filterFields: ["tag"] }),
   streamingRows: defineTable(v.any()),

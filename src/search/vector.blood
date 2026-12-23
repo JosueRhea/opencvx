@@ -1,6 +1,6 @@
 /// Vector indexes: an exact scan over all vectors, by cosine similarity. The arithmetic follows the
-/// reference step by step, because applications see the scores: four sums of four lanes each with fused
-/// multiplication, then the rest one by one.
+/// reference step by step, because applications see the scores. Its last digits depend on the processor,
+/// and so do ours: see `Lanes`.
 namespace blod.search
 
 /// Vectors that share one allocation, so that a growing index is never copied.
@@ -11,6 +11,26 @@ pub const MAX_SIZE: u64 = 4096
 pub const MAX_VALUES: u64 = 64
 /// Shorter vectors than this are multiplied without lanes.
 const LANES: u64 = 16
+/// On x86, vectors of at least this many numbers are multiplied in lanes of eight.
+const WIDE: u64 = 32
+
+/// How the reference adds up a product: always four sums, and what is left over one by one.
+@derive(std.Eq, Copy)
+enum Lanes {
+    /// Sums of four lanes, fused: vectors on ARM.
+    Fused,
+    /// Sums of four lanes, rounded after the multiplication too: short vectors on x86.
+    Rounded,
+    /// Sums of eight lanes, fused: vectors on x86.
+    Wide,
+}
+
+/// Asks the system, so ask once for a search and not for every vector.
+priv fn Lanes.here(size: u64) -> Lanes {
+    if std.os.host_arch_raw() is .Some(.X86_64) { Lanes.x86(size) } else { .Fused }
+}
+
+fn Lanes.x86(size: u64) -> Lanes { if size >= WIDE { .Wide } else { .Rounded } }
 
 /// `filters`, then the numbers of the vector at length one.
 priv fn vector_body(d: Def, doc: blod.Val) -> Option<Vec<u8>> {
@@ -27,7 +47,7 @@ priv fn vector_body(d: Def, doc: blod.Val) -> Option<Vec<u8>> {
 
 /// `v` at length one. What is almost zero stays as it is.
 priv fn unit(v: [f32]) -> Vec<f32> {
-    let square = dot(v, v)
+    let square = dot(v, v, Lanes.here(v.len()))
     if square < std.f32.EPSILON { return v.to_vec() }
     let length = std.f32.sqrt(square)
     let out: Vec<f32> = []
@@ -36,24 +56,50 @@ priv fn unit(v: [f32]) -> Vec<f32> {
 }
 
 /// The product of two vectors of the same length.
-priv fn dot(a: [f32], b: [f32]) -> f32 {
+fn dot(a: [f32], b: [f32], lanes: Lanes) -> f32 {
     let n = std.num.min(a.len(), b.len())
-    let sums: [simd<f32, 4>; 4] = [std.simd.f32x4.splat(0.0f32); 4]
-    let (s0, s1, s2, s3) = (sums[0], sums[1], sums[2], sums[3])
     let i = 0u64
-    while i + LANES <= n {
-        s0 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, i), std.simd.f32x4.load_slice(b, i), s0)
-        s1 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, i + 4), std.simd.f32x4.load_slice(b, i + 4), s1)
-        s2 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, i + 8), std.simd.f32x4.load_slice(b, i + 8), s2)
-        s3 = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, i + 12), std.simd.f32x4.load_slice(b, i + 12), s3)
-        i += LANES
+    let out = 0.0f32
+    if lanes == .Wide {
+        // Lanes 0 to 3 of each sum are in `low`, 4 to 7 in `high`.
+        let low: [simd<f32, 4>; 4] = [std.simd.f32x4.splat(0.0f32); 4]
+        let high = low
+        while i + WIDE <= n {
+            for k in 0..4u64 {
+                let at = i + 8 * k
+                low[k] = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, at), std.simd.f32x4.load_slice(b, at), low[k])
+                high[k] = std.simd.f32x4.fma(std.simd.f32x4.load_slice(a, at + 4), std.simd.f32x4.load_slice(b, at + 4), high[k])
+            }
+            i += WIDE
+        }
+        out = across_halves(high[0] + low[0]) + across_halves(high[1] + low[1]) + across_halves(high[2] + low[2]) + across_halves(high[3] + low[3])
+    } else {
+        let sums: [simd<f32, 4>; 4] = [std.simd.f32x4.splat(0.0f32); 4]
+        while i + LANES <= n {
+            for k in 0..4u64 {
+                let (x, y) = (std.simd.f32x4.load_slice(a, i + 4 * k), std.simd.f32x4.load_slice(b, i + 4 * k))
+                sums[k] = if lanes == .Fused { std.simd.f32x4.fma(x, y, sums[k]) } else { x * y + sums[k] }
+            }
+            i += LANES
+        }
+        out = if lanes == .Fused {
+            across(sums[0]) + across(sums[1]) + across(sums[2]) + across(sums[3])
+        } else {
+            across_halves(sums[0]) + across_halves(sums[1]) + across_halves(sums[2]) + across_halves(sums[3])
+        }
     }
-    let out = across(s0) + across(s1) + across(s2) + across(s3)
     while i < n {
         out += a[i] * b[i]
         i += 1
     }
     out
+}
+
+/// The sum of the lanes in the order of x86.
+@inline
+priv fn across_halves(v: simd<f32, 4>) -> f32 {
+    let x = std.simd.f32x4.to_array(v)
+    (x[0] + x[2]) + (x[1] + x[3])
 }
 
 @inline
@@ -131,6 +177,7 @@ pub fn VectorIndex.add(mut x: VectorIndex, id: Id, ts: u64, body: Option<Vec<u8>
 pub fn VectorIndex.search(x: VectorIndex, at: u64, q: VectorQuery, mut best: Vec<Near>) {
     let v = unit(q.numbers)
     if q.limit == 0 || v.len() != x.size { return }
+    let lanes = Lanes.here(x.size)
     for i in 0..x.docs.len() {
         if x.docs[i].from > at || at >= x.docs[i].to { continue }
         if q.filters.len() > 0 {
@@ -138,7 +185,7 @@ pub fn VectorIndex.search(x: VectorIndex, at: u64, q: VectorQuery, mut best: Vec
             if !any_of(q.filters, has) { continue }
         }
         let from = i % BLOCK * x.size
-        let near = Near { score: dot(v, x.blocks[i / BLOCK][from..from + x.size]), id: x.docs[i].id }
+        let near = Near { score: dot(v, x.blocks[i / BLOCK][from..from + x.size], lanes), id: x.docs[i].id }
         if best.len() >= q.limit {
             if !near.before(best[best.len() - 1]) { continue }
             let _ = best.try_pop()
@@ -153,13 +200,18 @@ pub fn VectorIndex.search(x: VectorIndex, at: u64, q: VectorQuery, mut best: Vec
     }
 }
 
-/// Highest score first, what is not a number before all others, and then the highest ID.
-priv fn Near.before(a: Near, b: Near) -> bool {
-    let odd = std.f32.is_nan(a.score)
-    if odd != std.f32.is_nan(b.score) { return odd }
-    if a.score > b.score { return true }
-    if a.score < b.score { return false }
+/// Highest score first and then the highest ID.
+fn Near.before(a: Near, b: Near) -> bool {
+    let (x, y) = (rank(a.score), rank(b.score))
+    if x != y { return x > y }
     a.id > b.id
+}
+
+/// The place of a number in the total order of IEEE 754. What is not a number comes before all numbers
+/// or after them, depending on its sign: x86 sets it on what it computes, ARM does not.
+priv fn rank(x: f32) -> u32 {
+    let bits = x.to_bits()
+    if bits >= 0x8000_0000 { 0xffff_ffff - bits } else { bits + 0x8000_0000 }
 }
 
 pub fn VectorIndex.dimensions(x: VectorIndex) -> u32 { x.size.to_u32() }

@@ -419,6 +419,10 @@ export const scenarios = {
     for (let i = 0; i < 6; i++) await go(`by_v ${i}`, { v: vec(rnd, 4) });
     for (let i = 0; i < 6; i++) await go(`by_wide ${i}`, { index: "by_wide", v: vec(rnd, 100), limit: 20 });
     for (let i = 0; i < 4; i++) await go(`by_large ${i}`, { index: "by_large", v: vec(rnd, 1536), limit: 40 });
+    // Processors have another way of multiplying for vectors of this size.
+    const other = random(12);
+    for (let i = 0; i < 3; i++) await put(t, Array.from({ length: 40 }, (_, n) => ({ n: 1000 + 40 * i + n, mid: vec(other, 27) })), "searchVecs");
+    for (let i = 0; i < 6; i++) await go(`by_mid ${i}`, { index: "by_mid", v: vec(other, 27), limit: 20 });
     await go("a stored one", { v: docs[7].v, limit: 3 });
     await go("the same, longer", { v: docs[7].v.map((x) => x * 1000), limit: 3 });
     await go("its opposite", { v: docs[7].v.map((x) => -x), limit: 3 });

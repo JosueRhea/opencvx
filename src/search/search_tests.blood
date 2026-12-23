@@ -120,3 +120,26 @@ test "the nearest vectors, by version and filter" {
     x.add(nth(4), 5, d.body(vector_doc([3.0, 1.0], "c")), 4)
     assert x.docs.len() == 3 && near_ids(x, 9, [3.0f32, 1.0f32], []) == "4 2 "
 }
+
+test "every number of a vector counts, however the lanes are laid out" {
+    let a: Vec<f32> = []
+    let b: Vec<f32> = []
+    let want = 0u64
+    for i in 0..100u64 {
+        assert dot(a, b, .Fused) == want.to_f32() && dot(a, b, .Rounded) == want.to_f32() && dot(a, b, .Wide) == want.to_f32()
+        a.push((i + 1).to_f32())
+        b.push((i % 7).to_f32())
+        want += (i + 1) * (i % 7)
+    }
+    assert Lanes.x86(31) == .Rounded && Lanes.x86(32) == .Wide
+}
+
+test "what is not a number comes first or last, depending on its sign" {
+    let scores = [std.f32.from_bits(0x7fc0_0000), 1.0f32, 0.0f32, -0.0f32, -1.0f32, std.f32.from_bits(0xffc0_0000)]
+    for i in 1..scores.len() {
+        let (a, b) = (Near { score: scores[i - 1], id: nth(1) }, Near { score: scores[i], id: nth(2) })
+        assert a.before(b) && !b.before(a)
+    }
+    let (a, b) = (Near { score: 1.0f32, id: nth(1) }, Near { score: 1.0f32, id: nth(2) })
+    assert b.before(a) && !a.before(b)
+}
