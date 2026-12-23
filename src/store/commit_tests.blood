@@ -263,7 +263,7 @@ priv fn stamped_run(mut c: Db) needs { Io } fails { blod.StoreError, blod.Confli
     let range = blod.KeyRange { ix: BY_G, lo: key, hi: .Some(end) }
     let found = scan(mut c, d.id, range, ts, false, 10)?
     assert found.len() == 1 && found[0].doc == wanted
-    assert touched_range(seen[0].1, [range]) is .Some(_)
+    assert touched_range(seen[0].keys, [range]) is .Some(_)
 }
 
 test "a document that holds its commit's timestamp is stored and found with it" {
@@ -272,7 +272,7 @@ test "a document that holds its commit's timestamp is stored and found with it" 
         let c = connect(url)?
         let failed: Option<str> = try { stamped_run(mut c)?; .None } catch {
             blod.StoreError { why, .. } => .Some(why.clone())
-            blod.Conflict { table } => .Some("conflict on $table")
+            blod.Conflict { table, .. } => .Some("conflict on $table")
             blod.BadValue { .. } => .Some("bad value")
         }
         c.close()

@@ -1,0 +1,346 @@
+/// `/api/app_metrics/`: series over time for the dashboard, added up over all nodes from the table `stats`.
+/// Every count belongs to the minute in which it was made, and a minute to the bucket in which it begins.
+namespace blod.ops
+
+const MAX_BUCKETS: u64 = 10_000
+
+/// The time that a client looks at, in seconds since 1970, in `n` equal parts.
+@derive(Copy)
+struct Window { start: f64, end: f64, n: u64 }
+
+fn Window.width(w: Window) -> f64 { (w.end - w.start) / w.n.to_f64() }
+fn Window.starts(w: Window, i: u64) -> f64 { w.start + w.width() * i.to_f64() }
+
+priv fn seconds(v: blod.Val) -> Option<f64> {
+    let .Num(s) = part(v, "secs_since_epoch") else { return .None }
+    let .Num(n) = part(v, "nanos_since_epoch") else { return .None }
+    if s < 0.0 || s > 100_000_000_000.0 || n < 0.0 || n >= 1_000_000_000.0 { return .None }
+    .Some(s + n / 1_000_000_000.0)
+}
+
+/// Whatever is wrong with a window, the reference only says that something went wrong.
+priv fn window_of(text: str) -> Window fails { blod.ApiError } {
+    let v = blod.Val.parse(text) ?? fail blod.http.internal()
+    let start = seconds(part(v, "start")) ?? fail blod.http.internal()
+    let end = seconds(part(v, "end")) ?? fail blod.http.internal()
+    let .Num(n) = part(v, "num_buckets") else { fail blod.http.internal() }
+    if start >= end || n < 1.0 || n > MAX_BUCKETS.to_f64() || n.floor() != n { fail blod.http.internal() }
+    Window { start, end, n: n.to_u64() }
+}
+
+/// The parameters of all these routes.
+priv struct Query {
+    path: Option<str>
+    udf: Option<str>
+    component: str
+    metric: Option<str>
+    name: Option<str>
+    percentiles: Option<str>
+    k: Option<u64>
+    window: str
+}
+
+priv fn nth(got: Vec<Option<str>>, i: u64) -> Option<str> { got.get_cloned(i) ?? .None }
+
+/// Reads them. `needed` are those without which the route does nothing, in the order it asks for them.
+priv fn query_of(r: blod.net.Request, needed: [str]) -> Query fails { blod.ApiError } {
+    let got = blod.http.parameters(r.query(), ["udfPath", "path", "udfType", "componentPath", "metric", "name", "percentiles", "k", "window"])?
+    let path = nth(got, 0)
+    if path is .None { path = nth(got, 1) }
+    let k = whole(nth(got, 7), "k")?
+    let q = Query { path, udf: nth(got, 2), component: nth(got, 3) ?? "", metric: nth(got, 4), name: nth(got, 5), percentiles: nth(got, 6), k, window: nth(got, 8) ?? "" }
+    for n in needed {
+        let there = match n { "udfPath" => q.path is .Some(_), "metric" => q.metric is .Some(_), "name" => q.name is .Some(_), "percentiles" => q.percentiles is .Some(_), _ => nth(got, 8) is .Some(_) }
+        if !there { fail bad_query("missing field `$n`") }
+    }
+    q
+}
+
+/// The function that is asked about, by its name in `stats`.
+fn Query.function(q: Query) -> str fails { blod.ApiError } {
+    if q.component != "" { for p in q.component.split("/") { if blod.http.bad_identifier(p) is .Some(why) { fail blod.http.bad("InvalidComponentPath", why) } } }
+    let path = q.path ?? ""
+    match (q.udf ?? "query").ascii_lower_str() {
+        "query" | "mutation" | "action" => {
+            if path == "" || blod.exec.bad_path(path) is .Some(_) { fail blod.http.internal() }
+            let (module, name) = blod.exec.split_path(path)
+            metric_name(q.component, module, name)
+        }
+        "httpaction" => {
+            let at = path.find(" /") ?? fail blod.http.internal()
+            if at == 0 { fail blod.http.internal() }
+            route_name(q.component, path)
+        }
+        _ => fail blod.http.internal()
+    }
+}
+
+/// A number for each bucket. `None` where nothing is known.
+priv struct Series { of: Vec<Option<f64>> }
+
+/// Zero where this deployment was known and nothing happened: from its first minute until now.
+priv fn empty_series(w: Window, first: Option<u64>) -> Series needs { std.sys.Clock } {
+    let now = std.time.wall_ns().to_f64() / 1_000_000_000.0
+    let of: Vec<Option<f64>> = []
+    for i in 0..w.n {
+        let known = match first { .Some(m) => w.starts(i) + w.width() > m.to_f64() * 60.0 && w.starts(i) <= now, .None => false }
+        of.push(if known { .Some(0.0) } else { .None })
+    }
+    Series { of }
+}
+
+priv fn Series.json(s: Series, w: Window) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for i in 0..s.of.len() {
+        if i > 0 { out.push_byte(',') }
+        let t = w.starts(i)
+        let whole = t.floor()
+        out.push_str("[{\"secs_since_epoch\":${whole.to_u64()},\"nanos_since_epoch\":${((t - whole) * 1_000_000_000.0).to_u64()}},")
+        if s.of[i] is .Some(x) { blod.push_num(mut out, x) } else { out.push_str("null") }
+        out.push_byte(']')
+    }
+    out.push_byte(']')
+    out.into_str_lossy()
+}
+
+/// The sums of one kind of count by name and bucket.
+priv struct Sum { name: str, bucket: u64, n: f64 }
+
+const BY_BUCKET: str = "floor((minute * 60 - $$3::float8) / $$4::float8)::bigint"
+
+priv fn float(x: f64) -> pg.Param { pg.Param.text("$x") }
+
+/// Counts of `what` for each name that is `name` or, if that ends in a colon, begins with it. An empty
+/// `name` stands for all.
+priv fn sums(mut c: blod.store.Db, dep: u64, what: str, name: str, w: Window) -> Vec<Sum> needs { blod.store.Io } fails { blod.StoreError } {
+    let r = blod.store.query(mut c, "SELECT name, $BY_BUCKET AS b, sum(n)::bigint FROM stats WHERE dep = $$1 AND what = $$2 AND ($$5 = '' OR name = $$5 OR right($$5, 1) = ':' AND starts_with(name, $$5)) AND minute * 60 >= $$3::float8 AND minute * 60 < $$6::float8 GROUP BY 1, 2", [blod.store.int(dep), pg.Param.text(what), float(w.start), float(w.width()), pg.Param.text(plain(name)), float(w.end)])?
+    let out: Vec<Sum> = []
+    for i in 0..r.rows.len() { out.push(Sum { name: blod.store.cell(r, i, 0), bucket: std.num.min(blod.store.num(r, i, 1), w.n - 1), n: blod.store.num(r, i, 2).to_f64() }) }
+    out
+}
+
+priv fn first_minute(mut c: blod.store.Db, dep: u64) -> Option<u64> needs { blod.store.Io } fails { blod.StoreError } {
+    let r = blod.store.query(mut c, "SELECT min(minute) FROM stats WHERE dep = $$1", [blod.store.int(dep)])?
+    if r.rows.len() == 0 || r.rows[0][0] is .None { .None } else { .Some(blod.store.num(r, 0, 0)) }
+}
+
+fn Series.add(mut s: Series, bucket: u64, n: f64) { if bucket < s.of.len() { s.of[bucket] = .Some((s.of[bucket] ?? 0.0) + n) } }
+
+/// `n` for each second.
+priv fn rate(mut c: blod.store.Db, dep: u64, what: str, name: str, w: Window) -> str needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+    let s = empty_series(w, first_minute(mut c, dep)?)
+    for x in sums(mut c, dep, what, name, w)? { s.add(x.bucket, x.n / w.width()) }
+    s.json(w)
+}
+
+/// `a / (a + b)`, or `a / b` when `share` is false, in percent.
+priv fn percent(a: Series, b: Series, share: bool) -> Series {
+    let of: Vec<Option<f64>> = []
+    for i in 0..a.of.len() {
+        let (x, y) = (a.of[i] ?? 0.0, b.of[i] ?? 0.0)
+        let all = if share { x + y } else { y }
+        of.push(if all > 0.0 { .Some(x / all * 100.0) } else { .None })
+    }
+    Series { of }
+}
+
+/// A name with its two series, and what it is ranked by.
+priv struct Ranked { name: str, a: Series, b: Series, a_all: f64 = 0.0, b_all: f64 = 0.0 }
+
+@derive(Copy, Eq)
+priv enum Rank { Hits, Failures, Calls }
+
+/// The `k` first names and the others together.
+priv fn top(mut c: blod.store.Db, dep: u64, a: str, b: str, name: str, rank: Rank, k: u64, w: Window) -> str needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+    let first = first_minute(mut c, dep)?
+    let all: Vec<Ranked> = []
+    let at: Map<str, u64> = Map.new()
+    for second in [false, true] {
+        if second && b == "" { break }
+        for x in sums(mut c, dep, if second { b } else { a }, name, w)? {
+            let i = at.get_cloned(x.name) ?? all.len()
+            if i == all.len() {
+                at.insert(x.name.clone(), i)
+                all.push(Ranked { name: x.name.clone(), a: empty_series(w, first), b: empty_series(w, first) })
+            }
+            if second {
+                all[i].b.add(x.bucket, x.n)
+                all[i].b_all += x.n
+            } else {
+                all[i].a.add(x.bucket, x.n)
+                all[i].a_all += x.n
+            }
+        }
+    }
+    // Who has no hits or no failures is not worth a line.
+    let rest = Ranked { name: "_rest", a: empty_series(w, first), b: empty_series(w, first) }
+    let some = false
+    let listed: Vec<Ranked> = []
+    for x in all { if x.a_all > 0.0 { listed.push(x.clone()) } else { rest.join(x); some = true } }
+    std.slice.sort_unstable_by(mut listed, { x, y => {
+        let (p, q) = (x.weight(rank), y.weight(rank))
+        // The dashboard looks for what is cached badly, and for what fails or runs most.
+        if p == q { std.bytes.cmp(std.bytes.of_str(x.name), std.bytes.of_str(y.name)) } else if (p < q) == (rank == .Hits) { .Less } else { .Greater }
+    } })
+    let out: Vec<str> = []
+    for i in 0..listed.len() {
+        if i >= k { rest.join(listed[i]); some = true; continue }
+        out.push("[${blod.sync.quote(listed[i].name)},${listed[i].shown(rank).json(w)}]")
+    }
+    if some { out.push("[\"_rest\",${rest.shown(rank).json(w)}]") }
+    "[${std.text.join(out, ",")}]"
+}
+
+fn Ranked.weight(x: Ranked, rank: Rank) -> f64 {
+    match rank {
+        .Hits => x.a_all / (x.a_all + x.b_all)
+        .Failures => if x.b_all > 0.0 { x.a_all / x.b_all } else { 0.0 }
+        .Calls => x.a_all
+    }
+}
+
+fn Ranked.shown(x: Ranked, rank: Rank) -> Series { match rank { .Hits => percent(x.a, x.b, true), .Failures => percent(x.a, x.b, false), .Calls => Series { of: x.a.of.clone() } } }
+
+fn Ranked.join(mut x: Ranked, y: Ranked) {
+    for i in 0..y.a.of.len() {
+        if y.a.of[i] is .Some(n) { x.a.add(i, n) }
+        if y.b.of[i] is .Some(n) { x.b.add(i, n) }
+    }
+}
+
+/// The highest value of a gauge in each bucket. Gaps look like what was before them.
+priv fn gauge(mut c: blod.store.Db, dep: u64, name: str, w: Window) -> Series needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+    let r = blod.store.query(mut c, "SELECT b, max(n) FROM (SELECT $BY_BUCKET AS b, minute, sum(n)::bigint AS n FROM stats WHERE dep = $$1 AND what = 'gauge' AND name = $$2 AND minute * 60 >= $$3::float8 AND minute * 60 < $$5::float8 GROUP BY 1, 2) m GROUP BY 1", [blod.store.int(dep), pg.Param.text(name), float(w.start), float(w.width()), float(w.end)])?
+    let s = empty_series(w, first_minute(mut c, dep)?)
+    for i in 0..r.rows.len() { s.add(std.num.min(blod.store.num(r, i, 0), w.n - 1), blod.store.num(r, i, 1).to_f64()) }
+    s
+}
+
+/// How many WebSockets are open on all nodes: what each of them has said last, if it was lately.
+priv fn sockets(mut c: blod.store.Db, dep: u64) -> u64 needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+    let r = blod.store.query(mut c, "SELECT coalesce(sum(n), 0)::bigint FROM (SELECT DISTINCT ON (node) n FROM stats WHERE dep = $$1 AND what = 'gauge' AND name = 'sockets' AND minute >= $$2 ORDER BY node, minute DESC) l", [blod.store.int(dep), blod.store.int((std.time.wall_ns().to_u64() / MINUTE).saturating_sub(1))])?
+    blod.store.num(r, 0, 0)
+}
+
+/// Durations in seconds that so many percent of the runs did not exceed.
+priv fn percentiles(mut c: blod.store.Db, dep: u64, name: str, text: str, w: Window) -> str needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let .List(wanted) = blod.Val.parse(text) ?? .Null else { fail blod.http.internal() }
+    if wanted.len() > 5 { fail blod.http.internal() }
+    let ps: Vec<u64> = []
+    for x in wanted {
+        let .Num(p) = x else { fail blod.http.internal() }
+        if p < 0.0 || p > 1_000_000_000.0 || p.floor() != p { fail blod.http.internal() }
+        ps.push(p.to_u64())
+    }
+    ps.sort()
+    let r = blod.store.query(mut c, "SELECT $BY_BUCKET, more FROM stats WHERE dep = $$1 AND what = 'latency' AND name = $$2 AND minute * 60 >= $$3::float8 AND minute * 60 < $$5::float8", [blod.store.int(dep), pg.Param.text(plain(name)), float(w.start), float(w.width()), float(w.end)])?
+    // By bucket, how many runs each step has.
+    let steps: Map<u64, Map<u64, u64>> = Map.new()
+    for i in 0..r.rows.len() {
+        let b = std.num.min(blod.store.num(r, i, 0), w.n - 1)
+        let of = steps.remove(b) ?? Map.new()
+        for word in blod.store.cell(r, i, 1).split(" ") {
+            let colon = word.find(":") ?? continue
+            let step = std.num.parse_u64(word[0..colon].clone()) ?? continue
+            of.insert(step, (of.get_cloned(step) ?? 0) + (std.num.parse_u64(word[colon + 1..].clone()) ?? 0))
+        }
+        steps.insert(b, of)
+    }
+    let out: Vec<str> = []
+    for p in ps {
+        let of: Vec<Option<f64>> = Vec.filled(w.n, .None)
+        for b in steps.keys() { if steps.get_view(b) is .Some(h) { of[b] = quantile(h, p) } }
+        out.push("[$p,${Series { of }.json(w)}]")
+    }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn quantile(h: Map<u64, u64>, p: u64) -> Option<f64> {
+    let all = 0u64
+    for n in h.values_view() { all += n }
+    if all == 0 { return .None }
+    let rank = std.num.max((all.to_f64() * std.num.min(p, 100).to_f64() / 100.0).ceil().to_u64(), 1)
+    let steps = h.keys()
+    steps.sort()
+    let seen = 0u64
+    for s in steps {
+        seen += h.get_cloned(s) ?? 0
+        if seen >= rank { return .Some(step_seconds(s)) }
+    }
+    .None
+}
+
+/// Answers `GET /api/app_metrics/WHAT`.
+priv fn metrics(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, what: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let needed: Vec<str> = match what {
+        "udf_rate" => ["udfPath", "metric", "window"]
+        "cache_hit_percentage" => ["udfPath", "window"]
+        "latency_percentiles" => ["udfPath", "percentiles", "window"]
+        "table_rate" => ["name", "metric", "window"]
+        _ => ["window"]
+    }
+    let q = query_of(r, needed)?
+    let dep = blod.http.administered(hub, mut c, mut f, r)?.id
+    let k = q.k ?? 5
+    if what.ends_with("_top_k") && (k < 1 || k > 25) { fail blod.http.bad("InvalidTopKParameter", "k must be between 1 and 25, got $k") }
+    let w = window_of(q.window)?
+    blod.http.json_text(match what {
+        "udf_rate" => {
+            let name = q.function()?
+            match q.metric ?? "" {
+                "invocations" => rate(mut c, dep, CALLS, name, w)?
+                "errors" => rate(mut c, dep, ERRORS, name, w)?
+                "cacheHits" => rate(mut c, dep, HITS, name, w)?
+                "cacheMisses" => rate(mut c, dep, MISSES, name, w)?
+                "subscriptionInvalidations" => rate(mut c, dep, SPOILED, "$name:", w)?
+                _ => fail blod.http.internal()
+            }
+        }
+        "cache_hit_percentage" => {
+            let name = q.function()?
+            let first = first_minute(mut c, dep)?
+            let (hits, misses) = (empty_series(w, first), empty_series(w, first))
+            for x in sums(mut c, dep, HITS, name, w)? { hits.add(x.bucket, x.n) }
+            for x in sums(mut c, dep, MISSES, name, w)? { misses.add(x.bucket, x.n) }
+            percent(hits, misses, true).json(w)
+        }
+        "latency_percentiles" => percentiles(mut c, dep, q.function()?, q.percentiles ?? "", w)?
+        "table_rate" => {
+            let name = q.name ?? ""
+            if name == "" || blod.http.bad_identifier(name) is .Some(_) { fail blod.http.internal() }
+            match q.metric ?? "" {
+                "rowsRead" => rate(mut c, dep, ROWS_READ, name, w)?
+                "rowsWritten" => rate(mut c, dep, ROWS_WRITTEN, name, w)?
+                _ => fail blod.http.internal()
+            }
+        }
+        "cache_hit_percentage_top_k" => top(mut c, dep, HITS, MISSES, "", .Hits, k, w)?
+        "failure_percentage_top_k" => top(mut c, dep, ERRORS, CALLS, "", .Failures, k, w)?
+        "function_call_count_top_k" => top(mut c, dep, CALLS, "", "", .Calls, k, w)?
+        "subscription_invalidations_top_k" => {
+            let name = if q.path is .Some(_) { "${q.function()?}:" } else { "" }
+            let text = top(mut c, dep, SPOILED, "", name, .Calls, k, w)?
+            // Only the tables, if the function is known.
+            if name == "" { text } else { text.replace(blod.sync.quote(name)[0..blod.sync.quote(name).len() - 1].clone(), "\"") }
+        }
+        "scheduled_job_lag" => {
+            let s = gauge(mut c, dep, "lag", w)?
+            for i in 0..s.of.len() { if s.of[i] is .Some(x) { s.of[i] = .Some(x / 1000.0) } }
+            s.json(w)
+        }
+        "function_concurrency" => {
+            let out: Vec<str> = []
+            for kind in ["Action", "Mutation", "Query"] { for state in ["queued", "running"] { out.push("\"outstanding_functions:isolate:$kind:$state\":${gauge(mut c, dep, "isolate:$kind:$state", w)?.json(w)}") } }
+            "{${std.text.join(out, ",")}}"
+        }
+        "active_subscriptions" => {
+            let s = gauge(mut c, dep, "sockets", w)?
+            let n = sockets(mut c, dep)?
+            let now = std.time.wall_ns().to_f64() / 1_000_000_000.0
+            for i in 0..w.n { if w.starts(i) + w.width() > now { s.of[i] = .Some(n.to_f64()) } }
+            "{\"timeseries\":${s.json(w)},\"current\":$n}"
+        }
+        _ => fail blod.http.internal()
+    })
+}

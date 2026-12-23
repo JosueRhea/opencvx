@@ -28,7 +28,7 @@ pub struct Stretch {
 
 const LOG_STRETCH: u64 = 256
 const LOG_STRETCH_BYTES: u64 = 4_000_000
-const LOG_BETWEEN: str = "SELECT ts, keys FROM (SELECT ts, keys, sum(octet_length(keys)) OVER (ORDER BY ts) - octet_length(keys) AS before FROM (SELECT ts, keys FROM commits WHERE dep = $$1 AND ts > $$2 AND ts <= $$3 ORDER BY ts LIMIT $$4) l) w WHERE before < $LOG_STRETCH_BYTES ORDER BY ts"
+const LOG_BETWEEN: str = "SELECT ts, keys, source FROM (SELECT ts, keys, source, sum(octet_length(keys)) OVER (ORDER BY ts) - octet_length(keys) AS before FROM (SELECT ts, keys, source FROM commits WHERE dep = $$1 AND ts > $$2 AND ts <= $$3 ORDER BY ts LIMIT $$4) l) w WHERE before < $LOG_STRETCH_BYTES ORDER BY ts"
 /// `before` is the size of the commits before, so a commit is never cut.
 const VERSIONS: str = "SELECT n, there, body FROM (SELECT u.n, d.body, d.ts IS NOT NULL AS there, coalesce(sum(octet_length(d.body)) OVER (ORDER BY u.s), 0) - coalesce(sum(octet_length(d.body)) OVER (PARTITION BY u.s), 0) AS before FROM unnest($$2::int[], $$3::bytea[], $$4::bigint[]) WITH ORDINALITY AS u(t, i, s, n) LEFT JOIN LATERAL (SELECT ts, body FROM docs WHERE dep = $$1 AND tbl = u.t AND id = u.i AND ts = u.s) d ON true) w WHERE before < $$5 ORDER BY n"
 
@@ -43,7 +43,7 @@ pub fn changes(mut c: Db, dep: u64, after: u64, upto: u64, tablets: Set<u32>, mo
             out.more = false
             out.through = std.num.max(upto, after)
         }
-        for e in log_rows(r) {
+        for e in log_rows(r, 2) {
             if out.read >= most { break }
             out.read += add_written(e, tablets, mut wanted)
             out.through = e.ts

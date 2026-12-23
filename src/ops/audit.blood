@@ -1,0 +1,116 @@
+/// The audit log: who changed what about a deployment. An entry is a document that is written by the same
+/// transaction as the change it tells of, so there is never one without the other.
+namespace blod.ops
+
+/// A change. Those that nobody asked for, such as the consequences of a usage limit, have no author.
+pub struct Event { action: str, metadata: blod.Val, by: Author }
+
+/// `Admin` is somebody with an admin key, `System` this server.
+@derive(Eq)
+pub enum Author { System, Admin { from: blod.Origin } }
+
+pub fn Event.new(by: Author, action: str, metadata: [(str, blod.Val)]) -> Event { Event { action: action.clone(), metadata: map_of(metadata), by: by.clone() } }
+
+priv fn map_of(fields: [(str, blod.Val)]) -> blod.Val {
+    let out = blod.Val.empty_obj()
+    for f in fields { out.set(f.0, .Some(f.1.clone())) }
+    out
+}
+
+/// How entries name a component.
+pub fn component_of(meta: blod.store.Meta, path: str) -> [(str, blod.Val); 2] {
+    let id: blod.Val = if path == "" { .Null } else { match meta.raw_component(path) { .Some(c) => .Str(blod.store.text_of(c, "id")), .None => .Null } }
+    [("component", if path == "" { .Null } else { .Str(path.clone()) }), ("component_id", id)]
+}
+
+/// Adds an entry to a transaction.
+pub fn record(mut tx: blod.data.Tx, meta: blod.store.Meta, e: Event) needs { blod.store.Io } fails { blod.StoreError } {
+    let doc = map_of([("action", .Str(e.action.clone())), ("metadata", e.metadata.clone()), ("token_id", .Null), ("app_client_id", .Null)])
+    let (member, ip, agent): (blod.Val, blod.Val, blod.Val) = match e.by {
+        .System => (.Null, .Null, .Null)
+        .Admin(from) => (.Int(0), text_or_null(from.ip), text_or_null(from.user_agent))
+    }
+    doc.set("member_id", .Some(member))
+    doc.set("client_ip", .Some(ip))
+    doc.set("client_user_agent", .Some(agent))
+    let outside = tx.step_aside("")
+    let _ = try { tx.insert_system(meta, AUDIT, doc)? } catch { blod.UdfError { message, .. } => fail blod.StoreError { why: message, unknown: false }, _ => ? }
+    tx.step_back(move outside)
+}
+
+priv fn text_or_null(text: Option<str>) -> blod.Val { match text { .Some(s) => .Str(s.clone()), .None => .Null } }
+
+/// `GET /api/v1/list_audit_log_events`. The reference keeps what the dashboard shows for those who pay for
+/// it, and without Convex's cloud nobody does. The system functions answer all the same.
+priv fn list_events(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let got = blod.http.parameters(r.query(), ["from", "limit", "cursor"])?
+    let from = whole(nth(got, 0), "from")?
+    let limit = whole(nth(got, 1), "limit")?
+    if from is .None { fail bad_query("missing field `from`") }
+    let _ = blod.http.administered(hub, mut c, mut f, r)?
+    if limit is .Some(n) && (n < 1 || n > 100) { fail blod.http.bad("LimitOutOfRange", "The limit for audit logs must be between 1 and 100") }
+    if nth(got, 2) is .Some(_) { fail blod.http.bad("InvalidCursor", "Failed to parse cursor") }
+    fail blod.ApiError { status: 403, code: "AuditLogsDisabled", message: "Audit logs are not available on your current plan. See https://www.convex.dev/pricing to upgrade." }
+}
+
+// ---- System functions ---------------------------------------------------------------------------
+
+const NUMBER: str = "{\"type\":\"number\"}"
+const TEXT: str = "{\"type\":\"string\"}"
+const TEXT_OR_NULL: str = "{\"type\":\"union\",\"value\":[{\"type\":\"string\"},{\"type\":\"null\"}]}"
+
+/// What `blod.data` must know about our system functions.
+pub fn described(name: str) -> Option<(blod.UdfKind, str)> {
+    let page = blod.data.object_type([("numItems", NUMBER), ("cursor", TEXT_OR_NULL), ("endCursor?", TEXT_OR_NULL), ("id?", NUMBER), ("maximumRowsRead?", NUMBER), ("maximumBytesRead?", NUMBER)])
+    match name {
+        "frontend/deploymentEvents.js:lastPushEvent" => .Some((.Query, blod.data.object_type([("componentId?", TEXT_OR_NULL)])))
+        "frontend/listConfiguredSinks.js:default" => .Some((.Query, blod.data.object_type([])))
+        "frontend/listDeploymentEventsFromTime.js:default" => .Some((.Query, blod.data.object_type([("fromTimestamp", NUMBER)])))
+        "frontend/paginatedDeploymentEvents.js:default" => {
+            let filters = blod.data.object_type([("minDate", NUMBER), ("maxDate?", NUMBER), ("authorMemberIds?", blod.data.list_type("{\"type\":\"bigint\"}")), ("actions?", blod.data.list_type(TEXT))])
+            .Some((.Query, blod.data.object_type([("paginationOpts", page), ("filters", filters)])))
+        }
+        _ => .None
+    }
+}
+
+const ALL: u64 = 100_000
+
+/// Runs a system function that `described` knows.
+pub fn answer(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str, a: blod.Val) -> Option<str> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    if described(name) is .None { return .None }
+    // Of the log streams there is one list for all components.
+    let outside = tx.step_aside(if name == "frontend/listConfiguredSinks.js:default" { "" } else { tx.component.clone() })
+    let time = "_creationTime"
+    let out: blod.Val = match name {
+        "frontend/deploymentEvents.js:lastPushEvent" => {
+            let is_push: blod.Val = map_of([("filter", either([same(field_named("action"), .Str("push_config")), same(field_named("action"), .Str("push_config_with_components"))]))])
+            let all = tx.look_up(meta, mut c, AUDIT, "by_creation_time", [], [is_push], "desc", 1)?
+            if all.len() == 0 { .Null } else { all[0].clone() }
+        }
+        "frontend/listConfiguredSinks.js:default" => .List(tx.look_up(meta, mut c, SINKS, "by_creation_time", [], [], "asc", MOST)?)
+        "frontend/listDeploymentEventsFromTime.js:default" => .List(tx.look_up(meta, mut c, AUDIT, "by_creation_time", [blod.data.condition("Gte", time, part(a, "fromTimestamp"))], [], "asc", ALL)?)
+        _ => {
+            let f = part(a, "filters")
+            let range: Vec<blod.Val> = [blod.data.condition("Gte", time, part(f, "minDate"))]
+            if part(f, "maxDate") is .Num(to) && to != 0.0 { range.push(blod.data.condition("Lte", time, .Num(to))) }
+            let filters: Vec<blod.Val> = []
+            for x in [("authorMemberIds", "member_id"), ("actions", "action")] {
+                let .List(wanted) = part(f, x.0) else { continue }
+                let any: Vec<blod.Val> = []
+                for w in wanted { any.push(same(w, field_named(x.1))) }
+                filters.push(either(any))
+            }
+            tx.page_filtered(meta, mut c, AUDIT, "by_creation_time", range, [map_of([("filter", map_of([("$$and", .List(filters))]))])], "desc", a)?
+        }
+    }
+    tx.step_back(move outside)
+    .Some(out.json())
+}
+
+priv fn field_named(name: str) -> blod.Val { map_of([("$$field", .Str(name.clone()))]) }
+priv fn either(any: [blod.Val]) -> blod.Val { map_of([("$$or", .List(any.to_vec()))]) }
+
+/// A filter that `x` equals `y`. What is no expression is a value.
+priv fn same(x: blod.Val, y: blod.Val) -> blod.Val { map_of([("$$eq", .List([literal(x), literal(y)]))]) }
+priv fn literal(x: blod.Val) -> blod.Val { if x is .Obj(_) { x.clone() } else { map_of([("$$literal", (try blod.data.raw_json(x.json())).ok() ?? .Null)]) } }

@@ -148,7 +148,7 @@ fn Tx.pull_found(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, hint: u64) -> 
     }
     if s.ready.try_pop() is .Some(row) {
         let size = row.doc.size()
-        tx.charge_read(size)?
+        tx.charge_read(row.tablet, size)?
         tx.saw(blod.store.IX_BY_ID, blod.store.id_key(row.tablet, row.id.encode()), past(blod.store.id_key(row.tablet, row.id.encode())))?
         s.position = .Some(.After(row.key.clone()))
         s.rows += 1

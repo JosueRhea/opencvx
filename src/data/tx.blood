@@ -30,7 +30,15 @@ pub struct Tx {
     misfits: Vec<Misfit>
     /// The server itself is reading, which may see every table.
     aside: bool = false
+    /// What was read of each table.
+    seen: Vec<Seen> = []
+    /// Whose doing this is, for the audit log.
+    pub by: blod.ops.Author = .System
 }
+
+/// Documents that were read of one table. `gets` are those asked for by their ID.
+@derive(Copy)
+priv struct Seen { tablet: u32, docs: u64 = 0, bytes: u64 = 0, gets: u64 = 0 }
 
 /// A document that a validator on trial refuses.
 priv struct Misfit { run: str, table: str, why: str }
@@ -214,8 +222,8 @@ priv fn is_shown_system_table(name: str) -> bool { name == "_storage" || name ==
 
 /// The numbers of the reference's system tables. Imports bring IDs and table numbers along, so ours must
 /// be where users' tables never are, and `_storage` must have the same number everywhere.
-const SYSTEM_NUMBERS: [(str, u32); 11] = [
-    ("_exports", 516), ("_cron_jobs", 531), ("_cron_job_logs", 533), ("_scheduled_functions", 539), ("_storage", 540), ("_snapshot_imports", 541), ("_cron_next_run", 547)
+const SYSTEM_NUMBERS: [(str, u32); 14] = [
+    ("_exports", 516), ("_deployment_audit_log", 527), ("_log_sinks", 535), ("_usage_limits", 552), ("_cron_jobs", 531), ("_cron_job_logs", 533), ("_scheduled_functions", 539), ("_storage", 540), ("_snapshot_imports", 541), ("_cron_next_run", 547)
     ("_scheduled_job_args", 550), ("_data_sync_progress", 553), ("_backup_schedule", 557), ("_snapshot_import_parts", 559)
 ]
 
@@ -366,8 +374,19 @@ priv fn add_span(mut spans: Vec<Span>, lo: [u8], hi: [u8]) {
     spans[from].hi = end
 }
 
+/// Notes for the bill that a document was found through an index of the user's.
+fn Tx.charge_entry(mut tx: Tx, tablet: u32, fields: [str], doc: blod.Val) {
+    if tx.aside || fields.len() == 0 || fields[0] == "_creationTime" || fields[0] == "_id" { return }
+    let size = blod.store.index_key(fields, doc).len()
+    for s in mut tx.seen { if s.tablet == tablet { s.bytes += size } }
+}
+
 /// Counts a document that was read.
-fn Tx.charge_read(mut tx: Tx, size: u64) fails { Stop } {
+fn Tx.charge_read(mut tx: Tx, tablet: u32, size: u64) fails { Stop } {
+    let at = tx.seen.find_index({ s => s.tablet == tablet }) ?? tx.seen.len()
+    if at == tx.seen.len() { tx.seen.push(Seen { tablet }) }
+    tx.seen[at].docs += 1
+    tx.seen[at].bytes += size
     tx.usage.docs_read += 1
     tx.usage.bytes_read += size
     if tx.aside { return }
@@ -430,7 +449,10 @@ fn Tx.whole(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, r: TableRef
         .Some(slot) => tx.txn.writes[slot].new.clone()
         .None => blod.store.get(mut c, tx.txn.dep, tablet, id.raw, tx.txn.begin)?
     }
-    if doc is .Some(d) { try { tx.charge_read(d.size())? } catch { s => fail stopped(s) } }
+    if doc is .Some(d) {
+        try { tx.charge_read(tablet, d.size())? } catch { s => fail stopped(s) }
+        for s in mut tx.seen { if s.tablet == tablet { s.gets += 1 } }
+    }
     doc
 }
 
@@ -533,6 +555,59 @@ pub fn Tx.finish(mut tx: Tx, meta: blod.store.Meta) -> Vec<blod.store.Entry> {
     entries.append_move(blod.store.entries_of(next, [change.clone()]))
     tx.txn.writes.push(change)
     entries
+}
+
+/// The same for a transaction that makes `raw` the metadata.
+pub fn Tx.finish_with(mut tx: Tx, meta: blod.store.Meta, raw: blod.Val) -> Vec<blod.store.Entry> {
+    let _ = tx.finish(blod.store.Meta.read(meta.dep, raw, meta.ts))
+    let last = raw.clone()
+    if (try tx.txn.writes.pop()).ok() is .Some(w) { if w.tablet == blod.store.META_TABLET { last = w.new ?? last } else { tx.txn.writes.push(w) } }
+    tx.txn.writes.push(blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(last.clone()) })
+    tx.txn.reads.push(blod.store.meta_range())
+    blod.store.entries_of(blod.store.Meta.read(meta.dep, last, meta.ts), tx.txn.writes)
+}
+
+/// What the logs and metrics say about this transaction, once it is finished. Tables of the server do not
+/// count. The size of an index entry is that of its values, the creation time and ID among them, and 33 bytes that say whose it is.
+pub fn Tx.bill(tx: Tx, meta: blod.store.Meta) -> (blod.ops.Cost, Vec<blod.ops.Touches>) {
+    let cost = blod.ops.Cost { file_bytes_read: tx.usage.file_bytes_read, file_bytes_written: tx.usage.file_bytes_written }
+    let touches: Vec<blod.ops.Touches> = []
+    for s in tx.seen {
+        let .Some(t) = tx.users_table(meta, s.tablet) else { continue }
+        cost.docs_read += s.docs
+        cost.bytes_read += s.bytes
+        if s.gets > 0 { touches.push(blod.ops.Touches { table: t.name.clone(), gets: s.gets }) }
+    }
+    let last: Option<blod.store.Table> = .None
+    for w in tx.txn.writes {
+        if (match last { .Some(t) => t.tablet != w.tablet, .None => true }) { last = tx.users_table(meta, w.tablet) }
+        let .Some(t) = last else { continue }
+        cost.docs_written += 1
+        cost.index_rows += 1
+        if w.new is .Some(d) { cost.bytes_written += d.size() }
+        for x in t.indexes {
+            let same = match (w.old, w.new) { (.Some(a), .Some(b)) => blod.store.index_key(x.fields, a) == blod.store.index_key(x.fields, b), _ => true }
+            cost.index_rows += if same { 1 } else { 2 }
+            if x.name == "by_creation_time" { continue }
+            if w.new is .Some(d) {
+                cost.bytes_written += 33
+                for f in x.fields { if d.path(f) is .Some(v) { cost.bytes_written += v.size() } }
+                if d.field("_id") is .Some(v) { cost.bytes_written += v.size() }
+            }
+        }
+        let at = touches.find_index({ x => x.table == t.name }) ?? touches.len()
+        if at == touches.len() { touches.push(blod.ops.Touches { table: t.name.clone() }) }
+        touches[at].writes += 1
+    }
+    (cost, touches)
+}
+
+/// The table on `tablet`, unless it is one of the server's.
+priv fn Tx.users_table(tx: Tx, meta: blod.store.Meta, tablet: u32) -> Option<blod.store.Table> {
+    let out: Option<blod.store.Table> = .None
+    for c in meta.components { for t in c.tables { if t.tablet == tablet { out = .Some(t.clone()) } } }
+    for t in tx.created { if t.table.tablet == tablet { out = .Some(t.table.clone()) } }
+    match out { .Some(t) => if t.name.starts_with("_") { .None } else { out }, .None => .None }
 }
 
 /// What the documents written say about background work.

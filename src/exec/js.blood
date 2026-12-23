@@ -48,6 +48,7 @@ pub shareable extern service Jsx {
     fn auth_public(secret: [u8], mut dst: [u8]) -> i32 = "jsx_auth_public"
     fn auth_sign(secret: [u8], data: [u8], mut dst: [u8]) -> i32 = "jsx_auth_sign"
     fn get_open(url: [u8], limit: u64) -> i64 = "jsx_get_open"
+    fn send_open(url: [u8], headers: [u8], body: [u8], limit: u64) -> i64 = "jsx_send_open"
     fn get_poll(id: i64) -> i32 = "jsx_get_poll"
     fn get_len(id: i64, body: i32) -> u64 = "jsx_get_len"
     fn get_copy(id: i64, body: i32, mut dst: [u8]) = "jsx_get_copy"

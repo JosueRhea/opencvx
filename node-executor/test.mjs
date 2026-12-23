@@ -36,7 +36,7 @@ const run = (body, { dep = 1, timeout = 10, memory = 512, env = {}, packages = "
   const id = ++last, logs = [];
   const send = (m) => keeper.stdio[3].write(`${id} ${JSON.stringify(m)}\n`);
   tasks.set(id, (m) => {
-    if (m.t === "log") logs.push(m.line);
+    if (m.t === "log") logs.push(`[${m.level}] ${m.text}`);
     else if (m.t === "need") send(m.what === "code" ? { op: "bundle", modules: [{ path: "a.js", source: code(body), map: "" }] } : { op: "packages", archive });
     else ok({ ...m, logs });
   });

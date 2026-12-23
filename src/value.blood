@@ -228,6 +228,13 @@ pub fn Val.push_json(v: Val, mut out: std.bytes.Bytes) {
     }
 }
 
+/// A timestamp as clients of the reference know them.
+pub fn version_text(ts: u64) -> str {
+    let raw = std.bytes.Bytes.new()
+    raw.push_u64_le(ts)
+    std.enc.base64_str(raw, .Standard)
+}
+
 /// Integral doubles print without a fraction, as JavaScript prints them.
 pub fn push_num(mut out: std.bytes.Bytes, x: f64) {
     if x > -9007199254740992.0 && x < 9007199254740992.0 && x.to_i64().to_f64() == x {

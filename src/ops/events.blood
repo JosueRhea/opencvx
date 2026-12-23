@@ -1,0 +1,239 @@
+/// What log streams send: events made of the rows of `fnlogs` and of the audit log.
+namespace blod.ops
+
+/// An event, before any service has given it its own form.
+struct Told {
+    topic: str
+    /// Milliseconds since 1970.
+    ms: u64
+    /// A JSON object without its last brace.
+    body: str
+    /// The function, if it is about one.
+    path: str = ""
+    udf: str = ""
+    level: Severity = .Info
+    /// Set for an exception, whose form is entirely up to the service.
+    crash: Option<Crash> = .None
+}
+
+@derive(Copy)
+enum Severity { Debug, Info, Warn, Error }
+
+/// A run that failed.
+struct Crash {
+    message: str
+    frames: Vec<Frame>
+    component: str
+    request: str
+    cached: Option<bool>
+    /// Who had called, as far as that is known.
+    user: str
+    ip: str
+    /// What a ConvexError carries, as JSON.
+    data: Option<str>
+}
+
+/// A line of a stack.
+struct Frame { name: str, file: str, line: u64, column: u64 }
+
+/// Which events a log stream wants.
+struct Wish { errors: bool, topics: Option<Vec<str>> }
+
+priv fn wish_of(config: blod.Val) -> Wish {
+    let sort = blod.store.text_of(config, "type")
+    Wish { errors: sort == "sentry" || sort == "postHogErrorTracking", topics: if config.field("topics") is .Some(.List(_)) { .Some(blod.store.strings(config, "topics")) } else { .None } }
+}
+
+fn Wish.has(w: Wish, topic: str) -> bool {
+    if w.errors { return topic == "exception" }
+    if topic == "exception" { return false }
+    match w.topics { .Some(all) => all.contains(topic), .None => topic != "custom_audit" }
+}
+
+/// Seconds as the logs have them, in whole milliseconds.
+priv fn ms_of(v: blod.Val, key: str) -> u64 { if part(v, key) is .Num(s) && s > 0.0 && s < 10_000_000_000_000.0 { (s * 1000.0).to_u64() } else { 0 } }
+
+priv fn number_of(v: blod.Val, key: str) -> u64 { match part(v, key) { .Num(n) if n > 0.0 && n < 9_000_000_000_000_000_000.0 => n.to_u64(), .Int(n) if n > 0 => n.to_u64(), _ => 0 } }
+
+priv fn udf_name(word: str) -> str { match word { "Query" => "query", "Mutation" => "mutation", "Action" => "action", _ => "http_action" } }
+
+/// The function of an event as JSON.
+priv fn function_json(head: blod.Val, more: blod.Val, path: str, component: str, ended: bool) -> str {
+    let udf = blod.store.text_of(head, "udfType")
+    let out = std.bytes.Bytes.new()
+    push_text(mut out, "path", path)
+    if component != "" { push_text(mut out, "component_path", component) }
+    push_text(mut out, "type", udf_name(udf))
+    push_raw(mut out, "cached", match udf { "Query" => "${blod.store.flag_of(head, "cachedResult")}", "Mutation" => "null", _ => if ended { "null" } else { "false" } })
+    push_text(mut out, "request_id", blod.store.text_of(head, "requestId"))
+    push_raw(mut out, "runtime", match blod.store.text_of(head, "environment") { "invalid" => "null", "node" => "\"node\"", _ => "\"convex\"" })
+    push_raw(mut out, "mutation_queue_length", "null")
+    push_raw(mut out, "mutation_retry_count", if udf == "Mutation" { "${number_of(more, "tries")}" } else { "null" })
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+/// A row of `fnlogs`.
+priv struct LogRow { kind: str, head: str, lines: str, more: str }
+
+/// The events of a row, in their order.
+priv fn events_of(r: LogRow, wish: Wish) -> Vec<Told> {
+    let out: Vec<Told> = []
+    let h: blod.Val = blod.Val.parse("${r.head}}") ?? return out
+    let m: blod.Val = blod.Val.parse(r.more) ?? .Null
+    if r.kind == "-1" {
+        if wish.has("storage_api_bandwidth") { out.push(bandwidth_event(h)) }
+        return out
+    }
+    let path = blod.store.text_of(h, "identifier")
+    let component = blod.store.text_of(h, "componentPath")
+    let udf = blod.store.text_of(h, "udfType")
+    let ended = r.kind == "1"
+    // What an action says is told while it runs.
+    if wish.has("console") && !(ended && (udf == "Action" || udf == "HttpAction")) {
+        let said: blod.Val = blod.Val.parse(r.lines) ?? .Null
+        if said is .List(all) { for l in all { out.push(line_event(h, m, path, component, udf, l)) } }
+    }
+    if !ended { return out }
+    if wish.has("function_execution") { out.push(run_event(h, m, path, component, udf)) }
+    if wish.has("exception") && part(h, "error") is .Str(error) { out.push(crash_event(h, m, udf, error)) }
+    out
+}
+
+priv fn line_event(h: blod.Val, m: blod.Val, outer: str, home: str, udf: str, l: blod.Val) -> Told {
+    // A function that was called by this one is the one that counts.
+    let inner = l.field("udfPath") is .Some(.Str(_))
+    let path: str = if inner { blod.store.text_of(l, "udfPath") } else { outer.clone() }
+    let component: str = if inner { blod.store.text_of(l, "componentPath") } else { home.clone() }
+    let word = blod.store.text_of(l, "level")
+    let ms = number_of(l, "timestamp")
+    let out = std.bytes.Bytes.new()
+    push_count(mut out, "timestamp", ms)
+    push_text(mut out, "topic", "console")
+    push_raw(mut out, "function", function_json(h, m, path, component, false))
+    push_text(mut out, "log_level", word)
+    push_text(mut out, "message", std.text.join(blod.store.strings(l, "messages"), " "))
+    push_raw(mut out, "is_truncated", "${blod.store.flag_of(l, "isTruncated")}")
+    push_raw(mut out, "system_code", "null")
+    let level: Severity = match word { "ERROR" => .Error, "WARN" => .Warn, "DEBUG" => .Debug, _ => .Info }
+    Told { topic: "console", ms, body: out.into_str_lossy(), path, udf: udf_name(udf), level }
+}
+
+const USAGE: [(str, str); 17] = [
+    ("database_read_bytes", "databaseReadBytes"), ("database_write_bytes", "databaseWriteBytes"), ("database_read_documents", "databaseReadDocuments"), ("database_write_documents", "databaseWriteDocuments")
+    ("database_write_index_rows", "databaseWriteIndexRows"), ("database_io_read_bytes", "databaseIoReadBytes"), ("database_io_write_bytes", "databaseIoWriteBytes")
+    ("file_storage_read_bytes", "storageReadBytes"), ("file_storage_write_bytes", "storageWriteBytes"), ("vector_storage_read_bytes", "vectorIndexReadBytes"), ("vector_storage_write_bytes", "vectorIndexWriteBytes")
+    ("vector_search_query_bytes", "vectorIndexReadQueryBytes"), ("vector_search_write_query_bytes", "vectorIndexWriteQueryBytes"), ("text_search_query_bytes", "textIndexQueryBytes"), ("text_search_write_query_bytes", "textIndexWriteQueryBytes")
+    ("network_egress_bytes", "networkEgressBytes"), ("memory_used_mb", "memoryUsedMb")
+]
+
+priv fn count_or_null(v: blod.Val, key: str) -> str { if part(v, key) is .Null { "null" } else { "${number_of(v, key)}" } }
+
+/// Why a function ran, in the words of log streams.
+priv fn reason_word(caller: str, udf: str, why: str) -> str {
+    match caller {
+        "SyncWorker" => if udf != "Query" { "webSocket" } else if why != "" { why.clone() } else { "initialSubscription" }
+        "HttpEndpoint" => "httpEndpoint"
+        "Scheduler" => "scheduler"
+        "Cron" => "cron"
+        "Action" => "action"
+        "Tester" => "tester"
+        _ => "httpApi"
+    }
+}
+
+priv fn run_event(h: blod.Val, m: blod.Val, path: str, component: str, udf: str) -> Told {
+    let failed = part(h, "error") is .Str(_)
+    let action = udf == "Action" || udf == "HttpAction"
+    let ms = ms_of(h, "timestamp")
+    let out = std.bytes.Bytes.new()
+    push_count(mut out, "timestamp", ms)
+    push_text(mut out, "topic", "function_execution")
+    push_raw(mut out, "function", function_json(h, m, path, component, true))
+    push_count(mut out, "execution_time_ms", ms_of(h, "executionTime"))
+    push_raw(mut out, "user_execution_time_ms", if part(h, "userExecutionTime") is .Null { "null" } else { "${ms_of(h, "userExecutionTime")}" })
+    push_text(mut out, "status", if failed { "failure" } else { "success" })
+    push_raw(mut out, "error_message", part(h, "error").json())
+    push_raw(mut out, "occ_info", part(h, "occInfo").json())
+    push_raw(mut out, "will_retry", "${blod.store.flag_of(h, "willRetry")}")
+    let job = blod.store.text_of(m, "job")
+    push_raw(mut out, "scheduler_info", if job == "" { "null" } else { "{\"job_id\":${blod.sync.quote(job)}}" })
+    push_text(mut out, "run_reason", reason_word(blod.store.text_of(h, "caller"), udf, blod.store.text_of(m, "why")))
+    let u = part(h, "usageStats")
+    let usage = std.bytes.Bytes.new()
+    for i in 0..USAGE.len() { push_count(mut usage, USAGE[i].0, number_of(u, USAGE[i].1)) }
+    push_raw(mut usage, "action_memory_used_mb", if action { "${number_of(u, "memoryUsedMb")}" } else { "null" })
+    push_raw(mut usage, "function_args_bytes", count_or_null(m, "args"))
+    push_raw(mut usage, "function_returns_bytes", count_or_null(h, "returnBytes"))
+    push_count(mut usage, "audit_log_egress_bytes", 0)
+    usage.push_byte('}')
+    push_raw(mut out, "usage", usage.into_str_lossy())
+    Told { topic: "function_execution", ms, body: out.into_str_lossy(), path: path.clone(), udf: udf_name(udf), level: if failed { .Error } else { .Info } }
+}
+
+priv fn crash_event(h: blod.Val, m: blod.Val, udf: str, error: str) -> Told {
+    let size = std.num.min(number_of(m, "stack"), error.len())
+    let cut = error.len() - size
+    let whole = std.text.from_utf8_lossy(std.bytes.of_str(error)[0..cut])
+    let stack = std.text.from_utf8_lossy(std.bytes.of_str(error)[cut..])
+    let message: str = if whole.ends_with("\n") { whole[0..whole.len() - 1].clone() } else { whole }
+    let crash = Crash {
+        message, frames: frames_of(stack), component: blod.store.text_of(h, "componentPath"), request: blod.store.text_of(h, "requestId"), cached: if udf == "Query" { .Some(blod.store.flag_of(h, "cachedResult")) } else { .None }
+        user: blod.store.text_of(m, "user"), ip: blod.store.text_of(m, "ip"), data: match m.field("data") { .Some(v) => .Some(v.json()), .None => .None }
+    }
+    Told { topic: "exception", ms: ms_of(h, "timestamp"), body: "", path: blod.store.text_of(h, "identifier"), udf: udf_name(udf), level: .Error, crash: .Some(crash) }
+}
+
+/// The lines of a stack, `at NAME (FILE:LINE:COLUMN)` or `at FILE:LINE:COLUMN`.
+priv fn frames_of(stack: str) -> Vec<Frame> {
+    let out: Vec<Frame> = []
+    for line in stack.split("\n") {
+        let l: str = line.trim_view().to_owned()
+        if !l.starts_with("at ") { continue }
+        let (name, place): (str, str) = match (try l.rfind(" (")) {
+            .Ok(i) if l.ends_with(")") && i >= 3 => (l[3..i].clone(), l[i + 2..l.len() - 1].clone())
+            _ => ("<anonymous>", l[3..].clone())
+        }
+        let (rest, column) = number_after(place)
+        let (file, line) = number_after(rest)
+        out.push(Frame { name: if name.starts_with("async ") { name["async ".len()..].clone() } else { name }, file, line, column })
+    }
+    out
+}
+
+/// Splits `TEXT:NUMBER`.
+priv fn number_after(s: str) -> (str, u64) {
+    let i = s.rfind(":") ?? return (s.clone(), 0)
+    let n: Option<u64> = (try std.num.parse_u64(s[i + 1..].clone())).ok()
+    match n { .Some(n) => (s[0..i].clone(), n), .None => (s.clone(), 0) }
+}
+
+/// Somebody has loaded a file by its address.
+priv fn bandwidth_event(h: blod.Val) -> Told {
+    let ms = ms_of(h, "timestamp")
+    let out = std.bytes.Bytes.new()
+    push_count(mut out, "timestamp", ms)
+    push_text(mut out, "topic", "storage_api_bandwidth")
+    push_text(mut out, "storage_id", blod.store.text_of(h, "file"))
+    push_count(mut out, "egress_bytes", number_of(h, "bytes"))
+    Told { topic: "storage_api_bandwidth", ms, body: out.into_str_lossy() }
+}
+
+priv fn audit_event(doc: blod.Val) -> Told {
+    let ms = if part(doc, "_creationTime") is .Num(t) && t > 0.0 && t < 10_000_000_000_000_000.0 { t.to_u64() } else { 0 }
+    let out = std.bytes.Bytes.new()
+    push_count(mut out, "timestamp", ms)
+    push_text(mut out, "topic", "audit_log")
+    push_text(mut out, "audit_log_action", blod.store.text_of(doc, "action"))
+    push_text(mut out, "audit_log_metadata", part(doc, "metadata").json())
+    Told { topic: "audit_log", ms, body: out.into_str_lossy() }
+}
+
+/// An event that is about the deployment as a whole. `fields` are names and JSON.
+priv fn plain_event(topic: str, ms: u64, fields: [(str, str)]) -> Told {
+    let out = std.bytes.Bytes.new()
+    push_count(mut out, "timestamp", ms)
+    push_text(mut out, "topic", topic)
+    for f in fields { push_raw(mut out, f.0, f.1) }
+    Told { topic: topic.clone(), ms, body: out.into_str_lossy() }
+}

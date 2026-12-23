@@ -1,0 +1,105 @@
+/// What the logs and metrics hear about every run (see src/ops/note.blood). Functions of the server itself
+/// are nobody's business and leave no note.
+namespace blod.exec
+
+/// Room for the notes of one job. An action's calls are jobs of their own, so few jobs make more than one.
+const MAX_NOTES: u64 = 1000
+
+/// A run of `call` that began at `began`, in nanoseconds since 1970, and took `took`.
+priv fn plain_note(call: blod.Call, ran: Ran, began: i64, took: u64) -> Option<blod.ops.Note> {
+    if call.path.starts_with("_system/") { return .None }
+    let (module, name) = split_path(call.path)
+    let stem: str = module[0..module.len() - 3].clone()
+    let http = call.kind is .HttpAction
+    let n = blod.ops.Note {
+        dep: call.dep, udf: call.kind, component: call.component.clone()
+        shown: if http { call.via.route.clone() } else if name == "default" { stem } else { "$stem:$name" }
+        name: if http { blod.ops.route_name(call.component, call.via.route) } else { blod.ops.metric_name(call.component, module, name) }
+        by: call.via.by.clone(), request: call.request_id.clone(), execution: call.via.execution.clone(), parent: call.via.parent.clone(), root: call.via.root.clone()
+        began, took, user: .Some(ran.user), lines: ran.lines.clone(), ran: ran.ran
+        error: match ran.result { .Ok(_) => .None, .Err(e) => .Some("${e.text}\n${e.frames}") }
+        stack: match ran.result { .Ok(_) => "", .Err(e) => e.frames.clone() }
+        args: if http { .None } else { .Some(blod.ops.json_size(call.args, call.job is .Some(_))) }
+        returned: match ran.result { .Ok(v) => if http { .None } else { .Some(blod.ops.json_size(v, true)) }, .Err(_) => .None }
+        job: match call.job { .Some(j) => if j.whole && !j.cron { j.id.clone() } else { "" }, .None => "" }
+        why: call.via.why.clone()
+    }
+    // Who had called matters to nobody unless something went wrong.
+    if ran.result is .Err(e) {
+        n.data = e.data.clone()
+        n.ip = match call.from.ip { .Some(ip) => ip.clone(), .None => "" }
+        n.caller = user_of(call.caller)
+    }
+    .Some(n)
+}
+
+/// The user that a call comes from, by the name that is theirs alone.
+priv fn user_of(caller: blod.Caller) -> str {
+    match caller {
+        .User { claims } => blod.store.text_of(blod.Val.parse(claims) ?? .Null, "tokenIdentifier")
+        .Admin { acting_as: .Some(claims) } => blod.store.text_of(blod.Val.parse(claims) ?? .Null, "tokenIdentifier")
+        _ => ""
+    }
+}
+
+/// The same with what its transaction did, which has been finished.
+priv fn note_of(call: blod.Call, ran: Ran, tx: blod.data.Tx, meta: blod.store.Meta, began: i64, took: u64, tries: u64) -> Option<blod.ops.Note> {
+    let .Some(n) = plain_note(call, ran, began, took) else { return .None }
+    let (cost, touches) = tx.bill(meta)
+    // What a function that failed wanted to write was never written.
+    if ran.result is .Err(_) {
+        cost = blod.ops.Cost { docs_read: cost.docs_read, bytes_read: cost.bytes_read, file_bytes_read: cost.file_bytes_read }
+        for t in mut touches { t.writes = 0 }
+    }
+    n.cost = cost
+    n.touches = touches
+    n.tries = tries
+    .Some(n)
+}
+
+priv fn tell_of(mut notes: Vec<blod.ops.Note>, move note: Option<blod.ops.Note>) { if move note is .Some(n) && notes.len() < MAX_NOTES { notes.push(n) } }
+
+/// The note of the run that has just ended on this thread.
+pub fn Caches.last_note(k: Caches) -> Option<blod.ops.Note> { if k.notes.len() == 0 { .None } else { .Some(k.notes[k.notes.len() - 1].clone()) } }
+
+/// The note of an attempt whose commit met another one.
+priv fn beaten(note: Option<blod.ops.Note>, meta: blod.store.Meta, met: blod.Conflict, again: bool) -> Option<blod.ops.Note> {
+    match note { .Some(n) => .Some(blod.ops.beaten(n, blod.Conflict { table: meta.clash(met) ?? "", ..met.clone() }, again)), .None => .None }
+}
+
+// ---- Queries of actions --------------------------------------------------------------------------
+
+/// The format under which nobody keeps the text of a result.
+const NO_FORM: u64 = 99
+
+/// Runs a query for an action, or finds its result in memory. The action sees every commit that happened
+/// before it asked, its own among them.
+priv fn ask_for(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Call) -> Ran needs { Env } fails { blod.StoreError } {
+    let since = std.sys.Clock.now()
+    let who = blod.sync.who_is(call.caller)
+    loop {
+        if !hub.live.with({ mut l => l.knows(call.dep, since) }) { blod.sync.catch_up(hub, mut c, call.dep)? }
+        let now = std.sys.Clock.now()
+        match hub.live.with({ mut l => l.look(call, who, NO_FORM, now, .None) }) {
+            .Known { answer, at, note, .. } => {
+                let o = blod.sync.outcome_of(answer, at)?
+                let .Ok(v) = o.result else { fail blod.StoreError { why: "a kept result cannot be read", unknown: false } }
+                if note is .Some(n) {
+                    tell_of(mut k.notes, .Some(blod.ops.Note { cached: true, by: call.via.by.clone(), request: call.request_id.clone(), execution: "", parent: call.via.parent.clone(), root: "", why: "", began: std.time.wall_ns() - now.saturating_sub(since).to_i64(), took: now.saturating_sub(since), cost: blod.ops.Cost {}, touches: [], ..n.clone() }))
+                }
+                return Ran { result: .Ok(v.clone()), logs: o.logs.clone() }
+            }
+            .Run { job, at, meta_ts } => {
+                let s = try { settle(mut k, mut c, call, .Some(at), .Some(meta_ts))? } catch { e => {
+                    let _ = hub.live.with({ mut l => l.give_up(job) })
+                    fail e
+                } }
+                let f = blod.sync.finished_run(s.outcome(call), at, who, k.last_note())
+                blod.sync.perform(hub, hub.live.with({ mut l => l.finish(job, f) }))
+                return s.ran.clone()
+            }
+            .Written(_) => fail blod.StoreError { why: "a result is kept in a form that nobody writes", unknown: false }
+            .Strange => blod.sync.catch_up(hub, mut c, call.dep)?
+        }
+    }
+}

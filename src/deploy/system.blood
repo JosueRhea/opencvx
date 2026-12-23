@@ -31,7 +31,7 @@ pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
             "_system/frontend/listAuthProviders.js:default" => { expect(args, "")?; .Some(blod.auth.list_providers(meta.raw)) }
             "_system/frontend/backendState.js:backendState" => {
                 expect(args, "")?
-                .Some(jo([("system", js("none")), ("usage_limit", js("none")), ("user", js(if is_paused(meta) { "paused" } else { "none" }))]))
+                .Some(jo([("system", js("none")), ("usage_limit", js(if blod.ops.is_disabled(meta) { "disabled" } else { "none" })), ("user", js(if is_paused(meta) { "paused" } else { "none" }))]))
             }
             "_system/frontend/deploymentState.js:deploymentState" => { expect(args, "")?; .Some(jo([("state", js(if is_paused(meta) { "paused" } else { "running" }))])) }
             "_system/cli/queryEnvironmentVariables.js:default" => { expect(args, "")?; .Some(variable_documents(meta, true)) }

@@ -62,6 +62,7 @@ priv fn busy(most: u64, what: str) -> Answer {
 /// Answers one request. A request that called an action comes twice: the second time with what
 /// became of it.
 pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, move r: blod.net.Request, done: Option<blod.Outcome>) needs { blod.exec.Env } {
+    k.by = .Admin { from: origin_of(r) }
     let .Some(route) = route_of(r) else {
         send(hub, r.conn, none(404))
         return
@@ -95,7 +96,7 @@ pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
                         f = Finder.new()
                         continue
                     }
-                    .Some(failure(internal_error("store: $why")))
+                    if why == blod.store.TOO_MANY_WRITES { .Some(failure(blod.ApiError { status: 429, code: "TooManyWrites", message: blod.store.write_less(c) })) } else { .Some(failure(internal_error("store: $why"))) }
                 }
             }
             break
@@ -172,6 +173,7 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
             blod.data.delete_tables(mut k, mut c, d.id, unpacked(r, MAX_LARGE)?)?
             .Some(empty(200))
         }
+        path if blod.ops.is_mine(path) => blod.ops.route(hub, mut k, mut c, mut f, r, cl)?
         "/api/cancel_job" => {
             let d = administered(hub, mut c, mut f, r)?
             let got = read_body(r, "CancelJobRequest", [need("id", .Text), may("componentId", .Text)])?
@@ -316,6 +318,6 @@ priv fn run_test_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.st
         .Some(id) => blod.deploy.component_with_id(blod.exec.current_meta(mut k, mut c, d.id)?, id) ?? fail internal()
         .None => ""
     }
-    let call = blod.Call { dep: d.id, component, path, kind: .Query, args, caller: .Admin(.None), request_id: new_request_id(), allow_internal: true, journal: .None }
+    let call = blod.Call { dep: d.id, component, path, kind: .Query, args, caller: .Admin(.None), request_id: new_request_id(), allow_internal: true, journal: .None, via: blod.Via { by: "Tester" } }
     outcome_answer(blod.exec.run_source(mut k, mut c, call, text_at(module, 1), opt_text_at(module, 2))?, format)
 }

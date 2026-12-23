@@ -1,0 +1,262 @@
+/// What a node notes about every run of a function: the source of the logs, the metrics and what log
+/// streams send. A note is made on the thread that ran the function and written down later, many at once
+/// (see `flush.blood`), so losing the last moments of a node that dies is possible and accepted.
+namespace blod.ops
+
+/// What a run used, as the reference counts it: without what the server itself reads and writes.
+@derive(Copy)
+pub struct Cost {
+    pub docs_read: u64 = 0
+    pub bytes_read: u64 = 0
+    pub docs_written: u64 = 0
+    pub bytes_written: u64 = 0
+    pub index_rows: u64 = 0
+    pub file_bytes_read: u64 = 0
+    pub file_bytes_written: u64 = 0
+}
+
+/// How many documents of one table a run has asked for by their ID, and has written.
+pub struct Touches { pub table: str, pub gets: u64 = 0, pub writes: u64 = 0 }
+
+pub struct Note {
+    pub dep: u64
+    /// The function has only said something so far.
+    pub progress: bool = false
+    pub udf: blod.UdfKind
+    pub component: str
+    /// What people see, `mod:name` or `GET /path`, and what the metrics call it, `mod.js:name`.
+    pub shown: str
+    pub name: str
+    pub by: str
+    pub request: str
+    pub execution: str = ""
+    /// The run of the action that called.
+    pub parent: str = ""
+    /// `SESSION:NUMBER` of the request that a client waits for.
+    pub root: str = ""
+    /// Nanoseconds since 1970, and how long it took.
+    pub began: i64
+    pub took: u64 = 0
+    /// Time in JavaScript. `None` when an action was refused.
+    pub user: Option<u64> = .Some(0)
+    pub cached: bool = false
+    /// JSON objects made by `line`.
+    pub lines: Vec<str> = []
+    /// The message, a line break and the stack, which is also here alone.
+    pub error: Option<str> = .None
+    pub stack: str = ""
+    /// The status of an HTTP action's answer, or 0.
+    pub status: u16 = 0
+    /// The sizes of the arguments and the result as JSON.
+    pub args: Option<u64> = .None
+    pub returned: Option<u64> = .None
+    /// JavaScript ran.
+    pub ran: bool = false
+    /// An action was refused before anybody knew where it would run.
+    pub nowhere: bool = false
+    /// It ran in Node.js.
+    pub node: bool = false
+    pub cost: Cost = Cost {}
+    pub touches: Vec<Touches> = []
+    /// Set for a mutation that others were faster than.
+    pub met: Option<blod.Conflict> = .None
+    pub again: bool = false
+    pub tries: u64 = 0
+    /// The scheduled function.
+    pub job: str = ""
+    /// Why a query of a session ran once more.
+    pub why: str = ""
+    /// Of a run that failed: where the call came from, whose it was, and what a ConvexError carries.
+    pub ip: str = ""
+    pub caller: str = ""
+    pub data: Option<blod.Val> = .None
+    /// Set if this is no run at all, but somebody who has loaded this file.
+    pub file: str = ""
+}
+
+/// The most that one note keeps of what a function has said.
+const MAX_LINES_SIZE: u64 = 1_000_000
+
+const LINE_END: str = ",\"systemMetadata\":null}"
+
+/// A log line as JSON. `parts` is a JSON array of texts.
+pub fn line(level: str, parts: str, cut: bool, ms: f64) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"messages\":")
+    out.push_str(parts)
+    out.push_str(",\"isTruncated\":$cut,\"timestamp\":")
+    blod.push_num(mut out, ms)
+    out.push_str(",\"level\":")
+    std.json.push_str(mut out, level)
+    out.push_str(LINE_END)
+    out.into_str_lossy()
+}
+
+/// The same line in the log of the function that called the one that said it.
+pub fn line_of(line: str, component: str, path: str) -> str {
+    // Its innermost function is the one that counts, and that one has been told already.
+    if !line.ends_with(LINE_END) { return line.clone() }
+    "${line[0..line.len() - 1]},\"componentPath\":${blod.sync.quote(component)},\"udfPath\":${blod.sync.quote(path)}}"
+}
+
+/// A line as clients that know no other form get it: `[LOG] 'a' 'b'`.
+pub fn line_text(v: blod.Val) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("[${blod.store.text_of(v, "level")}]")
+    for p in blod.store.strings(v, "messages") {
+        out.push_byte(' ')
+        out.push_str(p)
+    }
+    if blod.store.flag_of(v, "isTruncated") { out.push_str(" (truncated due to length)") }
+    out.into_str_lossy()
+}
+
+/// The note of a mutation whose commit met another one.
+pub fn beaten(n: Note, met: blod.Conflict, again: bool) -> Note {
+    let cost = Cost { docs_written: 0, bytes_written: 0, index_rows: 0, file_bytes_written: 0, ..n.cost }
+    Note { met: .Some(met.clone()), again, cost, touches: [], ..n.clone() }
+}
+
+/// The function that ran, as the metrics know it.
+pub fn metric_name(component: str, module: str, name: str) -> str { if component == "" { "$module:$name" } else { "$component/$module:$name" } }
+
+pub fn route_name(component: str, route: str) -> str { if component == "" { route.clone() } else { "$component/$route" } }
+
+priv fn udf_word(k: blod.UdfKind) -> str { match k { .Query => "Query", .Mutation => "Mutation", .Action => "Action", .HttpAction => "HttpAction" } }
+
+priv fn push_name(mut out: std.bytes.Bytes, name: str) {
+    out.push_str(if out.len() == 0 { "{\"" } else { ",\"" })
+    out.push_str(name)
+    out.push_str("\":")
+}
+priv fn push_text(mut out: std.bytes.Bytes, name: str, s: str) { push_name(mut out, name); std.json.push_str(mut out, s) }
+priv fn push_texts(mut out: std.bytes.Bytes, name: str, text: Option<str>) { push_name(mut out, name); if text is .Some(s) { std.json.push_str(mut out, s) } else { out.push_str("null") } }
+priv fn push_raw(mut out: std.bytes.Bytes, name: str, json: str) { push_name(mut out, name); out.push_str(json) }
+priv fn push_count(mut out: std.bytes.Bytes, name: str, n: u64) { push_name(mut out, name); out.push_str("$n") }
+priv fn push_seconds(mut out: std.bytes.Bytes, name: str, ns: f64) { push_name(mut out, name); blod.push_num(mut out, ns / 1_000_000_000.0) }
+priv fn or_none(s: str) -> Option<str> { if s == "" { .None } else { .Some(s.clone()) } }
+
+/// When it ended, or when a running action said this.
+fn Note.ended(n: Note) -> i64 { n.began + n.took.to_i64() }
+
+/// The entry of the log without its lines and its last brace.
+pub fn Note.head(n: Note) -> str {
+    let out = std.bytes.Bytes.new()
+    push_text(mut out, "kind", if n.progress { "Progress" } else { "Completion" })
+    push_text(mut out, "udfType", udf_word(n.udf))
+    push_texts(mut out, "componentPath", or_none(n.component))
+    push_text(mut out, "identifier", n.shown)
+    push_text(mut out, "requestId", n.request)
+    if n.file != "" {
+        push_text(mut out, "file", n.file)
+        push_count(mut out, "bytes", n.cost.file_bytes_read)
+    }
+    if n.progress {
+        push_text(mut out, "executionId", n.execution)
+        push_seconds(mut out, "timestamp", n.began.to_f64())
+        return out.into_str_lossy()
+    }
+    push_seconds(mut out, "timestamp", n.began.to_f64() + n.took.to_f64())
+    push_raw(mut out, "cachedResult", "${n.cached}")
+    push_text(mut out, "caller", n.by)
+    push_texts(mut out, "parentExecutionId", or_none(n.parent))
+    push_text(mut out, "executionId", n.execution)
+    push_seconds(mut out, "executionTime", if n.nowhere { 0.0 } else { n.took.to_f64() })
+    if n.user is .Some(t) { push_seconds(mut out, "userExecutionTime", t.to_f64()) } else { push_raw(mut out, "userExecutionTime", "null") }
+    push_raw(mut out, "success", if n.status == 0 || n.error is .Some(_) { "null" } else { "{\"status\":\"${n.status}\"}" })
+    push_texts(mut out, "error", n.error)
+    push_name(mut out, "usageStats")
+    let c = n.cost
+    let u = std.bytes.Bytes.new()
+    for x in [
+        ("databaseReadBytes", c.bytes_read), ("databaseWriteBytes", c.bytes_written), ("databaseReadDocuments", c.docs_read), ("databaseWriteDocuments", c.docs_written), ("databaseWriteIndexRows", c.index_rows)
+        ("databaseIoReadBytes", c.bytes_read), ("databaseIoWriteBytes", c.bytes_written), ("storageReadBytes", c.file_bytes_read), ("storageWriteBytes", c.file_bytes_written)
+        ("vectorIndexReadBytes", 0), ("vectorIndexWriteBytes", 0), ("vectorIndexReadQueryBytes", 0), ("vectorIndexWriteQueryBytes", 0), ("textIndexQueryBytes", 0), ("textIndexWriteQueryBytes", 0)
+        ("networkEgressBytes", 0), ("memoryUsedMb", if n.node { 512 } else if n.ran { 64 } else { 0 })
+    ] { push_count(mut u, x.0, x.1) }
+    u.push_byte('}')
+    out.push_bytes(u.view_of())
+    if n.returned is .Some(size) && n.error is .None { push_count(mut out, "returnBytes", size) } else { push_raw(mut out, "returnBytes", "null") }
+    push_raw(mut out, "occInfo", n.occ())
+    push_raw(mut out, "willRetry", "${n.again}")
+    push_seconds(mut out, "executionTimestamp", n.began.to_f64())
+    push_text(mut out, "identityType", "unknown")
+    push_text(mut out, "environment", if n.nowhere { "invalid" } else if n.node { "node" } else { "isolate" })
+    out.into_str_lossy()
+}
+
+priv fn Note.occ(n: Note) -> str {
+    let .Some(m) = n.met else { return "null" }
+    let out = std.bytes.Bytes.new()
+    push_texts(mut out, "tableName", or_none(m.table))
+    push_texts(mut out, "documentId", or_none(m.id))
+    push_texts(mut out, "writeSource", or_none(m.source))
+    push_texts(mut out, "componentPath", or_none(n.component))
+    push_count(mut out, "retryCount", n.tries)
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+/// What only log streams want to know.
+pub fn Note.more(n: Note) -> str {
+    let out = std.bytes.Bytes.new()
+    if n.args is .Some(size) { push_count(mut out, "args", size) } else { push_raw(mut out, "args", "null") }
+    if n.job != "" { push_text(mut out, "job", n.job) }
+    if n.tries > 0 { push_count(mut out, "tries", n.tries) }
+    if n.why != "" { push_text(mut out, "why", n.why) }
+    if n.error is .Some(_) {
+        push_count(mut out, "stack", n.stack.len())
+        if n.ip != "" { push_text(mut out, "ip", n.ip) }
+        if n.caller != "" { push_text(mut out, "user", n.caller) }
+        if n.data is .Some(v) { push_raw(mut out, "data", v.json()) }
+    }
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+/// The lines as a JSON array, as many as may be kept.
+pub fn Note.said(n: Note) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('[')
+    for l in n.lines {
+        if out.len() + l.len() > MAX_LINES_SIZE { break }
+        if out.len() > 1 { out.push_byte(',') }
+        out.push_str(l)
+    }
+    out.push_byte(']')
+    out.into_str_lossy()
+}
+
+/// Roughly the memory it takes.
+fn Note.size(n: Note) -> u64 {
+    let size = 1000u64
+    if n.data is .Some(v) { size += v.json().len() }
+    for l in n.lines { size += l.len() }
+    if n.error is .Some(e) { size += e.len() }
+    size
+}
+
+/// The size of `v` as JSON. What the reference has kept as a value has `7.0` where clients write `7`.
+pub fn json_size(v: blod.Val, kept: bool) -> u64 {
+    match v {
+        .List(items) => {
+            let n = 2 + items.len().saturating_sub(1)
+            for x in items { n += json_size(x, kept) }
+            n
+        }
+        .Obj(fields) => {
+            let n = 2 + fields.len().saturating_sub(1)
+            for f in fields { n += text_size(f.key) + 1 + json_size(f.val, kept) }
+            n
+        }
+        .Str(s) => text_size(s)
+        .Num(_) if kept => blod.exec.float_json(v).len()
+        other => other.json().len()
+    }
+}
+
+priv fn text_size(s: str) -> u64 {
+    let n = 2u64
+    for b in std.bytes.of_str(s) { n += if b == '"' || b == '\\' || (b >= 8 && b <= 13 && b != 11) { 2 } else if b < 32 { 6 } else { 1 } }
+    n
+}

@@ -1,0 +1,202 @@
+/// The forms in which services want events.
+namespace blod.ops
+
+/// A POST that is ready to go. `headers` are lines.
+struct Post { url: str, headers: Vec<str>, body: str }
+
+/// The deployment that events come from.
+struct Sender { name: str, version: str }
+
+/// How a service is sent events.
+@derive(Copy)
+struct Manner {
+    /// How many events, and about how many bytes, go into one request.
+    most: u64
+    size: u64
+    /// The first pause after a failure, in nanoseconds. It doubles with each one.
+    pause: u64
+    /// How often a request that asks whether the service listens is tried.
+    checks: u64
+}
+
+const MAX_BATCH: u64 = 4_000_000
+
+priv fn manner_of(sort: str) -> Manner {
+    match sort {
+        "webhook" => Manner { most: 128, size: MAX_BATCH, pause: 1_000_000_000, checks: 3 }
+        "datadog" => Manner { most: 1000, size: MAX_BATCH, pause: 500_000_000, checks: 6 }
+        "axiom" => Manner { most: 10_000, size: MAX_BATCH, pause: 500_000_000, checks: 6 }
+        "postHogLogs" => Manner { most: 400, size: MAX_BATCH, pause: 500_000_000, checks: 1 }
+        "postHogErrorTracking" => Manner { most: 100, size: MAX_BATCH, pause: 500_000_000, checks: 1 }
+        // An envelope of Sentry's holds one event.
+        _ => Manner { most: 1, size: MAX_BATCH, pause: 500_000_000, checks: 1 }
+    }
+}
+
+const JSON: str = "content-type: application/json"
+const AGENT: str = "user-agent: Convex/1.0"
+
+priv fn about(s: Sender) -> str { "{\"deployment_name\":${blod.sync.quote(s.name)},\"deployment_type\":null,\"deployment_ref\":null,\"project_name\":null,\"project_slug\":null,\"deployment_region\":\"local\"}" }
+
+priv fn host_of(config: blod.Val) -> str { text_or(part(config, "host"), POSTHOG) }
+
+/// A header line. Whoever set up the service may have written anything, and a line break would begin another one.
+priv fn header_line(name: str, value: str) -> str { "$name: ${value.replace("\r", "").replace("\n", "").replace("\0", "")}" }
+
+/// The request that finds out whether a service listens.
+priv fn check_post(config: blod.Val, s: Sender, ms: u64) -> Post {
+    let sort = blod.store.text_of(config, "type")
+    if sort == "postHogLogs" || sort == "postHogErrorTracking" {
+        let url = match (try std.url.parse(host_of(config))) { .Ok(u) => "${u.origin()}/decide?v=3", .Err(_) => host_of(config) }
+        return Post { url, headers: [JSON, AGENT], body: "{\"api_key\":${blod.sync.quote(blod.store.text_of(config, "apiKey"))},\"distinct_id\":\"convex-verification\"}" }
+    }
+    post_of(config, s, [plain_event("verification", ms, [("message", "\"Convex connection test\"")])], ms)
+}
+
+/// The request that brings `events` to the service.
+priv fn post_of(config: blod.Val, s: Sender, events: [Told], ms: u64) -> Post {
+    match blod.store.text_of(config, "type") {
+        "webhook" => webhook_post(config, s, events)
+        "datadog" => datadog_post(config, s, events)
+        "axiom" => axiom_post(config, s, events)
+        "sentry" => sentry_post(config, s, events, ms)
+        "postHogLogs" => posthog_post(config, s, events)
+        _ => posthog_errors_post(config, s, events)
+    }
+}
+
+priv fn webhook_post(config: blod.Val, s: Sender, events: [Told]) -> Post {
+    let all: Vec<str> = []
+    let from = about(s)
+    for e in events { all.push("${e.body},\"convex\":$from}") }
+    let body = if blod.store.text_of(config, "format") == "jsonl" { std.text.join(all, "\n") } else { "[${std.text.join(all, ",")}]" }
+    let signature = std.enc.hex_str(std.crypto.hmac_sha256(std.bytes.of_str(blod.store.text_of(config, "hmacSecret")), std.bytes.of_str(body)))
+    Post { url: blod.store.text_of(config, "url"), headers: [JSON, AGENT, "x-webhook-signature: sha256=$signature"], body }
+}
+
+priv fn datadog_post(config: blod.Val, s: Sender, events: [Told]) -> Post {
+    let site = match blod.store.text_of(config, "siteLocation") {
+        "US3" => "us3.datadoghq.com", "US5" => "us5.datadoghq.com", "EU" => "datadoghq.eu", "US1_FED" => "ddog-gov.com", "US2_FED" => "us2.ddog-gov.com"
+        "AP1" => "ap1.datadoghq.com", "AP2" => "ap2.datadoghq.com", "UK1" => "uk1.datadoghq.com", _ => "datadoghq.com"
+    }
+    let from = "\"ddsource\":\"convex\",\"ddtags\":${blod.sync.quote(std.text.join(blod.store.strings(config, "ddTags"), ","))},\"hostname\":${blod.sync.quote(s.name)},\"service\":${part(config, "service").json()},"
+    let all: Vec<str> = []
+    for e in events { all.push("{$from${e.body[1..]},\"convex\":${about(s)}}") }
+    Post { url: "https://http-intake.logs.$site/api/v2/logs", headers: [JSON, AGENT, header_line("dd-api-key", blod.store.text_of(config, "ddApiKey"))], body: "[${std.text.join(all, ",")}]" }
+}
+
+priv fn axiom_post(config: blod.Val, s: Sender, events: [Told]) -> Post {
+    let extra = blod.Val.empty_obj()
+    if part(config, "attributes") is .List(all) { for a in all { extra.set(blod.store.text_of(a, "key"), .Some(part(a, "value"))) } }
+    let extras = extra.json()
+    let all: Vec<str> = []
+    for e in events { all.push("{\"_time\":${e.ms},\"data\":${e.body}},\"attributes\":$extras,\"convex\":${about(s)}}") }
+    let set = ""
+    std.url.encode_component(mut set, blod.store.text_of(config, "datasetName"))
+    let url = if part(config, "ingestUrl") is .Str(base) && base != INGESTS[0] { "$base/v1/ingest/$set" } else { "${INGESTS[0]}/v1/datasets/$set/ingest" }
+    Post { url, headers: [JSON, AGENT, header_line("authorization", "Bearer ${blod.store.text_of(config, "apiKey")}")], body: "[${std.text.join(all, ",")}]" }
+}
+
+priv fn attribute(key: str, value: str) -> str { "{\"key\":\"$key\",\"value\":{\"stringValue\":${blod.sync.quote(value)}}}" }
+
+priv fn posthog_post(config: blod.Val, s: Sender, events: [Told]) -> Post {
+    let all: Vec<str> = []
+    for e in events {
+        let (word, number): (str, u64) = match e.level { .Debug => ("DEBUG", 5), .Info => ("INFO", 9), .Warn => ("WARN", 13), .Error => ("ERROR", 17) }
+        let about: Vec<str> = [attribute("convex.topic", match e.topic { "audit_log" => "deployment_audit_log", "storage_api_bandwidth" => "storage_bandwidth", t => t.clone() })]
+        if e.path != "" {
+            about.push(attribute("convex.function.path", e.path))
+            about.push(attribute("convex.function.type", e.udf))
+        }
+        all.push("{\"timeUnixNano\":\"${e.ms}000000\",\"severityText\":\"$word\",\"severityNumber\":$number,\"body\":{\"stringValue\":${blod.sync.quote("${e.body}}")}},\"attributes\":[${std.text.join(about, ",")}]}")
+    }
+    let resource: Vec<str> = [attribute("service.name", text_or(part(config, "serviceName"), s.name)), attribute("convex.deployment.name", s.name), attribute("convex.deployment.region", "local")]
+    Post {
+        url: "${host_of(config)}/i/v1/logs", headers: [JSON, AGENT, header_line("authorization", "Bearer ${blod.store.text_of(config, "apiKey")}")]
+        body: "{\"resourceLogs\":[{\"resource\":{\"attributes\":[${std.text.join(resource, ",")}]},\"scopeLogs\":[{\"scope\":{\"name\":\"convex\"},\"logRecords\":[${std.text.join(all, ",")}]}]}]}"
+    }
+}
+
+/// A time with milliseconds, such as `2026-12-23T01:02:03.004+00:00`.
+priv fn iso(ms: u64) -> str {
+    let days = (std.num.min(ms, 8_000_000_000_000) / 86_400_000).to_i64()
+    let day = std.time.format_date(std.time.civil_from_days(days))
+    let two = std.num.min(ms, 8_000_000_000_000) % 86_400_000
+    "${day}T${padded(two / 3_600_000, 2)}:${padded(two / 60_000 % 60, 2)}:${padded(two / 1000 % 60, 2)}.${padded(two % 1000, 3)}+00:00"
+}
+
+priv fn padded(n: u64, width: u64) -> str {
+    let s = "$n"
+    while s.len() < width { s = "0$s" }
+    s
+}
+
+priv fn posthog_errors_post(config: blod.Val, s: Sender, events: [Told]) -> Post {
+    let all: Vec<str> = []
+    for e in events { if e.crash is .Some(c) {
+        let (frames, files, names): (Vec<str>, Vec<str>, Vec<str>) = ([], [], [])
+        for f in c.frames {
+            frames.push("{\"platform\":\"custom\",\"lang\":\"javascript\",\"filename\":${blod.sync.quote(f.file)},\"function\":${blod.sync.quote(f.name)},\"lineno\":${f.line},\"colno\":${f.column},\"in_app\":true}")
+            files.push(f.file.clone())
+            names.push(f.name.clone())
+        }
+        let stack = if frames.len() == 0 { "" } else { ",\"stacktrace\":{\"type\":\"raw\",\"frames\":[${std.text.join(frames, ",")}]}" }
+        let message = blod.sync.quote(c.message)
+        let p = std.bytes.Bytes.new()
+        push_raw(mut p, "$$exception_list", "[{\"type\":\"Error\",\"value\":$message,\"mechanism\":{\"handled\":false,\"type\":\"generic\"}$stack}]")
+        push_text(mut p, "$$exception_level", "error")
+        push_raw(mut p, "$$exception_types", "[\"Error\"]")
+        push_raw(mut p, "$$exception_values", "[$message]")
+        push_raw(mut p, "$$exception_sources", blod.sync.quote_all(files))
+        push_raw(mut p, "$$exception_functions", blod.sync.quote_all(names))
+        push_text(mut p, "$$lib", "convex")
+        push_text(mut p, "$$lib_version", s.version)
+        push_text(mut p, "convex_function", e.path)
+        push_text(mut p, "convex_function_type", e.udf)
+        push_text(mut p, "convex_function_runtime", "default")
+        push_text(mut p, "convex_deployment", s.name)
+        push_raw(mut p, "convex_deployment_type", "null")
+        push_text(mut p, "convex_request_id", c.request)
+        p.push_byte('}')
+        all.push("{\"event\":\"$$exception\",\"distinct_id\":${if c.user == "" { blod.sync.quote(s.name) } else { blod.sync.quote(c.user) }},\"timestamp\":\"${iso(e.ms)}\",\"properties\":${p.into_str_lossy()}}")
+    } }
+    Post { url: "${host_of(config)}/i/v0/e/", headers: [JSON, AGENT], body: "{\"api_key\":${blod.sync.quote(blod.store.text_of(config, "apiKey"))},\"batch\":[${std.text.join(all, ",")}]}" }
+}
+
+/// One exception as an envelope. Its name is made of what it says, so that Sentry knows one that comes twice.
+priv fn sentry_post(config: blod.Val, s: Sender, events: [Told], ms: u64) -> Post {
+    let nothing = Post { url: "", headers: [], body: "" }
+    let .Some(d) = dsn_of(blod.store.text_of(config, "dsn")) else { return nothing }
+    if events.len() == 0 { return nothing }
+    let e = events[0].clone()
+    let .Some(c) = e.crash else { return nothing }
+    let tags = if part(config, "tags") is .Obj(_) { part(config, "tags") } else { blod.Val.empty_obj() }
+    for x in [("func", e.path.clone()), ("func_type", e.udf.clone()), ("func_runtime", "default"), ("request_id", c.request.clone()), ("cached", match c.cached { .Some(b) => "$b", .None => "" }), ("func_component", c.component.clone())] {
+        if x.1 != "" { tags.set(x.0, .Some(.Str(x.1.clone()))) }
+    }
+    let frames: Vec<str> = []
+    // Sentry wants the innermost function last.
+    for i in 0..c.frames.len() {
+        let f = c.frames[c.frames.len() - 1 - i].clone()
+        frames.push("{\"function\":${blod.sync.quote(f.name)},\"filename\":${blod.sync.quote(f.file)},\"lineno\":${f.line},\"colno\":${f.column},\"in_app\":true}")
+    }
+    let stack = if frames.len() == 0 { "" } else { ",\"stacktrace\":{\"frames\":[${std.text.join(frames, ",")}]}" }
+    let id: str = std.enc.hex_str(std.crypto.sha256(std.bytes.of_str("${s.name} ${e.ms} ${c.request} ${e.path} ${c.message}"))[0..16])
+    let user: Vec<str> = []
+    if c.user != "" { user.push("\"id\":${blod.sync.quote(c.user)}") }
+    if c.ip != "" { user.push("\"ip_address\":${blod.sync.quote(c.ip)}") }
+    let out = std.bytes.Bytes.new()
+    push_text(mut out, "event_id", id)
+    push_text(mut out, "platform", "node")
+    push_raw(mut out, "timestamp", "${e.ms / 1000}.${padded(e.ms % 1000, 3)}")
+    push_text(mut out, "server_name", s.name)
+    push_raw(mut out, "exception", "{\"values\":[{\"type\":\"Error\",\"value\":${blod.sync.quote(c.message)}$stack}]}")
+    push_raw(mut out, "user", "{${std.text.join(user, ",")}}")
+    push_raw(mut out, "tags", tags.json())
+    if c.data is .Some(data) { push_raw(mut out, "contexts", "{\"ConvexError\":{\"type\":\"unknown\",\"data\":$data}}") }
+    if !d.host.contains("sentry-intake.datadoghq") { push_raw(mut out, "sdk", "{\"name\":\"convex\",\"version\":${blod.sync.quote(s.version)}}") }
+    out.push_byte('}')
+    let event = out.into_str_lossy()
+    let proof = "Sentry sentry_key=${d.key}, sentry_version=7, sentry_timestamp=${ms / 1000}, sentry_client=sentry.rust/0.47.0${if d.secret == "" { "" } else { ", sentry_secret=${d.secret}" }}"
+    Post { url: "${d.scheme}://${d.host}${d.path}api/${d.project}/envelope/", headers: [AGENT, header_line("x-sentry-auth", proof)], body: "{\"event_id\":\"$id\"}\n{\"type\":\"event\",\"length\":${event.len()}}\n$event\n" }
+}

@@ -127,7 +127,7 @@ const newLog = (put) => ({ put, lines: 0, characters: 0, full: false, timers: ne
 const print = (level, args) => {
   const log = current.getStore()?.log;
   if (!log || log.full) return;
-  let text = args.map((a) => inspect(a, { maxStringLength: 32768, customInspect: true })).join(" ");
+  let parts = args.map((a) => inspect(a, { maxStringLength: 32768, customInspect: true })), text = parts.join(" ");
   if (log.characters + text.length > MAX_CHARACTERS) {
     log.full = true;
     text = "Log overflow (maximum 1M characters). Remaining log lines omitted.";
@@ -135,10 +135,10 @@ const print = (level, args) => {
     log.full = true;
     text = `Log overflow (maximum ${MAX_LINES}). Remaining log lines omitted.`;
   }
-  if (log.full) level = "ERROR";
+  if (log.full) { level = "ERROR"; parts = [text]; }
   log.lines++;
   log.characters += text.length;
-  log.put(`[${level}] ${text}`);
+  log.put({ level, text, parts });
 };
 const label = (x) => (x === undefined ? "default" : x === null ? "null" : x.toString());
 const timer = (more) => (x, ...rest) => {
@@ -482,7 +482,7 @@ const work = async (task) => {
   const logs = [];
   if (task.op === "analyze") {
     running = { loading: true, analyzing: true, logs };
-    const out = await current.run({ log: newLog((l) => logs.push(l)) }, () => look(task, logs));
+    const out = await current.run({ log: newLog(({ level, text }) => logs.push(`[${level}] ${text}`)) }, () => look(task, logs));
     say({ t: "done", ...out });
     running = null;
     return;
@@ -490,7 +490,7 @@ const work = async (task) => {
   const run = { id: task.id, url: task.url, headers: task.headers, identity: task.identity, meta: task.meta, session: randomUUID(), mutations: 0, open: new Map(), end: new AbortController() };
   running = { loading: true };
   const mine = running;
-  const store = { run, log: newLog((line) => { if (running === mine) say({ t: "log", line }); }) };
+  const store = { run, log: newLog((line) => { if (running === mine) say({ t: "log", ...line }); }) };
   const { last: ends, ...out } = await current.run(store, () => perform(task, run));
   if (running !== mine) return;
   say(ends ? { t: "done", last: true, ...out } : { t: "done", ...out });

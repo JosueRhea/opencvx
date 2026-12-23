@@ -20,7 +20,10 @@ const README: str = "# Welcome to your Convex snapshot export!\n\nThis ZIP file 
 
 /// Changes the document `id` of `_exports` or `_snapshot_imports`, or deletes it if `edit` returns
 /// `Gone`. False if there is no such document or `edit` leaves it alone.
-priv fn change(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, edit: blod.Val -> Edit) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn change(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, edit: blod.Val -> Edit) -> bool needs { blod.exec.Env } fails { blod.StoreError } { change_as(mut k, mut c, dep, id, "", [], edit)? }
+
+/// The same for an administrator: the audit log has it as `action`.
+priv fn change_as(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, action: str, more: [(str, blod.Val)], edit: blod.Val -> Edit) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, dep, "")?
         let .Some(doc) = s.doc(mut c, id)? else { return false }
@@ -28,6 +31,11 @@ priv fn change(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod
             .Keep => return false
             .Gone => s.put(mut c, id, .None)?
             .To(new) => s.put(mut c, id, .Some(new))?
+        }
+        if action != "" {
+            let all: Vec<(str, blod.Val)> = [("id", .Str(id.encode()))]
+            for m in more { all.push(m.clone()) }
+            s.tell(k.by, action, all)?
         }
         if s.commit(mut c, tries)? { return true }
     }
@@ -442,6 +450,7 @@ priv fn request_export(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
             ("component", .Null), ("format", fields_of([("format", .Str("zip")), ("include_storage", .Bool(with_files))])), ("requestor", .Str("snapshotExport"))
             ("state", .Str("requested")), ("expiration_ts", time_val(now_ns() + KEEP_NS))
         ]))?
+        s.tell(k.by, "request_export", [("component", .Null), ("component_id", .Null), ("format", .Str(if with_files { "zip_with_storage" } else { "zip" })), ("id", .Str(id.encode())), ("requestor", .Str("snapshot_export"))])?
         announce(mut c, dep, id, LEASE_MS)?
         if s.commit(mut c, tries)? {
             announce(mut c, dep, id, 0)?
@@ -493,14 +502,14 @@ pub fn exports(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut
         let to = blod.http.whole_at(got, 0) ?? 0
         let d = blod.http.administered(hub, mut c, mut f, r)?
         let which = blod.DocId.decode(id) ?? fail blod.http.internal()
-        change_export(mut k, mut c, d.id, which, { doc => if state_of(doc) == "completed" { expiring(doc, to) } else { .Keep } })?
+        change_export(mut k, mut c, d.id, which, "set_export_expiration", [("expiration_ts_ms", time_val(to / 1_000_000))], { doc => if state_of(doc) == "completed" { expiring(doc, to) } else { .Keep } })?
         return .Some(blod.http.empty(200))
     }
     let d = blod.http.administered(hub, mut c, mut f, r)?
     let now = now_ns()
     if path.starts_with("/api/export/cancel/") {
         let which = blod.DocId.decode(id) ?? fail blod.http.internal()
-        change_export(mut k, mut c, d.id, which, { doc => match state_of(doc) {
+        change_export(mut k, mut c, d.id, which, "cancel_export", [], { doc => match state_of(doc) {
             "requested" => .To(in_state(doc, "canceled", [("start_ts", .Null), ("canceled_ts", time_val(now))]))
             "in_progress" => .To(in_state(doc, "canceled", [("start_ts", field(doc, "start_ts")), ("canceled_ts", time_val(now))]))
             _ => .Keep
@@ -510,7 +519,7 @@ pub fn exports(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut
     let which = blod.DocId.decode(id) ?? fail blod.http.bad("InvalidExportId", "Invalid export id")
     let doc = export_doc(mut k, mut c, d.id, which)? ?? fail export_error(404, "SnapshotNotFound", "Requested snapshot not found")
     if state_of(doc) != "completed" { fail blod.http.bad("ExportNotCompleted", "Can only delete completed exports") }
-    change_export(mut k, mut c, d.id, which, { doc => if state_of(doc) == "completed" { expiring(doc, std.num.min(now, time_of(doc, "expiration_ts"))) } else { .Keep } })?
+    change_export(mut k, mut c, d.id, which, "delete_export", [], { doc => if state_of(doc) == "completed" { expiring(doc, std.num.min(now, time_of(doc, "expiration_ts"))) } else { .Keep } })?
     .Some(blod.http.empty(200))
 }
 
@@ -534,9 +543,9 @@ fn Step.is_in(s: Step, table: str, id: blod.DocId) -> bool {
 }
 
 /// Changes an export for an administrator. It is the server's fault if that cannot be done.
-priv fn change_export(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, edit: blod.Val -> Edit) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn change_export(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, action: str, more: [(str, blod.Val)], edit: blod.Val -> Edit) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     if export_doc(mut k, mut c, dep, id)? is .None { fail blod.http.internal() }
-    if !change(mut k, mut c, dep, id, edit)? { fail blod.http.internal() }
+    if !change_as(mut k, mut c, dep, id, action, more, edit)? { fail blod.http.internal() }
 }
 
 priv fn download_export(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, id: str) -> Option<blod.http.Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
@@ -564,6 +573,11 @@ priv fn download_export(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.stor
     let doc = found ?? fail export_error(404, "ExportNotFound", "The requested export $id was not found")
     if state_of(doc) != "completed" { fail blod.http.bad("ExportNotComplete", "The requested export $id has not completed") }
     if time_of(doc, "expiration_ts") <= now_ns() { fail blod.http.bad("ExportExpired", "This export has expired and can no longer be downloaded.") }
+    for tries in 0..TRIES {
+        let s = Step.begin(mut k, mut c, d.id, "")?
+        s.tell(k.by, "download_export", [("component", .Null), ("component_id", .Null), ("format", .Str(if blod.store.flag_of(field(doc, "format"), "include_storage") { "zip_with_storage" } else { "zip" })), ("id", field(doc, "_id")), ("requestor", .Str("snapshot_export"))])?
+        if s.commit(mut c, tries)? { break }
+    }
     let head = blod.net.Head.new(200)
     head.add("content-disposition", "attachment; filename=snapshot_${d.name}_${time_of(doc, "start_ts")}.zip")
     head.add("cache-control", "private, max-age=2592000")

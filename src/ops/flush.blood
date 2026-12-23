@@ -1,0 +1,259 @@
+/// The thread that writes down what has run here. It looks many times a second, so that logs reach whoever
+/// waits for them on any node, and it writes all that has come together with one statement, so that running a
+/// function never waits for its log.
+namespace blod.ops
+
+const PAUSE_MS: i64 = 100
+/// A thread hands in its notes a moment after it has answered, so what came later may be here before it.
+const SETTLING: i64 = 20_000_000
+const SECOND: u64 = 1_000_000_000
+/// How much goes to the database at once.
+const MAX_STATEMENT: u64 = 8_000_000
+const MAX_STATS: u64 = 5000
+const MAX_ERROR_PART: u64 = 8192
+/// Metrics are kept for an hour, and the logs of a deployment that rests for a day.
+const MINUTES_KEPT: u64 = 61
+const REST_US: u64 = 86_400_000_000
+
+/// Empties the book of this node until it stops.
+pub fn keep(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
+    let k = blod.exec.Caches.new()
+    let node = std.enc.hex_str(std.sys.Random.bytes(6) ?? [0u8])
+    let (second, minute) = (std.sys.Clock.now(), 0u64)
+    let last = false
+    while !last {
+        last = hub.jobs.is_closed()
+        std.sys.Clock.sleep(std.time.millis(PAUSE_MS))
+        let now = std.sys.Clock.now()
+        let full = last || now - second > SECOND
+        let failed: Option<blod.StoreError> = try {
+            count_known(hub, mut k, mut c)?
+            let notes: Vec<Note> = hub.book.with({ mut b => b.tear_out(if last { std.i64.MAX } else { std.time.wall_ns() - SETTLING }) })
+            write_logs(mut c, notes)?
+            if full {
+                take_stock(hub, mut c, std.num.max(now - second, 1))?
+                let rows: Rows = hub.book.with({ mut b => b.changed() })
+                write_stats(mut c, node, rows)?
+                write_usage(hub, mut c)?
+            }
+            wake(hub, mut c)?
+            .None
+        } catch { e => .Some(e) }
+        if full { second = now }
+        if failed is .Some(e) {
+            std.sys.Stdio.eprintln("blod: logs: ${e.why}")
+            if !last { std.sys.Clock.sleep(std.time.millis(500)) }
+            continue
+        }
+        if now - minute > MINUTE {
+            minute = now
+            if (try forget(mut c)) is .Err(e) { std.sys.Stdio.eprintln("blod: logs: ${e.why}") }
+        }
+    }
+}
+
+/// Takes the notes of what ended before `until`, in the order in which it ended.
+fn Book.tear_out(mut b: Book, until: i64) -> Vec<Note> {
+    let out: Vec<Note> = []
+    let order: Vec<(i64, u64)> = []
+    let rest: Vec<Note> = []
+    for p in b.pages.values_view() { for n in p.notes {
+        if n.ended() < until {
+            order.push((n.ended(), out.len()))
+            out.push(n.clone())
+        } else { rest.push(n.clone()) }
+    } }
+    b.pages = Map.new()
+    b.size = 0
+    for n in rest { b.write(n) }
+    order.sort()
+    let sorted: Vec<Note> = []
+    for x in order { sorted.push(out[x.1].clone()) }
+    sorted
+}
+
+/// The counts that must be written.
+fn Book.changed(mut b: Book) -> Rows {
+    let out = Rows {}
+    let old = std.mem.replace(mut b.past, [])
+    for (dep, c) in move old {
+        let c = c
+        c.rows(dep, mut out)
+    }
+    for dep in b.counts.keys() { let _ = b.counts.modify(dep, { mut c => c.rows(dep, mut out) }) }
+    // Whoever has done nothing for a while is forgotten here.
+    let minute = std.num.max(b.newest, 1)
+    b.counts.retain({ _, c => c.minute + 1 >= minute })
+    out
+}
+
+/// Takes in what was answered from memory, and which subscriptions had to run again.
+priv fn count_known(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db) needs { blod.exec.Env } fails { blod.StoreError } {
+    let all = hub.live.with({ mut l => l.tallies() })
+    if all.len() == 0 { return }
+    let (wall, now) = (std.time.wall_ns(), std.sys.Clock.now())
+    let minute = wall.to_u64() / MINUTE
+    for t in all {
+        let notes: Vec<Note> = []
+        for h in t.hits {
+            for x in h.first {
+                let id = random_id(8)
+                notes.push(Note { cached: true, by: if x.session { "SyncWorker" } else { "HttpApi" }, request: id, execution: "", parent: "", root: "", why: "", began: wall - now.saturating_sub(x.at).to_i64(), took: x.took, cost: Cost {}, touches: [], ..h.note.clone() })
+            }
+        }
+        let spoiled: Vec<(str, u64)> = []
+        if t.spoiled.len() > 0 {
+            let meta = blod.exec.current_meta(mut k, mut c, t.dep)?
+            t.spoiled.for_each({ at, n => {
+                let cut = at.find("\n") ?? 0
+                let place: str = at[std.num.min(cut + 1, at.len())..].clone()
+                if meta.clash(blod.Conflict { table: place }) is .Some(table) { spoiled.push(("${at[0..cut]}:$table", n)) }
+            } })
+        }
+        hub.book.with({ mut b => {
+            let counts = b.open(t.dep, minute)
+            for h in t.hits {
+                counts.count_hits(h.note, h.all, if h.first.len() > 0 { h.first[0].took } else { 0 })
+                b.use_up(t.dep, Used { calls: h.all })
+            }
+            for s in spoiled { counts.add(SPOILED, s.0, s.1) }
+            b.counts.insert(t.dep, counts)
+            for n in notes { b.write(n) }
+        } })
+    }
+}
+
+priv fn random_id(bytes: u64) -> str needs { std.sys.Random } { std.enc.hex_str(std.sys.Random.bytes(bytes) ?? Vec.filled(bytes, 0u8)) }
+
+priv fn new_execution() -> str needs { std.sys.Random } { match (try std.Uuid.v4()) { .Ok(id) => std.Uuid.text(id), .Err(_) => "" } }
+
+const PUT_LOGS: str = "SELECT put_logs($$1, $$2, $$3, $$4, $$5, $$6)"
+// Nodes write at different moments, so an error's place comes from how long ago it happened.
+const PUT_ERRORS: str = "WITH put AS (INSERT INTO fnerrors SELECT d, k, clock_ns() / 1000 - age, h FROM unnest($$1::bigint[], $$2::text[], $$3::text[], $$4::bigint[]) AS u(d, k, h, age) ON CONFLICT (dep, key) DO UPDATE SET seq = excluded.seq, head = excluded.head WHERE excluded.seq >= fnerrors.seq RETURNING dep) SELECT DISTINCT dep FROM put"
+const TRIM_ERRORS: str = "DELETE FROM fnerrors WHERE dep = $$1 AND key IN (SELECT key FROM fnerrors WHERE dep = $$1 ORDER BY seq DESC OFFSET 100)"
+
+priv fn write_logs(mut c: blod.store.Db, notes: [Note]) needs { blod.store.Io } fails { blod.StoreError } {
+    let at = 0u64
+    let errors: Map<str, (u64, str, i64)> = Map.new()
+    while at < notes.len() {
+        let deps: Vec<u64> = []
+        let kinds: Vec<Option<str>> = []
+        let (roots, heads, lines, more): (Vec<Option<str>>, Vec<Option<str>>, Vec<Option<str>>, Vec<Option<str>>) = ([], [], [], [])
+        let size = 0u64
+        while at < notes.len() && size < MAX_STATEMENT {
+            let n = notes[at].clone()
+            at += 1
+            if n.execution == "" { n.execution = new_execution() }
+            deps.push(n.dep)
+            kinds.push(.Some(if n.file != "" { "-1" } else if n.progress { "0" } else { "1" }))
+            roots.push(.Some(plain(n.root)))
+            heads.push(.Some(n.head()))
+            lines.push(.Some(n.said()))
+            more.push(.Some(n.more()))
+            size += n.size()
+            if n.error is .Some(e) && !n.again {
+                let key = "${n.dep} ${std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(if n.stack == "" { e } else { n.stack })))}"
+                let message: str = if e.ends_with(n.stack) { e[0..e.len() - n.stack.len()].clone() } else { e.clone() }
+                errors.insert(key, (n.dep, Note { error: .Some("${cut(message, MAX_ERROR_PART)}${cut(n.stack, MAX_ERROR_PART)}"), ..n.clone() }.head(), n.ended()))
+            }
+        }
+        let _ = blod.store.query(mut c, PUT_LOGS, [pg.Param.text(blod.store.ints_text(deps)), texts(kinds), texts(roots), texts(heads), texts(lines), texts(more)])?
+    }
+    if errors.len() == 0 { return }
+    let (deps, ages): (Vec<u64>, Vec<u64>) = ([], [])
+    let now = std.time.wall_ns()
+    let (keys, heads): (Vec<Option<str>>, Vec<Option<str>>) = ([], [])
+    // In one order everywhere, so that two nodes never wait for each other.
+    let order = errors.keys()
+    std.slice.sort_unstable_by(mut order, { a, b => std.bytes.cmp(std.bytes.of_str(a), std.bytes.of_str(b)) })
+    for key in order { if errors.get_view(key) is .Some(e) {
+        deps.push(e.0)
+        keys.push(.Some(key.clone()))
+        heads.push(.Some(e.1.clone()))
+        ages.push(std.num.max(now - e.2, 0).to_u64() / 1000)
+    } }
+    let r = blod.store.query(mut c, PUT_ERRORS, [pg.Param.text(blod.store.ints_text(deps)), texts(keys), texts(heads), pg.Param.text(blod.store.ints_text(ages))])?
+    for i in 0..r.rows.len() { let _ = blod.store.query(mut c, TRIM_ERRORS, [blod.store.int(blod.store.num(r, i, 0))])? }
+}
+
+priv fn texts(items: Vec<Option<str>>) -> pg.Param { pg.Param.text(pg.encode_text_array(items)) }
+
+/// The beginning of `s`, at most `most` bytes, without half a character.
+priv fn cut(s: str, most: u64) -> str {
+    if s.len() <= most { return s.clone() }
+    let at = most
+    while at > 0 && (s.byte(at) & 0xc0) == 0x80 { at -= 1 }
+    s[0..at].clone()
+}
+
+const PUT_STATS: str = "INSERT INTO stats SELECT d, w, n, m, $$7, c, x FROM unnest($$1::bigint[], $$2::text[], $$3::text[], $$4::bigint[], $$5::bigint[], $$6::text[]) AS u(d, w, n, m, c, x) ON CONFLICT (dep, what, name, minute, node) DO UPDATE SET n = excluded.n, more = excluded.more"
+
+priv fn write_stats(mut c: blod.store.Db, node: str, r: Rows) needs { blod.store.Io } fails { blod.StoreError } {
+    let at = 0u64
+    while at < r.deps.len() {
+        let to = std.num.min(at + MAX_STATS, r.deps.len())
+        let _ = blod.store.query(mut c, PUT_STATS, [pg.Param.text(blod.store.ints_text(r.deps[at..to])), texts(r.what[at..to].to_vec()), texts(r.names[at..to].to_vec()), pg.Param.text(blod.store.ints_text(r.minutes[at..to])), pg.Param.text(blod.store.ints_text(r.n[at..to])), texts(r.more[at..to].to_vec()), pg.Param.text(node)])?
+        at = to
+    }
+}
+
+/// Counts what is open and what is late, once a second.
+priv fn take_stock(hub: blod.Hub, mut c: blod.store.Db, elapsed: u64) needs { blod.store.Io } fails { blod.StoreError } {
+    let minute = std.time.wall_ns().to_u64() / MINUTE
+    let open: Map<u64, u64> = Map.new()
+    hub.slots.with({ mut slots => slots.for_each({ _, s => open.insert(s.dep, (open.get_cloned(s.dep) ?? 0) + 1) }) })
+    let running: Vec<(u64, u64, u64)> = hub.acts.with({ mut a => a.outstanding() })
+    let waiting: Vec<(u64, str, u64)> = hub.jobs.lengths()
+    let late = blod.store.query(mut c, "SELECT dep, (clock_ns() - due) / 1000000 FROM wakes WHERE pool = 0 AND due < clock_ns() - 1000000000 ORDER BY due LIMIT 1000", [])?
+    hub.book.with({ mut b => {
+        for dep in b.counts.keys() { if !open.contains(dep) && (match b.counts.get_view(dep) { .Some(x) => (x.n.get_cloned("$GAUGE\nsockets") ?? 0) > 0, .None => false }) { open.insert(dep, 0) } }
+        for dep in open.keys() { b.gauge(dep, minute, "sockets", open.get_cloned(dep) ?? 0, true) }
+        for (dep, n, waiting) in running {
+            b.gauge(dep, minute, "isolate:Action:running", n, false)
+            b.gauge(dep, minute, "isolate:Action:queued", waiting, false)
+        }
+        for (dep, kind, n) in waiting { b.gauge(dep, minute, "isolate:$kind:queued", n, false) }
+        // Runs are short, so what counts is how many went on at a time on average.
+        for who in b.busy.keys() {
+            let at = who.find(" ") ?? continue
+            let ns = b.busy.get_cloned(who) ?? 0
+            b.gauge(std.num.parse_u64(who[0..at].clone()) ?? 0, minute, "isolate:${who[at + 1..]}:running", (ns + elapsed - 1) / elapsed, false)
+        }
+        b.busy = Map.new()
+        for i in 0..late.rows.len() { b.gauge(blod.store.num(late, i, 0), minute, "lag", blod.store.num(late, i, 1), false) }
+        b.newest = minute
+    } })
+}
+
+/// Hands requests that have waited back to the threads: something has come, or their time is over.
+priv fn wake(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+    let deps: Vec<u64> = hub.book.with({ mut b => {
+        let out: Vec<u64> = []
+        for w in b.waits { if !out.contains(w.dep) { out.push(w.dep) } }
+        out
+    } })
+    if deps.len() == 0 { return }
+    let r = blod.store.query(mut c, "SELECT dep, last FROM log_heads WHERE dep = ANY($$1::bigint[])", [pg.Param.text(blod.store.ints_text(deps))])?
+    let last: Map<u64, u64> = Map.new()
+    for i in 0..r.rows.len() { last.insert(blod.store.num(r, i, 0), blod.store.num(r, i, 1)) }
+    let now = std.sys.Clock.now()
+    let ready: Vec<Wait> = hub.book.with({ mut b => {
+        let (out, rest): (Vec<Wait>, Vec<Wait>) = ([], [])
+        let all = std.mem.replace(mut b.waits, [])
+        for w in move all { if w.until <= now || (last.get_cloned(w.dep) ?? 0) > w.after { out.push(w) } else { rest.push(w) } }
+        b.waits = rest
+        out
+    } })
+    for w in move ready { blod.http.queue(hub, w.dep, w.request) }
+}
+
+/// Deletes what is too old. Every node tries, so none has to be there.
+priv fn forget(mut c: blod.store.Db) needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+    let _ = blod.store.query(mut c, "DELETE FROM usage WHERE day < clock_ns() / 86400000000000 - 32", [])?
+    let _ = blod.store.query(mut c, "DELETE FROM stats WHERE minute < $$1", [blod.store.int((std.time.wall_ns().to_u64() / MINUTE).saturating_sub(MINUTES_KEPT))])?
+    let old = blod.store.query(mut c, "SELECT dep FROM log_heads WHERE last < clock_ns() / 1000 - $$1 ORDER BY last LIMIT 100", [blod.store.int(REST_US)])?
+    for i in 0..old.rows.len() {
+        let dep = blod.store.int(blod.store.num(old, i, 0))
+        let _ = blod.store.query(mut c, "WITH h AS (DELETE FROM log_heads WHERE dep = $$1 AND last < clock_ns() / 1000 - $$2 RETURNING dep), e AS (DELETE FROM fnerrors WHERE dep IN (SELECT dep FROM h)) DELETE FROM fnlogs WHERE dep IN (SELECT dep FROM h)", [dep, blod.store.int(REST_US)])?
+    }
+}

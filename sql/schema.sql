@@ -5,7 +5,9 @@ CREATE TABLE deployments (
   name     text   NOT NULL UNIQUE,
   secret   bytea  NOT NULL,
   -- Commit clock. Locked FOR UPDATE by whichever node is committing.
-  last_ts  bigint NOT NULL DEFAULT 0
+  last_ts  bigint NOT NULL DEFAULT 0,
+  -- All bytes ever written by its commits.
+  wrote    bigint NOT NULL DEFAULT 0
 );
 
 -- Deployments that were deleted, but still have rows in other tables (src/cluster/tenants.blood). Every
@@ -57,6 +59,9 @@ CREATE TABLE commits (
   ts    bigint NOT NULL,
   token uuid   NOT NULL,
   keys  bytea  NOT NULL,
+  -- The function that wrote, and how many bytes.
+  source text  NOT NULL DEFAULT '',
+  size  bigint NOT NULL DEFAULT 0,
   PRIMARY KEY (dep, ts)
 );
 CREATE INDEX commits_token ON commits (dep, token);
@@ -189,11 +194,125 @@ CREATE TABLE file_jobs (
 );
 CREATE INDEX file_jobs_due ON file_jobs (due);
 
--- Function executions for `convex logs` and the dashboard. Safe to lose in a crash.
+-- What functions did and said, for the logs, the dashboard and log streams. Nodes write it many runs at a
+-- time, some moments late, and all of it may be lost in a crash. `seq` is a time in microseconds of this
+-- server's clock and the reader's cursor.
 CREATE UNLOGGED TABLE fnlogs (
-  dep  bigint NOT NULL,
-  seq  bigint GENERATED ALWAYS AS IDENTITY,
-  at   timestamptz NOT NULL DEFAULT now(),
-  body text   NOT NULL,
+  dep   bigint  NOT NULL,
+  seq   bigint  NOT NULL,
+  -- 0 is something an action said, 1 the end of a run. -1 is of interest to log streams only, and is not
+  -- kept if there are none.
+  kind  smallint NOT NULL,
+  -- The request of a client that this is the answer to.
+  root  text    NOT NULL,
+  -- A JSON object without its last brace, a JSON array of its lines, and what only log streams send.
+  head  text    NOT NULL,
+  lines text    NOT NULL,
+  more  text    NOT NULL,
   PRIMARY KEY (dep, seq)
 );
+
+-- The last row of each deployment. Whoever adds rows locks it first, so rows appear in the order of `seq`
+-- and a reader never misses one.
+CREATE UNLOGGED TABLE log_heads (
+  dep  bigint PRIMARY KEY,
+  last bigint NOT NULL,
+  -- About how much there is.
+  rows bigint NOT NULL,
+  size bigint NOT NULL
+);
+CREATE INDEX log_heads_old ON log_heads (last);
+
+-- The last failures of each deployment, one for each stack.
+CREATE UNLOGGED TABLE fnerrors (
+  dep  bigint NOT NULL,
+  key  text   NOT NULL,
+  seq  bigint NOT NULL,
+  head text   NOT NULL,
+  PRIMARY KEY (dep, key)
+);
+
+CREATE FUNCTION put_logs(d bigint[], k smallint[], r text[], h text[], l text[], m text[]) RETURNS void LANGUAGE plpgsql AS $$
+DECLARE
+  g record;
+  top bigint;
+  have bigint;
+  much bigint;
+  cut bigint;
+  t bigint := clock_ns() / 1000;
+BEGIN
+  FOR g IN SELECT x.d AS dep, count(*) AS n, sum(octet_length(x.h) + octet_length(x.l) + 200) AS size FROM unnest(d, h, l) AS x(d, h, l) GROUP BY 1 ORDER BY 1 LOOP
+    INSERT INTO log_heads AS p VALUES (g.dep, t + g.n, g.n, g.size)
+      ON CONFLICT (dep) DO UPDATE SET last = greatest(p.last, t) + g.n, rows = p.rows + g.n, size = p.size + g.size
+      RETURNING last, rows, size INTO top, have, much;
+    INSERT INTO fnlogs SELECT g.dep, top - g.n + row_number() OVER (ORDER BY x.o), x.k, x.r, x.h, x.l, x.m FROM unnest(d, k, r, h, l, m) WITH ORDINALITY AS x(d, k, r, h, l, m, o) WHERE x.d = g.dep AND (x.k >= 0 OR EXISTS (SELECT 1 FROM sinks s WHERE s.dep = g.dep));
+    IF have > 3000 OR much > 64000000 THEN
+      SELECT w.seq INTO cut FROM (SELECT f.seq, row_number() OVER (ORDER BY f.seq DESC) AS n, sum(octet_length(f.head) + octet_length(f.lines) + 200) OVER (ORDER BY f.seq DESC) AS s FROM fnlogs f WHERE f.dep = g.dep) w WHERE w.n > 1500 OR w.s > 32000000 ORDER BY w.seq DESC LIMIT 1;
+      -- A log stream that is behind gets some time to catch up.
+      cut := least(cut, (SELECT CASE WHEN have > 12000 OR much > 128000000 THEN NULL ELSE min(s.seq) END FROM sinks s WHERE s.dep = g.dep AND s.seq > 0));
+      DELETE FROM fnlogs f WHERE f.dep = g.dep AND f.seq <= cut;
+      UPDATE log_heads p SET (rows, size) = (SELECT count(*), coalesce(sum(octet_length(f.head) + octet_length(f.lines) + 200), 0) FROM fnlogs f WHERE f.dep = g.dep) WHERE p.dep = g.dep;
+    END IF;
+  END LOOP;
+END $$;
+
+-- What the metrics are made of, by minute. A node writes its own rows and no others.
+CREATE UNLOGGED TABLE stats (
+  dep    bigint NOT NULL,
+  what   text   NOT NULL,
+  name   text   NOT NULL,
+  minute bigint NOT NULL,
+  node   text   NOT NULL,
+  n      bigint NOT NULL,
+  more   text   NOT NULL,
+  PRIMARY KEY (dep, what, name, minute, node)
+);
+CREATE INDEX stats_old ON stats (minute);
+
+-- Log streams, one row for each that has something to do: which node sends, until when, and when it is due
+-- again, all in nanoseconds of this server's clock.
+CREATE TABLE sinks (
+  dep         bigint NOT NULL,
+  id          text   NOT NULL,
+  due         bigint NOT NULL,
+  lease_until bigint NOT NULL DEFAULT 0,
+  holder      text   NOT NULL DEFAULT '',
+  -- How far everything was sent: the row of `fnlogs`, how many events of the next one, and the entry of the
+  -- audit log. A `seq` of 0 means that the stream has not begun.
+  seq         bigint NOT NULL DEFAULT 0,
+  skip        bigint NOT NULL DEFAULT 0,
+  audit_ts    bigint NOT NULL DEFAULT 0,
+  audit_key   bytea  NOT NULL DEFAULT '',
+  -- Failures in a row, and when it was first asked whether the service listens.
+  tries       bigint NOT NULL DEFAULT 0,
+  began       bigint NOT NULL DEFAULT 0,
+  -- Bytes sent since the state of the deployment was told last, when that was, and what it was.
+  egress      bigint NOT NULL DEFAULT 0,
+  told_at     bigint NOT NULL DEFAULT 0,
+  told        text   NOT NULL DEFAULT '',
+  PRIMARY KEY (dep, id)
+);
+CREATE INDEX sinks_due ON sinks (due);
+
+-- What deployments have used, by day (since 1970, UTC). All nodes add to the same row.
+CREATE TABLE usage (
+  dep         bigint NOT NULL,
+  day         bigint NOT NULL,
+  calls       bigint NOT NULL,
+  io          bigint NOT NULL,
+  egress      bigint NOT NULL,
+  function_ms bigint NOT NULL,
+  action_ms   bigint NOT NULL,
+  cpu_ms      bigint NOT NULL,
+  PRIMARY KEY (dep, day)
+) WITH (fillfactor = 50);
+CREATE INDEX usage_old ON usage (day);
+
+-- Deployments with usage limits, and when each is compared with them again. `told` is what the audit log
+-- knows already: by the ID of a limit, since when it counts and how high it was.
+CREATE TABLE limited (
+  dep  bigint PRIMARY KEY,
+  due  bigint NOT NULL,
+  told text   NOT NULL DEFAULT '{}'
+);
+CREATE INDEX limited_due ON limited (due);

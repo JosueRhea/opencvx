@@ -3,7 +3,9 @@ namespace blod.deploy
 
 const KEY_SHAPE: str = "{adminKey:s}"
 const WAIT_SHAPE: str = "{adminKey:s,schemaChange:{allocatedComponentIds:*,schemaIds:*,indexDiffs:*?},timeoutMs:n?,dryRun:b?}"
-const FINISH_SHAPE: str = "{adminKey:s,startPush:{environmentVariables:*,externalDepsId:*?,componentDefinitionPackages:*,appAuth:*,analysis:*,app:*,schemaChange:{allocatedComponentIds:*,schemaIds:*}},dryRun:b?}"
+/// How long the note of a push may be.
+const MAX_MESSAGE: u64 = 1024
+const FINISH_SHAPE: str = "{adminKey:s,startPush:{environmentVariables:*,externalDepsId:*?,componentDefinitionPackages:*,appAuth:*,analysis:*,app:*,schemaChange:{allocatedComponentIds:*,schemaIds:*}},dryRun:b?,message:s?}"
 const COMPLETED_SHAPE: str = "{adminKey:s,spans:[*]}"
 const URL_SHAPE: str = "{requestDestination:=convexCloud|convexSite;,url:s?}"
 const DEFAULT_WAIT_MS: f64 = 10000.0
@@ -41,9 +43,12 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: bl
                     let limit = match at(b, ["timeoutMs"]) { .Num(n) => n, _ => DEFAULT_WAIT_MS }
                     wait_for(mut k, mut c, dep, at(b, ["schemaChange", "schemaIds"]), std.num.max(std.num.min(limit, MAX_WAIT_MS.to_f64()), 0.0).to_u64())?
                 }
-                "/api/deploy2/finish_push" => try { finish_push(mut k, mut c, home, dep, at(b, ["startPush"]), blod.store.flag_of(b, "dryRun"))? } catch {
-                    blod.ApiError { status, code, message } => fail while_pushing(blod.ApiError { status, code, message })
-                    _ => ?
+                "/api/deploy2/finish_push" => {
+                    if text(b, "message").len() > MAX_MESSAGE { fail bad("PushMessageTooLong", "Push messages can be at most $MAX_MESSAGE bytes long") }
+                    try { finish_push(mut k, mut c, home, dep, at(b, ["startPush"]), blod.store.flag_of(b, "dryRun"), at(b, ["message"]))? } catch {
+                        blod.ApiError { status, code, message } => fail while_pushing(blod.ApiError { status, code, message })
+                        _ => ?
+                    }
                 }
                 _ => .Null
             }

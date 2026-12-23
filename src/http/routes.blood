@@ -45,7 +45,7 @@ priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DE
 priv fn callback(move path: str, slow: bool) -> Route { api(path, "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", .Small, slow) }
 
 /// The first that fits counts.
-const ROUTES: [Route; 112] = [
+const ROUTES: [Route; 143] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -157,6 +157,38 @@ const ROUTES: [Route; 112] = [
     api("/api/streaming_import/apply_fivetran_operations", "POST", .Large, true)
     api("/api/streaming_import/fivetran_create_table", "POST", .Large, true)
     api("/api/streaming_import/fivetran_truncate_table", "POST", .Large, true)
+    // ops
+    api("/api/stream_function_logs", "GET,HEAD", .None, false)
+    api("/api/stream_udf_execution", "GET,HEAD", .None, false)
+    api("/api/recent_errors", "GET,HEAD", .None, false)
+    api("/api/app_metrics/stream_function_logs", "GET,HEAD", .None, false)
+    api("/api/app_metrics/stream_udf_execution", "GET,HEAD", .None, false)
+    api("/api/app_metrics/udf_rate", "GET,HEAD", .None, false)
+    api("/api/app_metrics/cache_hit_percentage", "GET,HEAD", .None, false)
+    api("/api/app_metrics/cache_hit_percentage_top_k", "GET,HEAD", .None, false)
+    api("/api/app_metrics/failure_percentage_top_k", "GET,HEAD", .None, false)
+    api("/api/app_metrics/function_call_count_top_k", "GET,HEAD", .None, false)
+    api("/api/app_metrics/subscription_invalidations_top_k", "GET,HEAD", .None, false)
+    api("/api/app_metrics/latency_percentiles", "GET,HEAD", .None, false)
+    api("/api/app_metrics/table_rate", "GET,HEAD", .None, false)
+    api("/api/app_metrics/scheduled_job_lag", "GET,HEAD", .None, false)
+    api("/api/app_metrics/function_concurrency", "GET,HEAD", .None, false)
+    api("/api/app_metrics/active_subscriptions", "GET,HEAD", .None, false)
+    api("/api/v1/list_audit_log_events", "GET,HEAD", .None, false)
+    api("/api/v1/get_current_usage", "GET,HEAD", .None, false)
+    api("/api/v1/list_usage_limits", "GET,HEAD", .None, false)
+    api("/api/v1/create_usage_limit", "POST", .Large, false)
+    api("/api/v1/update_usage_limit/{}", "POST", .Large, false)
+    api("/api/v1/delete_usage_limit/{}", "POST", .None, false)
+    api("/api/v1/integrations", "GET,HEAD,POST", .Large, false)
+    api("/api/v1/integrations/{}", "GET,HEAD,DELETE,PATCH", .Large, false)
+    api("/api/v1/integrations/{}/rotate_webhook_secret", "POST", .None, false)
+    api("/api/v1/list_log_streams", "GET,HEAD", .None, false)
+    api("/api/v1/get_log_stream/{}", "GET,HEAD", .None, false)
+    api("/api/v1/create_log_stream", "POST", .Large, false)
+    api("/api/v1/update_log_stream/{}", "POST", .Large, false)
+    api("/api/v1/delete_log_stream/{}", "POST", .None, false)
+    api("/api/v1/rotate_webhook_secret/{}", "POST", .None, false)
     // Everything that is not below /api.
     api("/", "GET,HEAD", .None, false)
     api("/api/check_admin_key", "GET,HEAD", .None, false)
@@ -190,8 +222,20 @@ priv fn fits(pattern: str, path: str) -> bool {
     end > at && fits(pattern[at + 2..].clone(), path[end..].clone())
 }
 
+/// `/api/v1/name` of `/api/v1/name/whatever`.
+pub fn stem(path: str) -> str {
+    let at = 0u64
+    let n = 0u64
+    for b in std.bytes.of_str(path) {
+        if b == '/' { n += 1 }
+        if n == 4 { break }
+        at += 1
+    }
+    path[0..at].clone()
+}
+
 /// The decoded segment number `i` of a path.
-priv fn segment(path: str, i: u64) -> str {
+pub fn segment(path: str, i: u64) -> str {
     let at = 0u64
     for p in path.split("/") {
         // The first piece is the nothing before the first slash.

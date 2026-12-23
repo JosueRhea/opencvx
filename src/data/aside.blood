@@ -49,6 +49,11 @@ pub fn Tx.page_up(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table
     page_of(mut tx, meta, mut c, asked(range_scan(table, index, range, order), []), a, MAX_SHOWN_ROWS, MAX_SHOWN_BYTES)?
 }
 
+/// The same with filters.
+pub fn Tx.page_filtered(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str, index: str, range: [blod.Val], filters: [blod.Val], order: str, a: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    page_of(mut tx, meta, mut c, asked(range_scan(table, index, range, order), filters), a, MAX_SHOWN_ROWS, MAX_SHOWN_BYTES)?
+}
+
 priv fn range_scan(table: str, index: str, range: [blod.Val], order: str) -> blod.Val {
     record([("type", .Str("IndexRange")), ("indexName", .Str("$table.$index")), ("range", .List(range.to_vec())), ("order", .Str(order.clone()))])
 }

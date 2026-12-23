@@ -5,7 +5,11 @@ namespace blod.exec
 priv fn refusal(text: str) -> blod.UdfError { blod.UdfError { message: text.clone(), data: .None } }
 
 /// Starts the transaction of `call` at snapshot `begin`.
-priv fn new_tx(call: blod.Call, begin: u64, now: f64) -> blod.data.Tx { blod.data.Tx.new(call.dep, begin, call.component, now, call.kind, call.journal) }
+priv fn new_tx(call: blod.Call, begin: u64, now: f64) -> blod.data.Tx {
+    let tx = blod.data.Tx.new(call.dep, begin, call.component, now, call.kind, call.journal)
+    if call.kind is .Mutation && call.path.starts_with("_system/") { tx.by = .Admin { from: call.from.clone() } }
+    tx
+}
 
 /// The index entries that the finished transaction writes.
 priv fn close_tx(mut tx: blod.data.Tx, meta: blod.store.Meta) -> Vec<blod.store.Entry> { tx.finish(meta) }
@@ -54,7 +58,12 @@ priv fn schedule_in_action(mut k: Caches, mut c: blod.store.Db, call: blod.Call,
 }
 
 /// Lines at the end of a mutation's log about what it nearly used up.
-priv fn warn(mut logs: Vec<str>, tx: blod.data.Tx) { for w in blod.sched.warnings(tx.usage) { push_log(mut logs, w, MAX_LOG_LINES) } }
+priv fn warn(mut ran: Ran, tx: blod.data.Tx) needs { std.sys.Clock } {
+    for w in blod.sched.warnings(tx.usage) {
+        push_log(mut ran.logs, w, MAX_LOG_LINES)
+        if ran.lines.len() < MAX_LOG_LINES { ran.lines.push(own_line("WARN", w["[WARN] ".len()..].clone())) }
+    }
+}
 
 /// JSON with doubles as the reference writes them: `7.0`.
 pub fn float_json(v: blod.Val) -> str {
@@ -157,7 +166,7 @@ priv fn check_address(args: blod.Val, what: str) fails { blod.UdfError } { blod.
 priv fn environment(meta: blod.store.Meta, component: str) -> str { blod.deploy.environment(meta, component).json() }
 
 /// Why the deployment runs nothing at the moment, or `None`.
-priv fn standstill(meta: blod.store.Meta) -> Option<str> { if blod.deploy.is_paused(meta) { .Some(blod.deploy.PAUSED) } else { .None } }
+priv fn standstill(meta: blod.store.Meta) -> Option<str> { if blod.ops.is_disabled(meta) { .Some(blod.ops.DISABLED) } else if blod.deploy.is_paused(meta) { .Some(blod.deploy.PAUSED) } else { .None } }
 
 /// Runs a function that comes with the server.
 priv fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> Result<str, blod.UdfError> needs { Env } fails { blod.StoreError } {
@@ -186,15 +195,18 @@ pub fn http_action(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, dep: u64,
     let method = if r.method == "HEAD" { "GET" } else { r.method.clone() }
     let path = match (try std.url.parse(r.url)) { .Ok(u) => u.path.clone(), .Err(_) => "/" }
     let meta = current_meta(mut k, mut c, dep)?
+    let (began, entered) = (std.time.wall_ns(), std.sys.Clock.now())
     if standstill(meta) is .Some(why) { site_failure(hub, r.conn, r.request_id, refused(why)); return }
     if blod.deploy.route_http(meta, method, path) is .Some(found) {
         let (component, route) = found
         if !has_route(meta, component, method, route) {
             site_text(hub, r.conn, 404, "No matching routes found")
+            // The reference finds this out in JavaScript, so there it is a run like any other.
+            tell_of(mut k.notes, .Some(blod.ops.Note { dep, udf: .HttpAction, component, shown: "$method $path", name: blod.ops.route_name(component, "$method $path"), by: "HttpEndpoint", request: r.request_id.clone(), began, took: std.sys.Clock.now() - entered, user: .Some(std.sys.Clock.now() - entered), ran: true, status: 404 }))
             return
         }
         let body: Vec<u8> = match r.body { .Some(b) => b.clone(), .None => [] }
-        let call = blod.Call { dep, component, path: "http.js:default", kind: .HttpAction, args: .Null, caller: blod.auth.across(r.caller, component, component), request_id: r.request_id.clone(), allow_internal: true, journal: .None, from: r.from.clone() }
+        let call = blod.Call { dep, component, path: "http.js:default", kind: .HttpAction, args: .Null, caller: blod.auth.across(r.caller, component, component), request_id: r.request_id.clone(), allow_internal: true, journal: .None, from: r.from.clone(), via: blod.Via { by: "HttpEndpoint", asked: "$method $path", route: "$method ${route_of(meta, component, method, route)}" } }
         begin(hub, mut k, mut c, call, .Site(r.conn), 0, request_fields(r, route), body)?
     } else {
         site_text(hub, r.conn, 404, "This Convex deployment does not have HTTP actions enabled.")
@@ -211,6 +223,21 @@ priv fn has_route(meta: blod.store.Meta, component: str, method: str, path: str)
         }
         .None => false
     } })
+}
+
+/// The path of the route that takes `path`, which ends in `*` if it takes everything below.
+priv fn route_of(meta: blod.store.Meta, component: str, method: str, path: str) -> str {
+    let best = ""
+    let .Some(c) = meta.raw_component(component) else { return path.clone() }
+    let .Some(.List(routes)) = c.field("httpRoutes") else { return path.clone() }
+    for x in routes {
+        let .Some(r) = x.field("route") else { continue }
+        let p = blod.store.text_of(r, "path")
+        if blod.store.text_of(r, "method") != method { continue }
+        if p == path { return p }
+        if p.ends_with("*") && path.starts_with(p[0..p.len() - 1]) && p.len() > best.len() { best = p }
+    }
+    if best == "" { path.clone() } else { best }
 }
 
 priv fn site_text(hub: blod.Hub, conn: u64, status: u16, text: str) {

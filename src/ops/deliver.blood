@@ -1,0 +1,423 @@
+/// Sends log streams. For each one there is a row in `sinks`. It says when there is something to do, which
+/// node does it and until when, and how far everything has been sent. A node that dies leaves a row whose
+/// lease runs out, and another node sends the same events again: an event may come twice, but none is lost
+/// as long as it is kept in the log. One thread of each node has many requests on their way at a time.
+namespace blod.ops
+
+const LOOK_MS: i64 = 250
+const FLYING_MS: i64 = 20
+/// How many requests of one node are on their way.
+const MAX_FLIGHTS: u64 = 64
+/// How long a request may take. A lease is longer, so that nobody else sends the same in the meantime.
+const PATIENCE_NS: u64 = 30_000_000_000
+const LEASE_NS: u64 = 60_000_000_000
+/// How long a service has to show that it listens.
+const CHECK_NS: u64 = 15_000_000_000
+/// Events are collected for so long.
+const REST_NS: u64 = 5_000_000_000
+/// A change is committed long before this, and if its node dies, the stream begins this much later.
+const LATER: u64 = 30_000_000_000
+const MAX_TRIES: u64 = 6
+const MAX_PAUSE: u64 = 60_000_000_000
+/// The state of the deployment is told once in this time.
+const STATE_NS: u64 = 60_000_000_000
+const PAGES: u64 = 10
+/// An entry of the audit log becomes visible this much after its time of creation at the latest.
+const SLOWEST_MS: f64 = 600_000.0
+const MAX_REPLY: u64 = 1_000_000
+
+/// How far a log stream has been sent.
+priv struct Place {
+    /// The last row of `fnlogs`, and how many events of the next one.
+    seq: u64
+    skip: u64
+    /// The last entry of the audit log.
+    ts: u64
+    key: Vec<u8>
+}
+
+/// A row of `sinks` that this node has taken.
+struct Claim {
+    dep: u64
+    id: str
+    /// The end of the lease, which also shows whether it is still ours.
+    lease: u64
+    place: Place
+    tries: u64
+    /// When the service was first asked whether it listens.
+    began: u64
+    /// Bytes sent since the state was told last, when that was, and what it was.
+    egress: u64
+    told_at: u64
+    told: str
+}
+
+fn Claim.now(x: Claim) -> u64 { x.lease - LEASE_NS }
+
+/// A request on its way.
+priv struct Flight {
+    claim: Claim
+    config: blod.Val
+    request: i64
+    url: str
+    size: u64
+    until: u64
+    /// It only asks whether the service listens.
+    check: bool
+    /// Where the stream is when the request has succeeded, and whether there is more to send.
+    next: Place
+    more: bool
+    told_at: u64
+    told: str
+}
+
+/// Does what is due, for any deployment, until the node stops.
+pub fn attend(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
+    let k = blod.exec.Caches.new()
+    let node = std.enc.hex_str(std.sys.Random.bytes(8) ?? [0u8])
+    let flights: Vec<Flight> = []
+    let looked = 0u64
+    while !hub.stopping.load(.SeqCst) {
+        let busy = false
+        let failed: Option<blod.StoreError> = try {
+            let (still, landed) = sort_out(move std.mem.replace(mut flights, []))
+            flights = still
+            // What goes wrong for one stream is left to its lease, so that the others go on.
+            for x in landed { if (try conclude(mut k, mut c, node, x.0, x.1)) is .Err(e) { complain(x.0.claim, e) } }
+            busy = landed.len() > 0
+            let now = std.sys.Clock.now()
+            if busy || now - looked >= LOOK_MS.to_u64() * 1_000_000 {
+                looked = now
+                if compare_due(mut k, mut c)? { looked = 0 }
+                for x in claim(mut c, node, MAX_FLIGHTS - std.num.min(flights.len(), MAX_FLIGHTS))? {
+                    looked = 0
+                    match (try begin(mut k, mut c, node, x)) {
+                        .Ok(f) => if f is .Some(f) { flights.push(f) }
+                        .Err(e) => complain(x, e)
+                    }
+                }
+            }
+            .None
+        } catch { e => .Some(e) }
+        if failed is .Some(e) {
+            std.sys.Stdio.eprintln("blod: log streams and usage limits: ${e.why}")
+            std.sys.Clock.sleep(std.time.millis(LOOK_MS))
+        } else if flights.len() > 0 { std.sys.Clock.sleep(std.time.millis(FLYING_MS)) } else if looked != 0 { std.sys.Clock.sleep(std.time.millis(LOOK_MS)) }
+    }
+    for f in flights { blod.exec.Jsx.get_close(f.request) }
+    // Others need not wait for the leases of a node that stops in peace.
+    if (try blod.store.query(mut c, "UPDATE sinks SET lease_until = 0 WHERE holder = $$1", [pg.Param.text(node)])) is .Err(e) { std.sys.Stdio.eprintln("blod: log streams: ${e.why}") }
+}
+
+priv fn complain(x: Claim, e: blod.StoreError) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("blod: a log stream of deployment ${x.dep}: ${e.why}") }
+
+/// Has a log stream looked after from `delay` nanoseconds from now on at the latest.
+priv fn announce(mut c: blod.store.Db, dep: u64, id: str, delay: u64) needs { blod.store.Io } fails { blod.StoreError } {
+    let _ = blod.store.query(mut c, "INSERT INTO sinks AS s (dep, id, due) VALUES ($$1, $$2, clock_ns() + $$3) ON CONFLICT (dep, id) DO UPDATE SET due = least(s.due, excluded.due), tries = 0, began = 0", [blod.store.int(dep), pg.Param.text(id), blod.store.int(delay)])?
+}
+
+const CLAIM: str = "UPDATE sinks s SET lease_until = clock_ns() + $$2, holder = $$1 FROM (SELECT dep, id FROM sinks WHERE due <= clock_ns() AND lease_until <= clock_ns() ORDER BY due LIMIT $$3 FOR UPDATE SKIP LOCKED) x WHERE s.dep = x.dep AND s.id = x.id RETURNING s.dep, s.id, s.lease_until, s.seq, s.skip, s.audit_ts, s.audit_key, s.tries, s.began, s.egress, s.told_at, s.told"
+
+priv fn claim(mut c: blod.store.Db, node: str, most: u64) -> Vec<Claim> needs { blod.store.Io } fails { blod.StoreError } {
+    if most == 0 { return [] }
+    let r = blod.store.query(mut c, CLAIM, [pg.Param.text(node), blod.store.int(LEASE_NS), blod.store.int(most)])?
+    let out: Vec<Claim> = []
+    for i in 0..r.rows.len() {
+        out.push(Claim {
+            dep: blod.store.num(r, i, 0), id: blod.store.cell(r, i, 1), lease: blod.store.num(r, i, 2)
+            place: Place { seq: blod.store.num(r, i, 3), skip: blod.store.num(r, i, 4), ts: blod.store.num(r, i, 5), key: blod.store.bytes_of(r, i, 6) }
+            tries: blod.store.num(r, i, 7), began: blod.store.num(r, i, 8), egress: blod.store.num(r, i, 9), told_at: blod.store.num(r, i, 10), told: blod.store.cell(r, i, 11)
+        })
+    }
+    out
+}
+
+/// Every change of a taken row is for its holder only: whoever was too slow finds that it is not theirs.
+const OURS: str = "dep = $$1 AND id = $$2 AND holder = $$3 AND lease_until = $$4"
+
+fn Claim.keys(x: Claim, node: str) -> Vec<pg.Param> { [blod.store.int(x.dep), pg.Param.text(x.id), pg.Param.text(node), blod.store.int(x.lease)] }
+
+/// Nothing is left to do for this stream.
+fn Claim.drop_it(x: Claim, mut c: blod.store.Db, node: str) needs { blod.store.Io } fails { blod.StoreError } {
+    let _ = blod.store.query(mut c, "DELETE FROM sinks WHERE $OURS", x.keys(node))?
+}
+
+/// Gives the row back. It is due again after `delay` nanoseconds, or when somebody has announced a change.
+fn Claim.put_back(x: Claim, mut c: blod.store.Db, node: str, delay: u64) needs { blod.store.Io } fails { blod.StoreError } {
+    let params = x.keys(node)
+    for p in [
+        blod.store.int(x.place.seq), blod.store.int(x.place.skip), blod.store.int(x.place.ts), blod.store.bytea(x.place.key), blod.store.int(x.tries), blod.store.int(x.began), blod.store.int(x.egress)
+        blod.store.int(x.told_at), pg.Param.text(x.told), blod.store.int(delay)
+    ] { params.push(p.clone()) }
+    let _ = blod.store.query(mut c, "UPDATE sinks SET lease_until = 0, holder = '', seq = $$5, skip = $$6, audit_ts = $$7, audit_key = $$8, tries = $$9, began = $$10, egress = $$11, told_at = $$12, told = $$13, due = clock_ns() + $$14 WHERE $OURS", params)?
+}
+
+/// Starts what a claimed stream needs.
+priv fn begin(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, taken: Claim) -> Option<Flight> needs { blod.exec.Env } fails { blod.StoreError } {
+    let x = taken.clone()
+    let named = blod.store.query(mut c, "SELECT name FROM deployments WHERE id = $$1", [blod.store.int(x.dep)])?
+    if named.rows.len() == 0 {
+        x.drop_it(mut c, node)?
+        return .None
+    }
+    let t = Turn.begin(mut k, mut c, x.dep)?
+    let doc: Option<blod.Val> = match blod.DocId.decode(x.id) { .Some(id) => t.read(mut c, id)?, .None => .None }
+    let .Some(doc) = doc else {
+        x.drop_it(mut c, node)?
+        return .None
+    }
+    let version = match t.meta.raw_component("") { .Some(root) => blod.store.text_of(root, "serverVersion"), .None => "" }
+    let from = Sender { name: blod.store.cell(named, 0, 0), version: if version == "" { "unknown" } else { version } }
+    let config = config_of(doc)
+    let sort = blod.store.text_of(config, "type")
+    let ms = x.now() / 1_000_000
+    match blod.store.text_of(part(doc, "status"), "type") {
+        "pending" => {
+            // Whether an export or Sentry listens shows only when there is something to send.
+            if sort == "s3Export" || sort == "sentry" {
+                settle(mut k, mut c, node, x, config, .None)?
+                return .None
+            }
+            if x.began == 0 { x.began = x.now() }
+            let spent = x.now().saturating_sub(x.began)
+            if spent >= CHECK_NS {
+                settle(mut k, mut c, node, x, config, .Some("Timed out verifying the log stream endpoint"))?
+                return .None
+            }
+            let post = check_post(config, from, ms)
+            .Some(send(x, config, post, CHECK_NS - spent, true, x.place, false))
+        }
+        "active" if sort != "s3Export" => {
+            let b = collect(mut c, t.meta, x, config, t.tx.txn.begin)?
+            if b.events.len() == 0 {
+                x.place = b.next
+                x.told_at = b.told_at
+                x.told = b.told
+                x.put_back(mut c, node, if b.more { 0 } else { REST_NS })?
+                return .None
+            }
+            let post = post_of(config, from, b.events, ms)
+            let f = send(x, config, post, PATIENCE_NS, false, b.next, b.more)
+            f.told_at = b.told_at
+            f.told = b.told
+            .Some(f)
+        }
+        _ => {
+            x.drop_it(mut c, node)?
+            .None
+        }
+    }
+}
+
+priv fn send(x: Claim, config: blod.Val, post: Post, patience: u64, check: bool, next: Place, more: bool) -> Flight needs { blod.exec.Jsx, std.sys.Clock } {
+    let request = blod.exec.Jsx.send_open(std.bytes.of_str(post.url), std.bytes.of_str(std.text.join(post.headers, "\n")), std.bytes.of_str(post.body), MAX_REPLY)
+    Flight { claim: x.clone(), config: config.clone(), request, url: post.url.clone(), size: post.body.len(), until: std.sys.Clock.now() + patience, check, next: next.clone(), more, told_at: x.told_at, told: x.told.clone() }
+}
+
+/// How a request has ended.
+@derive(Copy)
+priv enum Landing { Status { code: u64 }, Nothing, Late }
+
+/// Separates the requests that are still on their way from those that have ended.
+priv fn sort_out(move flights: Vec<Flight>) -> (Vec<Flight>, Vec<(Flight, Landing)>) needs { blod.exec.Jsx, std.sys.Clock } {
+    let (still, landed): (Vec<Flight>, Vec<(Flight, Landing)>) = ([], [])
+    let now = std.sys.Clock.now()
+    for f in move flights {
+        let state = blod.exec.Jsx.get_poll(f.request)
+        if state == 0 && now < f.until {
+            still.push(f)
+            continue
+        }
+        // The body does not matter, not even if it breaks off.
+        let head: Vec<u8> = Vec.filled(blod.exec.Jsx.get_len(f.request, 0), 0u8)
+        blod.exec.Jsx.get_copy(f.request, 0, mut head)
+        blod.exec.Jsx.get_close(f.request)
+        let code: Option<u64> = (try std.num.parse_u64(std.text.from_utf8_lossy(head).split("\n").get_cloned(0) ?? "")).ok()
+        landed.push((f, match code { .Some(code) => .Status { code }, .None => if state == 0 { .Late } else { .Nothing } }))
+    }
+    (still, landed)
+}
+
+/// Draws the consequences of how a request has ended.
+priv fn conclude(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, f: Flight, how: Landing) needs { blod.exec.Env } fails { blod.StoreError } {
+    let x = f.claim.clone()
+    let sort = blod.store.text_of(f.config, "type")
+    let manner = manner_of(sort)
+    let again = match how { .Status { code } => code >= 500 || code == 408 || code == 421 || code == 425 || code == 429, _ => true }
+    let good = how is .Status { code } && code < 400
+    if f.check {
+        if good { return settle(mut k, mut c, node, x, f.config, .None)? }
+        x.tries += 1
+        if again && !(how is .Late) && x.tries < manner.checks { return x.put_back(mut c, node, pause_after(manner, x.tries))? }
+        let last = match how {
+            .Status { code } => if again { "endpoint returned $code ${blod.auth.reason_of(code)}" } else { "endpoint rejected the request with $code ${blod.auth.reason_of(code)}" }
+            _ => "error sending request for url (${f.url})"
+        }
+        let why = if how is .Late { "Timed out verifying the log stream endpoint" } else if sort.starts_with("postHog") { "Failed to verify PostHog project token: $last" } else if again { "gave up after ${x.tries} attempts, last failure: $last" } else { last }
+        return settle(mut k, mut c, node, x, f.config, .Some(why))?
+    }
+    x.egress += f.size
+    if again && x.tries + 1 < MAX_TRIES {
+        x.tries += 1
+        return x.put_back(mut c, node, pause_after(manner, x.tries))?
+    }
+    // Sent, or refused so often or so firmly that the stream goes on without it.
+    if !good { std.sys.Stdio.eprintln("blod: a log stream ($sort) of deployment ${x.dep} did not take a batch") }
+    x.place = f.next.clone()
+    if f.told_at != x.told_at { x.egress = f.size }
+    x.tries = 0
+    x.told_at = f.told_at
+    x.told = f.told.clone()
+    x.put_back(mut c, node, if f.more { 0 } else { REST_NS })?
+}
+
+/// The pause after so many failures: between half and all of it, so that streams do not come all at once.
+priv fn pause_after(m: Manner, tries: u64) -> u64 needs { std.sys.Random } {
+    let whole = std.num.min(m.pause << std.num.min(tries.saturating_sub(1), 10), MAX_PAUSE)
+    let die = (std.sys.Random.bytes(1) ?? [0u8]).get(0) ?? 0
+    whole / 2 + whole / 512 * die.to_u64()
+}
+
+/// Notes whether a service listens, unless its configuration is another one by now.
+priv fn settle(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, taken: Claim, config: blod.Val, trouble: Option<str>) needs { blod.exec.Env } fails { blod.StoreError } {
+    let x = taken.clone()
+    x.tries = 0
+    x.began = 0
+    for tries in 0..MAX_TURNS {
+        let t = Turn.begin(mut k, mut c, x.dep)?
+        let .Some(id) = blod.DocId.decode(x.id) else { return x.drop_it(mut c, node)? }
+        let .Some(doc) = t.read(mut c, id)? else { return x.drop_it(mut c, node)? }
+        // Whoever has changed it has made it due again.
+        if config_of(doc) != config || blod.store.text_of(part(doc, "status"), "type") != "pending" { return x.put_back(mut c, node, 0)? }
+        let doc = bare(doc)
+        doc.set("status", .Some(match trouble { .Some(why) => map_of([("type", .Str("failed")), ("reason", .Str(why.clone()))]), .None => map_of([("type", .Str("active"))]) }))
+        if trouble is .None && x.place.seq == 0 {
+            // What happens from now on is sent. This is written down first: once the stream is active, people rely on it.
+            let last = blod.store.query(mut c, "SELECT coalesce((SELECT last FROM log_heads WHERE dep = $$1), clock_ns() / 1000)", [blod.store.int(x.dep)])?
+            x.place = Place { seq: blod.store.num(last, 0, 0), skip: 0, ts: t.tx.txn.begin, key: [] }
+            x.told_at = x.now()
+            let params = x.keys(node)
+            for n in [x.place.seq, x.place.ts, x.told_at] { params.push(blod.store.int(n)) }
+            let kept = blod.store.query(mut c, "UPDATE sinks SET seq = $$5, audit_ts = $$6, told_at = $$7 WHERE $OURS RETURNING 1", params)?
+            if kept.rows.len() == 0 { return }
+        }
+        t.write(mut c, id, .Some(doc))?
+        if !t.commit(mut c, tries)? { continue }
+        return if trouble is .Some(_) { x.drop_it(mut c, node)? } else { x.put_back(mut c, node, 0)? }
+    }
+    fail too_busy()
+}
+
+// ---- Collecting ----------------------------------------------------------------------------------
+
+priv struct Batch { events: Vec<Told>, next: Place, more: bool, told_at: u64, told: str }
+
+/// Rows after a place, as many as one can hold at a time and at least one.
+const ROWS_AFTER: str = "SELECT seq, kind, head, lines, more FROM (SELECT *, row_number() OVER w AS n, sum(octet_length(head) + octet_length(lines)) OVER w AS size FROM (SELECT * FROM fnlogs WHERE dep = $$1 AND seq > $$2 ORDER BY seq LIMIT 500) x WINDOW w AS (ORDER BY seq)) y WHERE n = 1 OR size <= 4000000 ORDER BY seq"
+
+/// Collects what comes next in a stream, as much as goes into one request.
+priv fn collect(mut c: blod.store.Db, meta: blod.store.Meta, x: Claim, config: blod.Val, at: u64) -> Batch needs { blod.exec.Env } fails { blod.StoreError } {
+    let manner = manner_of(blod.store.text_of(config, "type"))
+    let wish = wish_of(config)
+    let b = Batch { events: [], next: x.place.clone(), more: false, told_at: x.told_at, told: x.told.clone() }
+    let size = 0u64
+    let pages = 0u64
+    while !b.more {
+        // Rows that hold nothing for this stream are passed over, but not for ever.
+        if pages == PAGES {
+            b.more = true
+            break
+        }
+        pages += 1
+        let r = blod.store.query(mut c, ROWS_AFTER, [blod.store.int(x.dep), blod.store.int(b.next.seq)])?
+        if r.rows.len() == 0 { break }
+        for i in 0..r.rows.len() {
+            let events = events_of(LogRow { kind: blod.store.cell(r, i, 1), head: blod.store.cell(r, i, 2), lines: blod.store.cell(r, i, 3), more: blod.store.cell(r, i, 4) }, wish)
+            for j in b.next.skip..events.len() {
+                let e = events[j].clone()
+                if b.events.len() >= manner.most || (b.events.len() > 0 && size + e.weight() > manner.size) {
+                    b.more = true
+                    break
+                }
+                size += e.weight()
+                b.events.push(e)
+                b.next.skip = j + 1
+            }
+            if b.more { break }
+            b.next.seq = blod.store.num(r, i, 0)
+            b.next.skip = 0
+        }
+    }
+    if wish.has("audit_log") && !b.more { collect_audit(mut c, meta, mut b, manner, mut size, at)? }
+    if !wish.errors && !b.more && x.now() >= x.told_at.saturating_add(STATE_NS) { collect_state(mut c, meta, x, wish, mut b)? }
+    b
+}
+
+/// About what it adds to a request.
+priv fn Told.weight(e: Told) -> u64 {
+    let n = e.body.len() + 500
+    if e.crash is .Some(x) {
+        n += x.message.len() * 2
+        for f in x.frames { n += f.file.len() * 2 + f.name.len() * 2 + 100 }
+        if x.data is .Some(d) { n += d.len() }
+    }
+    n
+}
+
+/// Entries in the order in which they were committed, which is not always that of their creation. The limit
+/// on the time of creation only spares us the index entries of old ones.
+const ENTRIES_AFTER: str = "SELECT i.ts, i.key, d.body FROM (SELECT ts, key, tbl, id FROM idx WHERE dep = $$1 AND ix = $$2 AND key >= $$3 AND ts <= $$4 AND (ts, key) > ($$5, $$6) AND id IS NOT NULL ORDER BY ts, key LIMIT $$7) i JOIN docs d ON d.dep = $$1 AND d.tbl = i.tbl AND d.id = i.id AND d.ts = i.ts ORDER BY i.ts, i.key"
+
+priv fn collect_audit(mut c: blod.store.Db, meta: blod.store.Meta, mut b: Batch, manner: Manner, mut size: u64, at: u64) needs { blod.store.Io } fails { blod.StoreError } {
+    let .Some(t) = table_of(meta, AUDIT) else { return }
+    let i = t.indexes.find_index({ x => x.name == "by_creation_time" }) ?? return
+    let oldest = map_of([("_creationTime", .Num(b.next.ts.to_f64() / 1_000_000.0 - SLOWEST_MS))])
+    let from = std.bytes.Bytes.new()
+    blod.push_key(mut from, oldest.field("_creationTime"))
+    let most = std.num.min(manner.most - b.events.len(), 200)
+    if most == 0 {
+        b.more = true
+        return
+    }
+    let r = blod.store.query(mut c, ENTRIES_AFTER, [blod.store.int(meta.dep), blod.store.int(t.indexes[i].ix.to_u64()), blod.store.bytea(from.into_vec()), blod.store.int(at), blod.store.int(b.next.ts), blod.store.bytea(b.next.key), blod.store.int(most)])?
+    for i in 0..r.rows.len() {
+        let e = audit_event(blod.Val.parse(blod.store.cell(r, i, 2)) ?? .Null)
+        if b.events.len() > 0 && size + e.weight() > manner.size {
+            b.more = true
+            return
+        }
+        size += e.weight()
+        b.events.push(e)
+        b.next.ts = blod.store.num(r, i, 0)
+        b.next.key = blod.store.bytes_of(r, i, 1)
+    }
+    if r.rows.len() == most { b.more = true }
+}
+
+/// Once a minute, what is going on in the deployment.
+priv fn collect_state(mut c: blod.store.Db, meta: blod.store.Meta, x: Claim, wish: Wish, mut b: Batch) needs { blod.store.Io } fails { blod.StoreError } {
+    let ms = x.now() / 1_000_000
+    b.told_at = x.now()
+    let since = (x.now() / MINUTE).saturating_sub(1)
+    // What each node has seen at its busiest, together.
+    let r = blod.store.query(mut c, "SELECT name, sum(n)::bigint FROM (SELECT name, node, max(n) AS n FROM stats WHERE dep = $$1 AND what = 'gauge' AND minute >= $$2 GROUP BY 1, 2) g GROUP BY 1", [blod.store.int(x.dep), blod.store.int(since)])?
+    let seen: Map<str, u64> = Map.new()
+    for i in 0..r.rows.len() { seen.insert(blod.store.cell(r, i, 0), blod.store.num(r, i, 1)) }
+    if wish.has("concurrency_stats") {
+        let fields: Vec<(str, str)> = []
+        for f in [("query", "isolate:Query"), ("mutation", "isolate:Mutation"), ("action", "isolate:Action"), ("node_action", "node"), ("http_action", "isolate:HttpAction")] {
+            fields.push((f.0.clone(), "{\"num_running\":${seen.get_cloned("${f.1}:running") ?? 0},\"num_queued\":${seen.get_cloned("${f.1}:queued") ?? 0}}"))
+        }
+        let e = plain_event("concurrency_stats", ms, fields)
+        let what = std.text.join(fields.map({ f => f.1.clone() }), ",")
+        if what != x.told { b.events.push(e) }
+        b.told = what
+    }
+    let jobs = blod.store.query(mut c, "SELECT coalesce(max(clock_ns() - due), 0)::bigint FROM wakes WHERE dep = $$1 AND pool = 0 AND due < clock_ns()", [blod.store.int(x.dep)])?
+    let lag = blod.store.num(jobs, 0, 0) / 1_000_000_000
+    if lag > 0 && wish.has("scheduled_job_lag") { b.events.push(plain_event("scheduled_job_lag", ms, [("lag_seconds", "$lag")])) }
+    let leased = blod.store.query(mut c, "SELECT count(*) FROM jobs WHERE dep = $$1 AND lease_until > clock_ns()", [blod.store.int(x.dep)])?
+    let running = blod.store.num(leased, 0, 0)
+    if (lag > 0 || running > 0) && wish.has("scheduler_stats") { b.events.push(plain_event("scheduler_stats", ms, [("lag_seconds", "$lag"), ("num_running_jobs", "$running")])) }
+    if x.egress > 0 && wish.has("log_stream_egress") { b.events.push(plain_event("log_stream_egress", ms, [("egress_bytes", "${x.egress}")])) }
+}

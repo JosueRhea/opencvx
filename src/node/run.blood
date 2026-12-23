@@ -33,7 +33,7 @@ pub fn setup_of(meta: blod.store.Meta, component: str, bundle: str, env: str) ->
 pub enum Heard {
     /// Nothing more at the moment.
     Silence
-    Log { line: str }
+    Log { line: blod.Val }
     /// It lacks modules or packages: `feed` sends them.
     Need { what: str }
     Done { m: blod.Val }
@@ -52,7 +52,7 @@ pub fn hear(id: i64) -> Heard needs { blod.exec.Jsx } {
     // The deployment's own process has written most of these.
     let m = blod.Val.parse(std.text.from_utf8_lossy(raw)) ?? .Null
     match blod.store.text_of(m, "t") {
-        "log" => .Log(blod.store.text_of(m, "line"))
+        "log" => .Log(m)
         "need" => .Need(blod.store.text_of(m, "what"))
         "done" => .Done(m)
         "busy" => .Busy

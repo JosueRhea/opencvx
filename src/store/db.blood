@@ -37,6 +37,8 @@ pub linear struct Db {
     priv checks: Vec<u64>
     /// `REPLY_NS`, except in the test of what happens then.
     priv reply_ns: u64
+    /// The bytes ever written by the deployment that `latest` was last asked about.
+    priv wrote: u64 = 0
 }
 
 /// Never waits for the server longer than `reply_ns`. The Postgres package has no such limit.
@@ -264,7 +266,7 @@ priv fn opt_byteas_text(items: [Option<Vec<u8>>]) -> str {
     out.into_str_lossy()
 }
 
-priv fn ints_text(items: [u64]) -> str {
+pub fn ints_text(items: [u64]) -> str {
     let out = std.bytes.Bytes.new()
     out.push_byte('{')
     for i in 0..items.len() {

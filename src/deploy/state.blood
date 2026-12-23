@@ -7,12 +7,12 @@ pub const PAUSED: str = "Cannot run functions while this deployment is paused. R
 pub fn is_paused(meta: blod.store.Meta) -> bool { text(meta.raw, "state") == "paused" }
 
 /// Changes the metadata with `edit` until nobody else was faster.
-priv fn edit_meta(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, key: str, value: blod.Val) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn edit_meta(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, key: str, value: blod.Val, event: blod.ops.Event) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     for _attempt in 0..MAX_ATTEMPTS {
         let (begin, meta) = snapshot(mut k, mut c, dep)?
         let raw = meta.raw.clone()
         raw.set(key, if value is .Null { .None } else { .Some(value.clone()) })
-        if raw == meta.raw || put_meta(mut c, meta, begin, raw, [], [])? is .Some(_) { return }
+        if raw == meta.raw || put_meta(mut c, meta, begin, raw, [], [], [event.clone()])? is .Some(_) { return }
     }
     fail keeps_changing()
 }
@@ -21,7 +21,8 @@ priv fn edit_meta(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, key: 
 pub fn set_paused(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, paused: bool) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let (_, meta) = snapshot(mut k, mut c, dep)?
     if !paused && !is_paused(meta) { fail bad("UnpauseDeploymentFailed", "Deployment is not currently paused.") }
-    edit_meta(mut k, mut c, dep, "state", if paused { js("paused") } else { .Null })?
+    let event = blod.ops.Event.new(k.by, if paused { "pause_deployment" } else { "unpause_deployment" }, [])
+    edit_meta(mut k, mut c, dep, "state", if paused { js("paused") } else { .Null }, event)?
 }
 
 priv fn canonical_urls(meta: blod.store.Meta) -> blod.Val {
@@ -40,7 +41,9 @@ priv fn set_canonical_url(mut k: blod.exec.Caches, mut c: blod.store.Db, home: b
         if !is_set(raw, "origin") { raw.set("origin", .Some(home.clone())) }
         if raw == meta.raw { return }
         refresh_auth(mut k, mut c, meta, mut raw)?
-        if put_meta(mut c, meta, begin, raw, [], [])? is .Some(_) { return }
+        let destination = ("request_destination", at(body, ["requestDestination"]))
+        let event = if is_set(body, "url") { blod.ops.Event.new(k.by, "update_canonical_url", [destination, ("url", at(body, ["url"]))]) } else { blod.ops.Event.new(k.by, "delete_canonical_url", [destination]) }
+        if put_meta(mut c, meta, begin, raw, [], [], [event])? is .Some(_) { return }
     }
     fail keeps_changing()
 }
@@ -61,7 +64,7 @@ priv fn delete_component(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64
         if state != "unmounted" { fail bad("ComponentMustBeUnmounted", "Component must be unmounted before deletion") }
         for x in fields(raw, "components") { if x.key == path || x.key.starts_with("$path/") { components.set(x.key, .None) } }
         raw.set("components", .Some(components))
-        if put_meta(mut c, meta, begin, raw, [], [])? is .Some(_) { return }
+        if put_meta(mut c, meta, begin, raw, [], [], [blod.ops.Event.new(k.by, "delete_component", blod.ops.component_of(meta, path))])? is .Some(_) { return }
     }
     fail keeps_changing()
 }

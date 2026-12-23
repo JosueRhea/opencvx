@@ -82,6 +82,14 @@ struct Act {
     sending: Sending
     /// The request's body, until the action asks for it.
     body: Vec<u8> = []
+    /// For its note: when it began, by the clock on the wall and by this machine's, and its time in JavaScript.
+    began: i64
+    entered: u64
+    user: u64 = 0
+    /// What it has said itself. The lines after the first `told` are not in the log yet.
+    lines: Vec<str> = []
+    told: u64 = 0
+    status: u16 = 0
 }
 
 /// The HTTP answer of an action, on its way to the client.
@@ -132,6 +140,22 @@ pub fn Acts.new() -> Acts { Acts { seats: Map.new(), next: 1 } }
 
 /// How many actions are running here.
 pub fn Acts.len(a: Acts) -> u64 { a.seats.len() }
+
+/// For each deployment, how many of its actions run here, and how many wait for a place.
+pub fn Acts.outstanding(a: Acts) -> Vec<(u64, u64, u64)> {
+    let of: Map<u64, (u64, u64)> = Map.new()
+    a.seats.for_each({ _, s => {
+        let old = of.get_cloned(s.dep) ?? (0, 0)
+        of.insert(s.dep, (old.0 + 1, old.1))
+    } })
+    for p in a.parked {
+        let old = of.get_cloned(p.call.dep) ?? (0, 0)
+        of.insert(p.call.dep, (old.0, old.1 + 1))
+    }
+    let out: Vec<(u64, u64, u64)> = []
+    of.for_each({ dep, n => out.push((dep, n.0, n.1)) })
+    out
+}
 
 /// Whether another action of `dep` could begin here now.
 pub fn has_room(hub: blod.Hub, dep: u64) -> bool needs { Jsx } {
@@ -285,7 +309,14 @@ struct Said {
 }
 
 /// Lets the action run until it waits.
-fn Act.go(mut a: Act, move pokes: Vec<Poke>, late: bool) -> Said needs { Jsx } {
+fn Act.go(mut a: Act, move pokes: Vec<Poke>, late: bool) -> Said needs { Jsx, std.sys.Clock } {
+    let entered = std.sys.Clock.now()
+    let said = a.go_on(pokes, late)
+    a.user += std.sys.Clock.now() - entered
+    said
+}
+
+fn Act.go_on(mut a: Act, move pokes: Vec<Poke>, late: bool) -> Said needs { Jsx, std.sys.Clock } {
     let said = Said {}
     let st = std.mem.replace(mut a.begun, .None) ?? OK
     for p in pokes {
@@ -314,12 +345,18 @@ fn Act.go(mut a: Act, move pokes: Vec<Poke>, late: bool) -> Said needs { Jsx } {
         said.over = ending(ms)
         for m in ms {
             match blod.store.text_of(m, "t") {
-                "log" => push_log(mut a.logs, log_line(m), MAX_ACTION_LOG_LINES)
+                "log" => {
+                    a.write_down(m)
+                }
                 "sys" => if said.over is .None {
                     a.open += 1
                     said.asks.push(Ask { id: blod.store.num_of(m, "id"), op: blod.store.text_of(m, "op"), args: blod.store.text_of(m, "args"), bytes: if m.field("blob") is .Some(_) { blob(a.h, m) } else { [] } })
                 }
-                "head" => a.sending.head = .Some(opening(m))
+                "head" => {
+                    let o = opening(m)
+                    a.status = o.status
+                    a.sending.head = .Some(o)
+                }
                 "part" => a.sending.parts.push_back(blob(a.h, m))
                 "end" => a.sending.ended = true
                 "full" => a.sending.full = true
@@ -334,6 +371,12 @@ fn Act.go(mut a: Act, move pokes: Vec<Poke>, late: bool) -> Said needs { Jsx } {
     }
 }
 
+/// Keeps a line that the action has printed.
+fn Act.write_down(mut a: Act, m: blod.Val) needs { std.sys.Clock } {
+    push_log(mut a.logs, log_line(m), MAX_ACTION_LOG_LINES)
+    if a.lines.len() + 1 < MAX_ACTION_LOG_LINES { a.lines.push(structured(m)) } else if a.lines.len() < MAX_ACTION_LOG_LINES { a.lines.push(own_line("ERROR", overflow(MAX_ACTION_LOG_LINES))) }
+}
+
 /// Takes what an action in Node.js has said since the last time. Its calls do not come this way: they are
 /// requests of its own.
 fn Act.hear(mut a: Act, mut c: blod.store.Db, task: blod.node.Task, late: bool) -> Said needs { Jsx, blod.store.Io, std.sys.Stdio } {
@@ -344,7 +387,7 @@ fn Act.hear(mut a: Act, mut c: blod.store.Db, task: blod.node.Task, late: bool) 
                 if late { said.over = .Some(.Err(Fault { text: "Function execution timed out (maximum duration: ${blod.node.MAX_ACTION_S}s)", ran: true })) }
                 return said
             }
-            .Log(line) => push_log(mut a.logs, line, MAX_ACTION_LOG_LINES)
+            .Log(line) => a.write_down(line)
             .Need(what) => try { blod.node.feed(mut c, task, what, [])? } catch { blod.StoreError { why, .. } => {
                 std.sys.Stdio.eprintln("blod: $why")
                 said.over = .Some(.Err(refused(SERVER_ERROR)))
@@ -381,6 +424,36 @@ fn Act.result(a: Act, meta: blod.store.Meta, over: Result<str, Fault>) -> Ran {
     ran
 }
 
+/// What the action has said since the last time, for the log, which shows it while the action runs.
+priv fn Act.progress(mut a: Act) -> Option<blod.ops.Note> needs { std.sys.Clock } {
+    if a.lines.len() == a.told { return .None }
+    let .Some(n) = plain_note(a.call, Ran { result: .Ok(.Null), lines: a.lines[a.told..].to_vec() }, a.began, std.sys.Clock.now() - a.entered) else { return .None }
+    a.told = a.lines.len()
+    n.progress = true
+    n.node = a.node is .Some(_)
+    if a.call.kind is .HttpAction { n.shown = a.call.via.asked.clone() }
+    .Some(n)
+}
+
+/// How it ended, for the log.
+priv fn Act.end_note(a: Act, ran: Ran) -> Option<blod.ops.Note> needs { std.sys.Clock } {
+    let .Some(n) = plain_note(a.call, ran, a.began, std.sys.Clock.now() - a.entered) else { return .None }
+    n.lines = a.lines.clone()
+    n.user = if a.node is .Some(_) { .None } else { .Some(a.user) }
+    n.ran = true
+    n.node = a.node is .Some(_)
+    n.status = a.status
+    .Some(n)
+}
+
+/// The note of an action that was refused.
+priv fn refused_note(call: blod.Call, e: Fault) -> Option<blod.ops.Note> needs { std.sys.Clock } {
+    let .Some(n) = plain_note(call, Ran { result: .Err(e.clone()) }, std.time.wall_ns(), 0) else { return .None }
+    n.user = .None
+    n.nowhere = true
+    .Some(n)
+}
+
 /// Finds the action `call` names and starts it. Refusals are results like any other.
 priv fn open_act(mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then: Then, depth: u64, tag: u64, more: str) -> Result<Act, Fault> needs { Env } fails { blod.StoreError } {
     let (last, meta_ts) = blod.store.latest(mut c, call.dep)?
@@ -395,14 +468,14 @@ priv fn open_act(mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then
         let setup = blod.node.setup_of(meta, call.component, t.bundle, t.env)
         let about = node_about(meta, call, t)
         return match blod.node.start(mut c, setup, call, about, depth, tag)? {
-            .Ok(task) => .Ok(Act { call: call.clone(), t, h: 0, node: .Some(task), depth, then, begun: .None, sending: Sending { parts: std.VecDeque.new() } })
+            .Ok(task) => .Ok(Act { call: call.clone(), t, h: 0, node: .Some(task), depth, then, begun: .None, sending: Sending { parts: std.VecDeque.new() }, began: std.time.wall_ns(), entered: std.sys.Clock.now() })
             .Err(why) => .Err(refused(why))
         }
     }
     let bundle = load_bundle(mut c, call.dep, t.bundle)?
     let h = pool_take(mut k.pool)
     let begun = Jsx.begin(h, bundle, init_text(if call.kind is .Action { "action" } else { "http" }, call.args.json(), t, call.request_id, more), ACTION_CPU_MS, tag)
-    .Ok(Act { call: call.clone(), t, h, depth, then, begun: .Some(begun), sending: Sending { parts: std.VecDeque.new() } })
+    .Ok(Act { call: call.clone(), t, h, depth, then, begun: .Some(begun), sending: Sending { parts: std.VecDeque.new() }, began: std.time.wall_ns(), entered: std.sys.Clock.now() })
 }
 
 // ---- On the threads ------------------------------------------------------------------------------
@@ -418,7 +491,15 @@ pub fn act_below(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.
 }
 
 priv fn begin(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then: Then, depth: u64, more: str, move body: Vec<u8>) needs { Env } fails { blod.StoreError } {
-    start(hub, mut k, mut c, Parked { until: std.sys.Clock.now() + PATIENCE, call: call.clone(), then, depth, more: more.clone(), body })?
+    start(hub, mut k, mut c, Parked { until: std.sys.Clock.now() + PATIENCE, call: named(call)?, then, depth, more: more.clone(), body })?
+}
+
+/// What an action calls has to name it, so it gets its name first.
+priv fn named(asked: blod.Call) -> blod.Call needs { std.sys.Random } fails { blod.StoreError } {
+    let id = std.Uuid.v4() ?? fail blod.StoreError { why: "no entropy", unknown: false }
+    let call = asked.clone()
+    call.via.execution = std.Uuid.text(id)
+    call
 }
 
 priv fn start(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, move p: Parked) needs { Env } fails { blod.StoreError } {
@@ -446,6 +527,7 @@ priv fn start(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, move p: Parked
         }
         .Err(e) => {
             leave(hub, id)
+            tell_of(mut k.notes, refused_note(call, e))
             finish_act(hub, call, back, Ran { result: .Err(e) }, false)
         }
     }
@@ -457,7 +539,11 @@ priv fn refuse_act(hub: blod.Hub, move p: Parked) needs { std.sys.Clock } {
     match move then {
         .Http(r) => blod.http.refuse_busy(hub, r, MAX_ACTS_OF_ONE)
         .Site(conn) => blod.http.refuse_site(hub, conn, MAX_ACTS_OF_ONE)
-        other => finish_act(hub, call, other, Ran { result: .Err(refused("Too many actions are running at once. Try again later.")) }, false)
+        other => {
+            let e = refused("Too many actions are running at once. Try again later.")
+            if refused_note(call, e) is .Some(n) { blod.ops.add(hub, [n]) }
+            finish_act(hub, call, other, Ran { result: .Err(e) }, false)
+        }
     }
 }
 
@@ -488,6 +574,7 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
         let a = act
         if a.node is .Some(task) {
             let said = a.hear(mut c, task, late)
+            tell_of(mut k.notes, a.progress())
             if said.over is .Some(over) {
                 Jsx.node_close(task.id)
                 if said.busy {
@@ -500,6 +587,7 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
                     fail e
                 } }
                 let ran = a.result(meta, over)
+                tell_of(mut k.notes, a.end_note(ran))
                 leave(hub, id)
                 finish_act(hub, a.call, a.then, ran, true)
                 return
@@ -512,6 +600,7 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
             if Jsx.held(0) != 0 && hub.acts.with({ mut all => largest(all) }) is .Some(who) {
                 poke(hub, who, .Some(Poke { kind: BROKEN, id: 0, text: "JavaScript execution ran out of memory (maximum memory usage: 64 MB)" }))
             }
+            tell_of(mut k.notes, a.progress())
             for ask in said.asks { queue(hub, .Answer { act: id, ask: ask.clone(), call: a.call.clone(), depth: a.depth }) }
             if said.over is .Some(over) {
                 pool_give(mut k.pool, a.h, said.healthy)
@@ -521,6 +610,7 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
                     fail e
                 } }
                 let ran = a.result(meta, over)
+                tell_of(mut k.notes, a.end_note(ran))
                 if !(a.then is .Site(_)) || ran.result is .Err(_) && !a.sending.begun {
                     leave(hub, id)
                     finish_act(hub, a.call, a.then, ran, false)
@@ -573,7 +663,9 @@ priv fn answer(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Ca
                 begin(hub, mut k, mut c, inner, .Act { act, call: ask.id }, depth + 1, "", [])?
                 return .None
             }
-            let ran = settle(mut k, mut c, inner, .None, .None)?.ran
+            let ran = if inner.kind is .Query && !inner.path.starts_with("_system/") { ask_for(hub, mut k, mut c, inner)? } else {
+                try { settle(mut k, mut c, inner, .None, .None)?.ran } catch { e => if e.why == blod.store.TOO_MANY_WRITES { return .Some(.Err(refusal(blod.store.write_less(c)))) } else { fail e } }
+            }
             for l in ran.logs { logs.push(l.clone()) }
             .Some(match ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(!inner.path.starts_with("_system/"))) })
         }
@@ -602,6 +694,8 @@ priv fn action_call(mut k: Caches, mut c: blod.store.Db, call: blod.Call, ask: A
             blod.UdfError { message, data } => .Err(blod.UdfError { message, data })
             _ => ?
         })
+        "1.0/auditLog" => return .Now(.Err(refusal("Audit logging is not yet supported in actions")))
+        "1.0/actions/analyticsQuery" => return .Now(blod.ops.analytics(mut c, meta, call, last, ask.args)?)
         "1.0/getRequestMetadata" => return .Now(.Ok(request_json(call)))
         _ => return .Now(try { about_call(meta, call, ask.op, ask.args)?.ok_or(refusal("Unknown async operation ${ask.op}")) } catch { e => .Err(e) })
     }
@@ -646,10 +740,11 @@ pub fn watch(hub: blod.Hub) needs { Jsx, std.sys.Poll, std.sys.Clock } fails { s
 
 /// Runs an action to its end on this thread, one of its calls at a time. For callers that cannot
 /// wait for `Then`.
-priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64) -> Ran needs { Env } fails { blod.StoreError } {
+priv fn action(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, depth: u64) -> Ran needs { Env } fails { blod.StoreError } {
     let end = std.sys.Clock.now() + MAX_ACTION_S * 1_000_000_000
+    let call = named(asked)?
     let opened = open_act(mut k, mut c, call, .Act { act: 0, call: 0 }, depth, 0, "")?
-    let a = match move opened { .Ok(a) => a, .Err(e) => return Ran { result: .Err(e) } }
+    let a = match move opened { .Ok(a) => a, .Err(e) => { tell_of(mut k.notes, refused_note(call, e)); return Ran { result: .Err(e) } } }
     if a.node is .Some(task) {
         // What it calls comes to the node as requests, which this has none for.
         Jsx.node_close(task.id)
@@ -658,9 +753,12 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64)
     let pokes: Vec<Poke> = []
     loop {
         let said = a.go(std.mem.replace(mut pokes, []), std.sys.Clock.now() > end)
+        tell_of(mut k.notes, a.progress())
         if said.over is .Some(over) {
             pool_give(mut k.pool, a.h, said.healthy)
-            return a.result(current_meta(mut k, mut c, call.dep)?, over)
+            let ran = a.result(current_meta(mut k, mut c, call.dep)?, over)
+            tell_of(mut k.notes, a.end_note(ran))
+            return ran
         }
         for ask in said.asks {
             let logs: Vec<str> = []
