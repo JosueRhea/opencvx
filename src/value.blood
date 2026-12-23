@@ -288,6 +288,27 @@ priv fn push_escaped(mut out: std.bytes.Bytes, bytes: [u8]) {
     out.push_byte(0)
 }
 
+/// Whether two values are one and the same. `==` compares numbers as arithmetic does, to which 0 is -0
+/// and NaN is not even itself; a document can hold any of them and has to give it back.
+pub fn Val.same(a: Val, b: Val) -> bool {
+    match a {
+        .Num(x) => if b is .Num(y) { x.to_bits() == y.to_bits() } else { false }
+        .List(xs) => {
+            let .List(ys) = b else { return false }
+            if xs.len() != ys.len() { return false }
+            for i in 0..xs.len() { if !xs[i].same(ys[i]) { return false } }
+            true
+        }
+        .Obj(xs) => {
+            let .Obj(ys) = b else { return false }
+            if xs.len() != ys.len() { return false }
+            for i in 0..xs.len() { if xs[i].key != ys[i].key || !xs[i].val.same(ys[i].val) { return false } }
+            true
+        }
+        _ => a == b
+    }
+}
+
 /// Orders optional values as index keys do. `None` is `undefined`.
 pub fn cmp_vals(a: Option<view Val>, b: Option<view Val>) -> std.Ordering {
     let x = std.bytes.Bytes.new()

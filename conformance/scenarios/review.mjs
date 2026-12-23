@@ -66,4 +66,20 @@ export const scenarios = {
     await steps(t, "cancelled inside", [job, ["nestedM", [["pluck", "_id", { table: "_scheduled_functions", limits: [1] }], ["sys", "1.0/cancel_job", '{"id":"@0"}'], ["fail"]]], ["pluck", "state", { table: "_scheduled_functions" }]]);
     for (let i = 0; i < 3; i++) await steps(t, `many jobs of nested ones ${i}`, [["nestedM", [...Array(400).fill(job), ["fail"]]], ["nestedM", Array(400).fill(job).concat([["count", "messages"]])], ["nestedM", Array(300).fill(job)]].slice(0, i + 1).concat([usage, ["fail"]]));
   },
+  // Where two numbers are the same to one part of the backend and different to another.
+  async reviewNumbers(t) {
+    const post = async (path, args) => {
+      const r = await t.fetch("/api/query", { method: "POST", headers: { "content-type": "application/json" }, body: `{"path":"${path}","args":${args},"format":"json"}` });
+      return [r.status, await r.text()];
+    };
+    for (const x of ["0", "-0", "-0.0", "0.1", "1e-1", "0.10000000000000001", '{"$integer":"BQAAAAAAAAA="}', "5", '"é"', '{"$float":"AAAAAAAAAIA="}', '{"$float":"AAAAAAAA+H8="}', "null"]) t.rec(`literal ${x}`, await post("review:literals", `{"x":${x}}`));
+    for (const x of ['{"k":"b","b":[{"q":null}]}', '{"k":"b","b":[{"q":1}]}', '{"k":"c","a":"x"}', '{"k":"a","a":"x","b":1}', "[]"]) t.rec(`member ${x}`, await post("review:members", `{"x":${x}}`));
+    const values = [0, -0, 1, 1n, NaN, Infinity, "@undef", null];
+    const table = "dataDocs";
+    await steps(t, "insert", values.map((v, i) => ["insert", table, { i, v }]));
+    for (const [from, to] of [[0, -0], [-0, 0], [NaN, NaN], [{ a: [0] }, { a: [-0] }]]) for (const how of ["patch", "replace"]) await steps(t, `${how} ${JSON.stringify(from)} ${Object.is(to, -0) ? "-0" : ""}`, [["insert", table, { v: from }], [how, "@0", { v: to }], ["get", "@0"], ["pluck", "_id", { table, filters: [["eq", ["field", "v"], typeof to === "object" ? to.a[0] : to]] }], ["metrics"], ["delete", "@0"]]);
+    for (const x of [0, -0, 0n, NaN, 1, null]) for (const op of ["eq", "neq", "lt", "gte"]) await steps(t, `${op} ${Object.is(x, -0) ? "-0" : x}`, [["pluck", "i", { table, filters: [[op, ["field", "v"], x]] }]]);
+    for (const e of [["div", 0, -0], ["mod", -5, 5], ["mod", 5, Infinity], ["neg", 0], ["mul", -1, 0], ["mod", -5n, 3n], ["div", -7n, 2n], ["mod", -9223372036854775808n, -1n], ["div", -9223372036854775808n, -1n], ["add", 9007199254740993n, 1n]])
+      await steps(t, `${e}`, [["pluck", "i", { table, filters: [["eq", e, e[0] === "neg" ? -0 : ["field", "v"]]] }], ["pluck", "i", { table, filters: [["eq", e, -2n]] }], ["pluck", "i", { table, filters: [e] }]]);
+  },
 };

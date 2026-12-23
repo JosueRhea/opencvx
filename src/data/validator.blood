@@ -79,7 +79,7 @@ priv fn fit(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, top: bool,
 priv fn literal_is(is: blod.Val, v: blod.Val) -> bool {
     let .Some(raw) = is.field("value") else { return false }
     let want = to_value(raw.to_owned()) ?? .Null
-    want == v
+    want.same(v)
 }
 
 priv fn fit_id(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, told: bool) fails { Unfit } {

@@ -228,3 +228,10 @@ test "the books count each module, component and variable once" {
 test "of two fields with one name the last counts, for everybody who looks" {
     assert raw_json("{\"b\":1,\"a\":2,\"b\":3,\"a\":{\"x\":1,\"x\":2}}")?.json() == "{\"a\":{\"x\":2},\"b\":3}"
 }
+
+test "values are the same only when a reader could not tell them apart" {
+    assert(!blod.Val.Num(0.0).same(.Num(-0.0)))
+    assert(blod.Val.Num(0.0 / 0.0).same(.Num(0.0 / 0.0)))
+    assert(!js("{\"a\":[0]}").same(js("{\"a\":[-0.0]}")))
+    assert(js("{\"a\":[1,\"x\",null]}").same(js("{\"a\":[1,\"x\",null]}")))
+}
