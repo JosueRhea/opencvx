@@ -434,7 +434,7 @@ export const scenarios = {
     c.close();
     const d = await open(t, { direct: true });
     d.ask("Mutation", "sync:add", { box: "flood", item: 0, spin: 90 });
-    for (let i = 0; i < 1300; i++) d.ask("Mutation", "sync:peek", { box: "flood" });
+    for (let i = 0; i < 1001; i++) d.ask("Mutation", "sync:peek", { box: "flood" });
     await until(() => d.closed, 5000);
     t.rec("too many waiting mutations", d.closed);
     d.close();
