@@ -35,4 +35,15 @@ export default defineSchema({
     dimensions: 3,
     filterFields: ["tag"],
   }),
+  dataDocs: defineTable(v.any()).index("by_k", ["k"]).index("by_k_v", ["k", "v"]).index("by_deep", ["o.p.q", "k"]),
+  dataBig: defineTable(v.any()).index("by_k", ["k"]),
+  dataTyped: defineTable({
+    name: v.string(),
+    tags: v.optional(v.array(v.object({ label: v.string(), weight: v.optional(v.number()) }))),
+    meta: v.optional(v.record(v.string(), v.union(v.number(), v.null()))),
+    owner: v.optional(v.union(v.id("messages"), v.id("dataDocs"))),
+    file: v.optional(v.id("_storage")),
+    state: v.optional(v.union(v.object({ kind: v.literal("on"), since: v.number() }), v.object({ kind: v.literal("off") }))),
+    stamp: v.optional(v.int64()),
+  }).index("by_name", ["name"]).index("by_stamp", ["stamp"]),
 });

@@ -1,238 +1,437 @@
-/// A running transaction: reads at one snapshot, merged with the writes made so far.
+/// A running transaction: reads at one snapshot, the writes made so far laid over them, and the
+/// books on what was read and written.
 namespace blod.data
 
 pub struct Tx {
     pub txn: blod.Txn
     /// The component whose tables `ctx.db` sees.
     pub component: str
-    pub streams: Vec<Stream>
+    /// What this run decided about its page, to be given to the next run of the same query.
+    pub journal: Option<str>
+    /// The same from the previous run.
+    pub earlier: Option<str>
+    pub usage: Usage
+    /// Goes up whenever a table appears or disappears in this transaction.
+    pub tables_rev: u64
+    kind: blod.UdfKind
     /// Milliseconds. Every inserted document gets a slightly later one, so ties cannot happen.
-    pub next_creation: f64
+    next_creation: f64
+    streams: Vec<Stream>
+    own: Vec<OwnIndex>
+    created: Vec<Created>
+    reads: Vec<IndexReads>
+    undo: Vec<Undo>
+    /// How many marks are open. Without one nothing can be undone, so nothing is remembered.
+    marks: u64
+    nested: bool
 }
 
-/// An open `ctx.db.query(...)`.
-pub struct Stream {
-    pub id: u64
-    pub range: blod.KeyRange
-    pub desc: bool
-    pub limit: Option<u64>
-    pub buffer: Vec<blod.store.Row>
-    pub exhausted: bool
+/// What a function has used of its limits. File and scheduler calls count themselves here.
+@derive(Eq, Show)
+pub struct Usage {
+    pub docs_read: u64 = 0
+    pub bytes_read: u64 = 0
+    pub docs_written: u64 = 0
+    pub bytes_written: u64 = 0
+    pub queries: u64 = 0
+    pub functions_scheduled: u64 = 0
+    pub scheduled_bytes: u64 = 0
+    pub files_written: u64 = 0
+    pub file_bytes_written: u64 = 0
+    pub files_read: u64 = 0
+    pub file_bytes_read: u64 = 0
 }
 
-pub fn Tx.new(dep: u64, begin: u64, component: str, now_ms: f64) -> Tx {
-    let txn = blod.Txn { dep, begin, reads: [blod.store.meta_range()], writes: [] }
-    Tx { txn, component: component.clone(), streams: [], next_creation: now_ms }
+const MAX_DOCS_READ: u64 = 32000
+const MAX_BYTES_READ: u64 = 16_777_216
+const MAX_DOCS_WRITTEN: u64 = 16000
+const MAX_BYTES_WRITTEN: u64 = 16_777_216
+const MAX_QUERIES: u64 = 4096
+/// What the reference reads for itself before and between functions counts against the limit.
+const QUERIES_AT_START: u64 = 7
+const QUERIES_TO_NEST: u64 = 2
+const OVER_LIMIT: str = "Consider using smaller limits in your queries, paginating your queries, or using indexed queries with a selective index range expressions."
+
+/// Which of the transaction's writes an index key belongs to. Not `present`: the key is gone.
+@derive(Copy)
+priv struct Own { slot: u64, present: bool }
+
+/// This transaction's changes to one index, by stored key.
+priv struct OwnIndex { ix: u32, keys: std.BTreeMap<Vec<u8>, Own> }
+
+/// A table that this transaction creates.
+priv struct Created { component: str, table: blod.store.Table }
+
+/// The disjoint key ranges read from one index, in order.
+priv struct IndexReads { ix: u32, spans: Vec<Span> }
+priv struct Span { lo: Vec<u8>, hi: Vec<u8> }
+
+priv enum Undo {
+    Key { at: u64, key: Vec<u8>, was: Option<Own> }
+    Doc { slot: u64, was: Option<blod.Val> }
 }
 
-priv fn refuse(message: str) -> blod.UdfError { blod.UdfError { message: message.clone(), data: .None } }
-
-priv fn component_of(tx: Tx, meta: blod.store.Meta) -> view blod.store.Component from { meta } fails { blod.UdfError } {
-    let .Some(c) = meta.component(tx.component) else { fail refuse("Component ${tx.component} is not deployed") }
-    c
+/// Where a nested function began.
+pub struct Mark {
+    kind: blod.UdfKind
+    streams: Vec<Stream>
+    journal: Option<str>
+    earlier: Option<str>
+    undo: u64
+    writes: u64
+    created: u64
+    docs_written: u64
+    bytes_written: u64
 }
 
-/// The end of the range of keys that start with `prefix`. No key contains a lone 0xff.
-priv fn past(prefix: [u8]) -> Vec<u8> {
-    let out = prefix.to_vec()
-    out.push(0xff)
+/// Names a table without borrowing it: of the metadata, or of this transaction.
+@derive(Copy)
+priv enum TableRef { Old { component: u64, table: u64 }, New { at: u64 } }
+
+/// Why a scan ended early. `limit` means that a smaller page would have worked.
+priv struct Stop { message: str, limit: bool }
+
+priv fn over(message: str) -> Stop { Stop { message: "$message $OVER_LIMIT", limit: true } }
+priv fn stopped(s: Stop) -> blod.UdfError { refuse(s.message) }
+
+pub fn Tx.new(dep: u64, begin: u64, component: str, now_ms: f64, kind: blod.UdfKind, earlier: Option<str>) -> Tx {
+    // Never before the snapshot, whatever this machine's clock says.
+    let floor = std.f64.ceil(begin.to_f64() / 1_000_000.0)
+    Tx {
+        txn: blod.Txn { dep, begin, reads: [], writes: [] }
+        component: component.clone()
+        journal: .None
+        earlier: earlier.clone()
+        usage: Usage { queries: QUERIES_AT_START }
+        tables_rev: 0
+        kind
+        next_creation: std.f64.max(now_ms, floor)
+        streams: []
+        own: []
+        created: []
+        reads: []
+        undo: []
+        marks: 0
+        nested: false
+    }
+}
+
+// ---- Nested functions -------------------------------------------------------------------------
+
+/// Begins a nested function. End it with `keep` or `rollback`.
+pub fn Tx.mark(mut tx: Tx, kind: blod.UdfKind) -> Mark {
+    // Counted once, however many functions are called.
+    if !tx.nested { tx.usage.queries += QUERIES_TO_NEST }
+    tx.nested = true
+    let shared = tx.kind is .Query && kind is .Query
+    let m = Mark {
+        kind: tx.kind
+        streams: std.mem.replace(mut tx.streams, [])
+        journal: std.mem.replace(mut tx.journal, .None)
+        earlier: tx.earlier.clone()
+        undo: tx.undo.len()
+        writes: tx.txn.writes.len()
+        created: tx.created.len()
+        docs_written: tx.usage.docs_written
+        bytes_written: tx.usage.bytes_written
+    }
+    if !shared { tx.earlier = .None }
+    tx.kind = kind
+    tx.marks += 1
+    m
+}
+
+fn Tx.leave(mut tx: Tx, move m: Mark) -> Option<str> {
+    tx.kind = m.kind
+    tx.streams = m.streams
+    tx.earlier = m.earlier
+    tx.marks -= 1
+    if tx.marks == 0 { tx.undo = [] }
+    let inner = std.mem.replace(mut tx.journal, m.journal)
+    inner
+}
+
+/// Ends a nested function that succeeded. What it wrote now belongs to its caller.
+pub fn Tx.keep(mut tx: Tx, move m: Mark) fails { blod.UdfError } {
+    let both = tx.kind is .Query && m.kind is .Query
+    if tx.leave(move m) is .Some(page) && both {
+        if tx.journal is .Some(_) { fail refuse(TWO_PAGES) }
+        tx.journal = .Some(page)
+    }
+}
+
+/// Ends a nested function that failed: its writes never happened. Its reads did.
+pub fn Tx.rollback(mut tx: Tx, move m: Mark) {
+    while tx.undo.len() > m.undo {
+        let u = tx.undo.try_pop() ?? break
+        match move u {
+            .Key { at, key, was } => {
+                if was is .Some(o) { tx.own[at].keys.insert(key, o) } else { let _ = tx.own[at].keys.remove(key) }
+            }
+            .Doc { slot, was } => tx.txn.writes[slot].new = was
+        }
+    }
+    tx.txn.writes.truncate(m.writes)
+    if tx.created.len() > m.created {
+        tx.created.truncate(m.created)
+        tx.tables_rev += 1
+    }
+    tx.usage.docs_written = m.docs_written
+    tx.usage.bytes_written = m.bytes_written
+    let _ = tx.leave(move m)
+}
+
+// ---- Tables -----------------------------------------------------------------------------------
+
+/// Tables that `ctx.db.system` shows. Others whose name starts with `_` are nobody's business.
+priv fn is_shown_system_table(name: str) -> bool { name == "_storage" || name == "_scheduled_functions" }
+
+fn Tx.find(tx: Tx, meta: blod.store.Meta, is_it: blod.store.Table -> bool) -> Option<TableRef> {
+    for i in 0..meta.components.len() {
+        if meta.components[i].path != tx.component { continue }
+        for j in 0..meta.components[i].tables.len() {
+            if is_it(meta.components[i].tables[j]) { return .Some(.Old { component: i, table: j }) }
+        }
+    }
+    for i in 0..tx.created.len() {
+        if tx.created[i].component == tx.component && is_it(tx.created[i].table) { return .Some(.New(i)) }
+    }
+    .None
+}
+
+fn Tx.table(tx: Tx, meta: blod.store.Meta, name: str) -> Option<TableRef> { tx.find(meta, { t => t.name == name }) }
+fn Tx.table_numbered(tx: Tx, meta: blod.store.Meta, number: u32) -> Option<TableRef> { tx.find(meta, { t => t.number == number }) }
+
+priv fn at_ref(tx: Tx, meta: blod.store.Meta, r: TableRef) -> blod.store.Table {
+    match r {
+        .Old { component, table } => meta.components[component].tables[table].clone()
+        .New(at) => tx.created[at].table.clone()
+    }
+}
+
+/// The table `name`, created now if there is none.
+fn Tx.table_for_insert(mut tx: Tx, meta: blod.store.Meta, name: str) -> TableRef {
+    if tx.table(meta, name) is .Some(r) { return r }
+    // Numbers are handed out by the metadata document. Every transaction reads it, so two that
+    // take the same ones cannot both commit.
+    let n = tx.created.len()
+    let next = match meta.raw.field("next") { .Some(v) => v.to_owned(), .None => blod.Val.empty_obj() }
+    let ix = (blod.store.num_of(next, "ix") + n).to_u32()
+    tx.created.push(Created {
+        component: tx.component.clone()
+        table: blod.store.Table {
+            name: name.clone()
+            tablet: (blod.store.num_of(next, "tablet") + n).to_u32()
+            number: (blod.store.num_of(next, "number") + n).to_u32()
+            indexes: [blod.store.Index { name: "by_creation_time", ix, fields: ["_creationTime"] }]
+        }
+    })
+    tx.tables_rev += 1
+    .New(n)
+}
+
+/// `{"name":number}` of the tables this transaction has created so far.
+pub fn Tx.new_tables(tx: Tx) -> str {
+    let v = blod.Val.empty_obj()
+    for t in tx.created { if t.component == tx.component { v.set(t.table.name, .Some(.Num(t.table.number.to_f64()))) } }
+    v.json()
+}
+
+/// `{"name":number}` of the tables of this component.
+pub fn Tx.table_numbers(tx: Tx, meta: blod.store.Meta) -> str {
+    let v = blod.Val.empty_obj()
+    if meta.component(tx.component) is .Some(c) {
+        for t in c.tables { if !t.name.starts_with("_") || is_shown_system_table(t.name) { v.set(t.name, .Some(.Num(t.number.to_f64()))) } }
+    }
+    for t in tx.created { if t.component == tx.component { v.set(t.table.name, .Some(.Num(t.table.number.to_f64()))) } }
+    v.json()
+}
+
+// ---- What was read ----------------------------------------------------------------------------
+
+/// Notes that every key of `ix` from `lo` up to but not including `hi` was looked at.
+fn Tx.saw(mut tx: Tx, ix: u32, lo: [u8], hi: [u8]) fails { Stop } {
+    if !(blod.cmp_bytes(lo, hi) is .Less) { return }
+    let at = tx.reads.find_index({ r => r.ix == ix }) ?? tx.reads.len()
+    if at == tx.reads.len() { tx.reads.push(IndexReads { ix, spans: [] }) }
+    let before = tx.reads[at].spans.len()
+    add_span(mut tx.reads[at].spans, lo, hi)
+    tx.usage.queries = tx.usage.queries + tx.reads[at].spans.len() - before
+    if tx.usage.queries > MAX_QUERIES { fail over("Too many reads in a single function execution (limit: $MAX_QUERIES).") }
+}
+
+/// Adds a range to disjoint sorted ranges, joining those that touch it.
+priv fn add_span(mut spans: Vec<Span>, lo: [u8], hi: [u8]) {
+    // The first span that ends at or after `lo`.
+    let from = 0u64
+    let to = spans.len()
+    while from < to {
+        let mid = (from + to) / 2
+        if blod.cmp_bytes(spans[mid].hi, lo) is .Less { from = mid + 1 } else { to = mid }
+    }
+    if from == spans.len() || blod.cmp_bytes(hi, spans[from].lo) is .Less {
+        spans.insert(from, Span { lo: lo.to_vec(), hi: hi.to_vec() }) ?? ()
+        return
+    }
+    if blod.cmp_bytes(lo, spans[from].lo) is .Less { spans[from].lo = lo.to_vec() }
+    if !(blod.cmp_bytes(spans[from].hi, hi) is .Less) { return }
+    let end = hi.to_vec()
+    while from + 1 < spans.len() && !(blod.cmp_bytes(hi, spans[from + 1].lo) is .Less) {
+        let next = spans.try_remove(from + 1) ?? break
+        if blod.cmp_bytes(end, next.hi) is .Less { end = next.hi }
+    }
+    spans[from].hi = end
+}
+
+/// Counts a document that was read.
+fn Tx.charge_read(mut tx: Tx, size: u64) fails { Stop } {
+    tx.usage.docs_read += 1
+    tx.usage.bytes_read += size
+    if tx.usage.docs_read > MAX_DOCS_READ { fail over("Too many documents read in a single function execution (limit: $MAX_DOCS_READ).") }
+    if tx.usage.bytes_read > MAX_BYTES_READ { fail over("Too many bytes read in a single function execution (limit: $MAX_BYTES_READ bytes).") }
+}
+
+/// Everything read so far, as ranges of index keys.
+pub fn Tx.read_set(tx: Tx) -> Vec<blod.KeyRange> {
+    let out = [blod.store.meta_range()]
+    for r in tx.reads { for s in r.spans { out.push(blod.KeyRange { ix: r.ix, lo: s.lo.clone(), hi: .Some(s.hi.clone()) }) } }
     out
 }
 
-priv fn has(ids: [blod.DocId], id: blod.DocId) -> bool {
-    for x in ids { if x == id { return true } }
-    false
-}
-
-/// Up to `limit` rows of `range`, this transaction's own writes included.
-pub fn scan(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, range: blod.KeyRange, desc: bool, limit: u64) -> Vec<blod.store.Row> needs { blod.store.Io } fails { blod.StoreError } {
-    let own: Vec<blod.store.Row> = []
-    let touched: Vec<blod.DocId> = []
-    for w in tx.txn.writes {
-        let one = [blod.DocWrite { tablet: w.tablet, id: w.id, old: w.old.clone(), new: w.new.clone() }]
-        for e in blod.store.entries_of(meta, one) {
-            if e.ix != range.ix || !blod.store.within(e.key, range) { continue }
-            touched.push(w.id)
-            if e.present && w.new is .Some(d) { own.push(blod.store.Row { key: e.key.clone(), tablet: w.tablet, id: w.id, doc: d.clone() }) }
+/// The end of the range of keys that start with `prefix`: the prefix counted up by one. For the
+/// string "a" those include the keys of "a\0" and whatever follows it, as in the reference.
+priv fn past(prefix: [u8]) -> Vec<u8> {
+    let out = prefix.to_vec()
+    while out.try_pop() is .Some(last) {
+        if last < 0xff {
+            out.push(last + 1)
+            return out
         }
     }
-    let rows = blod.store.scan(mut c, tx.txn.dep, range, tx.txn.begin, desc, limit + touched.len())?
-    if touched.len() == 0 { return rows }
-    rows.retain({ r => !has(touched, r.id) })
-    rows.append_move(move own)
-    rows.sort_by({ a, b => if desc { blod.cmp_bytes(b.key, a.key) } else { blod.cmp_bytes(a.key, b.key) } })
-    rows.truncate(limit)
-    rows
+    [0xff]
 }
 
-/// The document with this ID, or nothing. Absence is recorded as a read too.
-pub fn get(mut tx: Tx, mut c: blod.store.Db, tablet: u32, id: blod.DocId) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError } {
+/// The smallest key after `key`.
+priv fn after(key: [u8]) -> Vec<u8> {
+    let out = key.to_vec()
+    out.push(0)
+    out
+}
+
+/// The document with this ID, or nothing. Absence is a read too.
+fn Tx.get(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, r: TableRef, id: blod.DocId) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let tablet = at_ref(tx, meta, r).tablet
     let key = blod.store.id_key(tablet, id.encode())
-    let hi = past(key)
-    tx.txn.reads.push(blod.KeyRange { ix: blod.store.IX_BY_ID, lo: key, hi: .Some(hi) })
-    for w in tx.txn.writes { if w.tablet == tablet && w.id == id { return w.new.clone() } }
-    blod.store.get(mut c, tx.txn.dep, tablet, id.raw, tx.txn.begin)?
-}
-
-/// Records a write, folding it into an earlier one of the same document.
-pub fn put(mut tx: Tx, tablet: u32, id: blod.DocId, move old: Option<blod.Val>, move new: Option<blod.Val>) {
-    for w in mut tx.txn.writes {
-        if w.tablet == tablet && w.id == id {
-            w.new = new
-            return
-        }
-    }
-    tx.txn.writes.push(blod.DocWrite { tablet, id, old, new })
-}
-
-/// The table and document that an ID argument names.
-priv fn locate(tx: Tx, meta: blod.store.Meta, args: blod.Val, what: str) -> (blod.DocId, u32) fails { blod.UdfError } {
-    let text = blod.store.text_of(args, "id")
-    let .Some(id) = blod.DocId.decode(text) else { fail refuse("Invalid argument `id` for `db.$what`: Unable to decode ID: Invalid ID length ${text.len()}") }
-    let .Some(t) = component_of(tx, meta)?.table_of(id.table) else { fail refuse("Invalid argument `id` for `db.$what`: Unknown table for ID $text") }
-    (id, t.tablet)
-}
-
-/// Answers one `Convex.asyncSyscall` about documents with JSON, or `None` if `op` is not ours.
-pub fn call(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, op: str, args: blod.Val) -> Option<str> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    match op {
-        "1.0/get" => {
-            let (id, tablet) = locate(tx, meta, args, "get")?
-            .Some(match get(mut tx, mut c, tablet, id)? { .Some(d) => d.json(), .None => "null" })
-        }
-        "1.0/insert" => .Some(insert(mut tx, meta, args)?)
-        "1.0/shallowMerge" | "1.0/replace" | "1.0/remove" => {
-            let (id, tablet) = locate(tx, meta, args, "patch")?
-            let .Some(old) = get(mut tx, mut c, tablet, id)? else { fail refuse("Update on nonexistent document ID ${id.encode()}") }
-            if op == "1.0/remove" {
-                put(mut tx, tablet, id, .Some(old.clone()), .None)
-                return .Some(old.json())
-            }
-            let doc = if op == "1.0/replace" { blod.Val.empty_obj() } else { old.clone() }
-            if args.field("value") is .Some(v) && v is .Obj(fields) { for f in fields { doc.set(f.key, .Some(f.val.clone())) } }
-            for name in blod.store.strings(args, "unset") { doc.set(name, .None) }
-            doc.set("_id", .Some(.Str(id.encode())))
-            if old.field("_creationTime") is .Some(t) { doc.set("_creationTime", .Some(t.to_owned())) }
-            let text = doc.json()
-            put(mut tx, tablet, id, .Some(old), .Some(doc))
-            .Some(text)
-        }
-        "1.0/queryStreamNext" => .Some(next(mut tx, meta, mut c, blod.store.num_of(args, "queryId"))?)
-        _ => .None
-    }
-}
-
-priv fn insert(mut tx: Tx, meta: blod.store.Meta, args: blod.Val) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let name = blod.store.text_of(args, "table")
-    let .Some(t) = component_of(tx, meta)?.table(name) else { fail refuse("Table $name does not exist") }
-    let doc: blod.Val = match args.field("value") { .Some(v) => v.to_owned(), .None => .Null }
-    if !(doc is .Obj(_)) { fail refuse("Value must be an object") }
-    let id = blod.DocId { table: t.number, raw: [0u8; 16] }
-    let random = std.sys.Random.bytes(16) ?? fail blod.StoreError { why: "no entropy", unknown: false }
-    for i in 0..16 { id.raw[i] = random[i] }
-    let text = id.encode()
-    doc.set("_id", .Some(.Str(text.clone())))
-    doc.set("_creationTime", .Some(.Num(tx.next_creation)))
-    tx.next_creation += 0.0001220703125
-    put(mut tx, t.tablet, id, .None, .Some(doc))
-    "{\"_id\":\"$text\"}"
-}
-
-// ---- Queries ----------------------------------------------------------------------------------
-
-/// Opens a query. The rows are read as they are asked for.
-pub fn open(mut tx: Tx, meta: blod.store.Meta, id: u64, query: blod.Val) fails { blod.UdfError } {
-    let .Some(source) = query.field("source") else { fail refuse("Malformed query") }
-    let kind = blod.store.text_of(source, "type")
-    let full = if kind == "FullTableScan" { "${blod.store.text_of(source, "tableName")}.by_creation_time" } else { blod.store.text_of(source, "indexName") }
-    if kind != "FullTableScan" && kind != "IndexRange" { fail refuse("$kind queries are not implemented") }
-    let at = full.find(".") ?? full.len()
-    if at == full.len() { fail refuse("Malformed index name $full") }
-    let table = full[0..at].clone()
-    let name = full[at + 1..].clone()
-    let range: Option<blod.KeyRange> = match component_of(tx, meta)?.table(table) {
+    let mine: Option<u64> = match tx.own_of(blod.store.IX_BY_ID) {
+        .Some(o) => match o.keys.get_cloned(key) { .Some(x) => .Some(x.slot), .None => .None }
         .None => .None
-        .Some(t) => .Some(range_of(t, name, source)?)
     }
-    let missing = range is .None
-    let stream = Stream {
-        id
-        range: range ?? blod.KeyRange { ix: 0, lo: [], hi: .Some([]) }
-        desc: blod.store.text_of(source, "order") == "desc"
-        limit: .None
-        buffer: []
-        exhausted: missing
+    // A document inserted by this very function cannot have been anybody else's.
+    let fresh = match mine { .Some(slot) => tx.txn.writes[slot].old is .None, .None => false }
+    try { if !fresh { tx.saw(blod.store.IX_BY_ID, key, past(key))? } } catch { s => fail stopped(s) }
+    let doc = match mine {
+        .Some(slot) => tx.txn.writes[slot].new.clone()
+        .None => blod.store.get(mut c, tx.txn.dep, tablet, id.raw, tx.txn.begin)?
     }
-    if query.field("operators") is .Some(ops) && ops is .List(ops) {
-        for op in ops {
-            if op.field("limit") is .Some(n) && n is .Num(n) { stream.limit = .Some(n.to_u64()) } else { fail refuse("Query filters are not implemented") }
-        }
-    }
-    if stream.exhausted {
-        // A table that does not exist yet reads as empty, and appears through a metadata change.
-    } else {
-        tx.txn.reads.push(blod.KeyRange { ix: stream.range.ix, lo: stream.range.lo.clone(), hi: stream.range.hi.clone() })
-    }
-    tx.streams.push(stream)
+    if doc is .Some(d) { try { tx.charge_read(d.size())? } catch { s => fail stopped(s) } }
+    doc
 }
 
-/// The key range of an index expression.
-priv fn range_of(t: blod.store.Table, name: str, source: blod.Val) -> blod.KeyRange fails { blod.UdfError } {
-    let prefix = std.bytes.Bytes.new()
-    let ix = blod.store.IX_BY_ID
-    if name == "by_id" {
-        prefix = blod.store.id_prefix(t.tablet)
-    } else {
-        let found = false
-        for x in t.indexes { if x.name == name { ix = x.ix; found = true } }
-        if !found { fail refuse("Index ${t.name}.$name not found.") }
-    }
-    let lo: Option<Vec<u8>> = .None
-    let hi: Option<Vec<u8>> = .None
-    if source.field("range") is .Some(steps) && steps is .List(steps) {
-        for s in steps {
-            let value = s.field("value")
-            match blod.store.text_of(s, "type") {
-                "Eq" => blod.push_key(mut prefix, value)
-                op => {
-                    let bound = prefix.clone()
-                    blod.push_key(mut bound, value)
-                    match op {
-                        "Gt" => lo = .Some(past(bound))
-                        "Gte" => lo = .Some(bound.view_of().to_vec())
-                        "Lt" => hi = .Some(bound.view_of().to_vec())
-                        _ => hi = .Some(past(bound))
-                    }
-                }
-            }
-        }
-    }
-    blod.KeyRange { ix, lo: lo ?? prefix.view_of().to_vec(), hi: .Some(hi ?? past(prefix)) }
+fn Tx.own_of(tx: Tx, ix: u32) -> Option<view OwnIndex> {
+    for i in 0..tx.own.len() { if tx.own[i].ix == ix { return .Some(tx.own[i]) } }
+    .None
 }
 
-const PAGE: u64 = 64
+// ---- Writing ----------------------------------------------------------------------------------
 
-/// The next document of a stream as `{"value","done"}`.
-priv fn next(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: u64) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let at = tx.streams.find_index({ s => s.id == id }) ?? fail refuse("Query $id is not open")
-    if tx.streams[at].limit is .Some(0) { return "{\"value\":null,\"done\":true}" }
-    if tx.streams[at].buffer.len() == 0 && !tx.streams[at].exhausted {
-        let want = match tx.streams[at].limit { .Some(n) => std.num.min(n, PAGE), .None => PAGE }
-        let range = tx.streams[at].range.clone()
-        let desc = tx.streams[at].desc
-        let rows = scan(mut tx, meta, mut c, range, desc, want)?
-        tx.streams[at].exhausted = rows.len() < want
-        if rows.len() > 0 {
-            let last = rows[rows.len() - 1].key.clone()
-            if desc { tx.streams[at].range.hi = .Some(last) } else {
-                last.push(0)
-                tx.streams[at].range.lo = last
-            }
-        }
-        rows.reverse()
-        tx.streams[at].buffer = rows
+fn Tx.set_own(mut tx: Tx, ix: u32, move key: Vec<u8>, o: Own) {
+    let at = tx.own.find_index({ x => x.ix == ix }) ?? tx.own.len()
+    if at == tx.own.len() { tx.own.push(OwnIndex { ix, keys: std.BTreeMap.new() }) }
+    if tx.marks == 0 { tx.own[at].keys.insert(key, o); return }
+    let was = tx.own[at].keys.replace(key.clone(), o)
+    tx.undo.push(.Key { at, key, was })
+}
+
+/// Changes a document from `old`, which is what `get` returned, to `new`.
+fn Tx.put(mut tx: Tx, meta: blod.store.Meta, r: TableRef, id: blod.DocId, move old: Option<blod.Val>, move new: Option<blod.Val>) fails { blod.StoreError, blod.UdfError } {
+    if tx.kind is .Query { fail blod.StoreError { why: "a query tried to write", unknown: false } }
+    // The write that goes over a limit is counted, but does not happen.
+    tx.usage.docs_written += 1
+    tx.usage.bytes_written += match new { .Some(d) => d.size(), .None => 0 }
+    if tx.usage.docs_written > MAX_DOCS_WRITTEN { fail refuse("Too many writes in a single function execution (limit: $MAX_DOCS_WRITTEN)") }
+    if tx.usage.bytes_written > MAX_BYTES_WRITTEN { fail refuse("Too many bytes written in a single function execution (limit: ${show_bytes(MAX_BYTES_WRITTEN)})") }
+    let gone: Vec<(u32, Vec<u8>)> = []
+    let here: Vec<(u32, Vec<u8>)> = []
+    let t = at_ref(tx, meta, r)
+    let tablet = t.tablet
+    let by_id = blod.store.id_key(tablet, id.encode())
+    for x in t.indexes {
+        if old is .Some(d) { gone.push((x.ix, blod.store.stored_key(blod.store.index_key(x.fields, d)))) }
+        if new is .Some(d) { here.push((x.ix, blod.store.stored_key(blod.store.index_key(x.fields, d)))) }
     }
-    let row = tx.streams[at].buffer.pop() ?? return "{\"value\":null,\"done\":true}"
-    if tx.streams[at].limit is .Some(n) { tx.streams[at].limit = .Some(n - 1) }
-    "{\"value\":${row.doc.json()},\"done\":false}"
+    let present = new is .Some(_)
+    let slot = tx.txn.writes.len()
+    if tx.own_of(blod.store.IX_BY_ID) is .Some(o) && o.keys.get_cloned(by_id) is .Some(x) { slot = x.slot }
+    if slot == tx.txn.writes.len() { tx.txn.writes.push(blod.DocWrite { tablet, id, old, new }) } else {
+        let was = std.mem.replace(mut tx.txn.writes[slot].new, new)
+        if tx.marks > 0 { tx.undo.push(.Doc { slot, was }) }
+    }
+    tx.set_own(blod.store.IX_BY_ID, by_id, Own { slot, present })
+    for e in move gone { let (ix, key) = e; tx.set_own(ix, key, Own { slot, present: false }) }
+    for e in move here { let (ix, key) = e; tx.set_own(ix, key, Own { slot, present: true }) }
+}
+
+/// Completes `tx.txn` for the commit and returns the index entries that go with it.
+pub fn Tx.finish(mut tx: Tx, meta: blod.store.Meta) -> Vec<blod.store.Entry> {
+    tx.txn.reads = tx.read_set()
+    // What appeared and disappeared within the transaction never was.
+    tx.txn.writes.retain({ w => w.old is .Some(_) || w.new is .Some(_) })
+    if tx.created.len() == 0 { return blod.store.entries_of(meta, tx.txn.writes) }
+    let raw = meta.raw.clone()
+    for i in 0..tx.created.len() {
+        let t = tx.created[i].clone()
+        let ix = blod.store.take_next(mut raw, "ix")
+        let table = blod.Val.empty_obj()
+        table.set("tablet", .Some(.Num(blod.store.take_next(mut raw, "tablet").to_f64())))
+        table.set("number", .Some(.Num(blod.store.take_next(mut raw, "number").to_f64())))
+        let by_time = blod.Val.empty_obj()
+        by_time.set("type", .Some(.Str("database")))
+        by_time.set("fields", .Some(.List([.Str("_creationTime")])))
+        by_time.set("ix", .Some(.Num(ix.to_f64())))
+        let indexes = blod.Val.empty_obj()
+        indexes.set("by_creation_time", .Some(by_time))
+        table.set("indexes", .Some(indexes))
+        with_in(mut raw, ["components", t.component, "tables", t.table.name], table)
+    }
+    let next = blod.store.Meta.read(meta.dep, raw, meta.ts)
+    let entries = blod.store.entries_of(next, tx.txn.writes)
+    let change = blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(raw) }
+    entries.append_move(blod.store.entries_of(next, [change.clone()]))
+    tx.txn.writes.push(change)
+    entries
+}
+
+/// Sets the value at `path` inside `v`, creating objects on the way.
+priv fn with_in(mut v: blod.Val, path: [str], move to: blod.Val) {
+    if path.len() == 1 { v.set(path[0], .Some(to)); return }
+    let inner = match v.field(path[0]) { .Some(x) => x.to_owned(), .None => blod.Val.empty_obj() }
+    with_in(mut inner, path[1..], to)
+    v.set(path[0], .Some(inner))
+}
+
+/// What `ctx.meta.getTransactionMetrics()` returns.
+pub fn Usage.metrics(u: Usage) -> str {
+    let out = std.bytes.Bytes.new()
+    let all = [
+        ("bytesRead", u.bytes_read, MAX_BYTES_READ), ("bytesWritten", u.bytes_written, MAX_BYTES_WRITTEN), ("databaseQueries", u.queries, MAX_QUERIES)
+        ("documentsRead", u.docs_read, MAX_DOCS_READ), ("documentsWritten", u.docs_written, MAX_DOCS_WRITTEN), ("functionsScheduled", u.functions_scheduled, 1000)
+        ("scheduledFunctionArgsBytes", u.scheduled_bytes, 16_777_216), ("filesWritten", u.files_written, 10), ("fileWriteBytes", u.file_bytes_written, 16_777_216)
+        ("filesRead", u.files_read, 10), ("fileReadBytes", u.file_bytes_read, 16_777_216)
+    ]
+    for m in all {
+        out.push_str(if out.len() == 0 { "{" } else { "," })
+        out.push_str("\"${m.0}\":{\"used\":${m.1},\"remaining\":${m.2.to_i64() - m.1.to_i64()}}")
+    }
+    out.push_byte('}')
+    out.into_str_lossy()
 }

@@ -26,6 +26,8 @@ priv struct Target {
     name: str
     bundle: str
     env: str
+    /// The function's metadata, with its validators.
+    about: blod.Val
 }
 
 priv fn failed(message: str) -> blod.UdfError { blod.UdfError { message: message.clone(), data: .None } }
@@ -72,7 +74,20 @@ priv fn resolve(m: blod.store.Meta, call: blod.Call) -> Target fails { blod.UdfE
         fail failed("Trying to execute $shown as ${kind_word(call.kind)}, but it is defined as $kind.")
     }
     let env = match m.raw.field("env") { .Some(e) => e.json(), .None => "{}" }
-    Target { path, name, bundle: blod.store.text_of(component, "bundle"), env }
+    Target { path, name, bundle: blod.store.text_of(component, "bundle"), env, about: f.to_owned() }
+}
+
+/// Runs a function that comes with the server. Packages answer for their own.
+priv fn system(meta: blod.store.Meta, mut c: blod.store.Db, mut tx: blod.data.Tx, call: blod.Call) -> Result<str, blod.UdfError> needs { Env } fails { blod.StoreError } {
+    if !(call.caller is .Admin(_)) { return .Err(failed("You don't have permission to perform this operation.\n")) }
+    let (module, name) = split_path(call.path["_system/".len()..].clone())
+    try {
+        if blod.data.system(mut tx, meta, mut c, "$module:$name", call.args)? is .Some(json) { return .Ok(json) }
+    } catch {
+        blod.UdfError { message, data } => return .Err(blod.UdfError { message, data })
+        _ => ?
+    }
+    .Err(failed("Couldn't find system module '\"$module\"'.\n"))
 }
 
 /// Puts a component's modules into V8's shared cache.
@@ -90,7 +105,7 @@ priv fn push_json_str(mut out: std.bytes.Bytes, s: str) {
     v.push_json(mut out)
 }
 
-priv fn init_text(t: Target, kind: str, args: str, now: f64, seed: u64) -> str {
+priv fn init_text(t: Target, kind: str, args: str, now: f64, seed: u64, tables: str) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"kind\":\"$kind\",\"path\":")
     push_json_str(mut out, t.path)
@@ -102,7 +117,7 @@ priv fn init_text(t: Target, kind: str, args: str, now: f64, seed: u64) -> str {
     blod.push_num(mut out, now)
     out.push_str(",\"seed\":")
     out.push_u64(seed & 0xffffffff)
-    out.push_str(",\"env\":")
+    out.push_str(",\"tables\":$tables,\"env\":")
     out.push_str(t.env)
     out.push_byte('}')
     out.into_str_lossy()
@@ -164,15 +179,18 @@ priv fn log_line(m: blod.Val) -> str { "[${blod.store.text_of(m, "level")}] ${bl
 
 /// Runs a query or mutation inside `tx`. Functions it calls share `tx`.
 priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut tx: blod.data.Tx, call: blod.Call, now: f64, seed: u64, depth: u64) -> Ran needs { Env } fails { blod.StoreError } {
+    if call.path.starts_with("_system/") { return Ran { result: system(meta, mut c, mut tx, call)?, logs: [] } }
     let t = try { resolve(meta, call)? } catch { e => return Ran { result: .Err(e), logs: [] } }
     load_bundle(mut c, call.dep, t.bundle)?
+    try { blod.data.check_args(tx, meta, t.about, call.args)? } catch { e => return Ran { result: .Err(e), logs: [] } }
     let args = call.args.json()
+    let told = tx.tables_rev
     let word = if call.kind is .Query { "query" } else { "mutation" }
     let h = pool_take(mut pool)
     let logs: Vec<str> = []
     let result: Option<Result<str, blod.UdfError>> = .None
     let healthy = true
-    let st = Jsx.begin(h, t.bundle, init_text(t, word, args, now, seed), QUERY_CPU_MS)
+    let st = Jsx.begin(h, t.bundle, init_text(t, word, args, now, seed, tx.table_numbers(meta)), QUERY_CPU_MS)
     while result is .None {
         if st == OK { st = Jsx.pump(h, 60000) }
         if st != MESSAGES {
@@ -186,28 +204,31 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
                 "log" => logs.push(log_line(m))
                 "done" => result = .Some(finish(m))
                 "stream" => {
-                    let id = blod.store.num_of(m, "id")
-                    if m.field("query") is .Some(q) {
-                        let failed_open: Option<blod.UdfError> = try { blod.data.open(mut tx, meta, id, q)?; .None } catch { e => .Some(e) }
-                        if failed_open is .Some(e) { result = .Some(.Err(e)) }
-                    }
+                    blod.data.open(mut tx, meta, blod.store.num_of(m, "id"), blod.store.text_of(m, "args"))
                 }
+                "cleanup" => blod.data.close(mut tx, blod.store.num_of(m, "id"))
                 "sys" => {
                     let op = blod.store.text_of(m, "op")
                     let id = blod.store.num_of(m, "id")
-                    let a: blod.Val = match m.field("args") { .Some(a) => a.to_owned(), .None => .Null }
+                    let a = blod.store.text_of(m, "args")
                     let r: Result<str, blod.UdfError> = if op == "1.0/runUdf" {
-                        let inner = nested(call, a)
+                        let inner = nested(call, blod.Val.parse(a) ?? .Null)
                         if depth >= MAX_DEPTH { .Err(failed("Function calls are nested too deeply")) } else {
+                            let mark = tx.mark(inner.kind)
                             let ran = in_tx(mut pool, meta, mut c, mut tx, inner, now, seed + id, depth + 1)?
                             logs.append_move(move ran.logs)
-                            ran.result
+                            if ran.result is .Ok(_) {
+                                try { tx.keep(mark)?; ran.result } catch { e => .Err(e) }
+                            } else {
+                                tx.rollback(mark)
+                                ran.result
+                            }
                         }
                     } else {
                         try {
                             match blod.data.call(mut tx, meta, mut c, op, a)? {
                                 .Some(json) => .Ok(json)
-                                .None => .Err(failed("$op is not implemented"))
+                                .None => .Err(failed("Unknown async operation $op"))
                             }
                         } catch {
                             blod.UdfError { message, data } => .Err(blod.UdfError { message, data })
@@ -216,6 +237,12 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
                                 fail blod.StoreError { why, unknown }
                             }
                         }
+                    }
+                    if tx.tables_rev != told {
+                        // `normalizeId` answers without asking, so it has to know.
+                        told = tx.tables_rev
+                        replies.push_str(if replies.len() == 0 { "[" } else { "," })
+                        replies.push_str("{\"id\":0,\"tables\":${tx.new_tables()}}")
                     }
                     push_reply(mut replies, id, r)
                 }
@@ -229,6 +256,10 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
         }
     }
     pool_give(mut pool, h, healthy)
+    if result is .Some(.Ok(text)) {
+        let wrong: Option<blod.UdfError> = try { blod.data.check_return(tx, meta, t.about, blod.Val.parse(text) ?? .Null)?; .None } catch { e => .Some(e) }
+        if wrong is .Some(e) { result = .Some(.Err(e)) }
+    }
     Ran { result: result ?? .Err(failed("no result")), logs }
 }
 
@@ -261,7 +292,7 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64)
     let result: Option<Result<str, blod.UdfError>> = .None
     let healthy = true
     let end = std.sys.Clock.now() + MAX_ACTION_MS * 1_000_000
-    let st = Jsx.begin(h, t.bundle, init_text(t, "action", call.args.json(), wall_ms(), 0), ACTION_CPU_MS)
+    let st = Jsx.begin(h, t.bundle, init_text(t, "action", call.args.json(), wall_ms(), 0, "{}"), ACTION_CPU_MS)
     while result is .None {
         if st == OK { st = Jsx.pump(h, 1000) }
         if st == WAITING && std.sys.Clock.now() < end {
@@ -280,7 +311,7 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64)
                 "done" => result = .Some(finish(m))
                 "sys" => {
                     let op = blod.store.text_of(m, "op")
-                    let a: blod.Val = match m.field("args") { .Some(a) => a.to_owned(), .None => .Null }
+                    let a = blod.Val.parse(blod.store.text_of(m, "args")) ?? .Null
                     let word = match op { "1.0/actions/query" => "query", "1.0/actions/mutation" => "mutation", "1.0/actions/action" => "action", _ => "" }
                     let r: Result<str, blod.UdfError> = if word == "" { .Err(failed("$op is not implemented")) } else {
                         a.set("udfType", .Some(.Str(word)))
@@ -300,15 +331,15 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64)
         }
     }
     pool_give(mut k.pool, h, healthy)
-    outcome(result ?? .Err(failed("no result")), logs, last, [])
+    outcome(result ?? .Err(failed("no result")), logs, last, [], .None)
 }
 
-priv fn outcome(result: Result<str, blod.UdfError>, logs: Vec<str>, ts: u64, reads: Vec<blod.KeyRange>) -> blod.Outcome {
+priv fn outcome(result: Result<str, blod.UdfError>, logs: Vec<str>, ts: u64, reads: Vec<blod.KeyRange>, journal: Option<str>) -> blod.Outcome {
     let parsed: Result<blod.Val, blod.UdfError> = match result {
-        .Ok(s) => try { .Ok(blod.Val.parse(s)?) } catch { blod.BadValue { why } => .Err(failed("Function returned an invalid value: $why")) }
+        .Ok(s) => try { .Ok(blod.Val.parse(s.replace("{\"$$commitTs\":null}", blod.Val.Int(ts.to_i64()).json()))?) } catch { blod.BadValue { why } => .Err(failed("Function returned an invalid value: $why")) }
         .Err(e) => .Err(blod.UdfError { message: e.message.clone(), data: e.data.clone() })
     }
-    blod.Outcome { result: parsed, logs: logs.clone(), ts, reads: reads.clone(), journal: .None }
+    blod.Outcome { result: parsed, logs: logs.clone(), ts, reads: reads.clone(), journal: journal.clone() }
 }
 
 /// Runs `call` to its end. Queries run at `at`, or now. Mutations are retried until they commit.
@@ -317,7 +348,7 @@ pub fn run(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<u64>
 }
 
 priv fn run_at(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<u64>, depth: u64) -> blod.Outcome needs { Env } fails { blod.StoreError } {
-    if depth > MAX_DEPTH { return outcome(.Err(failed("Function calls are nested too deeply")), [], 0, []) }
+    if depth > MAX_DEPTH { return outcome(.Err(failed("Function calls are nested too deeply")), [], 0, [], .None) }
     if call.kind is .Action { return action(mut k, mut c, call, depth)? }
     let tries = 0u64
     loop {
@@ -326,20 +357,20 @@ priv fn run_at(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         load_meta(mut k, mut c, call.dep, begin, meta_ts)?
         let .Some(meta) = k.metas.get_view(call.dep) else { fail blod.StoreError { why: "metadata vanished", unknown: false } }
         let now = wall_ms()
-        let tx = blod.data.Tx.new(call.dep, begin, call.component, now)
+        let tx = blod.data.Tx.new(call.dep, begin, call.component, now, call.kind, call.journal)
         let ran = in_tx(mut k.pool, meta, mut c, mut tx, call, now, begin ^ last, 0)?
+        let entries = tx.finish(meta)
         if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {
-            return outcome(ran.result, ran.logs, begin, tx.txn.reads)
+            return outcome(ran.result, ran.logs, begin, tx.txn.reads, tx.journal)
         }
-        let entries = blod.store.entries_of(meta, tx.txn.writes)
         let committed: Option<u64> = try { .Some(blod.store.commit(mut c, tx.txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?) } catch {
             blod.Conflict { .. } => .None
             _ => ?
         }
-        if committed is .Some(ts) { return outcome(ran.result, ran.logs, ts, []) }
+        if committed is .Some(ts) { return outcome(ran.result, ran.logs, ts, [], .None) }
         tries += 1
         if tries >= MAX_ATTEMPTS {
-            return outcome(.Err(failed("Documents read from or written to the table changed while this mutation was being run and on every subsequent retry.")), [], begin, [])
+            return outcome(.Err(failed("Documents read from or written to the table changed while this mutation was being run and on every subsequent retry.")), [], begin, [], .None)
         }
         std.sys.Clock.sleep(std.time.millis(std.num.min(tries * 2, 50).to_i64()))
     }
@@ -368,5 +399,5 @@ pub fn analyze(mut k: Caches, bundle: str, pack: [u8], modules: [str], env: str)
         st = OK
     }
     pool_give(mut k.pool, h, false)
-    outcome(result ?? .Err(failed("no result")), [], 0, []).result
+    outcome(result ?? .Err(failed("no result")), [], 0, [], .None).result
 }

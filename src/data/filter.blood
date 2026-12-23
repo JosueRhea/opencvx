@@ -1,0 +1,165 @@
+/// Filter expressions: `q.eq(q.field("a"), 1)` and the rest of the language.
+namespace blod.data
+
+@derive(Copy, Eq, Show)
+priv enum FilterOp { Eq, Neq, Lt, Lte, Gt, Gte, Add, Sub, Mul, Div, Mod, Neg, And, Or, Not }
+
+priv enum Expr {
+    Op { op: FilterOp, args: Vec<Expr> }
+    Field(str)
+    Literal(Option<blod.Val>)
+}
+
+const OPERATORS: str = "`$$eq`, `$$neq`, `$$lt`, `$$lte`, `$$gt`, `$$gte`, `$$add`, `$$sub`, `$$mul`, `$$div`, `$$mod`, `$$neg`, `$$and`, `$$or`, `$$not`, `$$field`, `$$literal`"
+
+priv fn op_named(name: str) -> Option<FilterOp> {
+    match name {
+        "$$eq" => .Some(.Eq)
+        "$$neq" => .Some(.Neq)
+        "$$lt" => .Some(.Lt)
+        "$$lte" => .Some(.Lte)
+        "$$gt" => .Some(.Gt)
+        "$$gte" => .Some(.Gte)
+        "$$add" => .Some(.Add)
+        "$$sub" => .Some(.Sub)
+        "$$mul" => .Some(.Mul)
+        "$$div" => .Some(.Div)
+        "$$mod" => .Some(.Mod)
+        "$$neg" => .Some(.Neg)
+        "$$and" => .Some(.And)
+        "$$or" => .Some(.Or)
+        "$$not" => .Some(.Not)
+        _ => .None
+    }
+}
+
+/// Reads an expression from raw JSON. The JSON reader has bounded its depth.
+priv fn read_expr(v: blod.Val) -> Expr fails { blod.BadValue } {
+    let .Obj(fields) = v else { fail bad_value("invalid type: ${describe(v)}, expected string or map") }
+    if fields.len() != 1 { fail bad_value("invalid value: map, expected map with a single key") }
+    let name = fields[0].key
+    let body = fields[0].val
+    if name == "$$field" {
+        let path = text_or(body)?
+        if path_error(path) is .Some(why) { fail bad_value(why) }
+        return .Field(path)
+    }
+    if name == "$$literal" { return .Literal(read_literal(body)?) }
+    let .Some(op) = op_named(name) else { fail bad_value("unknown variant `$name`, expected one of $OPERATORS") }
+    if op is .Neg | .Not { return .Op { op, args: [read_expr(body)?] } }
+    let .List(items) = body else { fail bad_value("invalid type: ${describe(body)}, expected ${if op is .And | .Or { "a sequence" } else { "a tuple of size 2" }}") }
+    let args: Vec<Expr> = []
+    for x in items { args.push(read_expr(x)?) }
+    if !(op is .And | .Or) && args.len() != 2 { fail bad_value(if args.len() < 2 { "invalid length ${args.len()}, expected a tuple of size 2" } else { "trailing characters" }) }
+    .Op { op, args }
+}
+
+priv fn text_or(v: blod.Val) -> str fails { blod.BadValue } {
+    try { json_str(v)? } catch { Mistyped { why } => fail blod.BadValue { why } }
+}
+
+/// A value that may be `{"$undefined":null}`.
+priv fn read_literal(v: blod.Val) -> Option<blod.Val> fails { blod.BadValue } {
+    if is_undefined(v) { return .None }
+    .Some(to_value(v.clone())?)
+}
+
+priv fn type_name(v: Option<blod.Val>) -> str {
+    let .Some(x) = v else { return "undefined" }
+    match x {
+        .Null => "Null"
+        .Int(_) => "Int64"
+        .Num(_) => "Float64"
+        .Bool(_) => "Boolean"
+        .Str(_) => "String"
+        .Bin(_) => "Bytes"
+        .List(_) => "Array"
+        .Obj(_) => if is_commit_ts(x) { "Int64" } else { "Object" }
+    }
+}
+
+priv fn typed(v: Option<blod.Val>) -> str { "${show_opt(v)} (type ${type_name(v)})" }
+
+/// The value of `e` for `doc`; `None` is undefined.
+priv fn eval(e: Expr, doc: blod.Val) -> Option<blod.Val> fails { blod.UdfError } {
+    match e {
+        .Literal(v) => v.clone()
+        .Field(path) => match doc.path(path) { .Some(v) => .Some(v.to_owned()), .None => .None }
+        .Op { op, args } => match op {
+            .And => {
+                for a in args { if !truth(eval(a, doc)?)? { return .Some(.Bool(false)) } }
+                .Some(.Bool(true))
+            }
+            .Or => {
+                for a in args { if truth(eval(a, doc)?)? { return .Some(.Bool(true)) } }
+                .Some(.Bool(false))
+            }
+            .Not => .Some(.Bool(!truth(eval(args[0], doc)?)?))
+            .Neg => .Some(negated(eval(args[0], doc)?)?)
+            _ => {
+                let a = eval(args[0], doc)?
+                let b = eval(args[1], doc)?
+                if op is .Add | .Sub | .Mul | .Div | .Mod { return .Some(calculated(op, a, b)?) }
+                let order = compared(a, b)
+                .Some(.Bool(match op {
+                    .Eq => order is .Equal
+                    .Neq => !(order is .Equal)
+                    .Lt => order is .Less
+                    .Lte => !(order is .Greater)
+                    .Gt => order is .Greater
+                    _ => !(order is .Less)
+                }))
+            }
+        }
+    }
+}
+
+priv fn compared(a: Option<blod.Val>, b: Option<blod.Val>) -> std.Ordering {
+    let x = std.bytes.Bytes.new()
+    let y = std.bytes.Bytes.new()
+    match a { .Some(v) => blod.push_key(mut x, .Some(v)), .None => blod.push_key(mut x, .None) }
+    match b { .Some(v) => blod.push_key(mut y, .Some(v)), .None => blod.push_key(mut y, .None) }
+    blod.cmp_bytes(x, y)
+}
+
+/// Whether a filter's result lets the document through.
+priv fn truth(v: Option<blod.Val>) -> bool fails { blod.UdfError } {
+    if v is .Some(x) && x is .Bool(b) { return b }
+    fail refuse("Cannot use value ${typed(v)} as a Boolean")
+}
+
+priv fn negated(v: Option<blod.Val>) -> blod.Val fails { blod.UdfError } {
+    if v is .Some(x) {
+        if x is .Num(n) { return .Num(-n) }
+        if x is .Int(n) {
+            if n == std.i64.MIN { fail refuse("Cannot negate $n: the result is out of range for Int64") }
+            return .Int(-n)
+        }
+    }
+    fail refuse("Cannot negate ${typed(v)}")
+}
+
+priv fn verb(op: FilterOp) -> str {
+    match op { .Add => "add", .Sub => "subtract", .Mul => "multiply", .Div => "divide", _ => "mod" }
+}
+
+priv fn calculated(op: FilterOp, a: Option<blod.Val>, b: Option<blod.Val>) -> blod.Val fails { blod.UdfError } {
+    if a is .Some(x) && b is .Some(y) {
+        if x is .Num(m) && y is .Num(n) {
+            return .Num(match op { .Add => m + n, .Sub => m - n, .Mul => m * n, .Div => m / n, _ => m % n })
+        }
+        if x is .Int(m) && y is .Int(n) {
+            if (op is .Div | .Mod) && n == 0 { fail refuse("Cannot ${verb(op)} $m by zero") }
+            let r: Option<i64> = match op {
+                .Add => (try m.checked_add(n)).ok()
+                .Sub => (try m.checked_sub(n)).ok()
+                .Mul => (try m.checked_mul(n)).ok()
+                .Div => (try m.checked_div(n)).ok()
+                _ => (try m.checked_rem(n)).ok()
+            }
+            if r is .Some(r) { return .Int(r) }
+            fail refuse("Cannot ${verb(op)} $m and $n: the result is out of range for Int64")
+        }
+    }
+    fail refuse("Cannot ${verb(op)} ${typed(a)} and ${typed(b)}")
+}

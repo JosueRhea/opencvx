@@ -1,0 +1,219 @@
+/// What can be checked without a database. The rest is in the `data` scenarios.
+namespace blod.data
+
+priv fn js(text: str) -> blod.Val { blod.Val.parse(text) ?? .Null }
+
+/// One component with the table `t`, indexed by `k`.
+priv fn small_meta() -> blod.store.Meta {
+    let raw = js("{\"next\":{\"ix\":20,\"tablet\":20,\"number\":10009},\"components\":{\"\":{\"tables\":{\"t\":{\"tablet\":16,\"number\":10001,\"indexes\":{\"by_k\":{\"type\":\"database\",\"fields\":[\"k\"],\"ix\":17}}}}}}}")
+    blod.store.Meta.read(1, raw, 5)
+}
+
+priv fn writer() -> Tx { Tx.new(1, 5, "", 1000.0, .Mutation, .None) }
+
+priv fn why(q: str) -> str {
+    let v = raw_json(q) ?? return "malformed"
+    try {
+        let _ = read_query(v)?
+        ""
+    } catch { blod.BadValue { why } => why.clone() }
+}
+
+priv fn doc_id(n: u8) -> blod.DocId { blod.DocId { table: 10001, raw: [n; 16] } }
+
+test "floats are shown as the reference's debug format does" {
+    let cases: Vec<(f64, str)> = [(1.0, "1.0"), (-0.0, "-0.0"), (0.5, "0.5"), (1e300, "1e300"), (1e-7, "1e-7"), (1e15, "1000000000000000.0"), (1e16, "1e16"), (123456.75, "123456.75")]
+    for c in cases { assert show_num(c.0) == c.1 }
+}
+
+test "values are shown with bare names where they are identifiers" {
+    let v = raw_json("{\"a\":1,\"b c\":[null,true,\"q\\\"\"]}")?
+    assert show(v) == "{a: 1.0, \"b c\": [null, true, \"q\\\"\"]}"
+}
+
+test "names follow the reference's rules" {
+    assert identifier_error("ok_1") is .None
+    for bad in ["", "1a", "a-b", "___", "é"] { assert identifier_error(bad) is .Some(_) }
+    assert field_name_error("$$a") is .Some(_)
+    assert field_name_error("_a") is .None
+}
+
+test "special values decode, and nothing else may start with a dollar sign" {
+    assert to_value(raw_json("{\"$$integer\":\"AQAAAAAAAAA=\"}")?)? == blod.Val.Int(1)
+    for bad in ["{\"$$integer\":1}", "{\"$$integer\":\"AQ==\"}", "{\"$$bytes\":\"*\"}", "{\"$$zip\":1}", "{\"a\":{\"$$b\":1,\"c\":2}}", "{\"$$float\":\"AAAAAAAA8D8=\"}"] {
+        let r = try to_value(raw_json(bad)?)
+        assert r is .Err(_)
+    }
+}
+
+test "deep and malformed JSON is refused, not followed" {
+    let deep = "${"[".repeat(100000)}"
+    assert (try raw_json(deep)) is .Err(_)
+    for bad in ["", "{", "[1,]", "{\"a\"}", "1 2", "nul"] { assert (try raw_json(bad)) is .Err(_) }
+}
+
+test "a query that is not one says what is wrong" {
+    assert why("{}") == "missing field `source`"
+    assert why("{\"source\":{\"type\":\"FullTableScan\",\"tableName\":\"t\"},\"operators\":[{\"limit\":1.5}]}") == "invalid type: floating point `1.5`, expected usize"
+    assert why("{\"source\":{\"type\":\"IndexRange\",\"indexName\":\"t\",\"range\":[]},\"operators\":[]}") == "Insufficient components in index name t"
+    assert why("{\"source\":{\"type\":\"FullTableScan\",\"tableName\":\"t\",\"order\":\"desc\"},\"operators\":[]}") == ""
+}
+
+test "the end of a prefix is the prefix counted up" {
+    assert past([7, 97, 0]) == [7, 97, 1]
+    assert past([7, 0xff]) == [8]
+    assert past([0xff, 0xff]) == [0xff]
+    assert past([]) == [0xff]
+}
+
+test "ranges that touch become one" {
+    let spans: Vec<Span> = []
+    add_span(mut spans, [1], [2])
+    add_span(mut spans, [5], [6])
+    assert spans.len() == 2
+    add_span(mut spans, [2], [3])
+    assert spans.len() == 2
+    add_span(mut spans, [0], [9])
+    assert spans.len() == 1
+    assert spans[0].lo == [0] && spans[0].hi == [9]
+    add_span(mut spans, [3], [4])
+    assert spans.len() == 1 && spans[0].hi == [9]
+}
+
+test "a nested function that fails takes its writes with it" {
+    let meta = small_meta()
+    let tx = writer()
+    let r = tx.table(meta, "t") ?? TableRef.New(9)
+    tx.put(meta, r, doc_id(1), .None, .Some(js("{\"_id\":\"a\",\"k\":1}")))?
+    let m = tx.mark(.Mutation)
+    tx.put(meta, r, doc_id(1), .Some(js("{\"_id\":\"a\",\"k\":1}")), .Some(js("{\"_id\":\"a\",\"k\":2}")))?
+    tx.put(meta, r, doc_id(2), .None, .Some(js("{\"_id\":\"b\",\"k\":3}")))?
+    let _ = tx.table_for_insert(meta, "made")
+    let before = tx.tables_rev
+    tx.rollback(m)
+    assert tx.tables_rev != before
+    assert tx.table(meta, "made") is .None
+    let entries = tx.finish(meta)
+    assert tx.txn.writes.len() == 1
+    assert tx.txn.writes[0].new == .Some(js("{\"_id\":\"a\",\"k\":1}"))
+    assert entries.len() == 2
+}
+
+test "a new table is part of the commit even when its documents are gone" {
+    let meta = small_meta()
+    let tx = writer()
+    let r = tx.table_for_insert(meta, "made")
+    let number = at_ref(tx, meta, r).number
+    assert number == 10009
+    let doc = js("{\"_id\":\"a\"}")
+    tx.put(meta, r, blod.DocId { table: number, raw: [1u8; 16] }, .None, .Some(doc.clone()))?
+    tx.put(meta, r, blod.DocId { table: number, raw: [1u8; 16] }, .Some(doc), .None)?
+    let _ = tx.finish(meta)
+    assert tx.txn.writes.len() == 1
+    let next = blod.store.Meta.read(1, tx.txn.writes[0].new ?? .Null, 6)
+    let found = 0u32
+    if next.component("") is .Some(c) && c.table("made") is .Some(t) { found = t.number }
+    assert found == 10009
+}
+
+test "a query cannot write" {
+    let meta = small_meta()
+    let tx = Tx.new(1, 5, "", 1000.0, .Query, .None)
+    let r = tx.table(meta, "t") ?? TableRef.New(9)
+    let wrote = try { tx.put(meta, r, doc_id(1), .None, .Some(js("{\"_id\":\"a\"}")))?; true } catch { blod.StoreError { .. } => false, blod.UdfError { .. } => true }
+    assert !wrote
+}
+
+test "every commit timestamp in a key is found" {
+    let meta = small_meta()
+    let w = blod.DocWrite { tablet: 16, id: doc_id(1), old: .None, new: .Some(js("{\"_id\":\"a\"}")) }
+    let doc = w.new ?? .Null
+    let stamp: blod.Val = .Obj([blod.Field { key: "$$commitTs", val: .Null }])
+    doc.set("k", .Some(.List([.Int(7), stamp])))
+    w.new = .Some(doc.clone())
+    let entries = blod.store.entries_of(meta, [w])
+    assert entries.len() == 2
+    entries[1].stamp(1234567890123)
+    assert entries[1].key == blod.store.index_key(["k"], doc.with_commit_ts(1234567890123))
+}
+
+test "validators explain themselves with the path" {
+    let meta = small_meta()
+    let tx = writer()
+    let is = js("{\"type\":\"object\",\"value\":{\"a\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"number\"}},\"optional\":false}}}")
+    fit(tx, meta, is, js("{\"a\":[1,2]}"), false)?
+    let said = try { fit(tx, meta, is, js("{\"a\":[1,\"x\"]}"), false)?; "" } catch { u => u.text() }
+    assert said == "Value does not match validator.\nPath: .a[1]\nValue: \"x\"\nValidator: v.float64()"
+}
+
+test "a cursor opens only with its key and only unchanged" {
+    let key = std.crypto.sha256("one")
+    let other = std.crypto.sha256("two")
+    let text = seal_cursor(key, Cursor { about: fingerprint("q", "", ["k"]), position: .After([1, 2, 3]) })?
+    assert open_cursor(key, text)?.position == .After([1, 2, 3])
+    assert (try open_cursor(other, text)) is .Err(_)
+    for i in 0..text.len() {
+        let bytes: Vec<u8> = []
+        for j in 0..text.len() { bytes.push(text.byte(j)) }
+        bytes[i] = if bytes[i] == '0' { '1' } else { '0' }
+        assert (try open_cursor(key, std.text.from_utf8_lossy(bytes))) is .Err(_)
+    }
+    for bad in ["", "zz", "00", "é"] { assert (try open_cursor(key, bad)) is .Err(_) }
+}
+
+test "the validators of system functions are JSON" {
+    let names: Vec<str> = ["cli/tables", "cli/tableData", "cli/tableSize", "cli/queryTable", "frontend/tableSize", "frontend/getTableMapping", "frontend/getById", "frontend/listById", "frontend/listTableScan", "frontend/paginatedTableDocuments", "frontend/addDocument", "frontend/clearTablePage", "frontend/createTable", "frontend/deleteDocuments", "frontend/patchDocumentsFields", "frontend/replaceDocument"]
+    for n in names {
+        let d = described("$n.js:default") ?? (.Query, "")
+        assert raw_json(d.1)? is .Obj(_)
+    }
+}
+
+/// `text` with a few bytes changed, dropped or doubled.
+@overflow(wrap)
+priv fn damaged(text: str, mut seed: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        seed = seed * 6364136223846793005 + 1442695040888963407
+        let r = seed >> 33
+        if r % 199 != 0 { out.push_byte(text.byte(i)); continue }
+        match r / 199 % 4 {
+            0 => ()
+            1 => { out.push_byte(text.byte(i)); out.push_byte(text.byte(i)) }
+            2 => out.push_byte("{}[]\",:$0-9e.x".byte(r / 796 % 14))
+            _ => out.push_byte((r / 796 % 128).to_u8())
+        }
+    }
+    out.into_str_lossy()
+}
+
+test "whatever user code sends is answered, never a crash" {
+    let meta = small_meta()
+    let texts: Vec<str> = [
+        "{\"query\":{\"source\":{\"type\":\"IndexRange\",\"indexName\":\"t.by_k\",\"range\":[{\"type\":\"Gt\",\"fieldPath\":\"k\",\"value\":{\"$$integer\":\"AQAAAAAAAAA=\"}},{\"type\":\"Lt\",\"fieldPath\":\"k\",\"value\":[1e300,-5,null]}],\"order\":\"desc\"},\"operators\":[{\"filter\":{\"$$and\":[{\"$$eq\":[{\"$$field\":\"a.b\"},{\"$$literal\":{\"$$undefined\":null}}]},{\"$$lt\":[{\"$$add\":[{\"$$field\":\"n\"},{\"$$literal\":1}]},{\"$$literal\":2}]}]}},{\"limit\":10}]},\"pageSize\":3,\"cursor\":null,\"version\":\"1.2.3\"}"
+        "{\"id\":\"j5712djvg2jwnvrm75f87a6dy8bkrhxg\",\"table\":\"t\",\"value\":{\"a\":{\"$$bytes\":\"AAA=\"},\"b\":[[[{\"c\":1}]]],\"d\":{\"$$float\":\"AAAAAAAA+H8=\"}},\"version\":\"1.31.0\"}"
+    ]
+    let seed = 1u64
+    let opened_ok = 0u64
+    let whole = writer()
+    open(mut whole, meta, 0, texts[0])
+    assert (if whole.streams[0].broken is .Some(e) { e.message.clone() } else { "" }) == ""
+    for round in 0..4000u64 {
+        let text = damaged(texts[round % 2], mut seed)
+        let tx = writer()
+        open(mut tx, meta, round, text)
+        if tx.streams[0].broken is .None { opened_ok += 1 }
+        let value: Option<(blod.Val, Vec<str>)> = try {
+            let a = Args.new("db.patch", text)?
+            let id = blod.store.text_of(a.raw, "id")
+            let _ = id_trouble(id)
+            .Some(a.object("value", true)?)
+        } catch { blod.UdfError { .. } => .None }
+        if value is .Some(v) {
+            let _ = show(v.0)
+            let wrong: Option<blod.UdfError> = try { let _ = finished(v.0.clone(), doc_id(1), 5.0)?; .None } catch { e => .Some(e) }
+            if wrong is .None { assert v.0 is .Obj(_) }
+        }
+    }
+    assert opened_ok > 0
+}

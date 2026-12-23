@@ -1,0 +1,463 @@
+/// Queries: what they ask for, the index range that means, and reading it row by row.
+namespace blod.data
+
+const MAX_OPERATORS: u64 = 256
+const MAX_PAGE: u64 = 32000
+const TWO_PAGES: str = "This query function ran multiple paginated queries. Convex only supports a single paginated query in each query function."
+
+/// Rows fetched at a time: few at first, because most queries stop early.
+const FIRST_FETCH: u64 = 64
+const LARGEST_FETCH: u64 = 1024
+/// What one fetch should bring at most, judged by the rows before it.
+const FETCH_BYTES: u64 = 4_000_000
+
+priv enum Node { Filter(Expr), Limit(u64) }
+
+@derive(Copy, Eq)
+priv enum Side { Eq, Gt, Gte, Lt, Lte }
+
+/// `q.eq("a", 1)` and its like.
+priv struct Step { side: Side, field: str, value: Option<blod.Val> }
+
+pub struct Query {
+    table: str
+    /// `None` is a scan of the whole table in order of creation.
+    index: Option<str>
+    steps: Vec<Step>
+    desc: bool
+    nodes: Vec<Node>
+    /// The query as it was asked, which a cursor must match.
+    text: str
+}
+
+// ---- Reading the JSON -------------------------------------------------------------------------
+
+priv fn wanted(v: blod.Val, key: str) -> view blod.Val from { v } fails { blod.BadValue } {
+    let .Some(x) = v.field(key) else { fail bad_value("missing field `$key`") }
+    x
+}
+
+pub fn read_query(v: blod.Val) -> Query fails { blod.BadValue } {
+    if !(v is .Obj(_)) { fail bad_value("invalid type: ${describe(v)}, expected struct Query") }
+    let source = wanted(v, "source")?
+    let kind = text_or(wanted(source, "type")?)?
+    let q = Query { table: "", index: .None, steps: [], desc: false, nodes: [], text: v.json() }
+    match kind {
+        "FullTableScan" => {
+            q.table = text_or(wanted(source, "tableName")?)?
+            if identifier_error(q.table) is .Some(why) { fail bad_value(why) }
+        }
+        "IndexRange" => {
+            let name = text_or(wanted(source, "indexName")?)?
+            let parts = name.split(".")
+            if parts.len() < 2 { fail bad_value("Insufficient components in index name $name") }
+            if parts.len() > 2 { fail bad_value("Too many components in index name $name") }
+            for p in parts {
+                if !is_identifier(p) { fail bad_value("Invalid table name: ${quoted(p)}. Identifiers must start with a letter and can only contain letters, digits, and underscores.") }
+            }
+            q.table = parts[0].clone()
+            q.index = .Some(parts[1].clone())
+            let range = wanted(source, "range")?
+            let .List(steps) = range else { fail bad_value("invalid type: ${describe(range)}, expected a sequence") }
+            for s in steps { q.steps.push(read_step(s)?) }
+        }
+        "Search" => fail bad_value("search queries are not implemented")
+        _ => fail bad_value("unknown variant `$kind`, expected one of `FullTableScan`, `IndexRange`, `Search`")
+    }
+    if source.field("order") is .Some(o) && !(o is .Null) {
+        match text_or(o)? {
+            "asc" => ()
+            "desc" => q.desc = true
+            _ => fail bad_value("expected \"asc\" or \"desc\"")
+        }
+    }
+    let nodes = wanted(v, "operators")?
+    let .List(nodes) = nodes else { fail bad_value("invalid type: ${describe(nodes)}, expected a sequence") }
+    for n in nodes { q.nodes.push(read_node(n)?) }
+    if q.nodes.len() > MAX_OPERATORS { fail bad_value("Query has too many operators: ${q.nodes.len()}") }
+    q
+}
+
+priv fn read_step(v: blod.Val) -> Step fails { blod.BadValue } {
+    let kind = text_or(wanted(v, "type")?)?
+    let side: Side = match kind {
+        "Eq" => .Eq
+        "Gt" => .Gt
+        "Gte" => .Gte
+        "Lt" => .Lt
+        "Lte" => .Lte
+        _ => fail bad_value("unknown variant `$kind`, expected one of `Eq`, `Gt`, `Gte`, `Lt`, `Lte`")
+    }
+    let field = text_or(wanted(v, "fieldPath")?)?
+    if path_error(field) is .Some(why) { fail bad_value(why) }
+    Step { side, field, value: read_literal(wanted(v, "value")?)? }
+}
+
+priv fn read_node(v: blod.Val) -> Node fails { blod.BadValue } {
+    let .Obj(fields) = v else { fail bad_value("invalid type: ${describe(v)}, expected string or map") }
+    if fields.len() != 1 { fail bad_value("invalid value: map, expected map with a single key") }
+    match fields[0].key {
+        "filter" => .Filter(read_expr(fields[0].val)?)
+        "limit" => .Limit(try { json_count(fields[0].val)? } catch { Mistyped { why } => fail blod.BadValue { why } })
+        _ => fail bad_value("unknown variant `${fields[0].key}`, expected `filter` or `limit`")
+    }
+}
+
+// ---- Index ranges -----------------------------------------------------------------------------
+
+priv fn twice(kind: str, field: str, side: str, v: Option<blod.Val>) -> blod.UdfError {
+    refuse("Already defined $kind bound in index range. Can't add ${quoted(field)} $side ${show_opt(v)}.")
+}
+
+/// The keys of an index with `fields` that `steps` ask for. `prefix` starts all of them.
+/// `name` is how messages call the index. `_id` ends every index without being shown.
+priv fn compile(name: str, prefix: [u8], fields: [str], steps: [Step]) -> (Vec<u8>, Vec<u8>) fails { blod.UdfError } {
+    let equal: Vec<u64> = []
+    let lower: Option<u64> = .None
+    let upper: Option<u64> = .None
+    let bounded: Option<str> = .None
+    for i in 0..steps.len() {
+        let s = steps[i]
+        if s.side is .Eq {
+            for j in equal { if steps[j].field == s.field { fail twice("equality", s.field, "==", steps[j].value) } }
+            equal.push(i)
+            continue
+        }
+        let is_lower = s.side is .Gt | .Gte
+        if (if is_lower { lower } else { upper }) is .Some(_) {
+            fail twice(if is_lower { "lower" } else { "upper" }, s.field, match s.side { .Gt => ">", .Gte => ">=", .Lt => "<", _ => "<=" }, s.value)
+        }
+        let first = bounded.clone() ?? s.field.clone()
+        if first != s.field {
+            fail refuse("Upper and lower bounds in `range` can only be applied to a single index field. This query against index $name attempted to set a range bound on both ${quoted(first)} and ${quoted(s.field)}. Consider using `filter` instead. See https://docs.convex.dev/using/indexes for more info.")
+        }
+        bounded = .Some(s.field.clone())
+        if is_lower { lower = .Some(i) } else { upper = .Some(i) }
+    }
+    if bounded is .Some(field) { for j in equal { if steps[j].field == field { fail twice("inequality", field, "==", steps[j].value) } } }
+
+    // The equalities must cover the first fields of the index, and an inequality the one after them.
+    let all = fields.to_vec()
+    all.push("_id")
+    let used: Vec<str> = []
+    for f in all { for j in equal { if steps[j].field == f { used.push(f.clone()) } } }
+    for j in equal { if !all.any({ f => f == steps[j].field }) { fail not_indexed(name, fields, steps[j].field) } }
+    if bounded is .Some(field) {
+        if !all.any({ f => f == field }) { fail not_indexed(name, fields, field) }
+        used.push(field.clone())
+    }
+    for i in 0..used.len() {
+        if used[i] != all[i] {
+            fail refuse("Tried to query index $name but the query didn't use the index fields in order.\nIndex fields: ${quoted_list(fields)}\nQuery fields: ${quoted_list(used)}\nFirst incorrect field: ${quoted(used[i])}\nFor more information see https://docs.convex.dev/using/indexes.")
+        }
+    }
+    let base = std.bytes.Bytes.new()
+    base.push_bytes(prefix)
+    for f in used { for j in equal { if steps[j].field == f { push_opt(mut base, steps[j].value) } } }
+    let lo = match lower { .Some(i) => bound_key(base, steps[i], steps[i].side is .Gt), .None => base.view_of().to_vec() }
+    let hi = match upper { .Some(i) => bound_key(base, steps[i], steps[i].side is .Lte), .None => past(base) }
+    (lo, hi)
+}
+
+priv fn push_opt(mut out: std.bytes.Bytes, v: Option<blod.Val>) {
+    match v { .Some(x) => blod.push_key(mut out, .Some(x)), .None => blod.push_key(mut out, .None) }
+}
+
+/// Where keys with this step's value start or, with `beyond`, end.
+priv fn bound_key(base: [u8], s: Step, beyond: bool) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(base)
+    push_opt(mut out, s.value)
+    if beyond { past(out) } else { out.into_vec() }
+}
+
+priv fn not_indexed(name: str, fields: [str], field: str) -> blod.UdfError {
+    refuse("The index range included a comparison with ${quoted(field)}, but $name with fields ${quoted_list(fields)} doesn't index this field. For more information see https://docs.convex.dev/using/indexes.")
+}
+
+// ---- Streams ----------------------------------------------------------------------------------
+
+/// How far a scan got. Keys are as Postgres stores them.
+@derive(Eq)
+priv enum Position { After(Vec<u8>), End }
+
+/// A query that is being read.
+priv struct Stream {
+    id: u64
+    /// Why it could not be opened. The first read says so.
+    broken: Option<blod.UdfError>
+    /// The table is not there, so it is empty.
+    missing: bool
+    ix: u32
+    fields: Vec<str>
+    desc: bool
+    nodes: Vec<Node>
+    /// How many rows each limit has let through.
+    passed: Vec<u64>
+    /// The whole range, for the books.
+    lo: Vec<u8>
+    hi: Vec<u8>
+    /// What is left to fetch, as stored keys.
+    from: Vec<u8>
+    to: Vec<u8>
+    /// The range has a bound longer than a stored key, so rows have to be checked against it.
+    long: bool
+    /// Fetched rows, the next one last.
+    ready: Vec<blod.store.Row>
+    fetched: bool
+    batch: u64
+    /// The last fetch brought nothing.
+    dry: bool
+    /// Rows and bytes taken so far.
+    rows: u64
+    bytes: u64
+    position: Option<Position>
+    page: Option<PageRules>
+}
+
+/// What a page adds to a stream.
+priv struct PageRules {
+    /// The page ends here, however much that is.
+    end: Option<Position>
+    max_rows: Option<u64>
+    max_bytes: Option<u64>
+    /// The keys of all rows taken, one of which may split the page.
+    keys: Vec<Vec<u8>>
+}
+
+/// A stored key is at most this long unless it ends in a hash.
+const WHOLE_KEY: u64 = 2000
+
+priv fn floor_key(key: [u8]) -> Vec<u8> { if key.len() > WHOLE_KEY { key[0..WHOLE_KEY].to_vec() } else { key.to_vec() } }
+priv fn ceiling_key(key: [u8]) -> Vec<u8> { if key.len() > WHOLE_KEY { past(key[0..WHOLE_KEY]) } else { key.to_vec() } }
+/// The end of what was looked at once the row with this stored key was.
+priv fn seen_to(key: [u8]) -> Vec<u8> { if key.len() > WHOLE_KEY { past(key[0..WHOLE_KEY]) } else { after(key) } }
+
+fn Stream.empty(id: u64) -> Stream {
+    Stream { id, broken: .None, missing: true, ix: 0, fields: [], desc: false, nodes: [], passed: [], lo: [], hi: [], from: [], to: [], long: false, ready: [], fetched: true, batch: FIRST_FETCH, dry: false, rows: 0, bytes: 0, position: .None, page: .None }
+}
+
+/// Finds the index and the range that `q` reads.
+fn Tx.stream(tx: Tx, meta: blod.store.Meta, id: u64, move q: Query) -> Stream fails { blod.UdfError } {
+    let s = Stream.empty(id)
+    let full = "${q.table}.${q.index ?? "by_creation_time"}"
+    let hidden = q.table.starts_with("_") && !is_shown_system_table(q.table)
+    let r: Option<TableRef> = if hidden { .None } else { tx.table(meta, q.table) }
+    let name = q.index.clone() ?? "by_creation_time"
+    let prefix: Vec<u8> = []
+    s.fields = ["_creationTime"]
+    match r {
+        .None => {
+            // A system table is always there, even before it has anything in it.
+            let built_in = is_shown_system_table(q.table) && (name == "by_id" || name == "by_creation_time")
+            if q.index is .Some(_) && !built_in { fail refuse("Index $full not found.") }
+            if name == "by_id" { s.fields = [] }
+        }
+        .Some(r) => {
+            s.missing = false
+            s.fetched = false
+            let t = at_ref(tx, meta, r)
+            if name == "by_id" {
+                s.fields = []
+                prefix = blod.store.id_prefix(t.tablet).into_vec()
+            } else {
+                let at = t.indexes.find_index({ x => x.name == name }) ?? fail no_index(tx, meta, t.name, name)
+                s.ix = t.indexes[at].ix
+                s.fields = t.indexes[at].fields.clone()
+            }
+        }
+    }
+    let (lo, hi) = compile(full, prefix, s.fields, q.steps)?
+    s.from = floor_key(lo)
+    s.to = ceiling_key(hi)
+    s.long = lo.len() > WHOLE_KEY || hi.len() > WHOLE_KEY
+    s.lo = lo
+    s.hi = hi
+    s.desc = q.desc
+    s.passed = [0 for _n in q.nodes]
+    s.nodes = q.nodes
+    s
+}
+
+/// Why a table has no usable index of that name.
+priv fn no_index(tx: Tx, meta: blod.store.Meta, table: str, name: str) -> blod.UdfError {
+    let full = "$table.$name"
+    if meta.raw_component(tx.component) is .Some(c) && c.field("tables") is .Some(ts) && ts.field(table) is .Some(t) && t.field("indexes") is .Some(xs) && xs.field(name) is .Some(x) {
+        if blod.store.text_of(x, "type") != "database" { return refuse("Index $full is not a database index") }
+        if blod.store.text_of(x, "state") == "backfilling" { return refuse("Index $full is currently backfilling and not available to query yet.") }
+        if blod.store.flag_of(x, "staged") { return refuse("Index $full is currently staged and not available to query until it is enabled.") }
+    }
+    if in_schema(meta, tx.component, table, name) { return refuse("Index $full is not a database index") }
+    refuse("Index $full not found.")
+}
+
+/// Whether the schema has a text or vector index of that name.
+priv fn in_schema(meta: blod.store.Meta, component: str, table: str, name: str) -> bool {
+    let .Some(c) = meta.raw_component(component) else { return false }
+    let .Some(schema) = c.field("schema") else { return false }
+    for t in list_in(schema, "tables") {
+        if blod.store.text_of(t, "tableName") != table { continue }
+        for x in list_in(t, "searchIndexes") { if blod.store.text_of(x, "indexDescriptor") == name { return true } }
+        for x in list_in(t, "vectorIndexes") { if blod.store.text_of(x, "indexDescriptor") == name { return true } }
+    }
+    false
+}
+
+/// The next row of the index range itself, before any filter. `hint` is how many the caller wants.
+fn Tx.pull(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, hint: u64) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, Stop } {
+    // A page with a given end must reach it whatever it costs, or pages would not meet.
+    let max_rows: Option<u64> = .None
+    let max_bytes: Option<u64> = .None
+    let end: Position = .End
+    if s.page is .Some(p) {
+        match p.end { .Some(e) => end = e.clone(), .None => { max_rows = p.max_rows; max_bytes = p.max_bytes } }
+    }
+    loop {
+        if max_bytes is .Some(m) && s.bytes >= m { fail Stop { message: "Query scanned too much data", limit: true } }
+        if s.ready.try_pop() is .Some(row) {
+            let size = row.doc.size()
+            tx.charge_read(size)?
+            s.position = .Some(.After(row.key.clone()))
+            if s.page is .Some(_) { note_key(mut s.page, row.key) }
+            if s.desc { tx.saw(s.ix, floor_key(row.key), s.hi)? } else { tx.saw(s.ix, s.lo, seen_to(row.key))? }
+            s.rows += 1
+            s.bytes += size
+            return .Some(row.doc)
+        }
+        if s.fetched {
+            if !s.missing && !(s.position is .Some(.End)) { tx.saw(s.ix, s.lo, s.hi)? }
+            s.position = .Some(end)
+            return .None
+        }
+        // When a fetch brings nothing but rows this transaction deleted, the next one is larger.
+        let want = std.num.max(if s.dry { s.batch } else { std.num.min(hint, s.batch) }, 1)
+        if max_rows is .Some(m) {
+            if s.rows >= m { fail Stop { message: "Query scanned too many documents", limit: true } }
+            want = std.num.min(want, m - s.rows)
+        }
+        tx.fetch(mut c, mut s, want)?
+    }
+}
+
+priv fn note_key(mut p: Option<PageRules>, key: [u8]) {
+    let taken = std.mem.replace(mut p, .None)
+    if move taken is .Some(rules) {
+        let r = rules
+        r.keys.push(key.to_vec())
+        p = .Some(r)
+    }
+}
+
+/// Fetches about `want` rows and lays this transaction's own writes over them.
+fn Tx.fetch(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, want: u64) needs { blod.store.Io } fails { blod.StoreError } {
+    let rows = blod.store.scan(mut c, tx.txn.dep, blod.KeyRange { ix: s.ix, lo: s.from.clone(), hi: .Some(s.to.clone()) }, tx.txn.begin, s.desc, want)?
+    let bytes = 0u64
+    for r in rows { bytes += r.doc.size() }
+    s.batch = std.num.min(std.num.min(s.batch * 2, LARGEST_FETCH), std.num.max(FETCH_BYTES / (bytes / std.num.max(rows.len(), 1) + 1), 1))
+    // Everything up to `limit` is known now. Beyond it there may be more in the store.
+    let limit: Option<Vec<u8>> = if rows.len() == want { .Some(rows[rows.len() - 1].key.clone()) } else { .None }
+    let mine: Vec<(Vec<u8>, Own)> = []
+    if tx.own_of(s.ix) is .Some(o) { mine = own_range(o.keys, s.from, s.to, s.desc, want) }
+    if mine.len() >= want {
+        let last = mine[mine.len() - 1].0.clone()
+        limit = match limit { .Some(l) => .Some(if comes_before(last, l, s.desc) { last } else { l }), .None => .Some(last) }
+    }
+    let out: Vec<blod.store.Row> = []
+    let i = 0u64
+    for row in move rows {
+        if limit is .Some(l) && comes_before(l, row.key, s.desc) { break }
+        // Ours come in between. At the same key ours replaces theirs.
+        let replaced = false
+        while i < mine.len() && !comes_before(row.key, mine[i].0, s.desc) {
+            if mine[i].0 == row.key { replaced = true }
+            if tx.own_row(mine[i]) is .Some(r) { out.push(r) }
+            i += 1
+        }
+        if !replaced { out.push(row) }
+    }
+    while i < mine.len() {
+        if limit is .Some(l) && comes_before(l, mine[i].0, s.desc) { break }
+        if tx.own_row(mine[i]) is .Some(r) { out.push(r) }
+        i += 1
+    }
+    match limit {
+        .Some(l) => if s.desc { s.to = l } else { s.from = after(l) }
+        .None => s.fetched = true
+    }
+    if !(blod.cmp_bytes(s.from, s.to) is .Less) { s.fetched = true }
+    if s.long {
+        let exact = blod.KeyRange { ix: s.ix, lo: s.lo.clone(), hi: .Some(s.hi.clone()) }
+        out.retain({ r => blod.store.within(blod.store.index_key(s.fields, r.doc), exact) })
+    }
+    out.reverse()
+    s.dry = out.len() == 0
+    s.ready = out
+}
+
+/// The document this transaction put at a key, or `None` if it took it away.
+fn Tx.own_row(tx: Tx, at: (Vec<u8>, Own)) -> Option<blod.store.Row> {
+    if !at.1.present { return .None }
+    let w = tx.txn.writes.get_view(at.1.slot) ?? return .None
+    let .Some(d) = w.new else { return .None }
+    .Some(blod.store.Row { key: at.0.clone(), tablet: w.tablet, id: w.id, doc: d.clone() })
+}
+
+priv fn comes_before(a: [u8], b: [u8], desc: bool) -> bool {
+    if desc { blod.cmp_bytes(a, b) is .Greater } else { blod.cmp_bytes(a, b) is .Less }
+}
+
+/// This transaction's changes in a key range, in reading order, up to the one that makes `want`
+/// documents.
+priv fn own_range(keys: std.BTreeMap<Vec<u8>, Own>, from: [u8], to: [u8], desc: bool, want: u64) -> Vec<(Vec<u8>, Own)> {
+    let out: Vec<(Vec<u8>, Own)> = []
+    if !(blod.cmp_bytes(from, to) is .Less) { return out }
+    let docs = 0u64
+    let lo: std.Bound<Vec<u8>> = .Included(from.to_vec())
+    let hi: std.Bound<Vec<u8>> = .Excluded(to.to_vec())
+    if desc {
+        // The tree is only walked forwards.
+        keys.for_each_range(lo, hi, { k, o => out.push((k.clone(), o)) })
+        out.reverse()
+        for i in 0..out.len() {
+            if out[i].1.present { docs += 1 }
+            if docs == want { out.truncate(i + 1); break }
+        }
+        return out
+    }
+    // The walk cannot be left early; past the end it at least copies nothing.
+    keys.for_each_range(lo, hi, { k, o =>
+        if docs < want {
+            out.push((k.clone(), o))
+            if o.present { docs += 1 }
+        }
+    })
+    out
+}
+
+/// Whether `doc` passes every filter. A limit counts what the steps before it let through.
+priv fn Stream.admits(mut s: Stream, doc: blod.Val) -> bool fails { blod.UdfError } {
+    for i in 0..s.nodes.len() {
+        match s.nodes[i] {
+            .Limit(_) => s.passed[i] += 1
+            .Filter(e) => if !truth(eval(e, doc)?)? { return false }
+        }
+    }
+    true
+}
+
+/// The next document that passes every filter and limit.
+fn Tx.next(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, hint: u64) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError, Stop } {
+    let want = hint
+    let filtered = false
+    for i in 0..s.nodes.len() {
+        match s.nodes[i] {
+            .Limit(n) => if !filtered { want = std.num.min(want, n - std.num.min(s.passed[i], n)) }
+            .Filter(_) => filtered = true
+        }
+    }
+    loop {
+        for i in 0..s.nodes.len() { if s.nodes[i] is .Limit(n) && s.passed[i] >= n { return .None } }
+        let doc = tx.pull(mut c, mut s, want)? ?? return .None
+        if s.admits(doc)? { return .Some(doc) }
+    }
+}
