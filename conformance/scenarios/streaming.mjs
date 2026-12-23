@@ -569,4 +569,81 @@ export const scenarios = {
     const shown = await go("GET", "/api/get_indexes");
     t.rec("in the list of indexes", shown.body.indexes?.filter((i) => i.table.startsWith("streamingFivetran")) ?? shown);
   },
+
+  // What a consumer sees when tables and components go away under its cursor.
+  async streamingGone(t) {
+    const go = admin(t), T = "streamingTemp", K = "streamingTempKeep";
+    const put = async (table, rows, mode = "replace", path) => (await go("POST", `/api/import?tableName=${table}&format=jsonLines&mode=${mode}${path ? `&componentPath=${path}` : ""}`, rows.map((r) => JSON.stringify(r) + "\n").join(""), { headers: { "content-type": "text/plain" } })).status;
+    const drop = (...tableNames) => settled(() => go("POST", "/api/delete_tables", { tableNames, componentId: null }));
+    const mine = { selection: { _other: "excluded", "": { _other: "excluded", [T]: { _other: "included" }, [K]: { _other: "included" } } } };
+    const sync = async (label, cursor) => { const r = await go("POST", "/api/v1/data/sync", { ...mine, cursor }); rec(t, label, r.status === 200 ? { status: 200, body: { ...r.body, syncId: "<id>", pagination: "<p>" } } : r); return r.body.pagination?.nextCursor; };
+    const start = await now(t);
+    t.rec("import", [await put(T, [{ a: 1 }, { a: 2 }]), await put(K, [{ b: 1 }])]);
+    let cursor;
+    for (let i = 0; i < 4; i++) cursor = await sync(`sync ${i}`, cursor);
+    const first = await snapshot(t, mine);
+    const [doc] = first.values.filter((v) => v._table === T && v.a === 1);
+
+    // Deleted, then there again with the same ID.
+    const middle = await now(t);
+    await write(t, ["delete", doc._id]);
+    t.rec("again", await put(T, [{ _id: doc._id, _creationTime: doc._creationTime, a: 3 }], "append"));
+    const over = await follow(t, middle, mine);
+    t.rec("a document that comes back", ranked(over));
+    t.rec("it is the same", over.values?.every((v) => v._id === doc._id));
+    cursor = await sync("sync over it", cursor);
+    // The table goes.
+    const before = await now(t);
+    t.rec("drop", await drop(T));
+    t.rec("deltas over a dropped table", ranked(await follow(t, start, mine)));
+    t.rec("deltas after it was dropped", ranked(await follow(t, before, mine)));
+    t.rec("the snapshot before", ranked(tidy((await snapshot(t, { ...mine, snapshot: before })).values ?? [])));
+    t.rec("the snapshot now", ranked(tidy((await snapshot(t, mine)).values ?? [])));
+    cursor = await sync("sync without the table", cursor);
+    t.rec("it comes back", await put(T, [{ a: 7 }]));
+    for (let i = 0; i < 3; i++) cursor = await sync(`sync with the new table ${i}`, cursor);
+    t.rec("deltas with the new table", ranked(await follow(t, before, mine)));
+    t.rec("drop both", await drop(T, K));
+    cursor = await sync("sync of nothing", cursor);
+    // A component goes.
+    const C = "streamingTempPart", part = { component: C };
+    t.rec("import into a component", await put("things", [{ a: 1 }], "replace", C));
+    const there = await now(t);
+
+    t.rec("deltas of the component", ranked(await follow(t, start, part)));
+
+    const at = await go("POST", "/api/list_snapshot", { snapshot: there, ...part });
+    t.rec("snapshot of the component", ranked(plain(at).body.values));
+  },
+
+  // Pages that are full because of their bytes, and requests that do not fit into one transaction.
+  async streamingLarge(t) {
+    const go = admin(t), at = "/api/streaming_import/", append = { jsonSchema: {} };
+    await write(t, ["clear", "streamingMany"], ["clear", "streamingRows"]);
+    const start = await now(t);
+    const big = (n, size) => Array.from({ length: n }, (_, i) => ({ tableName: "streamingMany", data: { i, s: "x".repeat(size) } }));
+    const put = (label, messages, table = "streamingMany") => settled(() => go("POST", `${at}import_airbyte_records`, { tables: { [table]: append }, messages })).then((r) => t.rec(label, r));
+    await put("20 MB", big(24, 850_000));
+    const all = await follow(t, start, { tableName: "streamingMany" });
+    t.rec("all of them", { n: all.values?.length, different: new Set(all.values?.map((v) => v.i)).size });
+    const s = await snapshot(t, { tableName: "streamingMany" });
+    t.rec("in a snapshot", { n: s.values?.length, different: new Set(s.values?.map((v) => v.i)).size });
+    await put("too large a row", big(1, 1_100_000));
+    await write(t, ["clear", "streamingMany"]);
+    await put("more rows than a mutation may write", Array.from({ length: 16_500 }, (_, i) => ({ tableName: "streamingMany", data: { i } })));
+    t.rec("how many", (await snapshot(t, { tableName: "streamingMany" })).values.length);
+    t.rec("clear", await settled(() => go("PUT", `${at}clear_tables`, { tableNames: ["streamingMany"] })));
+    const num = async (label, text) => t.rec(label, await settled(() => go("POST", `${at}import_airbyte_records`, `{"tables":{"streamingRows":{"jsonSchema":{}}},"messages":[{"tableName":"streamingRows","data":{"n":${text}}}]}`)));
+    for (const n of ["9007199254740993", "-0", "-0.0", "1e400", "123456789012345678901234567890", "1e-400", '{"a":1,"a":2}']) await num(`number ${n}`, n);
+    t.rec("numbers", (await t.http.query("streaming:all", { table: "streamingRows" })).map((r) => (Object.is(r.n, -0) ? "-0" : r.n)));
+    const cut = (deleteBefore) => settled(() => go("POST", `${at}fivetran_truncate_table`, { tableName: "streamingNever", deleteType: "HardDelete", deleteBefore })).then((r) => t.rec(`cut before ${deleteBefore}`, r));
+    for (const d of ["9999-12-31T23:59:59Z", "0001-01-01T00:00:00Z", "1600-01-01T00:00:00Z", "2025-01-01 00:00:00Z", "2025-01-01t00:00:00z", "2016-12-31T23:59:60Z", "2025-01-01T00:00:00.123456789123Z", "2025-01-01T00:00:00-00:00", "2025-01-01T00:00:00+24:00", "2025-01-01T00:00:00", "2025-13-01T00:00:00Z", "2025-02-30T00:00:00Z", "2025-01-01T25:00:00Z", "2025-01-01T00:00:00Zx", "", " 2025-01-01T00:00:00Z", "2025-1-01T00:00:00Z", "+2025-01-01T00:00:00Z", "2025-01-01T00:00:00.Z"]) await cut(d);
+  },
+  async streamingProbeTables(t) {
+    const go = admin(t), at = "/api/streaming_import/";
+    const names = Array.from({ length: 10_001 }, (_, i) => `probe${i}`);
+    t.rec("clear many", await settled(() => go("PUT", `${at}clear_tables`, { tableNames: names })));
+    t.rec("index many", await settled(() => go("PUT", `${at}add_primary_key_indexes`, { indexes: Object.fromEntries(names.map((n) => [n, [["id"]]])) })));
+    t.rec("one", await t.try("write", () => write(t, ["insert", "streamingRows", { a: 1 }])));
+  },
 };

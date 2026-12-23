@@ -19,3 +19,4 @@ export const churn = mutation({
   },
 });
 export const everything = query({ args: { table: v.string() }, handler: (ctx, { table }) => ctx.db.query(table as any).collect() });
+export const drop = mutation({ args: { id: v.string() }, handler: (ctx, { id }) => ctx.db.delete(id as any) });
