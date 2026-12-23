@@ -79,3 +79,22 @@ test "a commit happens exactly once wherever a request gets lost" {
         drop_rig(url)?
     }
 }
+
+test "a server that falls silent counts as lost" {
+    provide { std.sys.Host } {
+        let url = rig()?
+        let c = connect(url)?
+        c.reply_ns = 200_000_000
+        let start = std.sys.Clock.now()
+        let r: Option<blod.StoreError> = try { let _ = execute(mut c, "SELECT pg_sleep(3)", [])?; .None } catch { e => .Some(e) }
+        let took = std.sys.Clock.now() - start
+        let unknown = match r { .Some(e) => e.unknown, .None => false }
+        // The next statement gets a new connection.
+        let after = try { num(query(mut c, "SELECT 7", [])?, 0, 0) } catch { blod.StoreError { .. } => 0 }
+        c.close()
+        assert unknown
+        assert took < 2_000_000_000
+        assert after == 7
+        drop_rig(url)?
+    }
+}

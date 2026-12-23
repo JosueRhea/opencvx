@@ -4,8 +4,14 @@ namespace blod.store
 /// Everything a Postgres connection needs from the system.
 pub bundle Io = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
 
-/// How long a read keeps trying while the database restarts.
-const READ_PATIENCE_NS: u64 = 10_000_000_000
+/// How long a read keeps trying while the database restarts. Longer than one wait for a reply, so
+/// that a connection which died in silence is still replaced.
+const READ_PATIENCE_NS: u64 = 20_000_000_000
+
+/// How long the server may be silent before the connection counts as lost. The end of a connection
+/// is not always heard: a host can vanish, and a reset that gets lost is never sent again. The server
+/// gives up on a statement before this.
+const REPLY_NS: u64 = 15_000_000_000
 
 /// Every statement here is meant to walk an index. Left to itself, Postgres can choose by statistics
 /// that are wrong for a table that just grew, and a page would read the whole table.
@@ -13,7 +19,7 @@ const PLANS: str = "SET enable_seqscan = off; SET enable_bitmapscan = off; SET e
 
 /// Limits the server enforces, so that a node that hangs or vanishes in the middle of a commit
 /// loses its lock on the deployment within seconds.
-const SESSION: str = "SET statement_timeout = 30000; SET lock_timeout = 5000; SET idle_in_transaction_session_timeout = 5000; SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3; $PLANS"
+const SESSION: str = "SET statement_timeout = 10000; SET lock_timeout = 5000; SET idle_in_transaction_session_timeout = 5000; SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3; $PLANS"
 
 pub fn unavailable(e: pg.Error) -> blod.StoreError { blod.StoreError { why: "$e", unknown: false } }
 
@@ -27,12 +33,53 @@ pub linear struct Db {
     priv bell: Option<u64>
     /// Which deployment housekeeping looks at next.
     priv round: u64
+    /// `REPLY_NS`, except in the test of what happens then.
+    priv reply_ns: u64
+}
+
+/// Never waits for the server longer than `reply_ns`. The Postgres package has no such limit.
+/// While it sends, it reads without waiting (`eager`), and must go on doing so.
+priv layer Listen(move eager: std.sync.Shared<std.sync.Atomic<u64>>, move reply_ns: u64): std.sys.Net needs { std.sys.Net, std.sys.Poll } {
+    fn set_nonblocking(fd: std.os.Fd, on: bool) fails { std.sys.IoError } {
+        std.sys.Net.set_nonblocking(fd, on)?
+        eager.with { a => a.store(if on { 1 } else { 0 }, .SeqCst) }
+    }
+    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
+        let waits = eager.with { a => a.load(.SeqCst) } == 0
+        if waits { await_reply(fd.borrow(), reply_ns)? }
+        std.sys.Net.recv_upto(fd, mut into, max_bytes)?
+    }
+    ..
+}
+
+/// The same limit for a server that no longer takes what we send.
+priv layer Heed(move reply_ns: u64): std.sys.Poll needs { std.sys.Poll } {
+    fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
+        if timeout_ns is .Some(_) { return std.sys.Poll.wait(mut p, mut out, timeout_ns)? }
+        let n = std.sys.Poll.wait(mut p, mut out, .Some(reply_ns))?
+        if n == 0 && !p.was_interrupted() { fail silence() }
+        n
+    }
+    ..
+}
+
+priv fn silence() -> std.sys.IoError { std.sys.IoError { path: "the database does not answer", kind: .TimedOut } }
+
+priv fn await_reply(fd: std.os.BorrowedFd, reply_ns: u64) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let p = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut p) ?? () }
+    std.sys.Poll.register_fd(mut p, fd, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        if std.sys.Poll.wait(mut p, mut events, .Some(reply_ns))? > 0 { return }
+        if !p.was_interrupted() { fail silence() }
+    }
 }
 
 /// A connection that shares nothing with others. `Node.connect` is for threads of a node.
 pub fn connect(url: str) -> Db needs { Io } fails { blod.StoreError } {
     let conn = try { dial(url)? } catch { e => fail unavailable(e) }
-    Db { conn, url: url.clone(), broken: false, node: Node.new(), bell: .None, round: 0 }
+    Db { conn, url: url.clone(), broken: false, node: Node.new(), bell: .None, round: 0, reply_ns: REPLY_NS }
 }
 
 /// A connection for one thread of this node. Its commits are grouped with those of the others, and
@@ -41,17 +88,24 @@ pub fn Node.connect(n: Node, url: str) -> Db needs { Io } fails { blod.StoreErro
     let conn = try { dial(url)? } catch { e => fail unavailable(e) }
     let node = n.share()
     let bell = take_bell(node)
-    Db { conn, url: url.clone(), broken: false, node, bell, round: 0 }
+    Db { conn, url: url.clone(), broken: false, node, bell, round: 0, reply_ns: REPLY_NS }
 }
 
 priv fn dial(url: str) -> pg.Conn needs { Io } fails { pg.Error } {
     let conn = pg.connect(pg.Config.from_url(url)?)?
-    let refused: Option<pg.Error> = try { let _ = conn.simple_query(SESSION)?; .None } catch { e => .Some(e) }
+    let refused: Option<pg.Error> = try { say(mut conn, SESSION, REPLY_NS)?; .None } catch { e => .Some(e) }
     if refused is .Some(e) {
         conn.close()
         fail e
     }
     conn
+}
+
+/// Statements without parameters, whose answers do not matter.
+priv fn say(mut conn: pg.Conn, sql: str, reply_ns: u64) needs { Io } fails { pg.Error } {
+    let eager = std.sync.Shared.new_atomic<u64>(0)
+    defer std.sync.Shared.release_atomic(move eager)
+    provide { Heed(reply_ns), Listen(eager.share(), reply_ns) } { let _ = conn.simple_query(sql)? }
 }
 
 pub fn Db.close(move c: Db) needs { Io } {
@@ -110,7 +164,9 @@ priv fn drop_batch(move b: Batch) {
 
 priv fn send(mut c: Db, move b: Batch) -> Vec<pg.QueryResult> needs { Io } fails { pg.Error } {
     let Batch { p } = move b
-    let all = try { c.conn.run_pipeline(move p)? } catch { e => {
+    let eager = std.sync.Shared.new_atomic<u64>(0)
+    defer std.sync.Shared.release_atomic(move eager)
+    let all = try { provide { Heed(c.reply_ns), Listen(eager.share(), c.reply_ns) } { c.conn.run_pipeline(move p)? } } catch { e => {
         c.broken = c.broken || lost(e) || c.conn.is_closed()
         fail e
     } }
@@ -152,7 +208,9 @@ pub fn execute(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs 
 
 priv fn once(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs { Io } fails { pg.Error } {
     revive(mut c)?
-    try { c.conn.query(sql, params, std.hash.xxh64(sql, 0), .Auto)? } catch { e => {
+    let eager = std.sync.Shared.new_atomic<u64>(0)
+    defer std.sync.Shared.release_atomic(move eager)
+    try { provide { Heed(c.reply_ns), Listen(eager.share(), c.reply_ns) } { c.conn.query(sql, params, std.hash.xxh64(sql, 0), .Auto)? } } catch { e => {
         c.broken = lost(e) || c.conn.is_closed()
         fail e
     } }

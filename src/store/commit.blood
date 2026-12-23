@@ -268,7 +268,7 @@ priv fn before_commit(mut c: Db, move b: Batch) -> Vec<pg.QueryResult> needs { I
 /// Leaves the transaction. A connection that cannot even do that is replaced, which has the same effect.
 priv fn roll_back(mut c: Db) needs { Io } {
     if c.broken { return }
-    let failed: Option<pg.Error> = try { let _ = c.conn.simple_query("ROLLBACK")?; .None } catch { e => .Some(e) }
+    let failed: Option<pg.Error> = try { say(mut c.conn, "ROLLBACK", c.reply_ns)?; .None } catch { e => .Some(e) }
     c.broken = failed is .Some(_)
 }
 
