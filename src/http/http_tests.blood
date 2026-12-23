@@ -1,0 +1,156 @@
+namespace blod.http
+
+priv fn request(method: str, target: str, headers: [(str, str)]) -> blod.net.Request {
+    let hs: Vec<blod.net.Header> = []
+    for h in headers { hs.push(blod.net.Header { name: h.0.clone(), value: h.1.clone() }) }
+    blod.net.Request { conn: 1, site: false, method: method.clone(), target: target.clone(), headers: hs, body: [], fault: .None, length: .None, chunked: false, http10: false, keep_alive: true, expects: false }
+}
+
+priv fn why(r: Result<str, blod.ApiError>) -> str { match r { .Ok(s) => s.clone(), .Err(e) => "${e.status} ${e.code} ${e.message}" } }
+
+test "patterns take what the reference routes take" {
+    assert fits("/api/run/*", "/api/run/x") && fits("/api/run/*", "/api/run/a/b") && !fits("/api/run/*", "/api/run/")
+    assert fits("/http/**", "/http/") && !fits("/http/**", "/http")
+    assert fits("/api/{}/sync", "/api/1.2.3/sync") && !fits("/api/{}/sync", "/api//sync") && !fits("/api/{}/sync", "/api/a/b/sync") && !fits("/api/{}/sync", "/api/x/syncs")
+    assert fits("/", "/") && !fits("/", "/a")
+    assert segment("/api/1%2E2/sync", 1) == "1.2" && segment("/", 7) == ""
+}
+
+test "every route is found by its own path" {
+    for i in 0..ROUTES.len() {
+        let path = ROUTES[i].path.replace("{}", "x").replace("**", "").replace("*", "x/y")
+        let .Some(found) = route_of(request("GET", path, [])) else { fail std.NotFound {} }
+        assert found.path == ROUTES[i].path
+    }
+}
+
+test "a body is only collected for a route that reads one" {
+    assert plan(request("POST", "/api/query?x", [])) == .Whole(16_779_216)
+    assert plan(request("GET", "/api/query", [])) == .Skip && plan(request("POST", "/nope", [])) == .Skip && plan(request("PUT", "/api/query", [])) == .Skip
+    assert plan(request("POST", "/http/x", [])) == .Whole(MAX_SITE) && plan(request("GET", "/http/x", [])) == .Skip
+    let r = request("POST", "/api/query", [])
+    r.site = true
+    assert plan(r) == .Whole(MAX_SITE) && is_slow(r)
+}
+
+priv fn arg(json: str) -> str { try { read_args(json)?.json() } catch { blod.BadValue { why } => why } }
+
+test "arguments are a list, and their errors are the reference's" {
+    assert arg("{\"b\":1,\"a\":2,\"b\":3}") == "[{\"a\":2,\"b\":3}]"
+    assert arg("[1,2]") == "[1,2]"
+    assert arg("null") == "[null]"
+    assert arg("{\"$$bytes\":\"A\"}") == "Encoded text cannot have a 6-bit remainder."
+    assert arg("{\"$$bytes\":\"AA%A\"}") == "Invalid byte 37, offset 2."
+    assert arg("{\"$$bytes\":\"AB==\"}") == "Invalid last symbol 66, offset 1."
+    assert arg("{\"$$integer\":5}") == "invalid type: integer `5`, expected a string"
+    assert arg("{\"$$integer\":\"AAAA\"}") == "Int64 must be exactly eight bytes"
+    assert arg("{\"$$float\":\"AAAAAAAA8D8=\"}") == "Float64 1 should be encoded as a number"
+    assert arg("{\"$$float\":\"zczMzMzM8D8=\"}") == "Float64 1.05 should be encoded as a number"
+    assert arg("{\"$$float\":\"AAAAAAAAAIA=\"}") == "[{\"$$float\":\"AAAAAAAAAIA=\"}]"
+    assert arg("{\"$$integer\":\"AA\",\"b\":1}") == "Field name $$integer starts with '$$', which is reserved."
+    assert arg("{\"$$set\":1}") == "Field name $$set starts with '$$', which is reserved."
+    assert arg("{\"é\":1}") == "Field name é has invalid character 'é': Field names can only contain non-control ASCII characters"
+    assert arg("{\"v\":${"[".repeat(62)}${"]".repeat(62)}}").starts_with("[")
+    assert arg("{\"v\":${"[".repeat(63)}${"]".repeat(63)}}") == "Value is too nested (nested 65 levels deep > maximum nesting 64)"
+}
+
+priv fn written(v: blod.Val, f: Format) -> str {
+    let out = std.bytes.Bytes.new()
+    push_value(mut out, v, f)
+    out.into_str_lossy()
+}
+
+test "each format writes what JSON lacks in its own way" {
+    let v: blod.Val = .List([.Num(1.0), .Num(-0.0), .Num(1.0 / 0.0), .Int(-7), .Bin([0, 1]), .Num(1e21)])
+    assert written(v, .Clean) == "[1.0,-0.0,\"Infinity\",\"-7\",\"AAE=\",1e+21]"
+    assert written(v, .Encoded) == "[1.0,{\"$$float\":\"AAAAAAAAAIA=\"},{\"$$float\":\"AAAAAAAA8H8=\"},{\"$$integer\":\"+f////////8=\"},{\"$$bytes\":\"AAE=\"},1e+21]"
+    assert written(v, .Export) == "[1.0,-0.0,{\"$$float\":\"AAAAAAAA8H8=\"},-7,{\"$$bytes\":\"AAE=\"},1e+21]"
+}
+
+priv fn token(value: str) -> str {
+    why(try {
+        match token_of(request("GET", "/", [("authorization", value.clone())]))? { .None => .Ok("none"), .User(jwt) => .Ok("user $jwt"), .Admin { key, acting_as } => .Ok("admin $key ${acting_as ?? "-"}") }
+    } catch { e => .Err(e) })
+}
+
+test "authorization headers" {
+    assert token("Bearer abc") == "user abc"
+    assert token(" cOnVeX  prod:a|b ") == "admin a|b -"
+    assert token("Convex a|b:eyJ0b2tlbklkZW50aWZpZXIiOiJ4In0=") == "admin a|b {\"tokenIdentifier\":\"x\"}"
+    assert token("Convex a|b:") == "400 HeaderParseFailure Malformed Authorization header."
+    assert token("Convex a:b") == "400 HeaderParseFailure Malformed Authorization header."
+    assert token("Basic") == "400 InvalidHeaderFailure Invalid authentication header"
+    assert token("Basic abc") == "400 InvalidAdminKey Invalid admin key"
+    assert token("Bearer \"é") == "400 HeaderParseFailure Failed to parse header \"Bearer \\\"\\xc3\\xa9\""
+    let r = request("GET", "/?a=1&adminKey=x%7Cy", [])
+    assert token_of(r)?.key() == .Some("x|y")
+}
+
+test "a key works for its own deployment only" {
+    let a = blod.store.Deployment { id: 1, name: "a", secret: [1] }
+    let b = blod.store.Deployment { id: 2, name: "b", secret: [2] }
+    let key = admin_key(a)
+    assert caller_of(a, .Admin { key: key.clone(), acting_as: .None })? == .Admin(.None)
+    for d in [b, blod.store.Deployment { id: 3, name: "a", secret: [2] }] {
+        assert why(try { let _ = caller_of(d, .Admin { key: key.clone(), acting_as: .None })?; .Ok("in") } catch { e => .Err(e) }).starts_with("401 BadAdminKey")
+    }
+    assert why(try { let _ = caller_of(a, .User("e30.e30.AA"))?; .Ok("in") } catch { e => .Err(e) }).starts_with("401 NoAuthProvider")
+    assert why(try { let _ = caller_of(a, .User("a.b.c"))?; .Ok("in") } catch { e => .Err(e) }).starts_with("401 InvalidAuthHeader")
+}
+
+test "the host names the deployment" {
+    let of = request("GET", "/", [("host", "Happy-Cat.Blod.dev:443")])
+    assert name_in_host(of, "blod.dev") == .Some("happy-cat")
+    assert name_in_host(of, "other.dev") is .None && name_in_host(of, "") is .None
+    assert name_in_host(request("GET", "/", [("host", "blod.dev")]), "blod.dev") is .None
+    assert name_in_host(request("GET", "/", [("host", ".blod.dev")]), "blod.dev") is .None
+}
+
+priv fn url(target: str, headers: [(str, str)]) -> str { url_of(request("GET", target, headers), 80) ?? "none" }
+
+test "the URL an HTTP action sees" {
+    assert url("/http/x?a=%20", [("host", "A.b:80")]) == "http://a.b/x?a=%20"
+    assert url("/http/a%2Fb//c/../d", [("host", "A.b:80")]) == "http://a.b/a%2Fb//d"
+    assert url("/http/", [("host", "A.b:80"), ("x-forwarded-proto", "https")]) == "https://a.b:80/"
+    assert url("/http/", [("host", "A.b:80"), ("forwarded", "for=1;Proto=\"https\";host=z, host=y")]) == "https://z/"
+    assert url("/http/", [("host", "A.b:80"), ("x-forwarded-host", "fh")]) == "http://fh/"
+    assert url("/http/", []) == "none" && url("/http/", [("host", "a b")]) == "none"
+}
+
+test "paths lose slashes that say nothing" {
+    assert check_path("a/:b")? == "a:b" && check_path("a//b:c")? == "a//b:c" && check_path("fns")? == "fns"
+}
+
+/// Bytes that look enough like the real thing to get past the first check.
+priv fn noise(seed: u64, seeds: [str]) -> str fails { std.NotFound } {
+    let g = std.rand.seeded(seed)
+    let b = std.bytes.of_str(seeds[g.below(seeds.len())])
+    for _ in 0..g.below(6) {
+        if b.len() == 0 { break }
+        let at = g.below(b.len())
+        match g.below(3) {
+            0 => b[at] = g.below(256).to_u8()
+            1 => { let _ = b.remove(at)? }
+            _ => b.insert(at, "{}[]\":,\\$.-/|%e0 é".byte(g.below(18)))?
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b)
+    out.into_str_lossy()
+}
+
+test "nothing a client writes traps a reader" (seed: u64) {
+    for i in 0..200 {
+        let s = noise(seed * 1000 + i, ["{\"path\":\"a:b\",\"args\":{\"v\":[1,-2.5e3,\"\\ud83d\\ude00\",{\"$$bytes\":\"AAE=\"}]},\"format\":\"json\"}", "convex prod:name|0123:eyJzdWJqZWN0IjoiYSJ9", "npm-1.2.3-beta.1+b", "messages/list.js:recent", "http/..//a%2Fb?path=a&args=%7B%7D&adminKey=b", "Bearer e30.e30.AA"])?
+        let _ = arg(s)
+        let _ = token(s)
+        let _ = try { read_json(std.bytes.of_str(s), "UdfPostRequest", wish_fields())?.len() } catch { blod.ApiError { .. } => 0 }
+        let _ = try { check_path(s)?.len() } catch { blod.ApiError { .. } => 0 }
+        let r = request("GET", "/$s", [("convex-client", s.clone()), ("host", s.clone()), ("forwarded", s.clone())])
+        let _ = try { client_of(r, .Some(s.clone()))?.age() is .None } catch { blod.ApiError { .. } => false }
+        let _ = url_of(request("GET", "/http/$s", [("host", s.clone())]), 1)
+        let _ = plan(r)
+        let _ = name_in_host(r, "a")
+        let _ = try { query_by_get(r)?.body.len() } catch { blod.ApiError { .. } => 0 }
+    }
+}

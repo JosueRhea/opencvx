@@ -96,6 +96,8 @@ priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) {
                 let _ = if blod.http.is_slow(request) { hub.actions.send(.Http(request)) } else { hub.jobs.send(.Http(request)) }
             }
             .Text { conn, text } => hub.deliver(conn, .Text(text))
+            // Sessions do not slow down yet. Their package brings the events for it.
+            .Full(_) | .Drained(_) => ()
             .Gone(conn) => hub.deliver(conn, .Gone)
         }
     }

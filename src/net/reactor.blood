@@ -7,6 +7,10 @@ pub enum In {
     Http { request: Request }
     /// A whole text message on an upgraded connection.
     Text { conn: u64, text: str }
+    /// An upgraded connection does not take what it is sent, or takes it again. A session that keeps
+    /// writing to a full one is cut off at `MAX_UNSENT`.
+    Full { conn: u64 }
+    Drained { conn: u64 }
     /// The connection is over. Sent once for every connection that ever sent anything.
     Gone { conn: u64 }
 }
@@ -144,13 +148,15 @@ struct Conn {
     ws: bool
     frames: Frames
     pinged: u64
+    /// The session knows that something waits to be sent.
+    full: bool
 }
 
 priv fn blank() -> Conn {
     Conn {
         id: 0, fd: -1, site: false, reader: Reader.new(), inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), sent: 0, reading: false, writing: false, eof: false, ending: .No, since: 0, moved: 0
         busy: false, whole: false, plan: .Skip, request: .None, body: [], hopeless: false, held: 0, got: 0, http10: false, bodyless: false, keep: false, connection: "", framing: .Nothing, left: 0, flow: false, paused: false, parts: 0
-        ws: false, frames: Frames.new(false), pinged: 0
+        ws: false, frames: Frames.new(false), pinged: 0, full: false
     }
 }
 
@@ -223,7 +229,7 @@ pub fn run(mut p: std.sys.Poller, api: i32, site: i32, into: std.sync.Channel<In
                 accept_all(mut conns, mut free, mut serial, mut p, if raw == API { api } else { site }, raw, room.now)
             } else if raw != WAKE && slot_of(conns, raw) is .Some(at) {
                 if ready[i].readable || ready[i].hangup || ready[i].error { receive(mut conns[at], mut scratch, mut room, into, flows) }
-                if settle(mut conns[at], mut p, mut room, flows) { hang_up(mut conns, mut free, at, mut p, mut room, into, flows) }
+                if settle(mut conns[at], mut p, mut room, into, flows) { hang_up(mut conns, mut free, at, mut p, mut room, into, flows) }
             }
         }
         let _ = from.drain(mut outs)
@@ -232,7 +238,7 @@ pub fn run(mut p: std.sys.Poller, api: i32, site: i32, into: std.sync.Channel<In
             match slot_of(conns, id) {
                 .Some(at) => {
                     send(mut conns[at], move o, mut room, into, flows)
-                    if settle(mut conns[at], mut p, mut room, flows) { hang_up(mut conns, mut free, at, mut p, mut room, into, flows) }
+                    if settle(mut conns[at], mut p, mut room, into, flows) { hang_up(mut conns, mut free, at, mut p, mut room, into, flows) }
                 }
                 .None => missed(id, o, into, flows)
             }
@@ -247,7 +253,7 @@ pub fn run(mut p: std.sys.Poller, api: i32, site: i32, into: std.sync.Channel<In
             let _ = watch(mut p, site, SITE, true, false)
             for at in 0..conns.len() {
                 if conns[at].id == 0 { continue }
-                if expired(mut conns[at], room.now, flows) || settle(mut conns[at], mut p, mut room, flows) { hang_up(mut conns, mut free, at, mut p, mut room, into, flows) }
+                if expired(mut conns[at], room.now, flows) || settle(mut conns[at], mut p, mut room, into, flows) { hang_up(mut conns, mut free, at, mut p, mut room, into, flows) }
             }
         }
     }
@@ -608,8 +614,8 @@ priv fn finish(mut c: Conn, mut room: Room, into: std.sync.Channel<In>, flows: s
 }
 
 /// Writes what it can and decides what to wait for next. True means the connection is over.
-priv fn settle(mut c: Conn, mut p: std.sys.Poller, mut room: Room, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool needs { std.sys.Net, std.sys.Poll } {
-    if !flush(mut c, room.now, flows) { return true }
+priv fn settle(mut c: Conn, mut p: std.sys.Poller, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool needs { std.sys.Net, std.sys.Poll } {
+    if !flush(mut c, room.now, into, flows) { return true }
     let unsent = c.outbox.len() - c.sent
     if unsent == 0 {
         if c.eof && (c.ending != .No || !c.busy) { return true }
@@ -635,7 +641,7 @@ priv fn settle(mut c: Conn, mut p: std.sys.Poller, mut room: Room, flows: std.sy
 
 /// Writes until the outbox is empty or the socket is full. False means the client is gone or has
 /// stopped reading.
-priv fn flush(mut c: Conn, now: u64, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool needs { std.sys.Net } {
+priv fn flush(mut c: Conn, now: u64, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool needs { std.sys.Net } {
     if c.outbox.len() == c.sent { return true }
     if !c.writing { c.moved = now }
     let before = c.sent
@@ -661,6 +667,10 @@ priv fn flush(mut c: Conn, now: u64, flows: std.sync.Mutex<Map<u64, Flow>>) -> b
     } else if c.sent > c.outbox.len() / 2 {
         c.outbox.consume(c.sent)
         c.sent = 0
+    }
+    if c.ws && c.full != (unsent > 0) {
+        c.full = !c.full
+        let _ = into.send(if c.full { .Full(c.id) } else { .Drained(c.id) })
     }
     if c.flow {
         let taken = c.parts - std.num.min(c.parts, unsent)

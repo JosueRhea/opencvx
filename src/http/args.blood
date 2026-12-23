@@ -71,10 +71,16 @@ priv fn check_field_name(key: str) fails { blod.BadValue } {
     }
 }
 
+/// A number without the `.0` that marks doubles.
+priv fn shortest(x: f64) -> str {
+    let s = number_text(x)
+    if s.ends_with(".0") { s[0..s.len() - 2].clone() } else { s }
+}
+
 /// `$bytes`, `$integer` and `$float` hold base64.
 priv fn decoded(key: str, v: blod.Val) -> blod.Val fails { blod.BadValue } {
     let .Str(text) = v else {
-        let what = match v { .Null => "null", .Bool(b) => "boolean `$b`", .Num(x) => if x == x.floor() { "integer `${number_text(x).replace(".0", "")}`" } else { "floating point `$x`" }, .List(_) => "sequence", _ => "map" }
+        let what = match v { .Null => "null", .Bool(b) => "boolean `$b`", .Num(x) => if x == x.floor() { "integer `${shortest(x)}`" } else { "floating point `$x`" }, .List(_) => "sequence", _ => "map" }
         fail wrong("invalid type: $what, expected a string")
     }
     let bytes = std.enc.base64_decode_vec(text, .Standard) ?? fail wrong(bad_base64(text))
@@ -83,7 +89,7 @@ priv fn decoded(key: str, v: blod.Val) -> blod.Val fails { blod.BadValue } {
     let bits = std.bytes.load_u64_le(bytes, 0)
     if key == "$$integer" { return .Int(bits.to_i64()) }
     let x = std.f64.from_bits(bits)
-    if x - x == 0.0 && (x != 0.0 || bits == 0) { fail wrong("Float64 $x should be encoded as a number") }
+    if x - x == 0.0 && (x != 0.0 || bits == 0) { fail wrong("Float64 ${shortest(x)} should be encoded as a number") }
     .Num(x)
 }
 
