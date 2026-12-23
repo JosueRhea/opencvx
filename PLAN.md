@@ -133,6 +133,15 @@ Added by wave 2:
   row in such a table that a sweep finds.
 - **Time** for jobs is the clock of Postgres, never a node's.
 
+Added by wave 3:
+
+- **Function logs and counters**: hand a `blod.ops.Note` over when an execution ends. Each node writes its notes down in batches, so a
+  node that dies loses the last second of them. What must not be lost, like the audit log (`blod.ops.record`), goes into the transaction.
+- **Node actions** run in processes of their own that a keeper starts (`node-executor/`). They call back on `/api/actions/*` with a
+  token for one run.
+- **Long work in the background** passes a share above 1 to `blod.store.check_pace`, so that mutations go on beside it.
+- **Work that another node may take over** commits only if the place it started from is still the current one, in the same transaction.
+
 ### Wave 1: the core
 
 | Package | Owns | Builds | Inventory | Scenarios to turn green |

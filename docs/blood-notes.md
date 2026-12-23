@@ -20,6 +20,9 @@ Read the official skill first. These are the things that cost us time.
 - A test that needs the database runs in `provide { std.sys.Host, std.tasks.PoolTasks } { ... }`; see `src/store/rig_tests.blood`.
 - A thread blocked in C keeps its scheduler slot. Wait in Blood, not in C.
 - On macOS a killed Postgres connection may never be reported to the client. Use `blod.store.query`, which has a read limit.
+- Matching `.List(x)` or `.Obj(x)` on what `Val.field` returns copies the whole value. Matching a parameter does not.
+- `priv fn Type.method` and the methods of a `priv struct` cannot be called from another file of the namespace.
+- A closure cannot be stored with `let`. `[..].contains` does not exist on fixed arrays.
 - The installed packages can differ from `.ref/blood`: `blood show NAME` tells the truth.
 
 ## On Linux
