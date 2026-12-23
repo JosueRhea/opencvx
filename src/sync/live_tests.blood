@@ -1,0 +1,186 @@
+namespace blod.sync
+
+priv fn call_to(path: str, caller: blod.Caller) -> blod.Call {
+    blod.Call { dep: 7, component: "", path: path.clone(), kind: .Query, args: .List([]), caller: caller.clone(), request_id: "", allow_internal: false, journal: .None }
+}
+
+/// The pretended function `path` reads the keys from its number to four above.
+priv fn first_key(path: str) -> u64 { std.num.parse_u64(path) ?? 0 }
+
+priv fn span(path: str) -> Vec<blod.KeyRange> {
+    let a = first_key(path)
+    [blod.KeyRange { ix: 20, lo: [a.to_u8()], hi: .Some([(a + 4).to_u8()]) }]
+}
+
+/// Its result as of `at`: when one of its keys was last written.
+priv fn truth(log: [(u64, u64)], path: str, at: u64) -> str {
+    let last = 0u64
+    for c in log { if c.0 <= at && c.1 >= first_key(path) && c.1 < first_key(path) + 4 { last = c.0 } }
+    "$last"
+}
+
+priv fn finished(log: [(u64, u64)], s: Started) -> Finished {
+    let body = truth(log, s.call.path, s.at)
+    Finished { at: s.at, answer: Answer { ok: true, body: body.clone(), digest: body, journal: .None, only_for: .None }, ranges: span(s.call.path), timed: .None }
+}
+
+struct Pretend {
+    queries: Map<u64, Watched>
+    ts: u64
+    /// The snapshot being put together: where to, and what is missing.
+    to: Option<u64>
+    missing: Map<u64, u64>
+}
+
+priv fn deliver_all(mut sessions: Vec<Pretend>, todo: Todo, mut waiting: Vec<Job>) {
+    for j in todo.runs { waiting.push(Job { dep: j.dep, entry: j.entry, run: j.run }) }
+    for r in todo.answers {
+        let s = r.conn
+        for q in sessions[s].missing.keys() {
+            if sessions[s].to == .Some(r.at) && sessions[s].missing.get_cloned(q) == .Some(r.entry) {
+                let _ = sessions[s].missing.remove(q)
+                let _ = sessions[s].queries.modify(q, { mut w => w.told = r.answer.digest.clone() })
+            }
+        }
+    }
+}
+
+test "whatever the order of commits and runs, every session sees one true snapshot after another" {
+    let seed = 987654321u64
+    let l = Live.new()
+    let log: Vec<(u64, u64)> = []
+    let _ = l.skip_to(7, 10, 0)
+    let sessions: Vec<Pretend> = []
+    for conn in 0..6u64 {
+        let queries: Map<u64, Watched> = Map.new()
+        for q in 0..3u64 {
+            let call = call_to("${next(mut seed, 6) * 3}", .Anonymous)
+            queries.insert(q, Watched { call, entry: l.watch(conn, call, "", 0), told: "" })
+        }
+        sessions.push(Pretend { queries, ts: 0, to: .None, missing: Map.new() })
+    }
+    let waiting: Vec<Job> = []
+    let running: Vec<(Job, Started)> = []
+    let now = 10u64
+    let moves = 0u64
+    for _ in 0..20000 {
+        match next(mut seed, 6) {
+            0 => {
+                now += 1 + next(mut seed, 3)
+                let key = next(mut seed, 25)
+                log.push((now, key))
+                let todo = l.absorb(7, [(now, packed(20, [key.to_u8()]))])
+                deliver_all(mut sessions, todo, mut waiting)
+            }
+            1 | 2 => if waiting.len() > 0 {
+                let j = try waiting.swap_remove(next(mut seed, waiting.len()))
+                if move j is .Ok(j) && l.start(j) is .Some(s) { running.push((move j, move s)) }
+            }
+            3 => if running.len() > 0 {
+                let r = try running.swap_remove(next(mut seed, running.len()))
+                if move r is .Ok(r) {
+                    let todo = l.finish(r.0, finished(log, r.1))
+                    deliver_all(mut sessions, todo, mut waiting)
+                }
+            }
+            _ => {
+                let conn = next(mut seed, 6)
+                if sessions[conn].to is .None {
+                    let least = sessions[conn].ts
+                    let newest = next(mut seed, 4) == 0
+                    let m = l.plan(7, conn, "", mut sessions[conn].queries, least, newest, 0)
+                    if move m is .Some(m) {
+                        assert m.to >= least
+                        sessions[conn].to = .Some(m.to)
+                        for q in m.news.keys() {
+                            let digest = match m.news.get_view(q) { .Some(a) => a.digest.clone(), .None => "" }
+                            let _ = sessions[conn].queries.modify(q, { mut w => w.told = digest.clone() })
+                        }
+                        sessions[conn].missing = m.missing.clone()
+                        deliver_all(mut sessions, m.todo, mut waiting)
+                    }
+                }
+                if sessions[conn].to is .Some(to) && sessions[conn].missing.len() == 0 {
+                    for w in sessions[conn].queries.values_view() { assert w.told == truth(log, w.call.path, to) }
+                    sessions[conn].ts = to
+                    sessions[conn].to = .None
+                    moves += 1
+                }
+            }
+        }
+    }
+    assert moves > 500
+    for conn in 0..6u64 { for w in sessions[conn].queries.values_view() { l.unwatch(7, conn, w.entry) } }
+    for r in running { let _ = l.finish(r.0, finished(log, r.1)) }
+    let everything = l.skip_to(7, now + 5, 0)
+    assert everything.runs.len() == 0
+    assert (l.deps.get_view(7) is .Some(d) && d.entries.len() == 0 && d.names.len() == 0 && d.index.shelves.len() == 0)
+}
+
+priv fn result(l: Live, body: str, asks: bool) -> Finished {
+    Finished { at: l.through(7) ?? 0, answer: Answer { ok: true, body: body.clone(), digest: body.clone(), journal: .None, only_for: if asks { .Some("user a") } else { .None } }, ranges: span("0"), timed: .None }
+}
+
+test "callers share a query until it asks who they are" {
+    let l = Live.new()
+    let _ = l.skip_to(7, 10, 0)
+    let a = l.watch(1, call_to("0", .User("a")), "user a", 0)
+    let m = l.look(call_to("0", .User("a")), "user a", 0)
+    let .Run { job, .. } = m else { assert false; return }
+    let _ = l.finish(job, result(l, "x", false))
+    let b = l.watch(2, call_to("0", .User("b")), "user b", 0)
+    assert a == b
+    let _ = l.absorb(7, [(11, packed(20, [1]))])
+    let .Run { job, .. } = l.look(call_to("0", .User("a")), "user a", 0) else { assert false; return }
+    let _ = l.finish(job, result(l, "for a", true))
+    let queries: Map<u64, Watched> = Map.new()
+    queries.insert(0, Watched { call: call_to("0", .User("b")), entry: b, told: "x" })
+    let m = l.plan(7, 2, "user b", mut queries, 0, false, 0)
+    assert (m is .Some(m) && m.news.len() == 0 && m.missing.len() == 1 && m.missing.get_cloned(0) != .Some(a))
+    assert l.watch(3, call_to("0", .User("c")), "user c", 0) != a
+}
+
+test "results that depend on the time are for newcomers only while they are young" {
+    let l = Live.new()
+    let _ = l.skip_to(7, 10, 0)
+    let .Run { job, .. } = l.look(call_to("0", .Anonymous), "", 0) else { assert false; return }
+    let f = result(l, "noon", false)
+    f.timed = .Some(1000)
+    let _ = l.finish(job, f)
+    assert l.look(call_to("0", .Anonymous), "", 1000 + MAX_AGE) is .Known { .. }
+    assert l.look(call_to("0", .Anonymous), "", 1001 + MAX_AGE) is .Run { .. }
+}
+
+test "a journal is for those who have it, and for newcomers while the page stays the same" {
+    let l = Live.new()
+    let _ = l.skip_to(7, 10, 0)
+    let a = l.watch(1, call_to("0", .Anonymous), "", 0)
+    let .Run { job, .. } = l.look(call_to("0", .Anonymous), "", 0) else { assert false; return }
+    let f = result(l, "page", false)
+    f.answer.journal = .Some("j")
+    let _ = l.finish(job, f)
+    assert l.watch(2, call_to("0", .Anonymous), "", 0) == a
+    let _ = l.absorb(7, [(11, packed(20, [1]))])
+    let with = call_to("0", .Anonymous)
+    with.journal = .Some("j")
+    assert l.watch(3, with, "", 0) == a
+    assert l.watch(4, call_to("0", .Anonymous), "", 0) != a
+}
+
+test "answers that differ in their request ID are the same" {
+    let one = "\"errorMessage\":\"[Request ID: 12ab] Server Error [Request ID: 1] x\""
+    assert without_ids(one) == without_ids("\"errorMessage\":\"[Request ID: ff] Server Error [Request ID: 2] x\"")
+    assert without_ids("plain") == "plain"
+}
+
+test "what nobody watches is kept only up to a limit" {
+    let l = Live.new()
+    let _ = l.skip_to(7, 10, 0)
+    for i in 0..80u64 {
+        let .Run { job, .. } = l.look(call_to("$i", .Anonymous), "", 0) else { continue }
+        let f = result(l, "x", false)
+        f.answer.body = std.text.repeat("x", 1_000_000)
+        let _ = l.finish(job, f)
+    }
+    assert (l.deps.get_view(7) is .Some(d) && d.entries.len() < 65 && d.entries.len() > 60)
+}

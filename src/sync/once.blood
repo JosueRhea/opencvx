@@ -1,0 +1,38 @@
+/// Mutations that happen once. A client that loses its connection sends its unanswered mutations
+/// again, perhaps to another node, and cannot know which of them had committed. So every mutation of
+/// a session writes down its answer in the same transaction, under a name that the client repeats.
+namespace blod.sync
+
+/// Sessions are chosen by clients, so the name is hashed: it has a fixed size and an even spread.
+pub fn once_id(once: str) -> blod.DocId {
+    let digest = std.crypto.sha256(once)
+    let id = blod.DocId { table: 0, raw: [0u8; 16] }
+    for i in 0..16 { id.raw[i] = digest[i] }
+    id
+}
+
+/// What the mutation named `once` answered, if it has committed. Looking counts as a read, so of two
+/// attempts that run at the same time only one commits, and the other looks again.
+pub fn recall(mut c: blod.store.Db, mut txn: blod.Txn, once: str) -> Option<blod.Outcome> needs { blod.store.Io } fails { blod.StoreError } {
+    let id = once_id(once)
+    let after = id.raw.to_vec()
+    after.push(0)
+    txn.reads.push(blod.KeyRange { ix: blod.store.IX_ONCE, lo: id.raw.to_vec(), hi: .Some(after) })
+    let .Some(found) = blod.store.get_version(mut c, txn.dep, blod.store.ONCE_TABLET, id.raw, txn.begin)? else { return .None }
+    let logs: Vec<str> = []
+    if found.1.field("logs") is .Some(xs) && xs is .List(xs) {
+        for x in xs { if x.as_str() is .Some(s) { logs.push(s.to_owned()) } }
+    }
+    let value: blod.Val = match found.1.field("value") { .Some(v) => v.to_owned(), .None => .Null }
+    .Some(blod.Outcome { result: .Ok(value), logs, ts: found.0, reads: [], journal: .None })
+}
+
+/// Adds the answer to the mutation's own transaction. `value` is JSON.
+pub fn remember(mut txn: blod.Txn, once: str, value: str, logs: [str]) {
+    let lines: Vec<blod.Val> = []
+    for l in logs { lines.push(.Str(l.clone())) }
+    let record = blod.Val.empty_obj()
+    record.set("value", .Some(blod.Val.parse(value) ?? .Null))
+    record.set("logs", .Some(.List(lines)))
+    txn.writes.push(blod.DocWrite { tablet: blod.store.ONCE_TABLET, id: once_id(once), old: .None, new: .Some(record) })
+}

@@ -9,14 +9,28 @@ pub enum Job {
     Session { conn: u64 }
     /// An action called over a WebSocket. It must not hold up its session.
     SessionAction { conn: u64, request_id: u64, call: Call }
+    /// A mutation called over a WebSocket. Its session goes on in the meantime.
+    SessionMutation { conn: u64, request_id: u64, call: Call }
+    /// A query that sessions of this node watch.
+    Query { run: blod.sync.Job }
 }
 
 /// Something for a session to deal with, in order.
 pub enum Event {
     Text { text: str }
+    /// A message that was not text.
+    Binary
     Gone
-    /// The deployment has newer commits.
+    /// The connection takes no more at the moment, or takes more again.
+    Full
+    Drained
+    /// The result of a watched query has changed.
     Advance
+    /// The result that the session has asked for.
+    Answered { reply: blod.sync.Reply }
+    /// A mutation has ended. `text` is the message about it, `ts` when it committed.
+    Mutated { text: str, ts: Option<u64> }
+    Acted { text: str }
 }
 
 pub struct Slot {
@@ -26,7 +40,15 @@ pub struct Slot {
     pub dep: u64
     /// `None` while a thread holds it.
     pub session: Option<blod.sync.Session>
+    /// The size of the messages in `inbox`.
+    pub waiting: u64 = 0
+    /// When the client last heard from us, by this machine's clock.
+    pub spoke: u64 = 0
 }
+
+/// A client that sends faster than its session works is cut off here.
+const MAX_INBOX: u64 = 10_000
+const MAX_WAITING: u64 = 67_108_864
 
 pub struct Hub {
     pub jobs: std.sync.Channel<Job>
@@ -36,6 +58,7 @@ pub struct Hub {
     pub slots: std.sync.Mutex<Map<u64, Slot>>
     pub waker: std.sys.Waker
     pub config: Config
+    pub live: std.sync.Mutex<blod.sync.Live>
 }
 
 pub struct Config {
@@ -56,27 +79,51 @@ pub fn Hub.send(h: Hub, move o: blod.net.Out) {
 
 /// Gives a session an event, and a thread if it has none.
 pub fn Hub.deliver(h: Hub, conn: u64, move e: Event) {
-    let start = h.slots.with({ mut slots => push_event(mut slots, conn, e) })
-    if start { let _ = h.jobs.send(.Session(conn)) }
+    match h.slots.with({ mut slots => push_event(mut slots, conn, move e) }) {
+        .Start => { let _ = h.jobs.send(.Session(conn)) }
+        .TooMuch => h.send(.Close { conn, code: 1013, reason: "TooManyMessages" })
+        .Fine => ()
+    }
 }
 
-priv fn push_event(mut slots: Map<u64, Slot>, conn: u64, e: Event) -> bool {
-    let held = slots.remove(conn)
-    let .Some(s) = held else { return false }
-    let start = !s.busy
+/// Tells many sessions to look again.
+pub fn Hub.wake_all(h: Hub, conns: [u64]) {
+    if conns.len() == 0 { return }
+    let start: Vec<u64> = []
+    h.slots.with({ mut slots => for conn in conns { if push_event(mut slots, conn, .Advance) is .Start { start.push(conn) } } })
+    for conn in start { let _ = h.jobs.send(.Session(conn)) }
+}
+
+priv enum Pushed { Start, Fine, TooMuch }
+
+priv fn push_event(mut slots: Map<u64, Slot>, conn: u64, move e: Event) -> Pushed {
+    let out: Pushed = .Fine
+    let given: Option<Event> = .Some(move e)
+    let _ = slots.modify(conn, { mut s => out = s.push(std.mem.replace(mut given, .None)) })
+    out
+}
+
+priv fn Slot.push(mut s: Slot, move given: Option<Event>) -> Pushed {
+    let .Some(e) = move given else { return .Fine }
+    // One hint to look again is enough.
+    let last = s.inbox.len()
+    if e is .Advance && last > 0 && s.inbox[last - 1] is .Advance { return .Fine }
+    if e is .Text(text) {
+        s.waiting += text.len()
+        if last >= MAX_INBOX || s.waiting > MAX_WAITING { return .TooMuch }
+    }
+    s.inbox.push(move e)
+    if s.busy { return .Fine }
     s.busy = true
-    // One pending hint to catch up is enough.
-    let same = e is .Advance && s.inbox.len() > 0 && s.inbox[s.inbox.len() - 1] is .Advance
-    if !same { s.inbox.push(e.clone()) }
-    slots.insert(conn, move s)
-    start
+    .Start
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { jobs, actions, outs, slots, waker, .. } = move h
+    let Hub { jobs, actions, outs, slots, waker, live, .. } = move h
     jobs.release()
     actions.release()
     outs.release()
     let _ = std.sync.Mutex.into_inner(move slots)
+    let _ = std.sync.Mutex.into_inner(move live)
     waker.release()
 }

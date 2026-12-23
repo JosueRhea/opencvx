@@ -65,7 +65,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
     let waker = blod.net.waker(mut poll)?
     let hub = Hub {
         jobs: std.sync.Channel.unbounded<Job>(), actions: std.sync.Channel.unbounded<Job>(), outs: std.sync.Channel.unbounded<blod.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), waker, config
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), waker, config, live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new())
     }
     let arrived = std.sync.Channel.unbounded<blod.net.In>()
     std.sys.Stdio.eprintln("blod: listening on ${hub.config.port} and ${hub.config.site_port}")
@@ -97,6 +97,9 @@ priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) {
                 let _ = if action { hub.actions.send(.Http(request)) } else { hub.jobs.send(.Http(request)) }
             }
             .Text { conn, text } => hub.deliver(conn, .Text(text))
+            .Binary(conn) => hub.deliver(conn, .Binary)
+            .Full(conn) => hub.deliver(conn, .Full)
+            .Drained(conn) => hub.deliver(conn, .Drained)
             .Gone(conn) => hub.deliver(conn, .Gone)
         }
     }
@@ -129,45 +132,40 @@ priv fn work(hub: Hub, jobs: std.sync.Channel<Job>) needs { blod.exec.Env, std.s
         let failed: Option<StoreError> = try {
             match job {
                 .Http(request) => blod.http.handle(hub, mut k, mut c, request)
-                .Session(conn) => blod.sync.work(hub, mut k, mut c, conn)?
+                .Session(conn) => blod.sync.work(hub, mut c, conn)?
                 .SessionAction { conn, request_id, call } => blod.sync.run_action(hub, mut k, mut c, conn, request_id, call)?
+                .SessionMutation { conn, request_id, call } => blod.sync.run_mutation(hub, mut k, mut c, conn, request_id, call)?
+                .Query(run) => blod.sync.run_query(hub, mut k, mut c, run)?
             }
             .None
         } catch { e => .Some(e) }
         if failed is .Some(e) {
             std.sys.Stdio.eprintln("blod: ${e.why}")
             // The session lost its place. The client reconnects and gets everything again.
-            let conn = match job { .Session(conn) => conn, .SessionAction { conn, .. } => conn, _ => 0 }
+            let conn = match job { .Session(conn) => conn, .SessionAction { conn, .. } => conn, .SessionMutation { conn, .. } => conn, _ => 0 }
             hub.send(.Close { conn, code: 1011, reason: "InternalServerError" })
         }
     }
     c.close()
 }
 
-/// Watches for commits, by any node, to deployments that have live sessions here.
+/// Follows the log of every deployment that somebody here is watching, whichever node commits, and
+/// breaks long silences.
 priv fn tail(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
     let .Some(c) = connect_or_say(hub) else { return }
-    let seen: Map<u64, u64> = Map.new()
+    let pinged = 0u64
     while !hub.jobs.is_closed() {
         std.sys.Clock.sleep(std.time.millis(10))
-        let live = hub.slots.with({ mut slots => live_sessions(slots) })
-        for s in live {
-            let (conn, dep) = s
-            let last = try { blod.store.latest(mut c, dep)?.0 } catch { e => {
-                std.sys.Stdio.eprintln("blod: ${e.why}")
-                0
-            } }
-            if last > 0 && (seen.get_cloned(conn) ?? 0) != last {
-                seen.insert(conn, last)
-                hub.deliver(conn, .Advance)
-            }
+        let failed: Option<StoreError> = try { blod.sync.follow_all(hub, mut c)?; .None } catch { e => .Some(e) }
+        if failed is .Some(e) {
+            std.sys.Stdio.eprintln("blod: ${e.why}")
+            std.sys.Clock.sleep(std.time.millis(200))
+        }
+        let now = std.sys.Clock.now()
+        if now - pinged > 1_000_000_000 {
+            pinged = now
+            blod.sync.ping_all(hub, now)
         }
     }
     c.close()
-}
-
-priv fn live_sessions(slots: Map<u64, Slot>) -> Vec<(u64, u64)> {
-    let out: Vec<(u64, u64)> = []
-    slots.for_each({ conn, s => out.push((conn, s.dep)) })
-    out
 }

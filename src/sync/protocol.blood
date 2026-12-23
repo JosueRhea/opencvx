@@ -457,7 +457,7 @@ pub struct Version {
     pub ts: u64
 }
 
-priv fn Version.json(v: Version) -> str { "{\"querySet\":${v.query_set},\"identity\":${v.identity},\"ts\":\"${b64_u64(v.ts)}\"}" }
+pub fn Version.json(v: Version) -> str { "{\"querySet\":${v.query_set},\"identity\":${v.identity},\"ts\":\"${b64_u64(v.ts)}\"}" }
 
 priv fn fatal(why: str) -> str { "{\"type\":\"FatalError\",\"error\":${quote(why)}}" }
 

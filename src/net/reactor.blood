@@ -7,6 +7,11 @@ pub enum In {
     Http { request: Request }
     /// A whole text message on an upgraded connection.
     Text { conn: u64, text: str }
+    /// A whole message that is not text.
+    Binary { conn: u64 }
+    /// An upgraded connection does not take what it is sent, or takes it again.
+    Full { conn: u64 }
+    Drained { conn: u64 }
     Gone { conn: u64 }
 }
 
@@ -19,6 +24,7 @@ pub enum Out {
     /// Answers an upgrade request; from here on the connection speaks WebSocket.
     Upgrade { conn: u64, bytes: Vec<u8> }
     Text { conn: u64, text: str }
+    /// Code 0 closes without giving one.
     Close { conn: u64, code: u16, reason: str }
 }
 
@@ -32,6 +38,9 @@ struct Conn {
     ws: bool
     /// The pieces of a fragmented message.
     partial: Vec<u8>
+    binary: bool
+    /// Something could not be written, and the session knows.
+    full: bool
     close_after: bool
 }
 
@@ -112,7 +121,7 @@ priv fn accept_all(mut s: Server, mut p: std.sys.Poller, listener: i32, site: bo
                     let id = s.next_id
                     s.next_id += 1
                     s.fds.insert(id, fd)
-                    s.conns.insert(fd, Conn { id, site, inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), busy: false, ws: false, partial: [], close_after: false })
+                    s.conns.insert(fd, Conn { id, site, inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), busy: false, ws: false, partial: [], binary: false, full: false, close_after: false })
                 } else { close_fd(fd) }
             }
         }
@@ -143,7 +152,7 @@ priv fn on_socket(mut s: Server, mut p: std.sys.Poller, fd: i32, readable: bool,
         let _ = std.os.into_raw(move f)
         if open { open = take(mut c, into) }
     }
-    if open { open = flush(mut p, fd, mut c) }
+    if open { open = flush(mut p, fd, mut c, into) }
     s.conns.insert(fd, move c)
     if !open { hang_up(mut s, mut p, fd, into) }
 }
@@ -189,7 +198,11 @@ priv fn on_frame(mut c: Conn, f: Frame, into: std.sync.Channel<In>) -> bool {
         0 | 1 | 2 => {
             if c.partial.len() + f.data.len() > MAX_FRAME { return false }
             c.partial.append_copy(f.data)
-            if f.fin {
+            if f.op != 0 { c.binary = f.op == 2 }
+            if f.fin && c.binary {
+                c.partial.clear()
+                let _ = into.send(.Binary(c.id))
+            } else if f.fin {
                 let whole = std.mem.replace(mut c.partial, [])
                 let text = std.bytes.to_str(whole) ?? return false
                 let _ = into.send(.Text { conn: c.id, text })
@@ -206,7 +219,7 @@ priv fn on_frame(mut c: Conn, f: Frame, into: std.sync.Channel<In>) -> bool {
 }
 
 /// Writes until the outbox is empty or the socket is full. False means the connection is over.
-priv fn flush(mut p: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys.Net, std.sys.Poll } {
+priv fn flush(mut p: std.sys.Poller, fd: i32, mut c: Conn, into: std.sync.Channel<In>) -> bool needs { std.sys.Net, std.sys.Poll } {
     if c.outbox.len() == 0 { return !c.close_after }
     let f = std.os.from_raw(fd)
     let at = 0u64
@@ -222,6 +235,10 @@ priv fn flush(mut p: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.s
     let _ = std.os.into_raw(move f)
     c.outbox.consume(at)
     if !open || c.outbox.len() > MAX_UNSENT { return false }
+    if c.ws && c.full != (c.outbox.len() > 0) {
+        c.full = !c.full
+        let _ = into.send(if c.full { .Full(c.id) } else { .Drained(c.id) })
+    }
     if c.outbox.len() == 0 && c.close_after { return false }
     watch(mut p, fd, fd.to_u64() + 1, c.outbox.len() > 0)
 }
@@ -246,14 +263,16 @@ priv fn send(mut s: Server, mut p: std.sys.Poller, o: Out, into: std.sync.Channe
         .Text { text, .. } => c.outbox.push_bytes(frame(OP_TEXT, text))
         .Close { code, reason, .. } => {
             let data = std.bytes.Bytes.new()
-            data.push_u16_be(code)
-            data.push_str(reason)
+            if code != 0 {
+                data.push_u16_be(code)
+                data.push_str(reason)
+            }
             c.outbox.push_bytes(frame(OP_CLOSE, data))
             c.close_after = true
         }
     }
     // A pipelined request may have been waiting for this answer.
-    let open = take(mut c, into) && flush(mut p, fd, mut c)
+    let open = take(mut c, into) && flush(mut p, fd, mut c, into)
     s.conns.insert(fd, move c)
     if !open { hang_up(mut s, mut p, fd, into) }
 }

@@ -18,6 +18,7 @@ const MAX_ATTEMPTS: u64 = 40
 struct Ran {
     result: Result<str, blod.UdfError>
     logs: Vec<str>
+    saw_identity: bool
 }
 
 /// A function that was found and may be called.
@@ -164,12 +165,13 @@ priv fn log_line(m: blod.Val) -> str { "[${blod.store.text_of(m, "level")}] ${bl
 
 /// Runs a query or mutation inside `tx`. Functions it calls share `tx`.
 priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut tx: blod.data.Tx, call: blod.Call, now: f64, seed: u64, depth: u64) -> Ran needs { Env } fails { blod.StoreError } {
-    let t = try { resolve(meta, call)? } catch { e => return Ran { result: .Err(e), logs: [] } }
+    let t = try { resolve(meta, call)? } catch { e => return Ran { result: .Err(e), logs: [], saw_identity: false } }
     load_bundle(mut c, call.dep, t.bundle)?
     let args = call.args.json()
     let word = if call.kind is .Query { "query" } else { "mutation" }
     let h = pool_take(mut pool)
     let logs: Vec<str> = []
+    let saw_identity = false
     let result: Option<Result<str, blod.UdfError>> = .None
     let healthy = true
     let st = Jsx.begin(h, t.bundle, init_text(t, word, args, now, seed), QUERY_CPU_MS)
@@ -201,8 +203,12 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
                         if depth >= MAX_DEPTH { .Err(failed("Function calls are nested too deeply")) } else {
                             let ran = in_tx(mut pool, meta, mut c, mut tx, inner, now, seed + id, depth + 1)?
                             logs.append_move(move ran.logs)
+                            saw_identity = saw_identity || ran.saw_identity
                             ran.result
                         }
+                    } else if op == "1.0/getUserIdentity" {
+                        saw_identity = true
+                        .Ok(identity_json(call.caller))
                     } else {
                         try {
                             match blod.data.call(mut tx, meta, mut c, op, a)? {
@@ -229,7 +235,23 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
         }
     }
     pool_give(mut pool, h, healthy)
-    Ran { result: result ?? .Err(failed("no result")), logs }
+    Ran { result: result ?? .Err(failed("no result")), logs, saw_identity }
+}
+
+/// What `ctx.auth.getUserIdentity()` sees.
+priv fn identity_json(caller: blod.Caller) -> str {
+    match caller {
+        .Anonymous => "null"
+        .User(claims) => claims.clone()
+        .Admin(acting_as) => {
+            let .Some(text) = acting_as else { return "null" }
+            let v = blod.Val.parse(text) ?? return "null"
+            if v.field("tokenIdentifier") is .None {
+                v.set("tokenIdentifier", .Some(.Str("${blod.store.text_of(v, "issuer")}|${blod.store.text_of(v, "subject")}")))
+            }
+            v.json()
+        }
+    }
 }
 
 /// The call that `ctx.runQuery`, `ctx.runMutation` or `ctx.runAction` describes.
@@ -327,9 +349,13 @@ priv fn run_at(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         let .Some(meta) = k.metas.get_view(call.dep) else { fail blod.StoreError { why: "metadata vanished", unknown: false } }
         let now = wall_ms()
         let tx = blod.data.Tx.new(call.dep, begin, call.component, now)
+        if call.once != "" && blod.sync.recall(mut c, mut tx.txn, call.once)? is .Some(o) { return o }
         let ran = in_tx(mut k.pool, meta, mut c, mut tx, call, now, begin ^ last, 0)?
+        if call.once != "" && ran.result is .Ok(v) { blod.sync.remember(mut tx.txn, call.once, v, ran.logs) }
         if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {
-            return outcome(ran.result, ran.logs, begin, tx.txn.reads)
+            let o = outcome(ran.result, ran.logs, begin, tx.txn.reads)
+            o.saw_identity = ran.saw_identity
+            return o
         }
         let entries = blod.store.entries_of(meta, tx.txn.writes)
         let committed: Option<u64> = try { .Some(blod.store.commit(mut c, tx.txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?) } catch {

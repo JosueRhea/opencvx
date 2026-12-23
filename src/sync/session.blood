@@ -1,63 +1,121 @@
 /// One client's WebSocket: its queries, its place in the log, and what it is owed.
+///
+/// A session never waits. Queries, mutations and actions run as jobs of their own and come back as
+/// events, so one of them being slow keeps nothing else waiting. A new picture is put together in a
+/// `Step`, one at a time, and sent when all its answers are there.
 namespace blod.sync
-
-pub struct Query {
-    pub id: u64
-    pub call: blod.Call
-    pub reads: Vec<blod.KeyRange>
-    /// What the client was last told, to stay silent when a rerun gives the same.
-    pub told: str
-}
 
 pub struct Session {
     pub conn: u64
     pub dep: u64
-    pub caller: blod.Caller
-    pub queries: Vec<Query>
-    /// The version the client has: its query set, the snapshot, its identity.
-    pub query_set: u64
-    pub ts: u64
-    pub identity: u64
-    /// Set when the client must hear about a new version even if no result changed.
-    pub owed: bool
+    admin_key: str
+    /// Chosen by the client, so that it can come back after losing the connection.
+    id: str
+    /// Large transitions may be sent in pieces: older clients do not know how to join them.
+    chunked: bool
+    caller: blod.Caller
+    /// What the client has told us; `sent` is what we have told it.
+    query_set: u64
+    identity: u64
+    sent: Version
+    /// The queries of the client's newest query set. `queries` gets there with the next step.
+    known: Map<u64, bool>
+    pending: Vec<Change>
+    queries: Map<u64, Watched>
+    /// The caller has changed since `queries` were called.
+    recast: bool
+    /// The client must hear of a new version, whether or not anything changed.
+    owed: bool
+    /// That version must include everything committed so far, on any node.
+    fresh: bool
+    /// It must include this commit.
+    floor: u64
+    /// A result has changed.
+    stirred: bool
+    step: Option<Step>
+    /// Mutations wait here for the one before them.
+    mutations: std.VecDeque<Mutation>
+    current: Option<Current>
+    actions: u64
+    /// The client's clock minus ours, in milliseconds.
+    skew: Option<i64>
+    /// The client does not read what it was sent. It gets no more until it does.
+    full: bool
+    spoke: u64
 }
 
-pub fn Session.new(conn: u64, dep: u64) -> Session {
-    Session { conn, dep, caller: .Anonymous, queries: [], query_set: 0, ts: 0, identity: 0, owed: false }
+/// The next picture.
+struct Step {
+    to: u64
+    query_set: u64
+    identity: u64
+    removed: Vec<u64>
+    news: Map<u64, Answer>
+    missing: Map<u64, u64>
 }
 
-priv fn version(query_set: u64, identity: u64, ts: u64) -> str {
-    "{\"querySet\":$query_set,\"identity\":$identity,\"ts\":\"${b64_u64(ts)}\"}"
+struct Mutation { request_id: u64, call: blod.Call }
+
+/// The mutation that is running. It had not committed by `since`.
+struct Current { once: blod.DocId, since: u64 }
+
+/// The connection is over. `text` is the last thing the client hears; code 0 closes without a code.
+pub struct End {
+    pub text: str
+    pub code: u16
+    pub reason: str
 }
 
-/// A function's failure as the fields of a sync message.
-priv fn error_fields(key: str, e: blod.UdfError) -> str {
-    let data = match e.data { .Some(d) => ",\"errorData\":${d.json()}", .None => "" }
-    "\"$key\":${quote(e.message)}$data"
+const MAX_QUERIES: u64 = 10_000
+const MAX_CHANGES: u64 = 20_000
+const MAX_MUTATIONS: u64 = 1000
+const MAX_ACTIONS: u64 = 1000
+const SILENCE: u64 = 15_000_000_000
+
+/// `id` is a random UUID, for clients that never say who they are.
+pub fn Session.new(conn: u64, dep: u64, admin_key: str, id: str, chunked: bool) -> Session {
+    Session {
+        conn, dep, admin_key: admin_key.clone(), id: id.clone(), chunked, caller: .Anonymous, query_set: 0, identity: 0
+        sent: Version { query_set: 0, identity: 0, ts: 0 }, known: Map.new(), pending: [], queries: Map.new(), recast: false
+        owed: false, fresh: false, floor: 0, stirred: false, step: .None, mutations: std.VecDeque.new(), current: .None, actions: 0
+        skew: .None, full: false, spoke: 0
+    }
 }
 
-/// Reads a call out of a client's message.
-priv fn call_of(s: Session, m: blod.Val, kind: blod.UdfKind) -> blod.Call {
-    let args: blod.Val = match m.field("args") { .Some(a) => a.to_owned(), .None => .List([]) }
-    blod.Call { dep: s.dep, component: "", path: blod.store.text_of(m, "udfPath"), kind, args, caller: s.caller.clone(), request_id: "", allow_internal: s.caller is .Admin, journal: .None }
-}
+priv fn refused(why: str) -> End { End { text: fatal(why), code: 0, reason: "" } }
+priv fn broken() -> End { End { text: "", code: 1011, reason: "InternalServerError" } }
+
+// ---- Turns ------------------------------------------------------------------------------------
 
 /// Handles everything waiting for the session on `conn`. Only one thread does so at a time.
-pub fn work(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, conn: u64) needs { blod.exec.Env } fails { blod.StoreError } {
+pub fn work(hub: blod.Hub, mut c: blod.store.Db, conn: u64) needs { blod.exec.Env } fails { blod.StoreError } {
     loop {
         let turn = hub.slots.with({ mut slots => take_turn(mut slots, conn) })
-        let .Some(t) = turn else { return }
-        let s = t.session
+        let .Some(t) = move turn else { return }
+        let Turn { session, events } = move t
+        let s = move session
         let gone = false
-        for e in t.events {
-            match e {
-                .Text(text) => on_message(hub, mut k, mut c, mut s, text)?
-                .Gone => gone = true
-                .Advance => ()
+        let lost: Option<blod.StoreError> = .None
+        try {
+            for e in move events { if s.hear(hub, mut c, move e)? { gone = true } }
+            if !gone { s.advance(hub, mut c)? }
+        } catch {
+            End { text, code, reason } => {
+                if text != "" { hub.send(.Text { conn, text }) }
+                hub.send(.Close { conn, code, reason })
+                gone = true
+            }
+            blod.StoreError { why, unknown } => {
+                lost = .Some(blod.StoreError { why, unknown })
+                gone = true
             }
         }
-        if !gone { advance(hub, mut k, mut c, mut s)? }
-        hub.slots.with({ mut slots => end_turn(mut slots, conn, s, gone) })
+        if gone {
+            let _ = hub.slots.with({ mut slots => slots.remove(conn) })
+            s.leave(hub)
+        } else { hub.slots.with({ mut slots => end_turn(mut slots, move s) }) }
+        if lost is .Some(e) { fail e }
+        if gone { return }
     }
 }
 
@@ -68,125 +126,409 @@ struct Turn {
 
 /// Takes the session and its events, or marks it idle when there are none.
 priv fn take_turn(mut slots: Map<u64, blod.Slot>, conn: u64) -> Option<Turn> {
-    let held = slots.remove(conn)
-    let .Some(slot) = held else { return .None }
     let out: Option<Turn> = .None
-    if slot.inbox.len() == 0 { slot.busy = false } else {
-        let session = std.mem.replace(mut slot.session, .None)
-        if session is .Some(s) { out = .Some(Turn { session: s.clone(), events: std.mem.replace(mut slot.inbox, []) }) }
-    }
-    slots.insert(conn, move slot)
+    let _ = slots.modify(conn, { mut slot => {
+        if slot.inbox.len() == 0 { slot.busy = false } else {
+            let session = std.mem.replace(mut slot.session, .None)
+            if move session is .Some(s) { out = .Some(Turn { session: move s, events: std.mem.replace(mut slot.inbox, []) }) }
+            slot.waiting = 0
+        }
+    } })
     out
 }
 
-priv fn end_turn(mut slots: Map<u64, blod.Slot>, conn: u64, s: Session, gone: bool) {
-    let held = slots.remove(conn)
-    let .Some(slot) = held else { return }
-    if gone { return }
-    slot.session = .Some(s.clone())
+priv fn end_turn(mut slots: Map<u64, blod.Slot>, move s: Session) {
+    let held = slots.remove(s.conn)
+    let .Some(slot) = move held else { return }
+    let conn = s.conn
+    slot.spoke = std.num.max(slot.spoke, s.spoke)
+    slot.session = .Some(move s)
     slots.insert(conn, move slot)
 }
 
-priv fn on_message(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut s: Session, text: str) needs { blod.exec.Env } fails { blod.StoreError } {
-    let m = blod.Val.parse(text) ?? .Null
-    match blod.store.text_of(m, "type") {
-        "Connect" | "Event" => ()
-        "Authenticate" => {
-            s.identity = blod.store.num_of(m, "baseVersion") + 1
+priv fn Session.say(mut s: Session, hub: blod.Hub, text: str) needs { std.sys.Clock } {
+    s.spoke = std.sys.Clock.now()
+    hub.send(.Text { conn: s.conn, text: text.clone() })
+}
+
+/// Stops watching everything.
+priv fn Session.leave(s: Session, hub: blod.Hub) {
+    hub.live.with({ mut l => for w in s.queries.values_view() { l.unwatch(s.dep, s.conn, w.entry) } })
+}
+
+/// Sends a sign of life to everyone who has heard nothing for a while. Clients give up on a silent
+/// server.
+pub fn ping_all(hub: blod.Hub, now: u64) {
+    let quiet: Vec<u64> = []
+    hub.slots.with({ mut slots => slots.for_each_mut({ conn, mut slot => {
+        // A connection starts its silence when it is first seen here.
+        if slot.spoke == 0 { slot.spoke = now }
+        if slot.spoke + SILENCE < now {
+            slot.spoke = now
+            quiet.push(conn)
+        }
+    } }) })
+    for conn in quiet { hub.send(.Text { conn, text: "{\"type\":\"Ping\"}" }) }
+}
+
+// ---- Events -----------------------------------------------------------------------------------
+
+/// Takes in one event. True when the connection is gone.
+priv fn Session.hear(mut s: Session, hub: blod.Hub, mut c: blod.store.Db, move e: blod.Event) -> bool needs { blod.exec.Env } fails { End, blod.StoreError } {
+    match move e {
+        .Text(text) => s.on_message(hub, mut c, text)?
+        .Binary => fail broken()
+        .Gone => return true
+        .Full => s.full = true
+        .Drained => s.full = false
+        .Advance => s.stirred = true
+        .Answered(reply) => s.on_answer(hub, reply)
+        .Mutated { text, ts } => {
+            s.say(hub, text)
+            s.current = .None
             s.owed = true
+            if ts is .Some(ts) { s.floor = std.num.max(s.floor, ts) }
+            s.next_mutation(hub)
         }
-        "ModifyQuerySet" => {
-            let from = s.query_set
-            s.query_set = blod.store.num_of(m, "newVersion")
-            change_queries(hub, mut k, mut c, mut s, m, from)?
+        .Acted(text) => {
+            s.say(hub, text)
+            s.actions -= std.num.min(s.actions, 1)
+            s.owed = true
+            s.fresh = true
         }
-        "Mutation" => {
-            let o = blod.exec.run(mut k, mut c, call_of(s, m, .Mutation), .None)?
-            if o.result is .Ok(_) { s.owed = true }
-            hub.send(.Text { conn: s.conn, text: response_text("Mutation", blod.store.num_of(m, "requestId"), o) })
-        }
-        "Action" => {
-            let _ = hub.actions.send(.SessionAction { conn: s.conn, request_id: blod.store.num_of(m, "requestId"), call: call_of(s, m, .Action) })
-        }
-        other => hub.send(.Text { conn: s.conn, text: "{\"type\":\"FatalError\",\"error\":${quote("Unknown message type $other")}}" })
     }
+    false
+}
+
+priv fn Session.on_message(mut s: Session, hub: blod.Hub, mut c: blod.store.Db, text: str) needs { blod.exec.Env } fails { End, blod.StoreError } {
+    let m = try { parse_message(text)? } catch { Nonsense { why } => fail refused("Received Invalid JSON on websocket: $why") }
+    match m {
+        .Event => ()
+        .Connect { session, observed, client_ts } => {
+            s.id = session.clone()
+            s.skew = match client_ts { .Some(ts) => .Some(ts.wrapping_sub(std.time.wall_ns() / 1_000_000)), .None => .None }
+            if observed is .Some(ts) {
+                // The client has seen the future: this is not the database it was connected to.
+                catch_up(hub, mut c, s.dep)?
+                if ts > (hub.live.with({ mut l => l.through(s.dep) }) ?? 0) { fail broken() }
+            }
+        }
+        .Modify { base, next, changes } => s.on_modify(base, next, changes)?
+        .Mutation(ask) => {
+            if s.mutations.len() >= MAX_MUTATIONS { fail End { text: "", code: 1013, reason: "TooManyConcurrentMutations" } }
+            let call = s.call_of(ask, .Mutation)?
+            call.once = "${s.id}:${ask.id}"
+            s.mutations.push_back(Mutation { request_id: ask.id, call })
+            s.next_mutation(hub)
+        }
+        .Action(ask) => {
+            if s.actions >= MAX_ACTIONS { fail End { text: "", code: 1013, reason: "TooManyInflightActionsForSingleClient" } }
+            s.actions += 1
+            let _ = hub.actions.send(.SessionAction { conn: s.conn, request_id: ask.id, call: s.call_of(ask, .Action)? })
+        }
+        .Authenticate { base, token } => {
+            if base != s.identity { fail broken() }
+            let caller = try { caller_of(token, s.admin_key)? } catch { AuthFailure { why } => {
+                fail End { text: "{\"type\":\"AuthError\",\"error\":${quote(why)},\"baseVersion\":${s.sent.identity},\"authUpdateAttempted\":true}", code: 0, reason: "" }
+            } }
+            if caller != s.caller {
+                s.caller = caller
+                s.recast = true
+            }
+            s.identity += 1
+            s.owed = true
+            s.fresh = true
+        }
+    }
+}
+
+priv fn Session.call_of(s: Session, a: Ask, kind: blod.UdfKind) -> blod.Call fails { End } {
+    // Only the root component is public.
+    if a.component != "" && !(s.caller is .Admin) { fail broken() }
+    blod.Call {
+        dep: s.dep, component: a.component.clone(), path: a.path.clone(), kind, args: a.args.clone(), caller: s.caller.clone(), request_id: ""
+        allow_internal: s.caller is .Admin, journal: a.journal.clone()
+    }
+}
+
+priv fn Session.on_modify(mut s: Session, base: u64, next: u64, changes: [Change]) fails { End } {
+    if base != s.query_set { fail refused("Base version $base passed up doesn't match the current version ${s.query_set}") }
+    if next <= base { fail broken() }
+    for x in changes {
+        match x {
+            .Add(ask) => {
+                if s.known.contains(ask.id) || (ask.component != "" && !(s.caller is .Admin)) { fail broken() }
+                s.known.insert(ask.id, true)
+            }
+            .Remove(id) => if s.known.remove(id) is .None { fail broken() }
+        }
+        s.pending.push(x.clone())
+    }
+    if s.known.len() > MAX_QUERIES || s.pending.len() > MAX_CHANGES { fail End { text: "", code: 1013, reason: "TooManyQueries" } }
+    s.query_set = next
+    s.owed = true
+    s.fresh = true
+}
+
+/// Who a token speaks for could not be found out.
+struct AuthFailure { why: str }
+
+priv fn caller_of(t: Token, admin_key: str) -> blod.Caller fails { AuthFailure } {
+    match t {
+        .None => .Anonymous
+        .Admin { value, acting_as } => {
+            if !std.crypto.ct_eq(value, admin_key) { fail AuthFailure { why: "The provided admin key was invalid for this instance" } }
+            .Admin(acting_as.clone())
+        }
+        .User(value) => fail AuthFailure { why: refuse_token(value) }
+    }
+}
+
+/// Why a user's token is refused while no auth provider can be configured.
+priv fn refuse_token(token: str) -> str {
+    let parts = token.split(".")
+    let readable = false
+    if parts.len() == 3 {
+        let body: str = parts[1].clone()
+        let bytes = try { std.enc.base64_decode_vec(body, .UrlNoPad)? } catch { _ => [] }
+        readable = try { std.json.Value.parse(std.text.from_utf8_lossy(bytes))?.is_object() } catch { _ => false }
+    }
+    if readable { "No auth provider found matching the given token (no providers configured). Check convex/auth.config.ts." } else {
+        "Could not parse JWT payload. Check that the token is a valid JWT format with three base64-encoded parts separated by dots."
+    }
+}
+
+/// Starts the next mutation if none is running: a client's mutations happen in the order it sent them.
+priv fn Session.next_mutation(mut s: Session, hub: blod.Hub) {
+    if s.current is .Some(_) { return }
+    let .Some(m) = s.mutations.pop_front() else { return }
+    s.current = .Some(Current { once: once_id(m.call.once), since: hub.live.with({ mut l => l.through(s.dep) }) ?? 0 })
+    let _ = hub.jobs.send(.SessionMutation { conn: s.conn, request_id: m.request_id, call: m.call.clone() })
+}
+
+priv fn Session.on_answer(mut s: Session, hub: blod.Hub, r: Reply) needs { std.sys.Clock } {
+    let held = std.mem.replace(mut s.step, .None)
+    let .Some(p) = move held else { return }
+    if r.at == p.to {
+        let me = who_is(s.caller)
+        let mine = match r.answer.only_for { .Some(w) => w == me, .None => true }
+        for q in p.missing.keys() {
+            if p.missing.get_cloned(q) != .Some(r.entry) { continue }
+            if mine {
+                let _ = p.missing.remove(q)
+                let told = match s.queries.get_view(q) { .Some(w) => w.told.clone(), .None => "" }
+                if r.answer.digest != told { p.news.insert(q, r.answer.clone()) }
+            } else { p.missing.insert(q, s.insist(hub, q, me, p.to)) }
+        }
+    }
+    s.step = .Some(move p)
+}
+
+/// The function of query `q` has just begun to ask who is calling, and the answer was somebody
+/// else's. Asks for our own and returns the entry it will come from.
+priv fn Session.insist(mut s: Session, hub: blod.Hub, q: u64, me: str, to: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let held = s.queries.remove(q)
+    let .Some(w) = move held else { return 0 }
+    let todo = hub.live.with({ mut l => l.insist(s.dep, s.conn, me, mut w, to, now) })
+    perform(hub, todo)
+    let entry = w.entry
+    s.queries.insert(q, move w)
+    entry
+}
+
+// ---- Steps ------------------------------------------------------------------------------------
+
+/// Goes as far as possible without waiting.
+priv fn Session.advance(mut s: Session, hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } fails { blod.StoreError } {
+    loop {
+        if s.step is .None {
+            if s.full || !(s.owed || s.stirred) { return }
+            s.begin(hub, mut c)?
+        }
+        if !s.finish(hub) { return }
+    }
+}
+
+priv fn Session.begin(mut s: Session, hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } fails { blod.StoreError } {
+    if s.fresh { catch_up(hub, mut c, s.dep)? }
+    let me = who_is(s.caller)
+    let now = std.sys.Clock.now()
+    let removed = hub.live.with({ mut l => s.apply(mut l, me, now) })
+    let least = std.num.max(s.sent.ts, s.floor)
+    let fresh = s.fresh
+    let plan: Option<Move> = .None
+    loop {
+        plan = hub.live.with({ mut l => l.plan(s.dep, s.conn, me, mut s.queries, least, fresh, now) })
+        if plan is .Some(_) { break }
+        catch_up(hub, mut c, s.dep)?
+    }
+    let .Some(m) = move plan else { return }
+    let Move { to, news, missing, todo } = move m
+    perform(hub, todo)
+    s.stirred = false
+    // Somebody else's rerun gave what this client already has.
+    if !s.owed && to == s.sent.ts && news.len() == 0 && missing.len() == 0 { return }
+    s.owed = false
+    s.fresh = false
+    s.step = .Some(Step { to, query_set: s.query_set, identity: s.identity, removed, news: move news, missing: move missing })
+}
+
+/// Makes `queries` what the client asked for. Returns those that are gone.
+priv fn Session.apply(mut s: Session, mut l: Live, me: str, now: u64) -> Vec<u64> {
+    let removed: Map<u64, bool> = Map.new()
+    for x in std.mem.replace(mut s.pending, []) {
+        match x {
+            .Remove(id) => {
+                if s.queries.remove(id) is .Some(w) { l.unwatch(s.dep, s.conn, w.entry) }
+                removed.insert(id, true)
+            }
+            .Add(ask) => {
+                let call = blod.Call {
+                    dep: s.dep, component: ask.component.clone(), path: ask.path.clone(), kind: .Query, args: ask.args.clone(), caller: s.caller.clone(), request_id: ""
+                    allow_internal: s.caller is .Admin, journal: ask.journal.clone()
+                }
+                let entry = l.watch(s.conn, call, me, now)
+                s.queries.insert(ask.id, Watched { call, entry, told: "" })
+                let _ = removed.remove(ask.id)
+            }
+        }
+    }
+    if s.recast {
+        s.recast = false
+        for q in s.queries.keys() {
+            let held = s.queries.remove(q)
+            let .Some(w) = move held else { continue }
+            let old = w.entry
+            w.call.caller = s.caller.clone()
+            w.call.allow_internal = s.caller is .Admin
+            w.entry = l.watch(s.conn, w.call, me, now)
+            l.unwatch(s.dep, s.conn, old)
+            s.queries.insert(q, move w)
+        }
+    }
+    removed.keys()
+}
+
+/// Sends the step if it is complete. False if it is not, or if there is none.
+priv fn Session.finish(mut s: Session, hub: blod.Hub) -> bool needs { std.sys.Clock } {
+    let .Some(to) = (match s.step { .Some(p) => if p.missing.len() == 0 { .Some(p.to) } else { .None }, .None => .None }) else { return false }
+    // The client drops its optimistic update when it sees the mutation's own effect, and by then it
+    // must have the answer. So a picture that shows the running mutation waits for the mutation to end.
+    if s.current is .Some(m) && hub.live.with({ mut l => l.once_by(s.dep, m.once, m.since, to) }) != .Some(false) { return false }
+    let held = std.mem.replace(mut s.step, .None)
+    let .Some(p) = move held else { return false }
+    let changes: Vec<(u64, str)> = []
+    for id in p.removed { changes.push((id, "{\"type\":\"QueryRemoved\",\"queryId\":$id}")) }
+    p.news.for_each({ id, a => changes.push((id, updated(id, a))) })
+    std.slice.sort_unstable_by(mut changes, { a, b => if a.0 < b.0 { .Less } else if a.0 > b.0 { .Greater } else { .Equal } })
+    let end = Version { query_set: p.query_set, identity: p.identity, ts: to }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"type\":\"Transition\",\"startVersion\":${s.sent.json()},\"endVersion\":${end.json()},\"modifications\":[")
+    for i in 0..changes.len() {
+        if i > 0 { out.push_byte(',') }
+        out.push_str(changes[i].1)
+    }
+    let skew = match s.skew { .Some(n) => "$n", .None => "null" }
+    out.push_str("],\"clientClockSkew\":$skew,\"serverTs\":${std.time.wall_ns()}}")
+    for q in p.news.keys() {
+        let digest = match p.news.get_view(q) { .Some(a) => a.digest.clone(), .None => "" }
+        let _ = s.queries.modify(q, { mut w => w.told = digest.clone() })
+    }
+    s.sent = end
+    if s.chunked && out.len() > CHUNK { for part in chunks(out.view_of(), CHUNK) { s.say(hub, part) } } else { s.say(hub, out.into_str_lossy()) }
+    true
+}
+
+priv fn updated(id: u64, a: Answer) -> str {
+    let journal = match a.journal { .Some(j) => quote(j), .None => "null" }
+    "{\"type\":\"${if a.ok { "QueryUpdated" } else { "QueryFailed" }}\",\"queryId\":$id,${a.body},\"journal\":$journal}"
+}
+
+// ---- Jobs -------------------------------------------------------------------------------------
+
+pub fn run_mutation(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, conn: u64, request_id: u64, call: blod.Call) needs { blod.exec.Env } fails { blod.StoreError } {
+    let o = blod.exec.run(mut k, mut c, call, .None)?
+    let ts: Option<u64> = if o.result is .Ok(_) { .Some(o.ts) } else { .None }
+    // The next picture must show this commit, so it has to be known here first.
+    if ts is .Some(_) { catch_up(hub, mut c, call.dep)? }
+    hub.deliver(conn, .Mutated { text: response_text("Mutation", request_id, o), ts })
 }
 
 pub fn run_action(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, conn: u64, request_id: u64, call: blod.Call) needs { blod.exec.Env } fails { blod.StoreError } {
     let o = blod.exec.run(mut k, mut c, call, .None)?
-    hub.send(.Text { conn, text: response_text("Action", request_id, o) })
+    hub.deliver(conn, .Acted(response_text("Action", request_id, o)))
 }
 
-priv fn updated(id: u64, o: blod.Outcome) -> str {
-    let logs = quote_all(o.logs)
-    match o.result {
-        .Ok(v) => "{\"type\":\"QueryUpdated\",\"queryId\":$id,\"value\":${v.json()},\"logLines\":$logs,\"journal\":null}"
-        .Err(e) => "{\"type\":\"QueryFailed\",\"queryId\":$id,${error_fields("errorMessage", e)},\"logLines\":$logs,\"journal\":null}"
-    }
+/// Runs a watched query, once for everyone who watches it.
+pub fn run_query(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, j: Job) needs { blod.exec.Env } fails { blod.StoreError } {
+    let .Some(s) = hub.live.with({ mut l => l.start(j) }) else { return }
+    let o = try { blod.exec.run(mut k, mut c, s.call, .Some(s.at))? } catch { e => {
+        for conn in hub.live.with({ mut l => l.give_up(j) }) { hub.send(.Close { conn, code: 1011, reason: "InternalServerError" }) }
+        fail e
+    } }
+    let f = finished_run(o, s.at, s.who)
+    perform(hub, hub.live.with({ mut l => l.finish(j, f) }))
 }
 
-/// Moves the session to the snapshot `to`, telling the client what changed.
-priv fn transition(hub: blod.Hub, mut s: Session, from_set: u64, from_identity: u64, to: u64, changes: [str]) {
-    let all = std.bytes.Bytes.new()
-    for i in 0..changes.len() {
-        if i > 0 { all.push_byte(',') }
-        all.push_str(changes[i])
-    }
-    let text = "{\"type\":\"Transition\",\"startVersion\":${version(from_set, from_identity, s.ts)},\"endVersion\":${version(s.query_set, s.identity, to)},\"modifications\":[${all.into_str_lossy()}]}"
-    s.ts = to
-    s.owed = false
-    hub.send(.Text { conn: s.conn, text })
+priv fn finished_run(o: blod.Outcome, at: u64, who: str) -> Finished needs { std.sys.Clock } {
+    Finished { at, answer: answer_of(o, who), ranges: merge(o.reads), timed: if o.saw_time { .Some(std.sys.Clock.now()) } else { .None } }
 }
 
-priv fn change_queries(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut s: Session, m: blod.Val, from_set: u64) needs { blod.exec.Env } fails { blod.StoreError } {
-    let (to, _) = blod.store.latest(mut c, s.dep)?
-    // Older queries move to the same snapshot as the new ones.
-    let changes = rerun(mut k, mut c, mut s, to)?
-    if m.field("modifications") is .Some(ms) && ms is .List(ms) {
-        for x in ms {
-            let id = blod.store.num_of(x, "queryId")
-            if blod.store.text_of(x, "type") == "Remove" {
-                s.queries.retain({ q => q.id != id })
-                changes.push("{\"type\":\"QueryRemoved\",\"queryId\":$id}")
-            } else {
-                let call = call_of(s, x, .Query)
-                let o = blod.exec.run(mut k, mut c, call, .Some(to))?
-                let text = updated(id, o)
-                changes.push(text.clone())
-                s.queries.push(Query { id, call, reads: o.reads, told: text })
+/// The result of a query as of now, for a caller that asks once: from memory if it is still right.
+/// Returns the snapshot too.
+pub fn query(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, call: blod.Call) -> (Answer, u64) needs { blod.exec.Env } fails { blod.StoreError } {
+    let who = who_is(call.caller)
+    loop {
+        catch_up(hub, mut c, call.dep)?
+        let now = std.sys.Clock.now()
+        match hub.live.with({ mut l => l.look(call, who, now) }) {
+            .Known { answer, at } => return (answer.clone(), at)
+            .Strange => ()
+            .Run { job, at } => {
+                let o = try { blod.exec.run(mut k, mut c, call, .Some(at))? } catch { e => {
+                    let _ = hub.live.with({ mut l => l.give_up(job) })
+                    fail e
+                } }
+                let f = finished_run(o, at, who)
+                let answer = f.answer.clone()
+                perform(hub, hub.live.with({ mut l => l.finish(job, f) }))
+                return (answer, at)
             }
         }
     }
-    let identity = s.identity
-    transition(hub, mut s, from_set, identity, to, changes)
 }
 
-/// Reruns the queries that commits since the session's snapshot may have changed.
-priv fn rerun(mut k: blod.exec.Caches, mut c: blod.store.Db, mut s: Session, to: u64) -> Vec<str> needs { blod.exec.Env } fails { blod.StoreError } {
-    let out: Vec<str> = []
-    if s.queries.len() == 0 || to <= s.ts { return out }
-    let log = blod.store.log_since(mut c, s.dep, s.ts)?
-    for q in mut s.queries {
-        let hit = false
-        for entry in log { if entry.0 <= to && blod.store.touches(entry.1, q.reads) { hit = true } }
-        if !hit { continue }
-        let o = blod.exec.run(mut k, mut c, q.call, .Some(to))?
-        let text = updated(q.id, o)
-        q.reads = o.reads
-        if text != q.told {
-            q.told = text.clone()
-            out.push(text)
-        }
+priv fn perform(hub: blod.Hub, todo: Todo) {
+    for j in todo.runs { let _ = hub.jobs.send(.Query(j)) }
+    for r in todo.answers { hub.deliver(r.conn, .Answered(r.clone())) }
+    hub.wake_all(todo.wake)
+}
+
+// ---- Following the log ------------------------------------------------------------------------
+
+/// The commits after `after`, or `None` when the log no longer reaches back that far. This is the
+/// only place where sync reads the log.
+priv fn news(mut c: blod.store.Db, dep: u64, after: u64) -> Option<Vec<(u64, Vec<u8>)>> needs { blod.store.Io } fails { blod.StoreError } {
+    try { .Some(blod.store.log_since(mut c, dep, after)?) } catch { blod.StoreError { why, unknown } => {
+        if why.starts_with("the log no longer reaches back") { .None } else { fail blod.StoreError { why, unknown } }
+    } }
+}
+
+/// Makes this node know every commit of `dep` that has happened so far, on any node.
+pub fn catch_up(hub: blod.Hub, mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+    let known = hub.live.with({ mut l => l.through(dep) })
+    if known is .Some(after) && news(mut c, dep, after)? is .Some(commits) {
+        if commits.len() > 0 { perform(hub, hub.live.with({ mut l => l.absorb(dep, commits) })) }
+        return
     }
-    out
+    let last = blod.store.latest(mut c, dep)?.0
+    let now = std.sys.Clock.now()
+    perform(hub, hub.live.with({ mut l => l.skip_to(dep, last, now) }))
 }
 
-/// Brings the client up to date with the log.
-priv fn advance(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut s: Session) needs { blod.exec.Env } fails { blod.StoreError } {
-    let (to, _) = blod.store.latest(mut c, s.dep)?
-    if to <= s.ts && !s.owed { return }
-    let changes = rerun(mut k, mut c, mut s, to)?
-    let set = s.query_set
-    let identity = s.identity
-    if changes.len() > 0 || s.owed { transition(hub, mut s, set, identity, to, changes) } else if s.queries.len() == 0 { () }
+/// Looks for commits to every deployment that is being watched here.
+pub fn follow_all(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+    let now = std.sys.Clock.now()
+    for dep in hub.live.with({ mut l => l.followed(now) }) { catch_up(hub, mut c, dep)? }
 }

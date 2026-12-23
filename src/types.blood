@@ -64,6 +64,8 @@ pub struct Call {
     pub allow_internal: bool
     /// What an earlier run of this query decided (page ends), so that a rerun decides the same.
     pub journal: Option<str>
+    /// Names a mutation that must happen once however often it is sent, or is empty.
+    pub once: str = ""
 }
 
 /// The function itself failed. `data` is set for a ConvexError.
@@ -80,6 +82,10 @@ pub struct Outcome {
     /// What a subscription must watch. Empty for actions.
     pub reads: Vec<KeyRange>
     pub journal: Option<str>
+    /// The function asked who is calling, or what time it is. Unless it is certain that it did not,
+    /// its result is not shared with other callers, or not for long.
+    pub saw_identity: bool = true
+    pub saw_time: bool = true
 }
 
 /// The request failed before or outside a function: becomes `{"code":..,"message":..}`.

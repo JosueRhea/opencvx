@@ -123,7 +123,7 @@ priv fn Shelf.remove(mut s: Shelf, who: u64, r: blod.KeyRange) {
     }
     let i = std.slice.find_index(s.fresh, { f => f.who == who && f.lo == r.lo })
     if i is .Some(i) {
-        let _ = try s.fresh.swap_remove(i)
+        let _ = s.fresh.try_remove(i)
         return
     }
     // Dead items keep their place by `lo` alone, so this looks at the whole run of equal ones.

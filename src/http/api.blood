@@ -67,7 +67,8 @@ priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request) needs 
     let path = r.path()
     if d is .Some(d) && path.starts_with("/api/") && path.ends_with("/sync") && blod.net.handshake(r) is .Some(bytes) {
         let dep = d.id
-        hub.slots.with({ mut slots => slots.insert(conn, blod.Slot { inbox: [], busy: false, dep, session: .Some(blod.sync.Session.new(conn, dep)) }) })
+        let session: Option<blod.sync.Session> = .Some(blod.sync.Session.new(conn, dep, admin_key(d), std.Uuid.text(std.Uuid.v4() ?? std.Uuid.nil()), true))
+        hub.slots.with({ mut slots => slots.insert(conn, blod.Slot { inbox: [], busy: false, dep, session: std.mem.replace(mut session, .None) }) })
         hub.send(.Upgrade { conn, bytes })
         return
     }

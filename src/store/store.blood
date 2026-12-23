@@ -158,6 +158,13 @@ pub fn get(mut c: Db, dep: u64, tablet: u32, id: [u8], at: u64) -> Option<blod.V
     .Some(parse_doc(cell(r, 0, 0))?)
 }
 
+/// Like `get`, with the commit that wrote the document.
+pub fn get_version(mut c: Db, dep: u64, tablet: u32, id: [u8], at: u64) -> Option<(u64, blod.Val)> needs { Io } fails { blod.StoreError } {
+    let r = run(mut c, "SELECT ts, body FROM docs WHERE dep = $$1 AND tbl = $$2 AND id = $$3 AND ts <= $$4 ORDER BY ts DESC LIMIT 1", [int(dep), int(tablet.to_u64()), bytea(id), int(at)])?
+    if r.rows.len() == 0 || r.rows[0][1] is .None { return .None }
+    .Some((num(r, 0, 0), parse_doc(cell(r, 0, 1))?))
+}
+
 priv fn parse_doc(text: str) -> blod.Val fails { blod.StoreError } {
     try { blod.Val.parse(text)? } catch { blod.BadValue { why } => fail blod.StoreError { why: "corrupt document: $why", unknown: false } }
 }
