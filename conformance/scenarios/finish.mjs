@@ -51,7 +51,7 @@ const restore = async (t) => {
 export const scenarios = {
   // Validators that are only tried, while another one is enforced.
   async finishStaged(t) {
-    const { db, start, wait, finish, whole, evaluate } = pusher(t);
+    const { db, go, start, wait, finish, whole, evaluate } = pusher(t);
     const sys = async (path) => (await call(t)("query", `_system/frontend/getSchemas:${path}`)).body.value;
     // How much was counted depends on whether documents were read or statistics were enough.
     const settled = async (counts) => { for (let i = 0; ; i++) { const xs = await sys("stagedSchemaValidationProgress"); if (i === 200 || !xs.some((x) => x.state.state === "pending")) return counts ? xs : xs.map(({ tableName, state }) => ({ tableName, state })); await sleep(50); } };
@@ -123,6 +123,13 @@ export const scenarios = {
     bad = await db.insert("finEmpty", { a: 8 });
     await t.try("new table: finish", () => finish(w));
     await db.remove(bad);
+    // A table that a staged validator names, but no schema.
+    const there = await db.insert("finTarget", {});
+    await db.insert("finLinks", { to: there });
+    await whole("names a table", [table("finLinks", any, obj({ to: { type: "id", tableName: "finTarget" } }))]);
+    await t.try("named table: valid", () => settled());
+    await t.try("named table: deleted", () => go("POST", "/api/delete_tables", { tableNames: ["finTarget"], componentId: null }));
+    await t.try("named table: result", () => settled());
     for (const id of ids) await db.remove(id);
     await restore(t);
   },
