@@ -241,7 +241,8 @@ priv fn query_batch(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
 
 priv fn missing(path: str, component: str, any: bool) -> str {
     let inside = if component == "" { "" } else { " in '$component'" }
-    let shown = path.replace(".js", "")
+    let whole = path.replace(".js", "")
+    let shown = if whole.ends_with(":default") { whole[0..whole.len() - 8].clone() } else { whole }
     if any { "Could not find function for '$shown'$inside. Did you forget to run `npx convex dev`?" } else { "Could not find public function for '$shown'$inside." }
 }
 
