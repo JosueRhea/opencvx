@@ -251,6 +251,8 @@ export const scenarios = {
     const w = () => encodeURIComponent(JSON.stringify({ start: s(-600), end: s(60), num_buckets: 5 }));
     const get = (p) => req("GET", `/api/app_metrics/${p}`).then((r) => r.body);
     const from = await now(t);
+    // Those of the scenario before this one may still be going.
+    await until(async () => (await get(`active_subscriptions?window=${w()}`)).current === 0);
     const before = (await get(`active_subscriptions?window=${w()}`)).current;
     const c = new ConvexClient(t.target.url, { logger: false });
     let last;
