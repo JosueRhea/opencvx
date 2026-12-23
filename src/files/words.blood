@@ -1,0 +1,143 @@
+/// Content types and other small formats, with the errors of the libraries the reference uses.
+namespace blod.files
+
+/// Why a text is not a content type.
+priv fn bad_mime(why: str) -> blod.BadValue { blod.BadValue { why: "mime parse error: $why" } }
+priv fn odd_byte(c: u8, at: u64) -> blod.BadValue { bad_mime("an invalid token was encountered, ${std.enc.hex_str_in([c], .Upper)} at position $at") }
+
+priv fn is_token(c: u8) -> bool {
+    std.text.is_ascii_alnum(c) || c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\'' || c == '+' || c == '-' || c == '.' || c == '^' || c == '_' || c == '`' || c == '|' || c == '~'
+}
+priv fn is_quotable(c: u8) -> bool { c > 31 && c != 127 }
+
+/// A content type as it is stored: names in lower case, and so is the value of `charset`; the rest
+/// stays as it was written.
+pub fn normal_mime(s: str) -> str fails { blod.BadValue } {
+    if s == "*/*" { return s.clone() }
+    let n = s.len()
+    let i = 0u64
+    loop {
+        if i >= n { fail bad_mime("a slash (/) was missing between the type and subtype") }
+        let c = s.byte(i)
+        if c == '/' && i > 0 { break }
+        if !is_token(c) { fail odd_byte(c, i) }
+        i += 1
+    }
+    i += 1
+    let start = i
+    loop {
+        if i >= n { return s.ascii_lower_str() }
+        let c = s.byte(i)
+        if c == ';' && i > start { break }
+        if !is_token(c) { fail odd_byte(c, i) }
+        i += 1
+    }
+    let semicolon = i
+    i += 1
+    let out: str = s[0..semicolon].clone().ascii_lower_str()
+    let any = false
+    // The start of the text that has not been copied yet, so that white space survives.
+    let copied = semicolon
+    while i < n {
+        if s.byte(i) == ' ' { i += 1; continue }
+        let name = i
+        loop {
+            if i >= n { fail bad_mime("an equals sign (=) was missing between a parameter and its value") }
+            let c = s.byte(i)
+            if c == '=' && i > name { break }
+            if !is_token(c) { fail odd_byte(c, i) }
+            i += 1
+        }
+        let key: str = s[name..i].clone().ascii_lower_str()
+        i += 1
+        let from = i
+        if i < n && s.byte(i) == '"' {
+            i += 1
+            let paired = false
+            loop {
+                if i >= n { fail bad_mime("a quote (\") was missing from a parameter value") }
+                let c = s.byte(i)
+                if !paired && c == '"' { break }
+                if !is_quotable(c) { fail odd_byte(c, i) }
+                paired = !paired && c == '\\'
+                i += 1
+            }
+            i += 1
+            let to = i
+            put_parameter(mut out, s, copied, name, key, from, to)
+            copied = to
+            while i < n && s.byte(i) != ';' {
+                if s.byte(i) != ' ' { fail odd_byte(s.byte(i), i) }
+                i += 1
+            }
+        } else {
+            while i < n && !(s.byte(i) == ';' && i > from) {
+                if !is_token(s.byte(i)) { fail odd_byte(s.byte(i), i) }
+                i += 1
+            }
+            put_parameter(mut out, s, copied, name, key, from, i)
+            copied = i
+        }
+        any = true
+        i += 1
+    }
+    if any { out.push(s[copied..]) }
+    out
+}
+
+priv fn put_parameter(mut out: str, s: str, copied: u64, name: u64, key: str, from: u64, to: u64) {
+    out.push(s[copied..name])
+    out.push(key)
+    out.push("=")
+    if key == "charset" { out.push(s[from..to].clone().ascii_lower_str()) } else { out.push(s[from..to]) }
+}
+
+/// Decodes base64, whose padding may be missing.
+pub fn base64(text: str) -> Vec<u8> fails { blod.BadValue } {
+    let n = text.len()
+    while n > 0 && text.byte(n - 1) == '=' { n -= 1 }
+    for i in 0..n {
+        let c = text.byte(i)
+        if !(std.text.is_ascii_alnum(c) || c == '+' || c == '/') { fail blod.BadValue { why: "Invalid byte $c, offset $i." } }
+    }
+    if n % 4 == 1 { fail blod.BadValue { why: "Encoded text cannot have a 6-bit remainder." } }
+    let full: str = text[0..n].clone()
+    while full.len() % 4 != 0 { full.push("=") }
+    std.enc.base64_decode_vec(std.bytes.of_str(full), .Standard) ?? fail blod.BadValue { why: "Invalid last symbol ${text.byte(n - 1)}, offset ${n - 1}." }
+}
+
+/// The hash in a `digest` header.
+priv fn digest_of(header: str) -> Option<[u8; 32]> {
+    if !header.starts_with("sha-256=") { return .None }
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(header["sha-256=".len()..].clone()), .Standard) ?? return .None
+    sha_of(raw)
+}
+
+priv fn sha_of(raw: [u8]) -> Option<[u8; 32]> {
+    if raw.len() != 32 { return .None }
+    let out = [0u8; 32]
+    for i in 0..32 { out[i] = raw[i] }
+    .Some(out)
+}
+
+priv fn b64(bytes: [u8]) -> str { std.enc.base64_str(bytes, .Standard) }
+
+/// The canonical text of a UUID, which may be written in capitals, without dashes, in braces or as a URN.
+pub fn uuid_of(text: str) -> Option<str> {
+    let s = text.clone()
+    if s.starts_with("urn:uuid:") { s = s["urn:uuid:".len()..].clone() } else if s.len() == 38 && s.starts_with("{") && s.ends_with("}") { s = s[1..37].clone() }
+    let digits = ""
+    if s.len() == 36 {
+        for i in 0..36 {
+            let dash = i == 8 || i == 13 || i == 18 || i == 23
+            if dash != (s.byte(i) == '-') { return .None }
+            if dash { continue }
+            // Only what is ASCII may be cut out byte by byte.
+            if std.enc.hex_nibble(s.byte(i)) is .None { return .None }
+            digits.push(s[i..i + 1])
+        }
+    } else if s.len() == 32 { digits = s } else { return .None }
+    for i in 0..32 { if std.enc.hex_nibble(digits.byte(i)) is .None { return .None } }
+    let d = digits.ascii_lower_str()
+    .Some("${d[0..8]}-${d[8..12]}-${d[12..16]}-${d[16..20]}-${d[20..32]}")
+}

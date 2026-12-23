@@ -28,6 +28,8 @@ pub struct Query {
     nodes: Vec<Node>
     /// The query as it was asked, which a cursor must match.
     text: str
+    /// Asked by the server itself, which sees all tables.
+    ours: bool = false
 }
 
 // ---- Reading the JSON -------------------------------------------------------------------------
@@ -241,7 +243,7 @@ fn Stream.empty(id: u64) -> Stream {
 fn Tx.stream(tx: Tx, meta: blod.store.Meta, id: u64, move q: Query) -> Stream fails { blod.UdfError } {
     let s = Stream.empty(id)
     let full = "${q.table}.${q.index ?? "by_creation_time"}"
-    let hidden = q.table.starts_with("_") && !is_shown_system_table(q.table)
+    let hidden = q.table.starts_with("_") && !is_shown_system_table(q.table) && !q.ours
     let r: Option<TableRef> = if hidden { .None } else { tx.table(meta, q.table) }
     let name = q.index.clone() ?? "by_creation_time"
     let prefix: Vec<u8> = []
@@ -457,7 +459,7 @@ fn Tx.next(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, hint: u64) -> Option
     }
     loop {
         for i in 0..s.nodes.len() { if s.nodes[i] is .Limit(n) && s.passed[i] >= n { return .None } }
-        let doc = tx.pull(mut c, mut s, want)? ?? return .None
+        let doc = shown(tx.pull(mut c, mut s, want)? ?? return .None)
         if s.admits(doc)? { return .Some(doc) }
     }
 }

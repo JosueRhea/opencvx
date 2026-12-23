@@ -12,12 +12,15 @@ pub fn plan(r: blod.net.Request) -> blod.net.Plan {
         .Large => .Whole(MAX_LARGE)
         .Push => .Whole(MAX_PUSH)
         .Site => if r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS" { .Skip } else { .Whole(MAX_SITE) }
-        .Stream => .Stream(MAX_ECHO)
+        .Stream => .Stream(if route.path == "/echo" { MAX_ECHO } else { MAX_FILE })
     }
 }
 
 /// Whether a request belongs on the threads for things that wait.
 pub fn is_slow(r: blod.net.Request) -> bool { match route_of(r) { .Some(route) => route.slow, .None => false } }
+
+/// Whether the route reads the body of a request while it arrives.
+pub fn is_streamed(r: blod.net.Request) -> bool { match route_of(r) { .Some(route) => route.size == .Stream, .None => false } }
 
 /// Answers one request. A request that called an action comes twice: the second time with what
 /// became of it.
@@ -96,6 +99,8 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
         "/api/run/*" => .Some(call_by_path(hub, mut k, mut c, mut f, r)?)
         "/api/run_test_function" => .Some(run_test_function(hub, mut k, mut c, mut f, r)?)
         "/api/shapes2" => .Some(shapes(hub, mut k, mut c, mut f, r)?)
+        "/api/storage/upload" => .Some(blod.files.upload(hub, mut k, mut c, mut f, r)?)
+        "/api/storage/{}" => blod.files.download(hub, mut k, mut c, mut f, r)?
         "/api/delete_tables" => {
             let d = administered(hub, mut c, mut f, r)?
             blod.data.delete_tables(mut k, mut c, d.id, unpacked(r)?)?

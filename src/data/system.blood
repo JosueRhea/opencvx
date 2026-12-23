@@ -16,8 +16,8 @@ const NUMBER: str = "{\"type\":\"number\"}"
 const ANY: str = "{\"type\":\"any\"}"
 const STRING_OR_NULL: str = "{\"type\":\"union\",\"value\":[{\"type\":\"string\"},{\"type\":\"null\"}]}"
 
-priv fn list_type(of: str) -> str { "{\"type\":\"array\",\"value\":$of}" }
-priv fn object_type(fields: [(str, str)]) -> str {
+pub fn list_type(of: str) -> str { "{\"type\":\"array\",\"value\":$of}" }
+pub fn object_type(fields: [(str, str)]) -> str {
     let out: Vec<str> = []
     for f in fields {
         // A question mark after the name makes the field optional.
@@ -49,7 +49,7 @@ priv fn described(name: str) -> Option<(blod.UdfKind, str)> {
         "frontend/deleteDocuments.js:default" => .Some((.Mutation, object_type([within, ("toDelete", pairs)])))
         "frontend/patchDocumentsFields.js:default" => .Some((.Mutation, object_type([("table", STRING), ("fields", ANY), ("ids?", list_type(STRING)), within])))
         "frontend/replaceDocument.js:default" => .Some((.Mutation, object_type([("id", STRING), ("document", ANY), within])))
-        _ => .None
+        _ => blod.files.described(name)
     }
 }
 
@@ -59,7 +59,7 @@ pub fn system(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str
     let .Some(d) = described(name) else { return .None }
     if d.0 is .Query && !(tx.kind is .Query) || d.0 is .Mutation && !(tx.kind is .Mutation) { fail refuse("System function $name was called as another kind of function than it is.\n") }
     try { .Some(checked(mut tx, meta, mut c, name, d.1, args)?) } catch {
-        blod.UdfError { message, data } => fail blod.UdfError { message: "Uncaught ${if data is .Some(_) { "ConvexError" } else { "Error" }}: $message\n", data }
+        blod.UdfError { message, data } => fail blod.UdfError { message: "Uncaught ${if data is .Some(_) { "ConvexError" } else { "Error" }}: $message", data }
         _ => ?
     }
 }
@@ -71,6 +71,7 @@ priv fn checked(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: s
     try { fit(tx, meta, is, a, false)? } catch { u => fail refuse("${u.text()}\n") }
     let id = blod.store.text_of(a, "componentId")
     if id == "" { return answer(mut tx, meta, mut c, name, a)? }
+    if name.starts_with("frontend/fileStorageV2") && blod.DocId.decode(id) is .None { fail refuse("Invalid arguments for `runUdf`: Unable to decode ID: ${id_trouble(id)}") }
     let path = component_path(meta, id) ?? fail refuse("Component $id not found")
     let outside = std.mem.replace(mut tx.component, path)
     let out = answer(mut tx, meta, mut c, name, a)?
@@ -155,7 +156,7 @@ priv fn answer(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: st
             let _ = try { op(mut tx, meta, mut c, "replace", [("id", id), ("value", value)])? } catch { blod.UdfError { message, .. } => fail told(message), _ => ? }
             successful().json()
         }
-        _ => fail refuse("$name is described but not written")
+        _ => blod.files.answer(mut tx, meta, mut c, name, a)? ?? fail refuse("$name is described but not written")
     }
 }
 

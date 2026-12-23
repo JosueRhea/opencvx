@@ -2648,7 +2648,7 @@
       if (!s) throw new TypeError("Illegal invocation");
       return s.body;
     };
-    inner = { headersOf, requestState, responseState };
+    inner = { blobBytes, headersOf, requestState, responseState };
     return { Blob, File, FormData, Headers, Request, Response, $bodies: inner };
   });
 
@@ -3734,7 +3734,27 @@
       calls.set(id, { op, resolve, reject });
       post({ t: "sys", id, op, args });
     });
-  const answered = (id, text) => {
+  // The same for files, whose bytes do not go through JSON. The answer is [json, bytes].
+  const sysWithBytes = (op, args, bytes) =>
+    new Promise((resolve, reject) => {
+      const id = ++callId;
+      calls.set(id, { op, resolve, reject, withBytes: true });
+      N.post(stringify({ t: "sys", id, op, args: stringify(args) }), bytes);
+    });
+  const fileOps = {
+    async "storage/storeBlob"({ blob, options }) {
+      if (!(blob instanceof L.Blob)) throw new Error("store() expects a Blob. If you are trying to store a Request, `await request.blob()` will give you the correct input.");
+      const [id] = await sysWithBytes("storage/storeBlob", { type: blob.type, sha256: options?.sha256 }, L.$bodies.blobBytes(blob));
+      return parse(id);
+    },
+    async "storage/getBlob"({ storageId }) {
+      if (typeof storageId !== "string") throw new Error(`storage.get requires a string storageId but received ${stringify(storageId)}`);
+      const [about, bytes] = await sysWithBytes("storage/getBlob", { id: storageId }, new Uint8Array(0));
+      const file = parse(about);
+      return file && new L.Blob([bytes ?? ""], { type: file.type ?? "" });
+    },
+  };
+  const answered = (id, text, bytes) => {
     if (id === 0) {
       newTables = parse(text).tables;
       return;
@@ -3748,7 +3768,7 @@
     const c = calls.get(id);
     if (!c) return;
     calls.delete(id);
-    if (text[0] === "+") return c.resolve(text.slice(1));
+    if (text[0] === "+") return c.resolve(c.withBytes ? [text.slice(1), bytes] : text.slice(1));
     const e = new Error(why);
     if (more !== undefined) e.data = more;
     c.reject(e);
@@ -3858,7 +3878,17 @@
         response = args.response;
         return {};
       }
-      fatal(op.startsWith("storage/") ? `blod: ${op} is not implemented` : `Unknown JS syscall: ${op}`);
+      const f = pure() || !hasOwn(fileOps, op) ? null : fileOps[op];
+      if (!f) return fatal(`Unknown JS syscall: ${op}`);
+      if (importing) throw new Error(`Syscall ${op} unsupported at import time`);
+      return (async () => {
+        await turn();
+        try {
+          return await f(args);
+        } finally {
+          leave();
+        }
+      })();
     },
   };
 
@@ -4015,7 +4045,7 @@
   const REPLY = 0, TIMER = 1, INPUT = 7, INPUT_END = 8;
   const event = (kind, id, text, bytes) => {
     if (finished) return;
-    if (kind === REPLY) return answered(id, text);
+    if (kind === REPLY) return answered(id, text, bytes);
     if (kind === INPUT || kind === INPUT_END) return arrived?.(kind === INPUT ? bytes : null);
     if (kind === DRAIN && id === 0) return caughtUp?.();
     if (kind !== TIMER) return fetched(kind, id, text, bytes);

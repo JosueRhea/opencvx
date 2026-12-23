@@ -39,6 +39,8 @@ pub struct Ask {
     id: u64
     op: str
     args: str
+    /// What comes with a call about files.
+    bytes: Vec<u8> = []
 }
 
 /// An event for a run in JavaScript, with the log lines that belong before it.
@@ -221,7 +223,7 @@ fn Act.go(mut a: Act, move pokes: Vec<Poke>, late: bool) -> Said needs { Jsx } {
                 "log" => push_log(mut a.logs, log_line(m), MAX_ACTION_LOG_LINES)
                 "sys" => if said.over is .None {
                     a.open += 1
-                    said.asks.push(Ask { id: blod.store.num_of(m, "id"), op: blod.store.text_of(m, "op"), args: blod.store.text_of(m, "args") })
+                    said.asks.push(Ask { id: blod.store.num_of(m, "id"), op: blod.store.text_of(m, "op"), args: blod.store.text_of(m, "args"), bytes: if m.field("blob") is .Some(_) { blob(a.h, m) } else { [] } })
                 }
                 "head" => a.sending.head = .Some(opening(m))
                 "part" => a.sending.parts.push_back(blob(a.h, m))
@@ -315,12 +317,13 @@ pub fn work(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, move w: Work) ne
         .Step(id) => step(hub, mut k, mut c, id)?
         .Answer { act, ask, call, depth } => {
             let logs: Vec<str> = []
-            let r: Option<Result<str, blod.UdfError>> = try { answer(hub, mut k, mut c, call, mut logs, act, ask, depth)? } catch { blod.StoreError { why, .. } => {
+            let bytes: Vec<u8> = []
+            let r: Option<Result<str, blod.UdfError>> = try { answer(hub, mut k, mut c, call, mut logs, mut bytes, act, ask, depth)? } catch { blod.StoreError { why, .. } => {
                 std.sys.Stdio.eprintln("blod: $why")
                 poke(hub, act, .Some(Poke { kind: BROKEN, id: 0, text: SERVER_ERROR }))
                 return
             } }
-            if r is .Some(r) { poke(hub, act, .Some(Poke { kind: REPLY, id: ask.id, text: reply_text(r), logs })) }
+            if r is .Some(r) { poke(hub, act, .Some(Poke { kind: REPLY, id: ask.id, text: reply_text(r), bytes, logs })) }
         }
     }
 }
@@ -384,7 +387,8 @@ priv fn finish_act(hub: blod.Hub, call: blod.Call, move then: Then, ran: Ran) {
 }
 
 /// Answers a call of an action. `None` if somebody else will.
-priv fn answer(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Call, mut logs: Vec<str>, act: u64, ask: Ask, depth: u64) -> Option<Result<str, blod.UdfError>> needs { Env } fails { blod.StoreError } {
+priv fn answer(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Call, mut logs: Vec<str>, mut bytes: Vec<u8>, act: u64, ask: Ask, depth: u64) -> Option<Result<str, blod.UdfError>> needs { Env } fails { blod.StoreError } {
+    if is_about_files(ask.op) { return .Some(file_call(mut k, mut c, call, ask, mut bytes)?) }
     match action_call(mut k, mut c, call, ask, depth)? {
         .Now(r) => .Some(r)
         .Run(inner) => {
@@ -394,7 +398,7 @@ priv fn answer(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Ca
             }
             let ran = settle(mut k, mut c, inner, .None)?.ran
             for l in ran.logs { logs.push(l.clone()) }
-            .Some(match ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(true)) })
+            .Some(match ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(!inner.path.starts_with("_system/"))) })
         }
     }
 }
@@ -409,6 +413,7 @@ priv fn action_call(mut k: Caches, mut c: blod.store.Db, call: blod.Call, ask: A
     let (last, meta_ts) = blod.store.latest(mut c, call.dep)?
     load_meta(mut k, mut c, call.dep, last, meta_ts)?
     let .Some(meta) = k.metas.get_view(call.dep) else { fail vanished() }
+    if file_step(call, ask) is .Some(inner) { return .Run(inner) }
     let (kind, what): (blod.UdfKind, str) = match ask.op {
         "1.0/actions/query" => (.Query, "runQuery")
         "1.0/actions/mutation" => (.Mutation, "runMutation")
@@ -468,15 +473,16 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64)
         }
         for ask in said.asks {
             let logs: Vec<str> = []
-            let r: Result<str, blod.UdfError> = match action_call(mut k, mut c, call, ask, depth)? {
+            let bytes: Vec<u8> = []
+            let r: Result<str, blod.UdfError> = if is_about_files(ask.op) { file_call(mut k, mut c, call, ask, mut bytes)? } else { match action_call(mut k, mut c, call, ask, depth)? {
                 .Now(r) => r
                 .Run(inner) => {
                     let ran = if inner.kind is .Action { action(mut k, mut c, inner, depth + 1)? } else { settle(mut k, mut c, inner, .None)?.ran }
                     logs = ran.logs.clone()
-                    match ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(true)) }
+                    match ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(!inner.path.starts_with("_system/"))) }
                 }
-            }
-            pokes.push(Poke { kind: REPLY, id: ask.id, text: reply_text(r), logs })
+            } }
+            pokes.push(Poke { kind: REPLY, id: ask.id, text: reply_text(r), bytes, logs })
         }
         if pokes.len() == 0 { std.sys.Clock.sleep(std.time.millis(1)) }
     }

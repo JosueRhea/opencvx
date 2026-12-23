@@ -1,0 +1,36 @@
+namespace blod.files
+
+priv fn mime(s: str) -> str { try { normal_mime(s)? } catch { e => e.why } }
+
+test "content types" {
+    assert mime("Text/Plain") == "text/plain"
+    assert mime("text/plain; charset=\"UTF-8\";  A=B") == "text/plain; charset=\"utf-8\";  a=B"
+    assert mime("text/plain;") == "text/plain"
+    assert mime("*/*") == "*/*"
+    assert mime("image/svg+xml") == "image/svg+xml"
+    assert mime("bad") == "mime parse error: a slash (/) was missing between the type and subtype"
+    assert mime("") == "mime parse error: a slash (/) was missing between the type and subtype"
+    assert mime("Bad Type") == "mime parse error: an invalid token was encountered, 20 at position 3"
+    assert mime("a/b; c") == "mime parse error: an equals sign (=) was missing between a parameter and its value"
+    assert mime("a/b; c=\"d") == "mime parse error: a quote (\") was missing from a parameter value"
+    assert mime("a/b; c=\"d\\\"e\" ; F=g") == "a/b; c=\"d\\\"e\" ; f=g"
+}
+
+priv fn decoded(s: str) -> str { try { std.enc.hex_str(base64(s)?) } catch { e => e.why } }
+
+test "base64 with and without padding" {
+    assert decoded("YWJj") == "616263"
+    assert decoded("!!") == "Invalid byte 33, offset 0."
+    assert decoded("zz") == "Invalid last symbol 122, offset 1."
+    assert decoded("") == ""
+    assert decoded("YQ==") == "61"
+}
+
+test "UUIDs" {
+    let u = "0f8fad5b-d9cb-469f-a165-70867728950e"
+    assert uuid_of(u) == .Some(u.clone())
+    assert uuid_of("0F8FAD5BD9CB469FA16570867728950E") == .Some(u.clone())
+    assert uuid_of("{$u}") == .Some(u.clone())
+    assert uuid_of("0f8fad5b-d9cb-469f-a16570867728950e-") == .None
+    assert uuid_of("nope") == .None
+}

@@ -17,6 +17,8 @@ pub enum Job {
     SessionMutation { conn: u64, request_id: u64, call: Call }
     /// A query that sessions of this node watch.
     Query { run: blod.sync.Job }
+    /// A file, or another large content, on its way to a client.
+    Send { sending: blod.files.Sending }
 }
 
 /// Something for a session to deal with, in order.
@@ -58,6 +60,8 @@ pub struct Hub {
     pub jobs: std.sync.Channel<Job>
     /// Actions wait for the outside world, so they have threads of their own.
     pub actions: std.sync.Channel<Job>
+    /// Bodies that move in pieces. A slow client holds up one of these threads and nothing else.
+    pub transfers: std.sync.Channel<Job>
     pub outs: std.sync.Channel<blod.net.Out>
     pub slots: std.sync.Mutex<Map<u64, Slot>>
     /// Bodies that move in pieces between a worker and its connection.
@@ -219,9 +223,10 @@ pub fn Slot.push(mut s: Slot, move given: Option<Event>) -> Pushed {
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { jobs, actions, outs, slots, flows, waker, node, live, late, acts, .. } = move h
+    let Hub { jobs, actions, transfers, outs, slots, flows, waker, node, live, late, acts, .. } = move h
     jobs.release()
     actions.release()
+    transfers.release()
     outs.release()
     let _ = std.sync.Mutex.into_inner(move slots)
     let _ = std.sync.Mutex.into_inner(move flows)

@@ -186,6 +186,20 @@ pub fn Tx.rollback(mut tx: Tx, move m: Mark) {
 /// Tables that `ctx.db.system` shows. Others whose name starts with `_` are nobody's business.
 priv fn is_shown_system_table(name: str) -> bool { name == "_storage" || name == "_scheduled_functions" }
 
+/// The number of a system table that IDs depend on: exports hold IDs of files.
+priv fn number_of(name: str) -> Option<u32> { if name == "_storage" { .Some(540) } else { .None } }
+
+/// The indexes a new table has, by name and field. Nobody can ask for one whose name has a `#`.
+priv fn indexes_of(name: str) -> Vec<(str, str)> {
+    let out = [("by_creation_time", "_creationTime")]
+    match name {
+        "_storage" => out.push(("by_uuid#system", "$$uuid"))
+        "_exports" | "_snapshot_imports" => out.push(("by_state#system", "state.state"))
+        _ => ()
+    }
+    out
+}
+
 fn Tx.find(tx: Tx, meta: blod.store.Meta, is_it: blod.store.Table -> bool) -> Option<TableRef> {
     for i in 0..meta.components.len() {
         if meta.components[i].path != tx.component { continue }
@@ -216,14 +230,20 @@ fn Tx.table_for_insert(mut tx: Tx, meta: blod.store.Meta, name: str) -> TableRef
     // take the same ones cannot both commit.
     let n = tx.created.len()
     let next = match meta.raw.field("next") { .Some(v) => v.to_owned(), .None => blod.Val.empty_obj() }
-    let ix = (blod.store.num_of(next, "ix") + n).to_u32()
+    let taken = 0u64
+    for t in tx.created { taken += t.table.indexes.len() }
+    let indexes: Vec<blod.store.Index> = []
+    for x in indexes_of(name) {
+        indexes.push(blod.store.Index { name: x.0.clone(), ix: (blod.store.num_of(next, "ix") + taken).to_u32(), fields: [x.1.clone()] })
+        taken += 1
+    }
     tx.created.push(Created {
         component: tx.component.clone()
         table: blod.store.Table {
             name: name.clone()
             tablet: (blod.store.num_of(next, "tablet") + n).to_u32()
-            number: (blod.store.num_of(next, "number") + n).to_u32()
-            indexes: [blod.store.Index { name: "by_creation_time", ix, fields: ["_creationTime"] }], building: []
+            number: number_of(name) ?? (blod.store.num_of(next, "number") + n).to_u32()
+            indexes, building: []
         }
     })
     tx.tables_rev += 1
@@ -318,8 +338,21 @@ priv fn after(key: [u8]) -> Vec<u8> {
     out
 }
 
-/// The document with this ID, or nothing. Absence is a read too.
+/// What users see of a document. The fields of system documents that start with `$` are ours.
+pub fn shown(move doc: blod.Val) -> blod.Val {
+    let ours = match doc { .Obj(fields) => fields.len() > 0 && fields[0].key.starts_with("$$"), _ => false }
+    if !ours { return doc }
+    let .Obj(fields) = move doc else { return .Null }
+    fields.retain({ f => !f.key.starts_with("$$") })
+    .Obj(fields)
+}
+
 fn Tx.get(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, r: TableRef, id: blod.DocId) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    match tx.whole(meta, mut c, r, id)? { .Some(d) => .Some(shown(d)), .None => .None }
+}
+
+/// The whole document with this ID, or nothing. Absence is a read too.
+fn Tx.whole(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, r: TableRef, id: blod.DocId) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let tablet = at_ref(tx, meta, r).tablet
     let key = blod.store.id_key(tablet, id.encode())
     let mine: Option<u64> = match tx.own_of(blod.store.IX_BY_ID) {
@@ -390,16 +423,18 @@ pub fn Tx.finish(mut tx: Tx, meta: blod.store.Meta) -> Vec<blod.store.Entry> {
     let raw = meta.raw.clone()
     for i in 0..tx.created.len() {
         let t = tx.created[i].clone()
-        let ix = blod.store.take_next(mut raw, "ix")
         let table = blod.Val.empty_obj()
         table.set("tablet", .Some(.Num(blod.store.take_next(mut raw, "tablet").to_f64())))
-        table.set("number", .Some(.Num(blod.store.take_next(mut raw, "number").to_f64())))
-        let by_time = blod.Val.empty_obj()
-        by_time.set("type", .Some(.Str("database")))
-        by_time.set("fields", .Some(.List([.Str("_creationTime")])))
-        by_time.set("ix", .Some(.Num(ix.to_f64())))
+        let number = blod.store.take_next(mut raw, "number")
+        table.set("number", .Some(.Num((number_of(t.table.name) ?? number.to_u32()).to_f64())))
         let indexes = blod.Val.empty_obj()
-        indexes.set("by_creation_time", .Some(by_time))
+        for x in t.table.indexes {
+            let index = blod.Val.empty_obj()
+            index.set("type", .Some(.Str("database")))
+            index.set("fields", .Some(.List([.Str(x.fields[0].clone())])))
+            index.set("ix", .Some(.Num(blod.store.take_next(mut raw, "ix").to_f64())))
+            indexes.set(x.name, .Some(index))
+        }
         table.set("indexes", .Some(indexes))
         with_in(mut raw, ["components", t.component, "tables", t.table.name], table)
     }

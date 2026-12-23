@@ -1,0 +1,26 @@
+namespace blod.files
+
+test "sealed text opens with the same secret and purpose only" {
+    let secret = [7u8; 32]
+    for n in 0..5 {
+        let payload: Vec<u8> = Vec.filled(n, 250u8)
+        let t = sealed(secret, "a", payload)
+        assert unsealed(secret, "a", t) == .Some(payload)
+        assert unsealed(secret, "b", t) == .None
+        assert unsealed([8u8; 32], "a", t) == .None
+        assert unsealed(secret, "a", "${t}x") == .None
+        assert unsealed(secret, "a", t[1..].clone()) == .None
+    }
+    assert unsealed(secret, "a", "") == .None
+}
+
+test "ranges are read as the reference reads them" {
+    assert range_of("") == .Whole
+    assert range_of("bytes") == .Whole
+    assert range_of("bytes=1-2") == .Part { from: 1, last: .Some(2) }
+    assert range_of("bytes=0-1,x") == .Part { from: 0, last: .Some(1) }
+    assert range_of("bytes=-") == .Part { from: 0, last: .None }
+    assert range_of("bytes=-3") == .Part { from: 18446744073709551612, last: .None }
+    assert range_of("bytes=0-1, 3-4") == .Nonsense
+    assert range_of("bytes=99999999999999999999-") == .Nonsense
+}

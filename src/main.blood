@@ -21,6 +21,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns
             if verb == "serve" {
                 // Functions reach this machine and its network only where that is wanted, as in tests.
                 blod.exec.Jsx.init(if std.sys.Env.var("BLOD_ALLOW_PRIVATE_FETCH") is .Some(_) { 1 } else { 0 })
+                blod.files.configure()?
                 let port = std.num.parse_u64(option("--port", "3210")) ?? 3210
                 let site = std.num.parse_u64(option("--site-port", "3211")) ?? 3211
                 let config = Config {
@@ -65,7 +66,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
     let poll = blod.net.open()?
     let waker = blod.net.waker(mut poll)?
     let hub = Hub {
-        jobs: std.sync.Channel.unbounded<Job>(), actions: std.sync.Channel.unbounded<Job>(), outs: std.sync.Channel.unbounded<blod.net.Out>()
+        jobs: std.sync.Channel.unbounded<Job>(), actions: std.sync.Channel.unbounded<Job>(), transfers: std.sync.Channel.unbounded<Job>(), outs: std.sync.Channel.unbounded<blod.net.Out>()
         slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<blod.exec.Acts>(blod.exec.Acts.new()), node: blod.store.Node.new(), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([])
     }
     let arrived = std.sync.Channel.unbounded<blod.net.In>()
@@ -75,6 +76,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..hub.config.workers { tasks.push_linear(fork { work(hub, hub.jobs) }) }
         for i in 0..16 { tasks.push_linear(fork { work(hub, hub.actions) }) }
+        for i in 0..TRANSFERS { tasks.push_linear(fork { transfer(hub) }) }
         tasks.push_linear(fork { sort(hub, arrived) })
         tasks.push_linear(fork { tail(hub) })
         tasks.push_linear(fork { watch(hub) })
@@ -82,6 +84,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
         failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows)?; .None } catch { e => .Some(e) }
         hub.jobs.close()
         hub.actions.close()
+        hub.transfers.close()
         arrived.close()
         for t in move tasks { std.tasks.Task.join_ok(move t) }
     }
@@ -95,7 +98,7 @@ priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) {
     while (try arrived.recv()).ok() is .Some(m) {
         match move m {
             .Http(request) => {
-                let _ = if blod.http.is_slow(request) { hub.actions.send(.Http(request)) } else { hub.jobs.send(.Http(request)) }
+                let _ = if blod.http.is_streamed(request) { hub.transfers.send(.Http(request)) } else if blod.http.is_slow(request) { hub.actions.send(.Http(request)) } else { hub.jobs.send(.Http(request)) }
             }
             .Text { conn, text } => hub.deliver(conn, .Text(text))
             .Full(conn) => hub.deliver(conn, .Full)
@@ -119,10 +122,10 @@ priv fn connect_or_say(hub: Hub) -> Option<blod.store.Db> needs { blod.store.Io,
 
 /// Everything that happens on its own: one pass a second. Every node runs it, so each task must
 /// tolerate company.
-priv fn background(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
+priv fn background(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
     let .Some(c) = connect_or_say(hub) else { return }
     while !hub.jobs.is_closed() {
-        let failed: Option<StoreError> = try { blod.store.tick(mut c)?; .None } catch { e => .Some(e) }
+        let failed: Option<StoreError> = try { blod.store.tick(mut c)?; blod.files.sweep(mut c)?; .None } catch { e => .Some(e) }
         if failed is .Some(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }
         std.sys.Clock.sleep(std.time.seconds(1))
     }
@@ -148,6 +151,7 @@ priv fn work(hub: Hub, jobs: std.sync.Channel<Job>) needs { blod.exec.Env, std.s
                 .Session(conn) => blod.sync.work(hub, mut c, conn)?
                 .SessionAction { conn, request_id, call } => blod.exec.act(hub, mut k, mut c, call, .Session { conn, request_id })?
                 .SessionMutation { conn, request_id, call } => blod.sync.run_mutation(hub, mut k, mut c, conn, request_id, call)?
+                .Send(sending) => blod.files.send(hub, mut c, sending)?
                 .Query(run) => blod.sync.run_query(hub, mut k, mut c, run)?
             }
             .None
@@ -159,6 +163,27 @@ priv fn work(hub: Hub, jobs: std.sync.Channel<Job>) needs { blod.exec.Env, std.s
         }
     }
     c.close()
+}
+
+/// How many bodies a node moves at once.
+const TRANSFERS: u64 = 64
+
+/// Moves large bodies, one after the other. Between them it has no database connection.
+priv fn transfer(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
+    while (try hub.transfers.recv()).ok() is .Some(job) {
+        let conn = match job { .Http(request) => request.conn, .Send(sending) => sending.conn, _ => 0 }
+        let .Some(c) = connect_or_say(hub) else { hub.abort(conn); continue }
+        match move job {
+            .Http(request) => {
+                let k = blod.exec.Caches.new()
+                let f = blod.http.Finder.new()
+                blod.http.handle(hub, mut k, mut c, mut f, request, .None)
+            }
+            .Send(sending) => if (try blod.files.send(hub, mut c, sending)) is .Err(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }
+            _ => ()
+        }
+        c.close()
+    }
 }
 
 /// Follows the log of every deployment that somebody here is watching, whichever node commits, and

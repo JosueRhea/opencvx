@@ -219,7 +219,7 @@ priv fn installed(component: blod.Val) -> Vec<Ix> {
     let out: Vec<Ix> = []
     for t in fields(component, "tables") {
         for x in fields(t.val, "indexes") {
-            if x.key == "by_creation_time" { continue }
+            if x.key == "by_creation_time" || x.key.ends_with("#system") { continue }
             let def = x.val.clone()
             for extra in ["ix", "fresh", "state", "staged"] { def.set(extra, .None) }
             let mark = x.key.find("#") ?? x.key.len()

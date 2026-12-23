@@ -24,6 +24,21 @@ pub shareable extern service Jsx {
     fn wrappers_copy(mut dst: [u8]) = "jsx_wrappers_copy"
     fn schema_len() -> u64 = "jsx_schema_len"
     fn schema_copy(mut dst: [u8]) = "jsx_schema_copy"
+    // For src/files, in native/files.cpp.
+    fn z_new(deflating: i32) -> i64 = "jsx_z_new"
+    fn z_step(h: i64, input: [u8], last: i32, mut out: [u8]) -> i64 = "jsx_z_step"
+    fn z_ended(h: i64) -> i32 = "jsx_z_ended"
+    fn z_free(h: i64) = "jsx_z_free"
+    fn s3_init(endpoint: [u8], area: [u8], bucket: [u8], prefix: [u8], id: [u8], secret: [u8], session: [u8]) = "jsx_s3_init"
+    fn s3_on() -> i32 = "jsx_s3_on"
+    fn s3_send(method: [u8], name: [u8], query: [u8], range: [u8], body: [u8]) -> i64 = "jsx_s3_send"
+    fn s3_done(h: i64) -> i32 = "jsx_s3_done"
+    fn s3_status(h: i64) -> i32 = "jsx_s3_status"
+    fn s3_len(h: i64) -> u64 = "jsx_s3_len"
+    fn s3_copy(h: i64, mut dst: [u8]) = "jsx_s3_copy"
+    fn s3_tag_len(h: i64) -> u64 = "jsx_s3_tag_len"
+    fn s3_tag_copy(h: i64, mut dst: [u8]) = "jsx_s3_tag_copy"
+    fn s3_free(h: i64) = "jsx_s3_free"
 }
 
 pub bundle Env = { Jsx, blod.store.Io, std.sys.Stdio }

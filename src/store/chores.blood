@@ -276,6 +276,10 @@ priv fn raise_floor(mut c: Db, dep: u64, window_ns: u64) -> u64 needs { Io } fai
 const NEWEST_KEY: str = "LATERAL (SELECT ts, id IS NULL AS gone FROM idx WHERE dep = $$1 AND ix = u.x AND key = u.k AND ts <= u.s ORDER BY ts DESC LIMIT 1) n"
 const NEWEST_DOC: str = "LATERAL (SELECT ts, body IS NULL AS gone FROM docs WHERE dep = $$1 AND tbl = u.x AND id = u.k AND ts <= u.s ORDER BY ts DESC LIMIT 1) n"
 
+/// Notes the file contents that the deleted documents `d` owned. `blod.files` deletes them, unless a
+/// newer version has them still.
+const LET_GO: str = "INSERT INTO loose_files SELECT DISTINCT $$1::bigint, substring(body from 11 for 32), 0 FROM d WHERE body LIKE '{\"$$file\":\"%' ON CONFLICT DO NOTHING"
+
 /// Deletes what the oldest commits below the floor made unreadable, then those commits. The log
 /// says exactly which keys can have old versions, so the cost follows the writes and not the data.
 /// False when there was nothing to do.
@@ -303,7 +307,7 @@ priv fn sweep(mut c: Db, dep: u64, low: u64) -> bool needs { Io } fails { blod.S
     let through = num(r, r.rows.len() - 1, 0)
     // Repeating any of these is harmless, and the log goes last.
     let _ = query(mut c, "DELETE FROM idx i USING unnest($$2::int[], $$3::bytea[], $$4::bigint[]) AS u(x, k, s), $NEWEST_KEY WHERE i.dep = $$1 AND i.ix = u.x AND i.key = u.k AND i.ts <= n.ts AND (i.ts < n.ts OR n.gone)", keys.params(dep))?
-    let _ = query(mut c, "DELETE FROM docs i USING unnest($$2::int[], $$3::bytea[], $$4::bigint[]) AS u(x, k, s), $NEWEST_DOC WHERE i.dep = $$1 AND i.tbl = u.x AND i.id = u.k AND i.ts <= n.ts AND (i.ts < n.ts OR n.gone)", docs.params(dep))?
+    let _ = query(mut c, "WITH d AS (DELETE FROM docs i USING unnest($$2::int[], $$3::bytea[], $$4::bigint[]) AS u(x, k, s), $NEWEST_DOC WHERE i.dep = $$1 AND i.tbl = u.x AND i.id = u.k AND i.ts <= n.ts AND (i.ts < n.ts OR n.gone) RETURNING i.body) $LET_GO", docs.params(dep))?
     let _ = query(mut c, "DELETE FROM commits WHERE dep = $$1 AND ts <= $$2", [int(dep), int(through)])?
     true
 }
@@ -345,7 +349,7 @@ priv fn do_chore(mut c: Db, dep: u64, mut x: Chore, low: u64, now_ms: u64) -> bo
         }
         "drop_table" => {
             let tablet = num_of(x.body, "tablet")
-            let r = query(mut c, "WITH g AS (SELECT ctid, id FROM docs WHERE dep = $$1 AND tbl = $$2 AND id >= $$3 ORDER BY id, ts LIMIT $$4), d AS (DELETE FROM docs WHERE ctid = ANY(ARRAY(SELECT ctid FROM g))) SELECT id FROM g ORDER BY id DESC LIMIT 1", [int(dep), int(tablet), bytea(cursor_of(x)), int(DROP_ROWS)])?
+            let r = query(mut c, "WITH g AS (SELECT ctid, id FROM docs WHERE dep = $$1 AND tbl = $$2 AND id >= $$3 ORDER BY id, ts LIMIT $$4), d AS (DELETE FROM docs WHERE ctid = ANY(ARRAY(SELECT ctid FROM g)) RETURNING body), f AS ($LET_GO) SELECT id FROM g ORDER BY id DESC LIMIT 1", [int(dep), int(tablet), bytea(cursor_of(x)), int(DROP_ROWS)])?
             if r.rows.len() > 0 { move_on(mut c, dep, mut x, bytes_of(r, 0, 0))?; return false }
             let _ = query(mut c, "DELETE FROM docs WHERE dep = $$1 AND tbl = 4 AND id = $$2", [int(dep), bytea(size_id(tablet.to_u32()))])?
             end_chore(mut c, dep, x)?
