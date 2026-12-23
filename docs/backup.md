@@ -1,0 +1,81 @@
+# Backup, restore and failover
+
+Everything is in Postgres, except the contents of files if there is a bucket. Nodes have nothing to back up.
+
+## Backup
+
+Postgres archives its log (WAL) all the time to the volume `backup`, a minute behind at most when there are writes.
+`deploy/backup.sh` adds a base backup and removes the oldest beyond `KEEP` (7), with the log that only they needed. Run it
+daily:
+
+```
+15 3 * * *  /srv/blod/deploy/backup.sh
+```
+
+**Copy the volume to another machine or an object store after every backup and every few minutes in between**: `base/` first, then
+`wal/`. On the disk of the database it only helps against mistakes. Watch that archiving works: if it fails,
+Postgres keeps the log until its disk is full.
+
+```sql
+SELECT last_archived_time, last_failed_time FROM pg_stat_archiver;
+```
+
+`convex export` backs up a single deployment as a ZIP file, and is the way to restore one without touching the others.
+
+## Restore
+
+Into a new cluster, never over the old one:
+
+```sh
+export COMPOSE_PROJECT_NAME=blod-restored          # on a new machine this is not needed
+deploy/restore.sh /path/to/backup                                # everything that was archived
+deploy/restore.sh /path/to/backup '2026-12-23 11:00:00+00'       # or a moment
+cd deploy && docker compose up -d
+```
+
+The result is one moment of all deployments: every transaction up to it is there whole, none after it. `deploy/test-restore.mjs` takes
+backups of a running cluster under load, restores both ways and checks exactly that. **Do such a rehearsal with your own
+backups regularly.** What a restore brings with it:
+
+- What was committed after that moment is gone, and clients may have seen it. A client that is still open is refused until its deployment has
+  a newer commit; reloading the page helps at once.
+- Scheduled functions that were due after that moment run (again). Mutations are right, because their effects are gone too. E-mails and
+  payments of actions happen twice. To look first, pause each deployment before any node starts:
+  `docker compose up -d --wait postgres && docker compose run --rm --no-deps blod-1 deployment pause NAME`.
+- Never let nodes that served the old state go on with the restored database. Their memory is of another past. Restart them.
+- The log of functions (`convex logs`) is not in backups.
+
+## Files in S3
+
+A document names its content by a key that is never used twice. The content is written before the document and
+deleted some time after the last version of the document. So for a database of a moment T, the bucket is right if it still has everything
+that was there at T; what came later is waste, but harms nothing.
+
+- **Turn on versioning in the bucket, and let old versions expire after your oldest base backup.** Then a restore to T needs only the
+  removal of the delete markers that are younger than T.
+- Without versioning, copy the bucket *after* the database, never before, and do not delete from the copy.
+- Give a rehearsal a copy of the bucket or no permission to delete, or it removes files of the running cluster.
+
+We have not tried this with a real S3 store. Without a bucket, files are in Postgres and all of the above does not concern you.
+
+## Failover
+
+The settings that make an acknowledged write safe:
+
+| Setting | Why |
+|---|---|
+| `fsync = on`, `full_page_writes = on` | The defaults. Without them a power failure can cost the database |
+| `synchronous_commit = on` | The default. `off` loses acknowledged writes when the server crashes |
+| `synchronous_standby_names = 'ANY 1 (a, b)'` | A commit is answered when a standby has it on its disk too. Without it, a failover loses what the standby had not yet received |
+| Two standbys or more | With only one, all writes stop while it is away |
+
+blod does not promote standbys. Use Patroni, or a managed Postgres, and give the nodes **one address that always leads to the primary**
+(a virtual IP, HAProxy, a DNS name with a short lifetime): `BLOD_DB` takes a single host. Whatever does this must make sure that the old
+primary takes no more writes.
+
+What nodes do meanwhile: they connect again by themselves. Commits and queries wait up to 20 seconds. If the database is
+back by then, clients only notice a pause; otherwise they get errors, and `/_blod/health` says 503 from 5 seconds on. A commit whose
+answer was lost is looked up, not repeated. With asynchronous replication a failover is like a restore: restart all nodes.
+
+`cluster-tests/tests/failover.mjs` kills the primary under load, promotes the standby and moves the address: with
+synchronous replication no acknowledged write is lost, and no node needs a restart.

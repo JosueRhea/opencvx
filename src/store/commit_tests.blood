@@ -243,8 +243,9 @@ test "forgetting old versions all the time changes nothing that can be seen" {
 test "forgetting old versions while connections are cut changes nothing that can be seen" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let url = rig()?
-        // Long enough for a commit whose connection was cut to find itself in the log.
-        let _ = serial_run(url, 8, 300, true, 300_000_000)?
+        // Long enough for a commit whose connection was cut to find itself in the log. On a busy
+        // machine that took 1.4 seconds, and after the window the answer is rightly "unknown".
+        let _ = serial_run(url, 8, 400, true, 2_000_000_000)?
         drop_rig(url)?
     }
 }

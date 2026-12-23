@@ -1,0 +1,40 @@
+# The load balancer. API_HOSTS and SITE_HOSTS are lists of addresses; Caddy gets a certificate for every
+# https name in them. To add a node, add it to both lists of upstreams.
+{
+	# There are no limits for bodies and answers: uploads and actions take as long as they take.
+	servers {
+		timeouts {
+			read_header 30s
+			idle 3m
+		}
+	}
+}
+
+(nodes) {
+	import tls/*.caddy
+	reverse_proxy {args[:]} {
+		lb_policy least_conn
+
+		# A node that stops says 503 here and takes no new connections, and one that died takes none either. Then
+		# the request goes to another node: nobody has seen it yet.
+		health_uri /_blod/health
+		health_port 3210
+		health_interval 1s
+		health_timeout 3s
+		lb_try_duration 10s
+		lb_try_interval 100ms
+
+		# Answers may take as long as an action, 10 minutes, and come in pieces. There is no limit for them here.
+		flush_interval -1
+		# WebSockets survive a change of this file for so long.
+		stream_close_delay 5m
+	}
+}
+
+{$API_HOSTS} {
+	import nodes blod-1:3210 blod-2:3210
+}
+
+{$SITE_HOSTS} {
+	import nodes blod-1:3211 blod-2:3211
+}

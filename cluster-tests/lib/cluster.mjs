@@ -42,9 +42,9 @@ export async function startCluster({ nodes = 3, workers = 3, deployments = ["mai
   fs.mkdirSync(logs, { recursive: true });
   const all = ports.slice(0, nodes).map((port, i) => {
     const node = {
-      port, sitePort: ports[nodes + i], url: `http://127.0.0.1:${port}`, log: path.join(logs, `${database}_${i}.log`), up: false,
+      port, sitePort: ports[nodes + i], url: `http://127.0.0.1:${port}`, log: path.join(logs, `${database}_${i}.log`), up: false, bin: BIN,
       async start(wait = true) {
-        node.p = track(spawn(BIN, ["serve", "--db", db, "--port", `${port}`, "--site-port", `${node.sitePort}`, "--url", `http://{}.localhost:${lb.port}`, "--site-url", `http://{}.localhost:${siteLb.port}`, "--deployment", deployments[0], "--workers", `${workers}`, ...args], { env: { ...process.env, BLOD_ALLOW_PRIVATE_FETCH: "1", ...env }, stdio: ["ignore", "pipe", "pipe"] }), node.log);
+        node.p = track(spawn(node.bin, ["serve", "--db", db, "--port", `${port}`, "--site-port", `${node.sitePort}`, "--url", `http://{}.localhost:${lb.port}`, "--site-url", `http://{}.localhost:${siteLb.port}`, "--deployment", deployments[0], "--workers", `${workers}`, ...args], { env: { ...process.env, BLOD_ALLOW_PRIVATE_FETCH: "1", ...env }, stdio: ["ignore", "pipe", "pipe"] }), node.log);
         node.up = true;
         if (wait) await waitFor(`${node.url}/version`, 20000, node.p.status);
       },
@@ -58,6 +58,11 @@ export async function startCluster({ nodes = 3, workers = 3, deployments = ["mai
       status: () => node.p.status(),
       usage() {
         const [rss, cpu] = execFileSync("ps", ["-o", "rss=,cputime=", "-p", `${node.p.child.pid}`]).toString().trim().split(/\s+/);
+        // `ps` on Linux counts whole seconds, the kernel hundredths.
+        if (process.platform === "linux") {
+          const [user, system] = fs.readFileSync(`/proc/${node.p.child.pid}/stat`, "utf8").split(") ")[1].split(" ").slice(11, 13);
+          return { mb: Math.round(rss / 1024), cpu: (+user + +system) / 100 };
+        }
         return { mb: Math.round(rss / 1024), cpu: cpu.split(/[:-]/).reduce((a, x) => a * 60 + +x, 0) };
       },
     };

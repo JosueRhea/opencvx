@@ -12,3 +12,6 @@ conformance/.out/
 .wt/
 cluster-tests/.out/
 cluster-tests/app/convex/_generated/
+.env
+deploy/tls/*
+!deploy/tls/README

@@ -1,7 +1,7 @@
 /// `blod serve` runs a node; `blod deployment` manages the deployments of a database.
 namespace blod
 
-const USAGE: str = "usage: blod serve [--db URL] [--port N] [--site-port N] [--url URL] [--site-url URL] [--workers N] [--deployment NAME]\n       blod deployment create NAME [--db URL]   prints its admin key, also when it exists\n       blod deployment pause|resume|delete NAME [--db URL]\n       blod deployment rotate-key NAME [--db URL]\n       blod deployment list [--db URL]\n"
+const USAGE: str = "usage: blod serve [--db URL] [--host IP] [--port N] [--site-port N] [--url URL] [--site-url URL] [--workers N] [--deployment NAME] [--notice SECONDS]\n       blod deployment create NAME [--db URL]   prints its admin key, also when it exists\n       blod deployment pause|resume|delete NAME [--db URL]\n       blod deployment rotate-key NAME [--db URL]\n       blod deployment list [--db URL]\n       The address of the database is better given in the variable BLOD_DB: others can see arguments.\n"
 
 const ACTION_THREADS: u64 = 16
 
@@ -21,16 +21,18 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns
     provide { blod.exec.Jsx } {
         try {
             if verb == "serve" {
-                // Functions reach this machine and its network only where that is wanted, as in tests.
-                blod.exec.Jsx.init(if std.sys.Env.var("BLOD_ALLOW_PRIVATE_FETCH") is .Some(_) { 1 } else { 0 })
-                blod.files.configure()?
                 let port = std.num.parse_u64(option("--port", "3210")) ?? 3210
                 let site = std.num.parse_u64(option("--site-port", "3211")) ?? 3211
+                let host = std.sys.Ipv4Addr.parse(option("--host", "127.0.0.1")) ?? {
+                    std.sys.Stdio.eprintln("blod: --host is an IPv4 address of this machine, or 0.0.0.0 for all of them")
+                    return 2
+                }
                 let config = Config {
-                    db, host: 0x7f000001, port: port.to_u16(), site_port: site.to_u16(), url: option("--url", "http://127.0.0.1:$port"), site_url: option("--site-url", "http://127.0.0.1:$site")
+                    db, host: host.bits(), port: port.to_u16(), site_port: site.to_u16(), url: option("--url", "http://127.0.0.1:$port"), site_url: option("--site-url", "http://127.0.0.1:$site")
                     workers: std.num.parse_u64(option("--workers", "10")) ?? 10, deployment: option("--deployment", "")
                 }
-                provide { std.tasks.PoolTasks, std.os.Libc } { serve(move config)? }
+                let notice = std.num.parse_u64(option("--notice", "5")) ?? 5
+                provide { std.tasks.PoolTasks, std.os.Libc } { serve(move config, std.num.min(notice, 3600) * 1_000_000_000)? }
                 0
             } else if verb == "deployment" {
                 let c = blod.store.connect(db)?
@@ -97,8 +99,15 @@ priv fn manage(mut c: blod.store.Db, what: str, name: str) -> Result<u8, StoreEr
 priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
 priv fn complain(why: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("blod: $why"); 1 }
 
+/// Ends a node that cannot work with the database any more. Nothing it does from now on can be trusted, so it
+/// finishes nothing. Its clients go to other nodes.
+priv fn outdated() needs { std.sys.Stdio, std.os.Libc } {
+    std.sys.Stdio.eprintln("blod: ${blod.store.TOO_NEW}")
+    std.os.exit(1)
+}
+
 /// Makes the database ready. False when a signal came first.
-priv fn await_database(db: str, signals: std.sys.SignalWatcher) -> bool needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+priv fn await_database(db: str, signals: std.sys.SignalWatcher) -> bool needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.os.Libc } fails { std.sys.IoError } {
     let said = ""
     loop {
         let trouble: Option<StoreError> = try {
@@ -108,6 +117,7 @@ priv fn await_database(db: str, signals: std.sys.SignalWatcher) -> bool needs { 
             r
         } catch { e => .Some(e) }
         let .Some(e) = trouble else { return true }
+        if e.why == blod.store.TOO_NEW { outdated() }
         if e.why != said {
             std.sys.Stdio.eprintln("blod: waiting for the database: ${e.why}")
             said = e.why.clone()
@@ -116,16 +126,25 @@ priv fn await_database(db: str, signals: std.sys.SignalWatcher) -> bool needs { 
     }
 }
 
-/// Runs a node until its sockets fail or it is told to stop.
-priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
-    // Before the threads begin: on Linux they inherit from this one that signals are read, not obeyed.
+/// Runs a node until its sockets fail or it is told to stop. Then it still works for `notice` nanoseconds.
+priv fn serve(move config: Config, notice: u64) needs { blod.exec.Env, std.sys.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError, StoreError } {
+    // Before any thread begins, those of V8 included: on Linux they inherit from this one that signals are read,
+    // not obeyed, and a single one that does not ends the process at once.
     let signals = std.sys.Signals.open([.Term, .Int])?
-    let r: Result<(), std.sys.IoError> = try { .Ok(if await_database(config.db, signals)? { run(config, signals)? }) } catch { e => .Err(e) }
+    let r: Result<(), StoreError> = try {
+        // Functions reach this machine and its network only where that is wanted, as in tests.
+        blod.exec.Jsx.init(if std.sys.Env.var("BLOD_ALLOW_PRIVATE_FETCH") is .Some(_) { 1 } else { 0 })
+        blod.files.configure()?
+        .Ok(if await_database(config.db, signals)? { run(config, signals, notice)? })
+    } catch {
+        std.sys.IoError { kind, path } => .Err(StoreError { why: "$kind $path", unknown: false })
+        e => .Err(e)
+    }
     std.sys.Signals.close(move signals) ?? ()
     if r is .Err(e) { fail e }
 }
 
-priv fn run(move config: Config, signals: std.sys.SignalWatcher) needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+priv fn run(move config: Config, signals: std.sys.SignalWatcher, notice: u64) needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
     let api = blod.net.listen(config.host, config.port)?
     let site = blod.net.listen(config.host, config.site_port)?
     let poll = blod.net.open()?
@@ -149,7 +168,7 @@ priv fn run(move config: Config, signals: std.sys.SignalWatcher) needs { blod.ex
         tasks.push_linear(fork { background(hub) })
         tasks.push_linear(fork { seek(hub) })
         tasks.push_linear(fork { blod.auth.keep(hub) })
-        failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows, signals)?; .None } catch { e => .Some(e) }
+        failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows, signals, notice)?; .None } catch { e => .Some(e) }
         let patience = std.sys.Clock.now() + 5_000_000_000
         while hub.stopping.load(.SeqCst) && hub.busy() && std.sys.Clock.now() < patience { std.sys.Clock.sleep(std.time.millis(20)) }
         hub.jobs.close()
@@ -181,6 +200,8 @@ priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) needs { std.sys.C
             .Full(conn) => hub.deliver(conn, .Full)
             .Drained(conn) => hub.deliver(conn, .Drained)
             .Gone(conn) => hub.deliver(conn, .Gone)
+            // The load balancer hears it from /_blod/health.
+            .Leave => hub.stopping.store(true, .SeqCst)
             .Stop => hub.stop()
         }
     }
@@ -299,8 +320,9 @@ priv fn transfer(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
 
 /// Follows the log of every deployment that somebody here is watching, whichever node commits, and
 /// breaks long silences.
-priv fn tail(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
+priv fn tail(hub: Hub) needs { blod.exec.Env, std.sys.Stdio, std.os.Libc } {
     let .Some(c) = connect(hub) else { return }
+    let schema = blod.exec.schema_sql()
     let pinged = 0u64
     let looked = 0u64
     while !hub.jobs.is_closed() {
@@ -316,7 +338,10 @@ priv fn tail(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
         }
         if now - pinged > 1_000_000_000 {
             pinged = now
-            let alive = try { let _ = blod.store.query(mut c, "SELECT 1", [])?; true } catch { StoreError { .. } => false }
+            let alive = try {
+                if blod.store.outdated(mut c, schema)? { outdated() }
+                true
+            } catch { StoreError { .. } => false }
             if alive { hub.database_seen.store(std.sys.Clock.now(), .SeqCst) }
             blod.sync.ping_all(hub, now)
         }

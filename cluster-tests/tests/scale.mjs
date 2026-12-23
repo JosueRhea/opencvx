@@ -15,7 +15,7 @@ export default async (t, flag) => {
   let c;
   try {
     // A real write to the disk, which macOS does not do for a mere fsync.
-    pg.start("-c wal_sync_method=fsync_writethrough");
+    pg.start(process.platform === "darwin" ? "-c wal_sync_method=fsync_writethrough" : "");
     c = await startCluster({ nodes: 3, workers: 2, deployments: names, server: pg.url });
     await Promise.all(names.map(async (d) => { await deploy(c.of(d), c.keys[d]); for (let i = 0; i < 20; i++) await call(c.of(d), "mutation", "work:put", { box: "ten", body: i }); }));
     const press = async (nodes, each, ...what) => {

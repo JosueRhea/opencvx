@@ -33,7 +33,9 @@ export default async (t, flag) => {
     // A file and an upload that was given up.
     await c.sql(`INSERT INTO blobs (dep, key, part, data) SELECT $1, k, 0, 'x' FROM unnest(ARRAY[repeat('a', 32), repeat('b', 32)]) k`, [dep]);
     await c.sql(`INSERT INTO docs VALUES ($1, 9998, decode(repeat('07', 16), 'hex'), 5, '{"$file":"' || repeat('a', 32) || '"}')`, [dep]);
-    const stays = JSON.stringify(await owned(await id("stays")));
+    // Without the note of housekeeping, which comes whenever it first passes by.
+    const kept = async () => { const d = await id("stays"), o = await owned(d); o.docs -= (await c.sql("SELECT 1 FROM docs WHERE dep = $1 AND tbl = 2", [d])).length; return JSON.stringify(o); };
+    const stays = await kept();
     const watcher = new Client(G);
     watcher.watch("work:list", { box: "g" });
     await until(() => watcher.state[0]);
@@ -57,7 +59,7 @@ export default async (t, flag) => {
     t.check("and then forget it", await until(async () => !(await c.sql("SELECT 1 FROM doomed")).length, 10000, 100));
     t.check("nothing came afterwards", !Object.keys(await owned(dep)).length, JSON.stringify(await owned(dep)));
     watcher.close();
-    t.check("the other one lost nothing", JSON.stringify(await owned(await id("stays"))) === stays && (await call(S, "query", "work:list", { box: "s" })).join() === "1");
+    t.check("the other one lost nothing", (await kept()) === stays && (await call(S, "query", "work:list", { box: "s" })).join() === "1", `${stays} ${await kept()}`);
     const again = c.blod("deployment", "create", "goes");
     t.check("a new one of that name is another one", again !== c.keys.goes && /Could not find/.test(await fails(() => call(G, "query", "work:one", {}))) && /BadAdminKey/.test(await fails(() => call(G, "query", "work:one", {}, { key: c.keys.goes }))), await fails(() => call(G, "query", "work:one", {}, { key: c.keys.goes })));
 
