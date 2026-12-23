@@ -82,6 +82,9 @@ export const scenarios = {
     await t.try("cancelled", async () => { const id = await t.http.mutation("nodeFar:laterFar", {}); await t.http.mutation("nodeFar:cancel", { id }); return await settled(t, id); });
     await setEnv(t, { NODE_ECHO: null });
   },
+  async nodeEdges(t) {
+    for (const kind of await t.http.action("nodeEdges:kinds", {})) await t.try(kind, () => run(t, "nodeEdges:edge", { kind }));
+  },
   async nodeRoutes(t) {
     const borrowed = await t.http.action("nodeActs:borrow", {});
     t.rec("headers of a call", Object.keys(borrowed).filter((k) => !/^(host|connection|content-length|accept|user-agent|sec-|accept-|traceparent)/.test(k)).sort());

@@ -140,12 +140,12 @@ const writeModules = (dir, packages, modules) => {
   }
 };
 
-const command = (file, args, options) => new Promise((ok, no) => execFile(file, args, { maxBuffer: 16 * MEGA, ...options }, (e, out, err) => (e ? no(Object.assign(e, { err })) : ok(out))));
+const command = (file, args, options) => new Promise((ok, no) => execFile(file, args, { maxBuffer: 16 * MEGA, ...options }, (e, out, err) => (e ? no(Object.assign(e, { err, out })) : ok(out))));
 
-const dropUnused = () => {
+const dropUnused = (wait = UNUSED_MS) => {
   const used = new Set([...workers].flatMap((w) => w.dirs));
   for (const s of stored.values()) {
-    if (used.has(s.dir) || Date.now() - s.used < UNUSED_MS || s.waiters.length || s.busy) continue;
+    if (used.has(s.dir) || Date.now() - s.used < wait || s.waiters.length || s.busy) continue;
     stored.delete(s.dir);
     remove(s.dir).catch(() => {});
   }
@@ -520,13 +520,25 @@ const weigh = async () => {
   const w = [...workers].filter((x) => x.dep === dep && !x.gone).sort((a, b) => b.held - a.held)[0];
   if (w) over(w, "The action was ended because this machine has no memory left for it.");
 };
+// The disk is there for everybody: when it runs out, whoever has filled much of it has to go.
+const measure = async () => {
+  const { blocks, bavail, bsize } = await fs.promises.statfs(root);
+  if (bavail * 4 > blocks) return;
+  dropUnused(IDLE_MS);
+  for (const w of [...workers]) {
+    if (w.gone) continue;
+    // Files may vanish meanwhile, about which `du` complains.
+    const kb = parseInt(await command("du", ["-sk", w.own]).catch((e) => e.out ?? ""), 10);
+    if (kb * 1024 * 8 > blocks * bsize) over(w, "The action was ended because it has filled the disk of this machine.");
+  }
+};
 let weighing = false;
 setInterval(() => {
   for (const w of workers) if (!w.task && !w.gone && Date.now() - w.since > IDLE_MS) over(w);
   dropUnused();
   if (weighing) return;
   weighing = true;
-  weigh().catch((e) => process.stderr.write(`blod: the memory of actions in Node.js cannot be watched: ${e.message}\n`)).finally(() => { weighing = false; });
+  weigh().then(measure).catch((e) => process.stderr.write(`blod: the memory and disk of actions in Node.js cannot be watched: ${e.message}\n`)).finally(() => { weighing = false; });
 }, 1000);
 
 // blod is gone, or wants this to end.

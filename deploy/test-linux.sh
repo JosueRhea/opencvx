@@ -4,18 +4,20 @@
 #   deploy/test-linux.sh                                   the full gate
 #   deploy/test-linux.sh node cluster-tests/run.mjs        anything else
 #   deploy/test-linux.sh --down                            removes the container and its volume
-# BLOD_TEST_CPUS (which ones, default 0-3) and BLOD_TEST_MEMORY (default 6g) limit the container. The gate can need
+# The walls around actions in Node.js want root, once the container is there:
+#   docker exec -u root -e WALLS=network blod-test node --test node-executor/test.mjs
+# BLOD_TEST_NAME names the container and its volume, for a second one. BLOD_TEST_CPUS (which ones, default 0-3) and BLOD_TEST_MEMORY (default 6g) limit the container. The gate can need
 # more than 6 GB: when something disappears without a word, look at oom_kill in /sys/fs/cgroup/memory.events.
 # Between runs the container stays, so that the second run is quick.
 set -eu
 cd "$(dirname "$0")/.."
-name=blod-test
+name=${BLOD_TEST_NAME:-blod-test}
 if [ "${1:-}" = --down ]; then docker rm -f $name >/dev/null; docker volume rm $name >/dev/null; exit 0; fi
 [ $# -gt 0 ] || set -- scripts/gate.sh
 if [ -z "$(docker ps -q -f name=^$name\$)" ]; then
   docker rm -f $name >/dev/null 2>&1 || true
   docker build --target test -t $name -f deploy/Dockerfile .
-  docker run -d --init --name $name --cpuset-cpus "${BLOD_TEST_CPUS:-0-3}" --memory "${BLOD_TEST_MEMORY:-6g}" --shm-size 1g -v $name:/home/blod $name >/dev/null
+  docker run -d --init --name $name --cpuset-cpus "${BLOD_TEST_CPUS:-0-3}" --memory "${BLOD_TEST_MEMORY:-6g}" --shm-size 1g --cap-add NET_ADMIN -v $name:/home/blod $name >/dev/null
 fi
 # Files that are gone here must go there too. What Git ignores stays: it is the cache.
 git ls-files -co --exclude-standard | sort | docker exec -i $name sh -c 'cd ~/src && cat >~/files.new && { [ ! -f ~/files ] || comm -23 ~/files ~/files.new | xargs -r rm -f; } && mv ~/files.new ~/files'

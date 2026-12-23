@@ -60,6 +60,8 @@ Nothing in blod has to know about it. Every machine runs containers with the sam
 ```sh
 docker run -d --name blod --restart unless-stopped --stop-timeout 40 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
+  --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add KILL --cap-add NET_ADMIN --cap-add SETGID --cap-add SETUID \
+  --tmpfs /var/tmp:exec,mode=755,size=2g \
   --env-file /etc/blod.env -p 10.0.0.11:3210:3210 -p 10.0.0.11:3211:3211 \
   blod serve --host 0.0.0.0 --url 'https://{}.example.com' --site-url 'https://{}.site.example.com' --workers 16
 ```
@@ -67,6 +69,8 @@ docker run -d --name blod --restart unless-stopped --stop-timeout 40 \
 `/etc/blod.env` belongs to root, has mode 600 and holds the secrets: `BLOD_DB`, and `AWS_ACCESS_KEY_ID` and
 `AWS_SECRET_ACCESS_KEY` if files go to S3. Do not use `--db` for a password: arguments are visible to every user of the
 machine. Where no registry is wanted, `docker save blod | ssh HOST docker load` moves the image.
+
+The rights after `--cap-drop ALL` and the `--tmpfs` are for [actions in Node.js](#actions-in-nodejs).
 
 - **Postgres** on a machine of its own, with a standby on another one ([backup.md](backup.md#failover)). Version 18 is what the
   compose file uses; the test suites ran with 19 beta. blod needs an ordinary role that owns an empty database, and no extension.
@@ -101,9 +105,43 @@ balancer needs to notice. Then it closes its ports, sends WebSocket clients else
 finishes what runs for up to 30 more seconds, and ends with 0. So give it 40 seconds before SIGKILL. An action that takes longer is
 cut off; the client gets an error, as when a node dies. SIGINT skips the notice.
 
+## Actions in Node.js
+
+Functions in the default runtime run inside blod, which gives them nothing but their own deployment. Actions with
+`"use node"` are programs that can do whatever a process can. blod runs them in processes of their own, one deployment
+in each, and what they can reach depends on how blod is started:
+
+| | Files and memory of the server and of other deployments | Postgres, other nodes, cloud metadata |
+|---|---|---|
+| Linux, root with the rights below and `nft` (this is the image) | Closed: each deployment is a user of its own | Closed by the kernel's firewall |
+| Linux, root without `nft` or `NET_ADMIN` | Closed | Guard only |
+| Linux, another user, with bubblewrap that works | Closed: a process sees the system's programs and its own files | Guard only |
+| Linux, another user, without bubblewrap | These actions are refused, and everything else works | |
+| macOS, for development | Closed by a sandbox | Closed for servers on this machine, guard for its network |
+
+**A guard is not a wall.** It sits inside the process, where all connections of Node.js pass it. It stops what an app does by
+mistake or through a library, not somebody who starts another program. blod says at its first such action when there is only the guard.
+Let people deploy whom you do not trust only where the firewall is, or put one of your own in front of Postgres and the other nodes.
+
+- **What is private** is the same as for `fetch` in the default runtime: loopback, private, link-local, shared and multicast
+  addresses. Only the API of the same node is open, for the calls of the action. Name servers in `/etc/resolv.conf` can be asked on port 53.
+- **`BLOD_ALLOW_PRIVATE_FETCH=1`** opens private networks for both runtimes, for all deployments. On Linux it also lets these actions
+  run where nothing keeps deployments apart. It is for development and tests.
+- **The rights:** `SETUID`, `SETGID` and `CHOWN` make the users (100000000 and up), `KILL` and `DAC_OVERRIDE` end and clean up what they
+  have started, `NET_ADMIN` sets the firewall, a table called `blod` in the network of the container. Without a container, running blod
+  as root on a machine with nftables does the same there. Everything else of the machine is left alone.
+- **Room:** `/var/tmp` holds the code, the packages and the temporary files of running actions. It must allow programs (`exec`), because
+  packages may contain some. Here it is memory.
+  When less than a quarter of it is free, an action that has filled more than an eighth is ended. Losing all of it is safe.
+- **Installing packages** runs `npm install` at the push, scripts of the packages included, behind the same walls. A registry on a private
+  network does not work. The image has no compiler and no Git, so packages must bring binaries and come from a registry.
+
+`node deploy/test-node.mjs` checks all this in the image.
+
 ## The image
 
-It has the node, V8 and Debian's libcurl and OpenSSL, runs as user 65532, writes no files and needs no capability.
+It has the node, V8, Node.js with npm, and Debian's libcurl, OpenSSL and nftables. It writes only to `/var/tmp`, and needs the rights above only for
+actions in Node.js: with `--user 65532 --cap-drop ALL` and nothing else, all but these work.
 All versions are fixed: see the comments in `deploy/Dockerfile` and `deploy/toolchain.sh`. V8 is Homebrew's build for Linux, which
 is the version that macOS uses too. amd64 needs a processor from about 2013 on (x86-64-v3), arm64 one with Armv8.2 and dot product
 (Graviton2, Raspberry Pi 5).

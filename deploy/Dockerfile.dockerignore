@@ -2,6 +2,7 @@
 *
 !native/*.cpp
 !native/build.sh
+!node-executor/*.mjs
 !runtime
 !sql
 !src
