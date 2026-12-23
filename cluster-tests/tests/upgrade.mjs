@@ -52,11 +52,12 @@ export default async (t, flag) => {
     let on = true, serial = 0, slowest = 0;
     const wrote = [];
     const watcher = new Client(c.url);
-    const q = watcher.watch("work:list", { box: "u" });
+    // Many short lists: one query may not read them all.
+    const qs = Array.from({ length: 16 }, (_, i) => watcher.watch("work:list", { box: `u${i}` }));
     const writers = Array.from({ length: 4 }, async () => {
       while (on) {
         const n = serial++, t0 = Date.now();
-        try { await call(c.url, "mutation", "work:put", { box: "u", body: n }); wrote.push(n); } catch (e) { failed.push(e.message.slice(0, 200)); }
+        try { await call(c.url, "mutation", "work:put", { box: `u${n % 16}`, body: n }); wrote.push(n); } catch (e) { failed.push(e.message.slice(0, 200)); }
         slowest = Math.max(slowest, Date.now() - t0);
         await sleep(5);
       }
@@ -98,7 +99,7 @@ export default async (t, flag) => {
     await well(a);
     on = false;
     await Promise.all(writers);
-    const have = () => (watcher.state[q] ?? []).slice().sort((x, y) => x - y);
+    const have = () => qs.flatMap((q) => watcher.state[q] ?? []).sort((x, y) => x - y);
     const lost = () => { const h = new Set(have()); return wrote.filter((n) => !h.has(n)); };
     t.check("every acknowledged write is there, once", await until(() => lost().length === 0 && new Set(have()).size === have().length, 10000), `${wrote.length} writes, ${lost().length} missing; load ${load()}`);
     watcher.close();

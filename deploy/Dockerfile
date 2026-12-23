@@ -15,7 +15,8 @@ ENV PATH=/opt/blood:$PATH
 
 # What the tests need as well. deploy/test-linux.sh uses it.
 FROM tools AS test
-RUN apt-get update -qq && apt-get install -y -qq libatomic1 locales procps unzip && rm -rf /var/lib/apt/lists/* && useradd -m -u 1000 blod
+# libnss-myhostname finds deployments at NAME.localhost, as macOS does.
+RUN apt-get update -qq && apt-get install -y -qq libatomic1 libnss-myhostname locales procps unzip && rm -rf /var/lib/apt/lists/* && useradd -m -u 1000 blod
 COPY --from=node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e /usr/local/ /usr/local/
 USER blod
 WORKDIR /home/blod/src

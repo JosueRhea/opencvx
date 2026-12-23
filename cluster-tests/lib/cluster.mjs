@@ -58,6 +58,11 @@ export async function startCluster({ nodes = 3, workers = 3, deployments = ["mai
       status: () => node.p.status(),
       usage() {
         const [rss, cpu] = execFileSync("ps", ["-o", "rss=,cputime=", "-p", `${node.p.child.pid}`]).toString().trim().split(/\s+/);
+        // `ps` on Linux counts whole seconds, the kernel hundredths.
+        if (process.platform === "linux") {
+          const [user, system] = fs.readFileSync(`/proc/${node.p.child.pid}/stat`, "utf8").split(") ")[1].split(" ").slice(11, 13);
+          return { mb: Math.round(rss / 1024), cpu: (+user + +system) / 100 };
+        }
         return { mb: Math.round(rss / 1024), cpu: cpu.split(/[:-]/).reduce((a, x) => a * 60 + +x, 0) };
       },
     };
