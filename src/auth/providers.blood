@@ -85,7 +85,8 @@ priv fn url_fault(s: str) -> str {
     if (try host.rfind("@")).ok() is .Some(at) { host = host[at + 1..].clone() }
     if host.starts_with("[") { return "invalid IPv6 address" }
     if (try host.rfind(":")).ok() is .Some(at) {
-        if (std.num.parse_u64(host[at + 1..].clone()) ?? 65_536) > 65_535 { return "invalid port number" }
+        let port: str = host[at + 1..].clone()
+        if port != "" && (std.num.parse_u64(port) ?? 65_536) > 65_535 { return "invalid port number" }
         host = host[0..at].clone()
     }
     if host == "" { "empty host" } else { "invalid international domain name" }

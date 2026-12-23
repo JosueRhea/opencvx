@@ -86,7 +86,7 @@ const ROUTES: [Route; 47] = [
     // Everything that is not below /api.
     api("/", "GET,HEAD", .None, false)
     api("/api/check_admin_key", "GET,HEAD", .None, false)
-    bare("/.well-known/jwks.json", "GET,HEAD")
+    api("/.well-known/jwks.json", "GET,HEAD", .None, false)
     api("/instance_name", "GET,HEAD", .None, false)
     api("/instance_version", "GET,HEAD", .None, false)
     api("/echo", "POST", .Stream, true)

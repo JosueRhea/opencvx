@@ -24,7 +24,7 @@ pub fn token_of(r: blod.net.Request) -> Token fails { blod.ApiError } {
     let .Some(h) = r.header("authorization") else {
         let given = parameters(r.query(), ["adminKey"])?
         let .Some(key) = given.get_cloned(0) ?? .None else { return .None }
-        return .Admin { key: plain_key(key), acting_as: .None }
+        return .Admin { key: key.clone(), acting_as: .None }
     }
     for i in 0..h.len() {
         let c = h.byte(i)
@@ -33,20 +33,22 @@ pub fn token_of(r: blod.net.Request) -> Token fails { blod.ApiError } {
     let text = h.trim_view()
     if text.len() < 7 { fail bad("InvalidHeaderFailure", "Invalid authentication header") }
     let scheme = text[0..7].clone().ascii_lower_str()
-    let rest: str = text[7..].trim_view().to_owned()
-    if scheme == "bearer " { return .User(rest) }
+    if scheme == "bearer " { return .User(text[7..].trim_view().to_owned()) }
     if scheme != "convex " { fail bad("InvalidAdminKey", "Invalid admin key") }
-    let from = rest.find("|") ?? 0
-    let colon = rest.find_from(":", from) ?? return .Admin { key: plain_key(rest), acting_as: .None }
+    let rest = plain_key(text[7..].clone())
+    let colon = rest.find(":") ?? return .Admin { key: rest, acting_as: .None }
     let raw = std.enc.base64_decode_vec(std.bytes.of_str(rest[colon + 1..].clone()), .Standard) ?? fail malformed()
-    .Admin { key: plain_key(rest[0..colon].clone()), acting_as: .Some(blod.auth.assumed(std.bytes.to_str(raw) ?? fail malformed()) ?? fail malformed()) }
+    .Admin { key: rest[0..colon].clone(), acting_as: .Some(blod.auth.assumed(std.bytes.to_str(raw) ?? fail malformed()) ?? fail malformed()) }
 }
 
-/// A key may say what kind of deployment it is for: `prod:NAME|SECRET`.
+/// A key may say what kind of deployment it is for: `prod:NAME|SECRET`. What names a preview or a project is no
+/// deployment's name.
 priv fn plain_key(key: str) -> str {
     let bar = key.find("|") ?? return key.clone()
     let colon = key.find(":") ?? return key.clone()
-    if colon < bar { key[colon + 1..].clone() } else { key.clone() }
+    if colon > bar { return key.clone() }
+    let kind = key[0..colon].clone().ascii_lower_str()
+    if kind == "preview" || kind == "project" { key[bar + 1..].clone() } else { key[colon + 1..].clone() }
 }
 
 /// The header as Rust prints bytes for debugging.
@@ -67,7 +69,9 @@ priv fn debug_bytes(s: str) -> str {
 pub fn check_key(d: blod.store.Deployment, key: str) fails { blod.ApiError } {
     // The name may be told apart by its case, the digits behind it may not.
     let bar = key.find("|") ?? fail bad_key()
-    if !std.crypto.ct_eq("${key[0..bar]}${key[bar..].clone().ascii_lower_str()}", admin_key(d)) { fail bad_key() }
+    let colon = key.find(":") ?? bar
+    let from = if colon < bar { colon + 1 } else { 0 }
+    if !std.crypto.ct_eq("${key[from..bar]}${key[bar..].clone().ascii_lower_str()}", admin_key(d)) { fail bad_key() }
 }
 
 /// The same for whoever knows only the number of the deployment. It asks the database.
