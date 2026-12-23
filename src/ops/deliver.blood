@@ -27,7 +27,7 @@ const SLOWEST_MS: f64 = 600_000.0
 const MAX_REPLY: u64 = 1_000_000
 
 /// How far a log stream has been sent.
-priv struct Place {
+struct Place {
     /// The last row of `fnlogs`, and how many events of the next one.
     seq: u64
     skip: u64
@@ -106,7 +106,7 @@ pub fn attend(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
     }
     for f in flights { blod.exec.Jsx.get_close(f.request) }
     // Others need not wait for the leases of a node that stops in peace.
-    if (try blod.store.query(mut c, "UPDATE sinks SET lease_until = 0 WHERE holder = $$1", [pg.Param.text(node)])) is .Err(e) { std.sys.Stdio.eprintln("blod: log streams: ${e.why}") }
+    if (try blod.store.query(mut c, "UPDATE sinks SET lease_until = 0, due = 0 WHERE holder = $$1", [pg.Param.text(node)])) is .Err(e) { std.sys.Stdio.eprintln("blod: log streams: ${e.why}") }
 }
 
 priv fn complain(x: Claim, e: blod.StoreError) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("blod: a log stream of deployment ${x.dep}: ${e.why}") }
@@ -116,7 +116,7 @@ priv fn announce(mut c: blod.store.Db, dep: u64, id: str, delay: u64) needs { bl
     let _ = blod.store.query(mut c, "INSERT INTO sinks AS s (dep, id, due) VALUES ($$1, $$2, clock_ns() + $$3) ON CONFLICT (dep, id) DO UPDATE SET due = least(s.due, excluded.due), tries = 0, began = 0", [blod.store.int(dep), pg.Param.text(id), blod.store.int(delay)])?
 }
 
-const CLAIM: str = "UPDATE sinks s SET lease_until = clock_ns() + $$2, holder = $$1 FROM (SELECT dep, id FROM sinks WHERE due <= clock_ns() AND lease_until <= clock_ns() ORDER BY due LIMIT $$3 FOR UPDATE SKIP LOCKED) x WHERE s.dep = x.dep AND s.id = x.id RETURNING s.dep, s.id, s.lease_until, s.seq, s.skip, s.audit_ts, s.audit_key, s.tries, s.began, s.egress, s.told_at, s.told"
+const CLAIM: str = "UPDATE sinks s SET lease_until = x.until, due = x.until, holder = $$1 FROM (SELECT dep, id, clock_ns() + $$2 AS until FROM sinks WHERE due <= clock_ns() AND lease_until <= clock_ns() ORDER BY due LIMIT $$3 FOR UPDATE SKIP LOCKED) x WHERE s.dep = x.dep AND s.id = x.id RETURNING s.dep, s.id, s.lease_until, s.seq, s.skip, s.audit_ts, s.audit_key, s.tries, s.began, s.egress, s.told_at, s.told"
 
 priv fn claim(mut c: blod.store.Db, node: str, most: u64) -> Vec<Claim> needs { blod.store.Io } fails { blod.StoreError } {
     if most == 0 { return [] }
@@ -137,19 +137,24 @@ const OURS: str = "dep = $$1 AND id = $$2 AND holder = $$3 AND lease_until = $$4
 
 fn Claim.keys(x: Claim, node: str) -> Vec<pg.Param> { [blod.store.int(x.dep), pg.Param.text(x.id), pg.Param.text(node), blod.store.int(x.lease)] }
 
-/// Nothing is left to do for this stream.
+/// Whether nobody has announced a change since the row was taken.
+const UNHEARD: str = "due = lease_until"
+
+/// Nothing is left to do for this stream, unless somebody has announced a change: then its row is free again.
 fn Claim.drop_it(x: Claim, mut c: blod.store.Db, node: str) needs { blod.store.Io } fails { blod.StoreError } {
-    let _ = blod.store.query(mut c, "DELETE FROM sinks WHERE $OURS", x.keys(node))?
+    let gone = blod.store.query(mut c, "DELETE FROM sinks WHERE $OURS AND $UNHEARD RETURNING 1", x.keys(node))?
+    if gone.rows.len() == 0 { let _ = blod.store.query(mut c, "UPDATE sinks SET lease_until = 0, holder = '' WHERE $OURS", x.keys(node))? }
 }
 
-/// Gives the row back. It is due again after `delay` nanoseconds, or when somebody has announced a change.
+/// Gives the row back. It is due again after `delay` nanoseconds, or when somebody has announced a change, for
+/// which earlier failures do not count.
 fn Claim.put_back(x: Claim, mut c: blod.store.Db, node: str, delay: u64) needs { blod.store.Io } fails { blod.StoreError } {
     let params = x.keys(node)
     for p in [
         blod.store.int(x.place.seq), blod.store.int(x.place.skip), blod.store.int(x.place.ts), blod.store.bytea(x.place.key), blod.store.int(x.tries), blod.store.int(x.began), blod.store.int(x.egress)
         blod.store.int(x.told_at), pg.Param.text(x.told), blod.store.int(delay)
     ] { params.push(p.clone()) }
-    let _ = blod.store.query(mut c, "UPDATE sinks SET lease_until = 0, holder = '', seq = $$5, skip = $$6, audit_ts = $$7, audit_key = $$8, tries = $$9, began = $$10, egress = $$11, told_at = $$12, told = $$13, due = clock_ns() + $$14 WHERE $OURS", params)?
+    let _ = blod.store.query(mut c, "UPDATE sinks SET lease_until = 0, holder = '', seq = $$5, skip = $$6, audit_ts = $$7, audit_key = $$8, tries = CASE WHEN $UNHEARD THEN $$9::bigint ELSE 0 END, began = CASE WHEN $UNHEARD THEN $$10::bigint ELSE 0 END, egress = $$11, told_at = $$12, told = $$13, due = CASE WHEN $UNHEARD THEN clock_ns() + $$14 ELSE least(due, clock_ns() + $$14) END WHERE $OURS", params)?
 }
 
 /// Starts what a claimed stream needs.
@@ -310,7 +315,7 @@ priv fn settle(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, taken: 
 
 // ---- Collecting ----------------------------------------------------------------------------------
 
-priv struct Batch { events: Vec<Told>, next: Place, more: bool, told_at: u64, told: str }
+struct Batch { events: Vec<Told>, next: Place, more: bool, told_at: u64, told: str }
 
 /// Rows after a place, as many as one can hold at a time and at least one.
 const ROWS_AFTER: str = "SELECT seq, kind, head, lines, more FROM (SELECT *, row_number() OVER w AS n, sum(octet_length(head) + octet_length(lines)) OVER w AS size FROM (SELECT * FROM fnlogs WHERE dep = $$1 AND seq > $$2 ORDER BY seq LIMIT 500) x WINDOW w AS (ORDER BY seq)) y WHERE n = 1 OR size <= 4000000 ORDER BY seq"
@@ -321,6 +326,8 @@ priv fn collect(mut c: blod.store.Db, meta: blod.store.Meta, x: Claim, config: b
     let wish = wish_of(config)
     let b = Batch { events: [], next: x.place.clone(), more: false, told_at: x.told_at, told: x.told.clone() }
     let size = 0u64
+    // Some services want parts of the configuration with every event, and people choose how long these are.
+    let own = config.json().len()
     let pages = 0u64
     while !b.more {
         // Rows that hold nothing for this stream are passed over, but not for ever.
@@ -334,13 +341,7 @@ priv fn collect(mut c: blod.store.Db, meta: blod.store.Meta, x: Claim, config: b
         for i in 0..r.rows.len() {
             let events = events_of(LogRow { kind: blod.store.cell(r, i, 1), head: blod.store.cell(r, i, 2), lines: blod.store.cell(r, i, 3), more: blod.store.cell(r, i, 4) }, wish)
             for j in b.next.skip..events.len() {
-                let e = events[j].clone()
-                if b.events.len() >= manner.most || (b.events.len() > 0 && size + e.weight() > manner.size) {
-                    b.more = true
-                    break
-                }
-                size += e.weight()
-                b.events.push(e)
+                if !b.take_in(events[j], manner, own, mut size) { break }
                 b.next.skip = j + 1
             }
             if b.more { break }
@@ -348,9 +349,21 @@ priv fn collect(mut c: blod.store.Db, meta: blod.store.Meta, x: Claim, config: b
             b.next.skip = 0
         }
     }
-    if wish.has("audit_log") && !b.more { collect_audit(mut c, meta, mut b, manner, mut size, at)? }
+    if wish.has("audit_log") && !b.more { collect_audit(mut c, meta, mut b, manner, mut size, own, at)? }
     if !wish.errors && !b.more && x.now() >= x.told_at.saturating_add(STATE_NS) { collect_state(mut c, meta, x, wish, mut b)? }
     b
+}
+
+/// Adds an event, with which come `own` bytes of the configuration, or notes that there is more than fits.
+fn Batch.take_in(mut b: Batch, e: Told, manner: Manner, own: u64, mut size: u64) -> bool {
+    let n = e.weight() + own
+    if b.events.len() >= manner.most || (b.events.len() > 0 && size + n > manner.size) {
+        b.more = true
+        return false
+    }
+    size += n
+    b.events.push(e.clone())
+    true
 }
 
 /// About what it adds to a request.
@@ -368,7 +381,7 @@ priv fn Told.weight(e: Told) -> u64 {
 /// on the time of creation only spares us the index entries of old ones.
 const ENTRIES_AFTER: str = "SELECT i.ts, i.key, d.body FROM (SELECT ts, key, tbl, id FROM idx WHERE dep = $$1 AND ix = $$2 AND key >= $$3 AND ts <= $$4 AND (ts, key) > ($$5, $$6) AND id IS NOT NULL ORDER BY ts, key LIMIT $$7) i JOIN docs d ON d.dep = $$1 AND d.tbl = i.tbl AND d.id = i.id AND d.ts = i.ts ORDER BY i.ts, i.key"
 
-priv fn collect_audit(mut c: blod.store.Db, meta: blod.store.Meta, mut b: Batch, manner: Manner, mut size: u64, at: u64) needs { blod.store.Io } fails { blod.StoreError } {
+priv fn collect_audit(mut c: blod.store.Db, meta: blod.store.Meta, mut b: Batch, manner: Manner, mut size: u64, own: u64, at: u64) needs { blod.store.Io } fails { blod.StoreError } {
     let .Some(t) = table_of(meta, AUDIT) else { return }
     let i = t.indexes.find_index({ x => x.name == "by_creation_time" }) ?? return
     let oldest = map_of([("_creationTime", .Num(b.next.ts.to_f64() / 1_000_000.0 - SLOWEST_MS))])
@@ -382,12 +395,7 @@ priv fn collect_audit(mut c: blod.store.Db, meta: blod.store.Meta, mut b: Batch,
     let r = blod.store.query(mut c, ENTRIES_AFTER, [blod.store.int(meta.dep), blod.store.int(t.indexes[i].ix.to_u64()), blod.store.bytea(from.into_vec()), blod.store.int(at), blod.store.int(b.next.ts), blod.store.bytea(b.next.key), blod.store.int(most)])?
     for i in 0..r.rows.len() {
         let e = audit_event(blod.Val.parse(blod.store.cell(r, i, 2)) ?? .Null)
-        if b.events.len() > 0 && size + e.weight() > manner.size {
-            b.more = true
-            return
-        }
-        size += e.weight()
-        b.events.push(e)
+        if !b.take_in(e, manner, own, mut size) { return }
         b.next.ts = blod.store.num(r, i, 0)
         b.next.key = blod.store.bytes_of(r, i, 1)
     }

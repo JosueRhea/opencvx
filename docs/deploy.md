@@ -84,6 +84,23 @@ The rights after `--cap-drop ALL` and the `--tmpfs` are for [actions in Node.js]
 - **Files:** with more than a few gigabytes, use an S3-compatible store (`BLOD_S3_BUCKET`, `BLOD_S3_REGION`,
   `BLOD_S3_ENDPOINT`, `BLOD_S3_PREFIX`), the same for all nodes, from the start. Files do not move when this changes.
 
+## What several nodes do differently
+
+Apps do not notice how many nodes there are. Whoever watches a deployment can:
+
+- **Order of logs.** Each node writes down what has run on it about ten times a second. Entries of one node are in the order in
+  which things ended. Those of different nodes may be swapped if they ended within a few tenths of a second, in `convex logs`, the dashboard and
+  log streams. None is missing or comes twice for this reason; `timestamp` has the true order, as good as the clocks of the nodes. Sorting on
+  arrival would not help: an entry that was read already cannot be put behind one that a slower node has yet to write.
+- **Cache.** Each node remembers results of queries for itself. The same query may run once on every node, so there are fewer hits in the metrics, and
+  entries with `cachedResult: false`, with what they have read, where a single node would say `true`.
+- **A node that dies** takes along the logs and metrics of its last moments. A log stream may then send some events again.
+- **Too much for anybody to read.** Of one deployment, a node keeps about 1200 runs in a tenth of a second for the logs. The rest is counted
+  in metrics and usage, but not logged. A log stream goes on without a batch that its receiver has refused 6 times, and one
+  that is more than 12,000 entries behind misses the oldest.
+
+`cluster-tests/tests/conformance.mjs` compares three nodes with the reference and allows for exactly the first two.
+
 ## What a load balancer must do
 
 `deploy/Caddyfile` does all of this. For another one:

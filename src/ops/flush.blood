@@ -25,26 +25,29 @@ pub fn keep(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
         last = hub.jobs.is_closed()
         std.sys.Clock.sleep(std.time.millis(PAUSE_MS))
         let now = std.sys.Clock.now()
-        let full = last || now - second > SECOND
-        let failed: Option<blod.StoreError> = try {
-            count_known(hub, mut k, mut c)?
-            let notes: Vec<Note> = hub.book.with({ mut b => b.tear_out(if last { std.i64.MAX } else { std.time.wall_ns() - SETTLING }) })
-            write_logs(mut c, notes)?
-            if full {
-                take_stock(hub, mut c, std.num.max(now - second, 1))?
+        let elapsed = now - second
+        let full = last || elapsed > SECOND
+        if full { second = now }
+        // What goes wrong with one of these is no reason to leave out the others. Usage limits above all must hold.
+        let results: [Result<(), blod.StoreError>; 4] = [
+            try {
+                count_known(hub, mut k, mut c)?
+                write_logs(mut c, take_notes(hub, if last { std.i64.MAX } else { std.time.wall_ns() - SETTLING }))?
+            }
+            try { if full { write_usage(hub, mut c)? } }
+            try { if full {
+                take_stock(hub, mut c, std.num.max(elapsed, 1))?
                 let rows: Rows = hub.book.with({ mut b => b.changed() })
                 write_stats(mut c, node, rows)?
-                write_usage(hub, mut c)?
-            }
-            wake(hub, mut c)?
-            .None
-        } catch { e => .Some(e) }
-        if full { second = now }
-        if failed is .Some(e) {
+            } }
+            try { wake(hub, mut c)? }
+        ]
+        let failed = false
+        for r in results { if r is .Err(e) {
             std.sys.Stdio.eprintln("blod: logs: ${e.why}")
-            if !last { std.sys.Clock.sleep(std.time.millis(500)) }
-            continue
-        }
+            failed = true
+        } }
+        if failed && !last { std.sys.Clock.sleep(std.time.millis(500)) }
         if now - minute > MINUTE {
             minute = now
             if (try forget(mut c)) is .Err(e) { std.sys.Stdio.eprintln("blod: logs: ${e.why}") }
@@ -52,24 +55,31 @@ pub fn keep(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
     }
 }
 
-/// Takes the notes of what ended before `until`, in the order in which it ended.
-fn Book.tear_out(mut b: Book, until: i64) -> Vec<Note> {
-    let out: Vec<Note> = []
-    let order: Vec<(i64, u64)> = []
-    let rest: Vec<Note> = []
-    for p in b.pages.values_view() { for n in p.notes {
-        if n.ended() < until {
-            order.push((n.ended(), out.len()))
-            out.push(n.clone())
-        } else { rest.push(n.clone()) }
-    } }
-    b.pages = Map.new()
+/// Takes the notes of what ended before `until`, in the order in which it ended. Every run of a function waits
+/// for the book, so it is only open for as long as it takes to tear the pages out and put the late notes back.
+priv fn take_notes(hub: blod.Hub, until: i64) -> Vec<Note> {
+    let pages: Map<u64, Page> = hub.book.with({ mut b => b.tear_out() })
+    let (out, late) = sorted_notes(move pages, until)
+    if late.len() > 0 { hub.book.with({ mut b => for n in late { b.write(n) } }) }
+    out
+}
+
+fn Book.tear_out(mut b: Book) -> Map<u64, Page> {
     b.size = 0
-    for n in rest { b.write(n) }
-    order.sort()
+    std.mem.replace(mut b.pages, Map.new())
+}
+
+/// The notes of what ended before `until`, in that order, and the others.
+priv fn sorted_notes(move pages: Map<u64, Page>, until: i64) -> (Vec<Note>, Vec<Note>) {
+    let (out, late): (Vec<(i64, u64, Note)>, Vec<Note>) = ([], [])
+    for x in move pages.into_entries() {
+        let (_, page) = x
+        for n in move page.notes { if n.ended() < until { out.push((n.ended(), out.len(), n)) } else { late.push(n) } }
+    }
+    out.sort_unstable_by({ a, b => match a.0.cmp(b.0) { .Equal => a.1.cmp(b.1), o => o } })
     let sorted: Vec<Note> = []
-    for x in order { sorted.push(out[x.1].clone()) }
-    sorted
+    for x in move out { sorted.push(x.2) }
+    (sorted, late)
 }
 
 /// The counts that must be written.
@@ -227,11 +237,12 @@ priv fn take_stock(hub: blod.Hub, mut c: blod.store.Db, elapsed: u64) needs { bl
 
 /// Hands requests that have waited back to the threads: something has come, or their time is over.
 priv fn wake(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
-    let deps: Vec<u64> = hub.book.with({ mut b => {
-        let out: Vec<u64> = []
-        for w in b.waits { if !out.contains(w.dep) { out.push(w.dep) } }
+    let waiting: Set<u64> = hub.book.with({ mut b => {
+        let out: Set<u64> = Set.new()
+        for w in b.waits { let _ = out.insert(w.dep) }
         out
     } })
+    let deps = waiting.items_view().to_vec()
     if deps.len() == 0 { return }
     let r = blod.store.query(mut c, "SELECT dep, last FROM log_heads WHERE dep = ANY($$1::bigint[])", [pg.Param.text(blod.store.ints_text(deps))])?
     let last: Map<u64, u64> = Map.new()

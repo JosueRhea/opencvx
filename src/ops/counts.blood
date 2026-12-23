@@ -7,6 +7,9 @@ namespace blod.ops
 const MINUTE: u64 = 60_000_000_000
 /// More names than this in one minute are counted as one, `_other`.
 const MAX_NAMES: u64 = 2000
+/// Anybody can ask for a function with a name as long as a request, and Postgres has no keys longer than 2700
+/// bytes. Real names are shorter than this.
+const MAX_NAME: u64 = 1000
 
 // What is counted. The names are those of functions, of tables, or of a function and a table.
 const CALLS: str = "calls"
@@ -48,7 +51,7 @@ fn Book.gauge(mut b: Book, dep: u64, minute: u64, name: str, n: u64, last: bool)
 
 fn Counts.add(mut c: Counts, what: str, name: str, n: u64) {
     if n == 0 { return }
-    let key = "$what\n$name"
+    let key = "$what\n${cut(name, MAX_NAME)}"
     if !c.n.contains(key) && c.n.len() >= MAX_NAMES { key = "$what\n_other" }
     c.n.insert(key.clone(), (c.n.get_cloned(key) ?? 0).saturating_add(n))
     c.fresh.insert(key, true)
@@ -61,8 +64,9 @@ fn Counts.gauge(mut c: Counts, name: str, n: u64, last: bool) {
     c.fresh.insert(key, true)
 }
 
-fn Counts.time(mut c: Counts, asked: str, took: u64, n: u64) {
-    let name = if !c.took.contains(asked) && c.took.len() >= MAX_NAMES / 4 { "_other" } else { asked.clone() }
+fn Counts.time(mut c: Counts, whole: str, took: u64, n: u64) {
+    let asked = cut(whole, MAX_NAME)
+    let name = if !c.took.contains(asked) && c.took.len() >= MAX_NAMES / 4 { "_other" } else { asked }
     let steps = c.took.remove(name) ?? Map.new()
     let at = step_of(took / 1000)
     steps.insert(at, (steps.get_cloned(at) ?? 0) + n)

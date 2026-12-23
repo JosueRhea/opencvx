@@ -35,15 +35,21 @@ const plain = (v, name, key = "") => {
   return v;
 };
 const mine = (e) => /^ops:|^(GET|POST) \/(ops|nothing-of-ops)/.test(e.identifier);
+// Several nodes write down what ran at different moments, so with them something earlier may come after
+// what is last. Then we wait until everything has come, and compare it in any order (see
+// cluster-tests/tests/conformance.mjs).
+const stragglers = (ms) => (+process.env.BLOD_NODES > 1 ? sleep(ms) : null);
 // Every entry since `cursor`, until the one that `last` accepts.
 const follow = async (t, url, cursor, last, headers = {}, whose = mine) => {
-  const out = [];
+  const out = [], from = cursor;
+  let again = +process.env.BLOD_NODES > 1;
   await until(async () => {
+    if (again && out.some(last)) { again = false; await stragglers(700); out.length = 0; cursor = from; }
     const r = await admin(t)("GET", `${url}cursor=${cursor}`, undefined, headers);
     if (r.status !== 200) return true;
     cursor = r.body.newCursor;
     out.push(...r.body.entries.filter(whose));
-    return out.some(last);
+    return !again && out.some(last);
   });
   return { entries: out, cursor };
 };
@@ -71,6 +77,8 @@ const receiver = async () => {
     let events = [];
     if (/^\/(in|a|b|x)/.test(req.url)) try { events = text.startsWith("[") ? JSON.parse(text) : text.split("\n").filter(Boolean).map((l) => JSON.parse(l)); } catch {}
     o.got.push({ method: req.method, url: req.url, headers: req.headers, text, events, ok: status < 400 });
+    const to = new URL(req.url, "http://x").searchParams.get("to");
+    if (to && status >= 300 && status < 400) res.setHeader("location", to);
     res.statusCode = status; res.end("{}");
   });
   await new Promise((r) => s.listen(0, "127.0.0.1", r));
@@ -356,6 +364,7 @@ export const scenarios = {
     const act = async () => { await run("query", "ops:read", { k: "hook" }); await run("query", "ops:quiet", { n: 77 }); await run("query", "ops:quiet", { n: 77 }); await run("mutation", "ops:write", { k: "hook" }); await run("mutation", "ops:fails", { how: "hook" }); await run("action", "ops:act", { k: "hook", fail: true }); await fetch(t.target.siteUrl + "/ops/page"); await run("query", "ops:long", { fresh: Date.now() }); await run("query", "ops:quiet", { n: "x" }); await run("query", "ops:nope", {}); };
     await act();
     await until(() => seen().filter((e) => e.topic === "function_execution" && /^ops:(later|nope)$/.test(of(e))).length === 2, 20000);
+    await stragglers(8000);
     const n = namer();
     const first = hook.got[0];
     const convex = (g) => g.events.map(({ convex, ...e }) => ({ ...e, convex: { ...convex, deployment_name: typeof convex.deployment_name } }));
@@ -386,6 +395,32 @@ export const scenarios = {
     hook.stop();
   },
 
+  // What people rarely do: odd cursors, odd names, the same failure again, and receivers that send elsewhere.
+  async opsEdges(t) {
+    const req = admin(t), run = call(t), V1 = "/api/v1/integrations", from = await now(t);
+    const own = "&sessionId=3f0f4b0e-0000-4000-8000-000000000001&clientRequestCounter=7";
+    for (const c of ["nan", "inf", "-inf", "-1", "-0", "1e300", "+5", ".5", "0x10", "%201", ""]) await t.try(`cursor ${c}`, async () => { const r = await req("GET", `/api/stream_function_logs?cursor=${c}${own}`); return r.status === 200 ? { entries: r.body.entries, cursor: r.body.newCursor > 1e11 && r.body.newCursor < 1e14 ? "<now>" : r.body.newCursor } : r; });
+    const deep = "ops/" + "deep/".repeat(800) + "x", names = { "a long path": deep + ":y", "a long name": "ops:" + "n".repeat(70), "no name": "ops:", "another alphabet": "ops:é", "a zero": "ops:a\u0000b", "a line break": "ops:a\nb", "a quote": 'ops:"' };
+    for (const [l, p] of Object.entries(names)) t.rec(`call ${l}`, await run("query", p, {}).then(({ requestId, ...r }) => r));
+    for (const x of ["\u0000", "\u2028", '"\\'] ) await run("mutation", "ops:write", { k: "edge" + x });
+    await run("mutation", "ops:fails", { how: "same" }); await run("mutation", "ops:fails", { how: "same" });
+    await run("query", "ops:many", { n: 5 });
+    const { entries } = await follow(t, "/api/stream_function_logs?", from, ends("ops:many"), CLI, (e) => /^ops/.test(e.identifier));
+    const n = namer();
+    entries.forEach((e, i) => t.rec(`entry ${i}`, plain(e, n)));
+    await t.try("failures", async () => { let r; await until(async () => { r = (await req("GET", "/api/recent_errors")).body.entries.filter((e) => /same/.test(e.error)); return r.length; }); return r.length; });
+    const hook = await receiver(), seen = () => hook.got.map((g) => `${g.method} ${g.url}`);
+    for (const s of [204, 302, 304, 307, 308, 404, 429]) {
+      hook.got.length = 0;
+      const { id } = (await req("POST", V1, { logStreamType: "webhook", url: `${hook.url}/x?s=${s}&to=/in`, format: "json", topics: ["console"] })).body;
+      let r;
+      await until(async () => { r = (await req("GET", `${V1}/${id}`)).body; return r.status?.type !== "pending"; }, 30000);
+      t.rec(`answer ${s}`, { status: r.status, asked: seen() });
+      await req("DELETE", `${V1}/${id}`); await until(async () => !(await req("GET", V1)).body.length, 30000);
+    }
+    hook.stop();
+  },
+
   // What the other services are sent.
   async opsServices(t) {
     const req = admin(t), run = call(t), V1 = "/api/v1/integrations";
@@ -396,6 +431,7 @@ export const scenarios = {
     await run("mutation", "ops:fails", { how: "convex" }); await run("query", "ops:read", { k: "services" }); await run("action", "ops:act", { k: "services", fail: true });
     const all = (p) => hook.got.filter((g) => g.url.startsWith(p));
     await until(() => ["/api/7", "/i/v1/logs", "/i/v0/e/"].every((p) => all(p).some((g) => /action failed/.test(g.text))), 20000);
+    await stragglers(8000);
     const strip = (v, names = namer()) => JSON.parse(JSON.stringify(v).replace(/"[0-9]{19}"/g, '"<ns>"').replace(/"\d{4}-\d\d-\d\dT[0-9:.]+(Z|\+00:00)"/g, '"<iso>"').replace(/\b[0-9a-f]{16}\b/g, (x) => names("request", x)), (k, x) => (k === "event_id" ? "<event>" : /^(lineno|colno)$/.test(k) ? typeof x : /^(filename|\$exception_sources)$/.test(k) ? typeof x : x));
     const heads = (g) => Object.fromEntries(Object.entries(g.headers).filter(([k]) => /^(authorization|content-type|x-|user-agent)/.test(k)).map(([k, v]) => [k, v.replace(/sentry_timestamp=[0-9.]+/, "sentry_timestamp=<s>")]));
     for (const p of ["/decide", "/api/7", "/i/v1/logs", "/i/v0/e/"]) t.rec(`to ${p}`, { url: all(p)[0].url, method: all(p)[0].method, headers: heads(all(p)[0]) });
@@ -588,7 +624,7 @@ export const scenarios = {
       const rs = await Promise.all(Array.from({ length: 8 }, () => run("mutation", "ops:bump", { ms: 5 })));
       if (rs.some((r) => r.status !== "success")) t.rec("failed", rs.map((r) => r.status));
       await run("query", "ops:many", { n: 1 });
-      es = (await follow(t, "/api/stream_udf_execution?", from, ends("ops:many"))).entries.filter((e) => e.identifier === "ops:bump");
+      es = (await follow(t, "/api/stream_udf_execution?", from, ends("ops:many"))).entries.filter((e) => e.identifier === "ops:bump").sort((a, b) => a.timestamp - b.timestamp);
       return es.some((e) => e.occInfo);
     }, 30000);
     const e = es.find((e) => e.occInfo?.retryCount === 0);
