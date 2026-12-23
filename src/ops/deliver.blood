@@ -8,6 +8,9 @@ const LOOK_MS: i64 = 250
 const FLYING_MS: i64 = 20
 /// How many requests of one node are on their way.
 const MAX_FLIGHTS: u64 = 64
+/// How many streams of one deployment are sent at the same time, by all nodes: whose services never answer
+/// leaves room for the others.
+const AT_ONCE: u64 = 2
 /// How long a request may take. A lease is longer, so that nobody else sends the same in the meantime.
 const PATIENCE_NS: u64 = 30_000_000_000
 const LEASE_NS: u64 = 60_000_000_000
@@ -116,11 +119,11 @@ priv fn announce(mut c: blod.store.Db, dep: u64, id: str, delay: u64) needs { bl
     let _ = blod.store.query(mut c, "INSERT INTO sinks AS s (dep, id, due) VALUES ($$1, $$2, clock_ns() + $$3) ON CONFLICT (dep, id) DO UPDATE SET due = least(s.due, excluded.due), tries = 0, began = 0", [blod.store.int(dep), pg.Param.text(id), blod.store.int(delay)])?
 }
 
-const CLAIM: str = "UPDATE sinks s SET lease_until = x.until, due = x.until, holder = $$1 FROM (SELECT dep, id, clock_ns() + $$2 AS until FROM sinks WHERE due <= clock_ns() AND lease_until <= clock_ns() ORDER BY due LIMIT $$3 FOR UPDATE SKIP LOCKED) x WHERE s.dep = x.dep AND s.id = x.id RETURNING s.dep, s.id, s.lease_until, s.seq, s.skip, s.audit_ts, s.audit_key, s.tries, s.began, s.egress, s.told_at, s.told"
+const CLAIM: str = "UPDATE sinks s SET lease_until = x.until, due = x.until, holder = $$1 FROM (SELECT dep, id, clock_ns() + $$2 AS until FROM sinks w WHERE due <= clock_ns() AND lease_until <= clock_ns() AND (SELECT count(*) FROM sinks o WHERE o.dep = w.dep AND (o.lease_until > clock_ns() OR (o.due, o.id) < (w.due, w.id))) < $$4 ORDER BY due LIMIT $$3 FOR UPDATE SKIP LOCKED) x WHERE s.dep = x.dep AND s.id = x.id RETURNING s.dep, s.id, s.lease_until, s.seq, s.skip, s.audit_ts, s.audit_key, s.tries, s.began, s.egress, s.told_at, s.told"
 
 priv fn claim(mut c: blod.store.Db, node: str, most: u64) -> Vec<Claim> needs { blod.store.Io } fails { blod.StoreError } {
     if most == 0 { return [] }
-    let r = blod.store.query(mut c, CLAIM, [pg.Param.text(node), blod.store.int(LEASE_NS), blod.store.int(most)])?
+    let r = blod.store.query(mut c, CLAIM, [pg.Param.text(node), blod.store.int(LEASE_NS), blod.store.int(most), blod.store.int(AT_ONCE)])?
     let out: Vec<Claim> = []
     for i in 0..r.rows.len() {
         out.push(Claim {

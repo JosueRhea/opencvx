@@ -128,7 +128,7 @@ test "pauses grow, but not for ever" {
 // ---- With a database -------------------------------------------------------------------------------
 
 @derive(Copy)
-priv enum Case { Kept, Leases, Entries, Errors, Names, Told, Crowd, Top, Roots }
+priv enum Case { Kept, Leases, Entries, Errors, Names, Told, Crowd, Top, Roots, Shares }
 
 priv fn in_rig(what: Case) needs { blod.store.Io, std.sys.Fs, std.sys.Stdio, std.test.Asserts } fails { blod.StoreError } {
     let name = "blod_ops_test_${std.bytes.load_u32_le(blod.store.new_token()?, 0)}"
@@ -137,7 +137,7 @@ priv fn in_rig(what: Case) needs { blod.store.Io, std.sys.Fs, std.sys.Stdio, std
     let r: Option<blod.StoreError> = try {
         blod.store.prepare(mut c, std.sys.Fs.read_text("sql/schema.sql") ?? "")?
         let d = blod.store.create_deployment(mut c, "d", [1], blod.store.first_meta())?
-        match what { .Kept => logs_are_kept(mut c, d.id)?, .Leases => leases(mut c, d.id)?, .Entries => entries(mut c, d.id)?, .Errors => errors_in_order(mut c, d.id)?, .Names => long_names(mut c, d.id)?, .Told => announced_meanwhile(mut c, d.id)?, .Crowd => crowd(mut c)?, .Top => many_names(mut c, d.id)?, .Roots => own_lines(mut c, d.id)? }
+        match what { .Kept => logs_are_kept(mut c, d.id)?, .Leases => leases(mut c, d.id)?, .Entries => entries(mut c, d.id)?, .Errors => errors_in_order(mut c, d.id)?, .Names => long_names(mut c, d.id)?, .Told => announced_meanwhile(mut c, d.id)?, .Crowd => crowd(mut c)?, .Top => many_names(mut c, d.id)?, .Roots => own_lines(mut c, d.id)?, .Shares => shares(mut c, d.id)? }
         .None
     } catch { e => .Some(e) }
     c.close()
@@ -203,6 +203,17 @@ priv fn leases(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.A
     three[0].drop_it(mut c, "one")?
     assert claim(mut c, "one", 10)?.len() == 0
 }
+priv fn shares(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+    for id in ["a", "b", "c", "d", "e"] { announce(mut c, dep, id, 0)? }
+    announce(mut c, dep + 1, "z", 0)?
+    let first = claim(mut c, "one", 64)?
+    assert first.len() == 3 && first.any({ x => x.dep == dep + 1 })
+    assert claim(mut c, "two", 64)?.len() == 0
+    for x in first { if x.dep == dep { x.drop_it(mut c, "one")? } }
+    assert claim(mut c, "two", 64)?.len() == 2
+}
+test "a deployment with many streams leaves room for others" { provide { std.sys.Host } { in_rig(.Shares)? } }
+
 test "one node sends a stream, and another when it is gone" { provide { std.sys.Host } { in_rig(.Leases)? } }
 
 /// Entries come in the order of their commits, each once, however few go into a request.

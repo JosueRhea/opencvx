@@ -184,7 +184,7 @@ export const scenarios = {
     t.rec("clock skew", [Math.round(first.clientClockSkew / 60000), typeof first.serverTs, Math.abs(first.serverTs / 1e6 - Date.now()) < 60000]);
     const at = c.got.length;
     await c.mutate("sync:add", { box: "shape", item: "one" });
-    await c.wait(() => c.state[0].length === 1);
+    await c.wait(() => c.state[0].length === 1 && c.got.length >= at + 2);
     t.rec("mutation, then the change", c.got.slice(at, at + 2).map(plain));
     const m = c.got[at], tr = c.got[at + 1];
     t.rec("the transition reaches the mutation", num(tr.endVersion.ts) >= num(m.ts));
@@ -474,8 +474,12 @@ export const scenarios = {
     t.rec("resolved only once its change is visible", base.localQueryResult("sync:list", { box: "client" }));
     t.rec("optimistic, then real", seen.splice(0));
     const failing = await base.mutation("sync:add", { box: "client", item: "b", fail: true }, optimistic("b")).catch((e) => e.message.split("\n")[0].slice(0, 30));
-    await until(() => seen.length >= 2);
-    t.rec("a failed one is rolled back", [failing, seen.splice(0)]);
+    // The last transition of the mutation before it may still arrive here, and changes nothing.
+    const shown = () => seen.map((x) => JSON.stringify(x)).filter((x, i, all) => x !== all[i - 1]);
+    await until(() => shown().length >= 2 && !shown().at(-1).includes("b?"));
+    const steps = shown().map((x) => JSON.parse(x));
+    seen.length = 0;
+    t.rec("a failed one is rolled back", [failing, steps.slice(steps.findIndex((x) => x.includes("b?")))]);
     // The network breaks while mutations wait: each takes effect once.
     const waiting = ["c", "d", "e", "f"].map((item) => base.mutation("sync:add", { box: "client", item, spin: 10 }));
     await sleep(25);
