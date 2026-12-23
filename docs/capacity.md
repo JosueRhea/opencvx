@@ -26,6 +26,22 @@ time, so there should be more of them than cores. One node on 2 cores, Postgres 
 **Start with 4 for each core** that the node has for itself. More helps only writes, because the commits that wait at the same time share one
 transaction. Queries whose answer is still valid (26,000 to 50,000 a second here) need no JavaScript, and hardly any workers.
 
+## Large apps
+
+Every call starts the code of its function anew, with all it imports, as in Convex. For a large app that costs more than the function itself.
+`node conformance/lib/large-load.mjs` measures it with a made-up app, where each function imports large libraries and calls another one.
+On a rented server (16 virtual cores), three runs of blod before and after isolates shared the text of modules, and two of Convex, one after the other:
+
+| | Convex | before | now |
+|---|---|---|---|
+| Calls per second, 8 at once | 234 to 319 | 219 to 270 | 315 to 457 |
+| Calls per second, one at a time | 39 to 40 | 37 to 41 | 42 to 55 |
+| Processor time per call, 8 at once | 37 to 50 ms | 28 to 33 ms | 17 to 25 ms |
+| Memory | 0.4 GB | 1.2 to 1.4 GB | 1.3 to 1.4 GB |
+
+The speed of that server changed from minute to minute, so compare columns, not single numbers. About two thirds of what is left is the app's
+own code at the top level of its modules. **To make a large app faster, import less** in the modules of the functions that are called most.
+
 ## Connections to Postgres
 
 A node has **`workers` + 22** connections at rest, all open all the time. Uploads, downloads, exports and streams add up to 64.

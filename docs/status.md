@@ -42,6 +42,8 @@ rented server (16 cores of an AMD Genoa, 32 GB). Both got the same calls. While 
 - The import shared the machine with the other one for about half of the time, so these two numbers are rough.
 - **Two of the records differ for a reason that is not proven:** a total that one of the servers had updated and the other had not. Actions that failed
   without internet probably caused it.
+- These numbers are from before calls stopped copying the code of the app, which made a made-up large app about 1.5 times as fast
+  ([capacity.md](capacity.md#large-apps)). The real one has not been measured again.
 - **After a restart** a node has to load a large app again: its first calls take about 4 seconds. The first text search of the
   largest index took about 6, and does again when nobody has searched it for some minutes.
 - **Memory:** after these tests the node with 32 GB around it held 3.4 GB, and one that was given 4 GB held 2.7 GB and answered 13 to 19 of
