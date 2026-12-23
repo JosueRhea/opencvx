@@ -170,7 +170,7 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
         "/api/actions/vector_search" => fail internal()
         "/api/delete_tables" => {
             let d = administered(hub, mut c, mut f, r)?
-            blod.data.delete_tables(mut k, mut c, d.id, unpacked(r)?)?
+            blod.data.delete_tables(mut k, mut c, d.id, unpacked(r, MAX_LARGE)?)?
             .Some(empty(200))
         }
         "/api/cancel_job" => {
@@ -191,7 +191,7 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
             .Some(empty(200))
         }
         _ => {
-            let text = if r.method == "GET" { "" } else { unpacked(r)? }
+            let text = if r.method == "GET" { "" } else { unpacked(r, if route.size == .Push && proven(hub, mut c, mut f, r)? { MAX_PUSH } else { MAX_LARGE })? }
             let body: blod.Val = blod.Val.parse(text) ?? .Null
             let given = blod.store.text_of(body, "adminKey")
             let token: Token = try { token_of(r)? } catch { blod.ApiError { .. } => .None }
@@ -211,37 +211,25 @@ pub fn administered(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.
     d
 }
 
-/// A request that carries its admin key in its body, as pushes do.
-pub struct Push {
-    pub d: blod.store.Deployment
-    pub meta: blod.store.Meta
-    pub body: blod.Val
+/// Whether the header of `r` has the deployment's admin key. The one in the body counts too, but a body can
+/// only be read once it is unpacked, and 600 bytes from a stranger may unpack to all of `MAX_PUSH`.
+priv fn proven(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> bool needs { blod.store.Io } fails { blod.StoreError } {
+    if r.header("content-encoding") is .None { return false }
+    try { let _ = administered(hub, mut c, mut f, r)?; true } catch {
+        blod.ApiError { .. } => false
+        _ => ?
+    }
 }
 
-priv fn push(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> Push needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let text = unpacked(r)?
-    let key = text_at(read_json(std.bytes.of_str(text), "Request", [need("adminKey", .Text)])?, 0)
-    let d = f.find(hub, mut c, r, .Some(plain_key(key)))?
-    check_key(d, plain_key(key))?
-    Push { meta: blod.exec.current_meta(mut k, mut c, d.id)?, d, body: parsed(text)? }
-}
-
-/// The body of `r` as a value.
-pub fn body_of(r: blod.net.Request) -> blod.Val fails { blod.ApiError } { parsed(unpacked(r)?)? }
-
-priv fn parsed(text: str) -> blod.Val fails { blod.ApiError } {
-    try { blod.Val.parse(text)? } catch { blod.BadValue { why } => fail bad("BadJsonBody", why) }
-}
-
-/// The body of `r` as text. Pushes compress theirs.
-priv fn unpacked(r: blod.net.Request) -> str fails { blod.ApiError } {
+/// The body of `r` as text, which may have up to `most` bytes if it is compressed, as pushes are.
+priv fn unpacked(r: blod.net.Request, most: u64) -> str fails { blod.ApiError } {
     match r.fault {
         .TooLarge => fail bad("BadJsonBody", "Failed to buffer the request body: length limit exceeded")
         .Broken => fail bad("BadJsonBody", "Failed to buffer the request body: error reading a body from connection")
         .None => ()
     }
     if r.header("content-encoding") is .Some("br") {
-        let raw = brotli.decompress(r.body, MAX_PUSH) ?? fail bad("BadBody", "The body is not valid brotli")
+        let raw = brotli.decompress(r.body, most) ?? fail bad("BadBody", "The body is not valid brotli, or larger than $most bytes")
         return std.bytes.to_str(raw) ?? fail bad("BadJsonBody", "The body is not UTF-8")
     }
     std.bytes.to_str(r.body) ?? fail bad("BadJsonBody", "The body is not UTF-8")
