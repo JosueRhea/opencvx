@@ -15,7 +15,8 @@ delete globalThis.__frames;
 const logs = [], missing = new Set();
 const show = (v) => (typeof v === "string" ? `'${v}'` : typeof v === "object" && v !== null ? (() => { try { return JSON.stringify(v); } catch { return String(v); } })() : String(v));
 for (const k of ["log", "debug", "info", "warn", "error", "trace"]) globalThis.console[k] = (...a) => void logs.push(a.map(show).join(" "));
-C.syscall = (op) => { throw new Error(`Syscall ${op} unsupported at import time`); };
+let stage = "at import time";
+C.syscall = (op) => { throw new Error(`Syscall ${op} unsupported ${stage}`); };
 class Refused extends Error {}
 const refuse = (error, code) => { const e = new Refused(error); e.answer = { error, code }; throw e; };
 const uncaught = (e) => { let s; try { s = String(e); } catch { s = "[object Object]"; } return `Uncaught ${s}\n${e instanceof Error ? framesOf(e) : ""}${logs.length ? "\n" + logs.join("\n") + "\n" : ""}`; };
@@ -25,6 +26,8 @@ const load = async (path) => {
   let state = 0, value;
   import("./" + path).then((m) => { state = 1; value = m; }, (e) => { state = 2; value = e; });
   await new Promise((r) => later(r, 0));
+  // The runtime itself refuses to wait for a module.
+  if (state === 2 && value instanceof Error && value.message === "Top-level awaits in source files are unsupported") state = 0;
   return { state, value };
 };
 const AWAITS = "Top-level awaits in source files are unsupported";
@@ -107,7 +110,12 @@ const jobs = {
     if (state === 2) refuse(uncaught(value), "threw");
     if (!("default" in value)) return { missing: true };
     const d = value.default;
-    if (how === "json") return { value: d === undefined ? null : JSON.parse(JSON.stringify(d) ?? "null"), kind: d === null ? "null" : typeof d };
+    if (how === "json") {
+      if (d === undefined || d === null) return { missing: true };
+      let s;
+      try { s = JSON.stringify(d); } catch { return { unwritable: true }; }
+      return { value: s ?? null };
+    }
     if (!isObject(d) || !("export" in d)) return { shapeless: true, object: isObject(d) };
     if (typeof d.export !== "function") return { shapeless: true, object: true, export: true };
     let r;
@@ -122,6 +130,7 @@ export const run = {
     // An auth config must not silently miss a variable. Schemas have none at all.
     const env = globalThis.process.env, has = (k) => Object.prototype.hasOwnProperty.call(env, k);
     const only = (why) => new Proxy({}, { get: (_, k) => { if (typeof k === "string") throw new Error(why); } });
+    if (how === "json") stage = "when evaluating auth config file";
     if (how === "json") globalThis.process.env = new Proxy(env, { get: (_, k) => { if (typeof k === "string" && !has(k)) throw new Error(`blod: missing variable ${k}`); return env[k]; } });
     if (how === "schema") globalThis.process.env = {};
     if (how === "component") globalThis.process.env = only("blod: component variable");
@@ -427,18 +436,22 @@ priv fn evaluate_auth(mut k: blod.exec.Caches, m: Module, env: blod.Val) -> blod
     if is_set(found, "error") {
         let error = text(found, "error")
         if missing_variable(error) is .Some(name) { fail bad("AuthConfigMissingEnvironmentVariable", "Environment variable $name is used in auth config file but its value was not set\n") }
+        if missing_module(error, [m.clone()]) is .Some(x) { fail bad("InvalidAuthConfig", "$invalid${x.1}: Can't import ${x.0} while evaluating auth config file") }
         fail bad("InvalidAuthConfig", "$invalid$error")
     }
     if is_set(found, "missing") { fail bad("InvalidAuthConfig", "${invalid}auth config file is missing default export. $AUTH_DOCS") }
-    let v = at(found, ["value"])
-    if !(v is .Obj(_)) { fail bad("InvalidAuthConfig", "$invalid${list}invalid type: ${described(v)}, expected struct SerializedAuthConfig ") }
-    if !is_set(v, "providers") { fail bad("InvalidAuthConfig", "$invalid${list}missing field `providers` ") }
-    let .List(providers) = at(v, ["providers"]) else { fail bad("InvalidAuthConfig", "$invalid${list}invalid type: ${described(at(v, ["providers"]))}, expected a sequence ") }
-    let out: Vec<blod.Val> = []
-    for p in providers {
-        out.push(read_provider(p) ?? fail bad("InvalidAuthConfig", "$invalid${list}data did not match any variant of untagged enum SerializedAuthInfo "))
+    if is_set(found, "unwritable") { fail bad("InvalidAuthConfig", "${invalid}auth config file can only contain strings $AUTH_DOCS") }
+    let v = blod.Val.parse(text(found, "value")) ?? fail bad("InvalidAuthConfig", "$invalid${list}expected value ")
+    // What reads the configuration takes the fields of an object from a list too.
+    if v is .List(all) {
+        let .Some(first) = all.get_cloned(0) else { fail bad("InvalidAuthConfig", "$invalid${list}invalid length 0, expected struct SerializedAuthConfig with 1 element ") }
+        if all.len() > 1 { fail bad("InvalidAuthConfig", "$invalid${list}trailing characters ") }
+        v = jo([("providers", first)])
     }
-    .List(out)
+    if !(v is .Obj(_)) { fail bad("InvalidAuthConfig", "$invalid${list}invalid type: ${described(v)}, expected struct SerializedAuthConfig ") }
+    if v.field("providers") is .None { fail bad("InvalidAuthConfig", "$invalid${list}missing field `providers` ") }
+    let .List(providers) = at(v, ["providers"]) else { fail bad("InvalidAuthConfig", "$invalid${list}invalid type: ${described(at(v, ["providers"]))}, expected a sequence ") }
+    blod.auth.read_providers(providers)?
 }
 
 priv fn missing_variable(error: str) -> Option<str> {
@@ -447,26 +460,6 @@ priv fn missing_variable(error: str) -> Option<str> {
     let tail: str = error[from + mark.len()..].clone()
     let end = tail.find("\n") ?? tail.len()
     .Some(tail[0..end].clone())
-}
-
-/// A provider without what the server does not know, or `None` when it is not one.
-priv fn read_provider(p: blod.Val) -> Option<blod.Val> {
-    if text(p, "type") == "customJwt" {
-        let out = jo([("type", js("customJwt"))])
-        for key in ["issuer", "jwks", "algorithm"] {
-            let v = at(p, [key.clone()])
-            if !(v is .Str(_)) { return .None }
-            out.set(key, .Some(v))
-        }
-        if text(p, "algorithm") != "RS256" && text(p, "algorithm") != "ES256" && text(p, "algorithm") != "ES384" { return .None }
-        if is_set(p, "applicationID") {
-            if !(at(p, ["applicationID"]) is .Str(_)) { return .None }
-            out.set("applicationID", .Some(at(p, ["applicationID"])))
-        }
-        return .Some(out)
-    }
-    if !(at(p, ["domain"]) is .Str(_)) || !(at(p, ["applicationID"]) is .Str(_)) { return .None }
-    .Some(jo([("applicationID", at(p, ["applicationID"])), ("domain", at(p, ["domain"]))]))
 }
 
 /// A value the way a type error names it.

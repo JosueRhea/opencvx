@@ -3859,7 +3859,16 @@
     const kind = Number.isInteger(v) ? `integer \`${v}\`` : v === null ? "null" : Array.isArray(v) ? "sequence" : typeof v === "object" ? "map" : typeof v === "number" ? `floating point \`${v}\`` : `boolean \`${v}\``;
     throw new Error(`Invalid arguments for \`${op}\`: invalid type: ${kind}, expected a string`);
   };
+  const OPERATIONS = new Set(["Deploy", "ViewEnvironmentVariables", "WriteEnvironmentVariables", "PauseDeployment", "UnpauseDeployment", "ViewLogs", "ViewMetrics", "ViewIntegrations", "WriteIntegrations", "ViewData", "WriteData", "ViewBackups", "CreateBackups", "DownloadBackups", "DeleteBackups", "ImportBackups", "ActAsUser", "RunInternalQueries", "RunInternalMutations", "RunInternalActions", "RunTestQuery", "ViewAuditLog", "ViewUsageLimits", "WriteUsageLimits", "ViewUsage", "UseAiGateway", "ConfigurePeriodicBackups", "DisablePeriodicBackups", "CreateIntegrationIdentityToken"]);
   const syncOps = {
+    "1.0/requireOperation": (a) => {
+      if (Array.isArray(a)) throw new Error("Invalid arguments for `requireOperation`: invalid length 0, expected struct RequireOperationArgs with 1 element");
+      const operation = textField(a, "operation", "requireOperation");
+      if (!OPERATIONS.has(operation)) throw new Error(`Invalid arguments for \`requireOperation\`: Unknown deployment operation: ${JSON.stringify(operation)}`);
+      post({ t: "identity" });
+      if (!init.admin) throw new Error("The provided deploy key was invalid for this deployment. Double check that the environment this key was generated for matches the desired deployment.");
+      return {};
+    },
     // The server says what is wrong with the query when its first row is asked for.
     "1.0/queryStream": (a, text) => {
       const queryId = ++callId;

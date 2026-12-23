@@ -3,7 +3,7 @@ namespace blod.sync
 priv fn step_at(to: u64) -> Option<Step> { .Some(Step { to, query_set: 0, identity: 0, removed: [], news: Map.new(), missing: Map.new() }) }
 
 test "a picture that shows a mutation already is not followed by another one" {
-    let s = Session.new(1, 7, "key", "id", false, blod.Origin {})
+    let s = Session.new(1, 7, "id", false, blod.Origin {})
     s.step = step_at(20)
     s.mutation_ended(.Some(20))
     assert !s.owed

@@ -76,6 +76,14 @@ pub fn current_meta(mut k: Caches, mut c: blod.store.Db, dep: u64) -> blod.store
     m.to_owned()
 }
 
+/// The auth providers of a deployment.
+pub fn auth_providers(mut k: Caches, mut c: blod.store.Db, dep: u64) -> blod.Val needs { Env } fails { blod.StoreError } {
+    let (last, meta_ts) = blod.store.latest(mut c, dep)?
+    load_meta(mut k, mut c, dep, last, meta_ts)?
+    let .Some(m) = k.metas.get_view(dep) else { fail vanished() }
+    match m.raw.field("auth") { .Some(a) => a.to_owned(), .None => .List([]) }
+}
+
 /// `dir/mod:fn`, `mod.js:fn` or `mod` as `(dir/mod.js, fn)`.
 pub fn split_path(path: str) -> (str, str) {
     let at = path.find(":") ?? path.len()
@@ -254,7 +262,7 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
     more.push_str(",\"now\":")
     blod.push_num(mut more, f.now)
     push_field(mut more, "seed", f.seed)
-    more.push_str(",\"tables\":${table_numbers(tx, meta)}")
+    more.push_str(",\"tables\":${table_numbers(tx, meta)},\"admin\":${f.call.caller is .Admin(_)}")
     let made = tables_made(tx)
     let h = pool_take(mut pool)
     let ran = Ran { result: .Err(refused("")) }
@@ -275,6 +283,7 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
         for m in ms {
             let what = blod.store.text_of(m, "t")
             if m.field("time") is .Some(v) && v is .Bool(true) { ran.saw_time = true }
+            if what == "identity" { ran.saw_identity = true }
             // The books are only needed once somebody asks for them or adds to them.
             if !noted && (what == "sys" || what == "stream" || f.depth > 0) {
                 noted = true
@@ -332,6 +341,7 @@ priv fn tx_call(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut
             ran.saw_identity = true
             identity_json(f.call.caller)
         }
+        "1.0/signJwt" | "1.0/getDeploymentJwks" => blod.auth.syscall(mut c, meta, f.call, op, args)? ?? ""
         "1.0/getRequestMetadata" => if f.call.kind is .Query { fail refusal("Cannot get request metadata in a Query") } else { request_json(f.call) }
         _ => {
             if about_call(meta, f.call, op, args)? is .Some(json) { return json }
@@ -405,14 +415,8 @@ priv fn identity_json(caller: blod.Caller) -> str {
     match caller {
         .Anonymous => "null"
         .User(claims) => claims.clone()
-        .Admin(acting_as) => {
-            let .Some(text) = acting_as else { return "null" }
-            let v = blod.Val.parse(text) ?? return "null"
-            if v.field("tokenIdentifier") is .None {
-                v.set("tokenIdentifier", .Some(.Str("${blod.store.text_of(v, "issuer")}|${blod.store.text_of(v, "subject")}")))
-            }
-            v.json()
-        }
+        .Admin(acting_as) => match acting_as { .Some(json) => json.clone(), .None => "null" }
+        .Unknown(_) => "null"
     }
 }
 

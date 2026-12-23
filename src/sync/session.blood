@@ -8,13 +8,17 @@ namespace blod.sync
 pub struct Session {
     pub conn: u64
     pub dep: u64
-    admin_key: str
     /// Chosen by the client, so that it can come back after losing the connection.
     id: str
     /// Large transitions may be sent in pieces: older clients do not know how to join them.
     chunked: bool
     from: blod.Origin
     caller: blod.Caller
+    /// How long `caller` is that.
+    proof: Proof
+    /// Messages that came after a token which cannot be judged yet, and the one with the token.
+    held: Vec<str>
+    held_size: u64
     /// What the client has told us; `sent` is what we have told it.
     query_set: u64
     identity: u64
@@ -44,6 +48,21 @@ pub struct Session {
     full: bool
     spoke: u64
 }
+
+/// What makes the caller of a session who it is.
+enum Proof {
+    None
+    /// A token that is over at this time, in seconds since 1970.
+    Until { end: u64 }
+    /// An admin key that was good at this time by our clock. The secret behind it can change.
+    Key { key: str, seen: u64 }
+}
+
+/// How long an admin key is trusted without another look.
+const TRUST: u64 = 60_000_000_000
+/// What a session may send while its token is being judged.
+const MAX_HELD: u64 = 10_000
+const MAX_HELD_SIZE: u64 = 67_108_864
 
 /// The next picture.
 struct Step {
@@ -77,9 +96,9 @@ const MAX_UNWRITTEN: u64 = 1000
 const SILENCE: u64 = 15_000_000_000
 
 /// `id` is a random UUID, for clients that never say who they are.
-pub fn Session.new(conn: u64, dep: u64, admin_key: str, id: str, chunked: bool, from: blod.Origin) -> Session {
+pub fn Session.new(conn: u64, dep: u64, id: str, chunked: bool, from: blod.Origin) -> Session {
     Session {
-        conn, dep, admin_key: admin_key.clone(), id: id.clone(), chunked, from: from.clone(), caller: .Anonymous, query_set: 0, identity: 0
+        conn, dep, id: id.clone(), chunked, from: from.clone(), caller: .Anonymous, proof: .None, held: [], held_size: 0, query_set: 0, identity: 0
         sent: Version { query_set: 0, identity: 0, ts: 0 }, known: Map.new(), pending: [], queries: Map.new(), recast: false
         owed: false, fresh: false, floor: 0, stirred: false, step: .None, mutations: std.VecDeque.new(), current: .None, actions: 0
         skew: .None, full: false, spoke: 0
@@ -92,7 +111,7 @@ priv fn broken() -> End { End { text: "", code: 1011, reason: "InternalServerErr
 // ---- Turns ------------------------------------------------------------------------------------
 
 /// Handles everything waiting for the session on `conn`. Only one thread does so at a time.
-pub fn work(hub: blod.Hub, mut c: blod.store.Db, conn: u64) needs { blod.exec.Env } fails { blod.StoreError } {
+pub fn work(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, conn: u64) needs { blod.exec.Env } fails { blod.StoreError } {
     loop {
         let turn = hub.slots.with({ mut slots => take_turn(mut slots, conn) })
         let .Some(t) = move turn else { return }
@@ -101,7 +120,7 @@ pub fn work(hub: blod.Hub, mut c: blod.store.Db, conn: u64) needs { blod.exec.En
         let gone = false
         let lost: Option<blod.StoreError> = .None
         try {
-            for e in move events { if s.hear(hub, mut c, move e)? { gone = true } }
+            for e in move events { if s.hear(hub, mut k, mut c, move e)? { gone = true } }
             if !gone { s.advance(hub, mut c)? }
         } catch {
             End { text, code, reason } => {
@@ -197,9 +216,9 @@ fn Session.mutation_ended(mut s: Session, ts: Option<u64>) {
 }
 
 /// Takes in one event. True when the connection is gone.
-priv fn Session.hear(mut s: Session, hub: blod.Hub, mut c: blod.store.Db, move e: blod.Event) -> bool needs { blod.exec.Env } fails { End, blod.StoreError } {
+priv fn Session.hear(mut s: Session, hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, move e: blod.Event) -> bool needs { blod.exec.Env } fails { End, blod.StoreError } {
     match move e {
-        .Text(text) => s.on_message(hub, mut c, text)?
+        .Text(text) => s.on_message(hub, mut k, mut c, text)?
         .Binary => fail broken()
         .Gone => return true
         .Full => s.full = true
@@ -217,11 +236,16 @@ priv fn Session.hear(mut s: Session, hub: blod.Hub, mut c: blod.store.Db, move e
             s.owed = true
             s.fresh = true
         }
+        .Vouched => {
+            s.held_size = 0
+            for text in std.mem.replace(mut s.held, []) { s.on_message(hub, mut k, mut c, text)? }
+        }
     }
     false
 }
 
-priv fn Session.on_message(mut s: Session, hub: blod.Hub, mut c: blod.store.Db, text: str) needs { blod.exec.Env } fails { End, blod.StoreError } {
+priv fn Session.on_message(mut s: Session, hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, text: str) needs { blod.exec.Env } fails { End, blod.StoreError } {
+    if s.held.len() > 0 { return s.hold(text)? }
     let m = try { parse_message(text)? } catch { Nonsense { why } => fail refused("Received Invalid JSON on websocket: $why") }
     match m {
         .Event => ()
@@ -237,6 +261,7 @@ priv fn Session.on_message(mut s: Session, hub: blod.Hub, mut c: blod.store.Db, 
         .Modify { base, next, changes } => s.on_modify(base, next, changes)?
         .Mutation(ask) => {
             if s.mutations.len() >= MAX_MUTATIONS { fail End { text: "", code: 1013, reason: "TooManyConcurrentMutations" } }
+            s.still_good(mut c)?
             let call = s.call_of(ask, .Mutation)?
             call.once = "${s.id}:${ask.id}"
             s.mutations.push_back(Mutation { request_id: ask.id, call })
@@ -244,14 +269,23 @@ priv fn Session.on_message(mut s: Session, hub: blod.Hub, mut c: blod.store.Db, 
         }
         .Action(ask) => {
             if s.actions >= MAX_ACTIONS { fail End { text: "", code: 1013, reason: "TooManyInflightActionsForSingleClient" } }
+            s.still_good(mut c)?
             s.actions += 1
             let _ = hub.actions.send(.SessionAction { conn: s.conn, request_id: ask.id, call: s.call_of(ask, .Action)? })
         }
         .Authenticate { base, token } => {
             if base != s.identity { fail broken() }
-            let caller = try { caller_of(token, s.admin_key)? } catch { AuthFailure { why } => {
-                fail End { text: "{\"type\":\"AuthError\",\"error\":${quote(why)},\"baseVersion\":${s.sent.identity},\"authUpdateAttempted\":true}", code: 0, reason: "" }
-            } }
+            let found = try { s.caller_of(hub, mut k, mut c, token)? } catch {
+                blod.ApiError { status, code, message } => {
+                    // It is not the client's fault: it may try the same again.
+                    if status == 429 || status == 503 { fail End { text: "", code: 1013, reason: code } }
+                    if status == 500 { fail broken() }
+                    fail unauthenticated(message, s.sent.identity, true)
+                }
+                _ => ?
+            }
+            let .Some((caller, proof)) = found else { return s.hold(text)? }
+            s.proof = proof
             if caller != s.caller {
                 s.caller = caller
                 s.recast = true
@@ -291,28 +325,46 @@ priv fn Session.on_modify(mut s: Session, base: u64, next: u64, changes: [Change
     s.fresh = true
 }
 
-/// Who a token speaks for could not be found out.
-struct AuthFailure { why: str }
+priv fn unauthenticated(why: str, identity: u64, tried: bool) -> End {
+    End { text: "{\"type\":\"AuthError\",\"error\":${quote(why)},\"baseVersion\":$identity,\"authUpdateAttempted\":$tried}", code: 0, reason: "" }
+}
 
-priv fn caller_of(t: Token, admin_key: str) -> blod.Caller fails { AuthFailure } {
+/// Keeps a message until the token before it has been judged.
+priv fn Session.hold(mut s: Session, text: str) fails { End } {
+    s.held_size += text.len()
+    if s.held.len() >= MAX_HELD || s.held_size > MAX_HELD_SIZE { fail End { text: "", code: 1013, reason: "TooManyMessages" } }
+    s.held.push(text.clone())
+}
+
+/// Whom a token speaks for. `None` if that takes keys that are on their way.
+priv fn Session.caller_of(s: Session, hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, t: Token) -> Option<(blod.Caller, Proof)> needs { blod.exec.Env } fails { blod.ApiError, blod.StoreError } {
     match t {
-        .None => .Anonymous
+        .None => .Some((.Anonymous, .None))
         .Admin { value, acting_as } => {
-            if !std.crypto.ct_eq(value, admin_key) { fail AuthFailure { why: "The provided admin key was invalid for this instance" } }
-            .Admin(acting_as.clone())
+            blod.http.check_key_of(mut c, s.dep, value)?
+            .Some((.Admin(acting_as.clone()), .Key { key: value.clone(), seen: std.sys.Clock.now() }))
         }
-        .User(value) => fail AuthFailure { why: refuse_token(value) }
+        .User(jwt) => {
+            let .Some(v) = blod.auth.judge(hub, s.dep, blod.exec.auth_providers(mut k, mut c, s.dep)?, jwt, .Session(s.conn))? else { return .None }
+            .Some((.User(v.claims), .Until(v.until)))
+        }
     }
 }
 
-/// Why a user's token is refused while no auth provider can be configured.
-priv fn refuse_token(token: str) -> str {
-    let parts = token.split(".")
-    let none: Vec<u8> = []
-    let body = if parts.len() == 3 { std.enc.base64_decode_vec(parts[1], .UrlNoPad) ?? none } else { none }
-    let readable = (std.json.Value.parse(std.text.from_utf8_lossy(body)) ?? .Null).is_object()
-    if readable { "No auth provider found matching the given token (no providers configured). Check convex/auth.config.ts." } else {
-        "Could not parse JWT payload. Check that the token is a valid JWT format with three base64-encoded parts separated by dots."
+/// Ends the session if its caller is not that any more.
+priv fn Session.still_good(mut s: Session, mut c: blod.store.Db) needs { blod.exec.Env } fails { End, blod.StoreError } {
+    match s.proof {
+        .None => ()
+        .Until(end) => if blod.auth.wall() >= end { fail unauthenticated("Convex token identity expired", s.sent.identity, false) }
+        .Key { key, seen } => {
+            let now = std.sys.Clock.now()
+            if now < seen + TRUST { return }
+            try { blod.http.check_key_of(mut c, s.dep, key)? } catch {
+                blod.ApiError { message, .. } => fail unauthenticated(message, s.sent.identity, true)
+                _ => ?
+            }
+            s.proof = .Key { key: key.clone(), seen: now }
+        }
     }
 }
 
@@ -358,7 +410,7 @@ priv fn Session.insist(mut s: Session, hub: blod.Hub, q: u64, me: str, to: u64) 
 // ---- Steps ------------------------------------------------------------------------------------
 
 /// Goes as far as possible without waiting.
-priv fn Session.advance(mut s: Session, hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn Session.advance(mut s: Session, hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } fails { End, blod.StoreError } {
     loop {
         if s.step is .None {
             if s.full || !(s.owed || s.stirred) { return }
@@ -375,7 +427,8 @@ priv fn Session.advance(mut s: Session, hub: blod.Hub, mut c: blod.store.Db) nee
     }
 }
 
-priv fn Session.begin(mut s: Session, hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn Session.begin(mut s: Session, hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } fails { End, blod.StoreError } {
+    s.still_good(mut c)?
     if s.fresh { catch_up(hub, mut c, s.dep)? }
     let me = who_is(s.caller)
     let now = std.sys.Clock.now()

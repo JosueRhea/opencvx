@@ -6,7 +6,6 @@ namespace blod.http
 pub struct HttpCall {
     pub conn: u64
     pub request_id: str
-    /// Somebody with a bad token is nobody in particular.
     pub caller: blod.Caller
     pub method: str
     /// The whole URL as the client sees it.
@@ -19,9 +18,19 @@ pub struct HttpCall {
 
 /// Runs the HTTP action a request is for. It answers by itself.
 priv fn run_action(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let t: Token = try { token_of(r)? } catch { blod.ApiError { .. } => .None }
+    let refused: Option<str> = .None
+    let t: Token = try { token_of(r)? } catch { blod.ApiError { message, .. } => {
+        refused = .Some(message)
+        .None
+    } }
     let d = f.find(hub, mut c, r, .None)?
-    let caller: blod.Caller = try { caller_of(d, t)? } catch { blod.ApiError { .. } => .Anonymous }
+    let caller: blod.Caller = if refused is .Some(why) { .Unknown(why.clone()) } else { try { caller_of(hub, mut k, mut c, d, r, t)? } catch {
+        blod.ApiError { status, code, message } => {
+            if status == ASIDE { fail blod.ApiError { status, code, message } }
+            .Unknown(message)
+        }
+        _ => ?
+    } }
     let url = url_of(r, hub.config.port) ?? fail internal()
     match r.fault {
         .TooLarge => fail blod.ApiError { status: 413, code: "RequestTooLarge", message: "The request body is too large (maximum: $MAX_SITE bytes)" }

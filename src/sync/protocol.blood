@@ -119,8 +119,8 @@ priv fn token(v: std.json.Value) -> Token fails { Nonsense } {
     let .Some(a) = v.get_view(key) else { return .Admin { value, acting_as: .None } }
     if a.is_null() { return .Admin { value, acting_as: .None } }
     let named = a.get_view("tokenIdentifier") is .Some(_) || (a.get_view("issuer") is .Some(_) && a.get_view("subject") is .Some(_))
-    if !named { fail Nonsense { why: "Either \"tokenIdentifier\" or \"issuer\" and \"subject\" must be set" } }
-    .Admin { value, acting_as: .Some(a.encode()) }
+    let .Some(who) = blod.auth.assumed(a.encode()) else { fail Nonsense { why: if named { "invalid identity" } else { "Either \"tokenIdentifier\" or \"issuer\" and \"subject\" must be set" } } }
+    .Admin { value, acting_as: .Some(who) }
 }
 
 /// The tag `key` of `v`, which must be one of `names`.

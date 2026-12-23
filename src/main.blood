@@ -1,7 +1,8 @@
-/// `blod serve` runs a node; `blod deployment create NAME` prints a new deployment's admin key.
+/// `blod serve` runs a node; `blod deployment create NAME` prints a new deployment's admin key, and
+/// `rotate-key` gives it another one.
 namespace blod
 
-const USAGE: str = "usage: blod serve [--db URL] [--port N] [--site-port N] [--site-url URL] [--workers N] [--deployment NAME] [--domain DOMAIN]\n       blod deployment create NAME [--db URL]\n"
+const USAGE: str = "usage: blod serve [--db URL] [--port N] [--site-port N] [--site-url URL] [--workers N] [--deployment NAME] [--domain DOMAIN]\n       blod deployment create NAME [--db URL]\n       blod deployment rotate-key NAME [--db URL]\n"
 
 /// The value after `--name`.
 priv fn option(name: str, otherwise: str) -> str needs { std.sys.Env } {
@@ -30,9 +31,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns
                 }
                 provide { std.tasks.PoolTasks, std.os.Libc } { serve(move config)? }
                 0
-            } else if verb == "deployment" && (std.sys.Env.arg(1) ?? "") == "create" {
+            } else if verb == "deployment" && ((std.sys.Env.arg(1) ?? "") == "create" || (std.sys.Env.arg(1) ?? "") == "rotate-key") {
                 let c = blod.store.connect(db)?
-                let r = create(mut c, std.sys.Env.arg(2) ?? "")
+                let name = std.sys.Env.arg(2) ?? ""
+                let r = if (std.sys.Env.arg(1) ?? "") == "create" { create(mut c, name) } else { rotate(mut c, name) }
                 c.close()
                 std.sys.Stdio.write_out("${r?}\n")?
                 0
@@ -55,6 +57,17 @@ priv fn create(mut c: blod.store.Db, name: str) -> Result<str, StoreError> needs
     } catch { e => .Err(e) }
 }
 
+/// Gives a deployment a new secret. The old keys, and the tokens that its functions have signed, are
+/// refused as soon as every node has looked again: after five seconds, and in open sessions after a minute.
+priv fn rotate(mut c: blod.store.Db, name: str) -> Result<str, StoreError> needs { blod.exec.Env } {
+    try {
+        let secret = std.sys.Random.bytes(32) ?? fail StoreError { why: "no entropy", unknown: false }
+        if !blod.store.set_secret(mut c, name, secret)? { fail StoreError { why: "there is no deployment '$name'", unknown: false } }
+        let .Some(d) = blod.store.deployment(mut c, name)? else { fail StoreError { why: "there is no deployment '$name'", unknown: false } }
+        .Ok(blod.http.admin_key(d))
+    } catch { e => .Err(e) }
+}
+
 /// Runs a node until its sockets fail.
 priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tasks.Tasks, std.os.Libc } fails { StoreError, std.sys.IoError } {
     let c = blod.store.connect(config.db)?
@@ -67,7 +80,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
     let waker = blod.net.waker(mut poll)?
     let hub = Hub {
         jobs: std.sync.Channel.unbounded<Job>(), actions: std.sync.Channel.unbounded<Job>(), transfers: std.sync.Channel.unbounded<Job>(), outs: std.sync.Channel.unbounded<blod.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<blod.exec.Acts>(blod.exec.Acts.new()), node: blod.store.Node.new(), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), held: std.sync.Mutex.new<blod.sched.Held>(blod.sched.Held.new())
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<blod.exec.Acts>(blod.exec.Acts.new()), node: blod.store.Node.new(), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), held: std.sync.Mutex.new<blod.sched.Held>(blod.sched.Held.new()), keys: std.sync.Mutex.new<blod.auth.Keys>(blod.auth.Keys.new())
     }
     let arrived = std.sync.Channel.unbounded<blod.net.In>()
     std.sys.Stdio.eprintln("blod: listening on ${hub.config.port} and ${hub.config.site_port}")
@@ -83,6 +96,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
         tasks.push_linear(fork { watch(hub) })
         tasks.push_linear(fork { background(hub) })
         tasks.push_linear(fork { seek(hub) })
+        tasks.push_linear(fork { blod.auth.keep(hub) })
         failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows)?; .None } catch { e => .Some(e) }
         hub.jobs.close()
         hub.actions.close()
@@ -172,7 +186,7 @@ priv fn work(hub: Hub, jobs: std.sync.Channel<Job>) needs { blod.exec.Env, std.s
                     .Session { conn, request_id } => blod.sync.acted(hub, conn, request_id, outcome)
                     _ => ()
                 }
-                .Session(conn) => blod.sync.work(hub, mut c, conn)?
+                .Session(conn) => blod.sync.work(hub, mut k, mut c, conn)?
                 .SessionAction { conn, request_id, call } => blod.exec.act(hub, mut k, mut c, call, .Session { conn, request_id })?
                 .SessionMutation { conn, request_id, call } => blod.sync.run_mutation(hub, mut k, mut c, conn, request_id, call)?
                 .Due(claim) => blod.sched.work(hub, mut k, mut c, claim)
