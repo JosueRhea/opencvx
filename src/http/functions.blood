@@ -12,6 +12,8 @@ enum Format {
     Export
 }
 
+priv fn Format.number(f: Format) -> u64 { match f { .Clean => 0, .Encoded => 1, .Export => 2 } }
+
 /// `otherwise` is for requests that name none.
 priv fn format_of(name: Option<str>, otherwise: Format) -> Format fails { blod.ApiError } {
     let .Some(n) = name else { return otherwise }
@@ -88,11 +90,13 @@ priv fn push_outcome(mut out: std.bytes.Bytes, o: blod.Outcome, f: Format) {
     out.push_byte('}')
 }
 
-priv fn outcome_answer(o: blod.Outcome, f: Format) -> Answer {
+priv fn outcome_text(o: blod.Outcome, f: Format) -> str {
     let out = std.bytes.Bytes.new()
     push_outcome(mut out, o, f)
-    json_text(out.into_str_lossy())
+    out.into_str_lossy()
 }
+
+priv fn outcome_answer(o: blod.Outcome, f: Format) -> Answer { json_text(outcome_text(o, f)) }
 
 priv fn new_request_id() -> str needs { std.sys.Random } { std.enc.hex_str(std.sys.Random.bytes(8) ?? [0u8, 0, 0, 0, 0, 0, 0, 0]) }
 
@@ -152,13 +156,29 @@ priv fn call_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
         if internal { fail internal_error("there are no system actions, so none is called $path") }
         fail blod.ApiError { status: 403, code: "SystemIdentityRequired", message: "You don't have permission to perform this operation." }
     }
-    let w = Wish { path, args: text_at(got, 1), component: "", kind, internal, from: origin_of(r) }
+    let w = Wish { path: path.clone(), args: text_at(got, 1), component: "", kind, internal, from: origin_of(r) }
     if done is .Some(o) { return .Some(outcome_answer(o, format)) }
     if kind is .Action {
         match wished(mut k, mut c, d, who, w)? {
             .Ok(call) => {
                 blod.exec.act(hub, mut k, mut c, call, .Http(r.clone()))?
                 return .None
+            }
+            .Err(o) => return .Some(outcome_answer(o, format))
+        }
+    }
+    // What `_system/` functions tell is not all in the log.
+    if kind is .Query && !timed && !path.starts_with("_system/") {
+        match wished(mut k, mut c, d, who, w)? {
+            .Ok(call) => {
+                match blod.sync.query(hub, mut k, mut c, call, r.at, format.number())? {
+                    .Written(text) => return .Some(json_text(text.clone()))
+                    .Fresh { outcome, kept } => {
+                        let text = outcome_text(outcome, format)
+                        if kept is .Some(x) { blod.sync.keep(hub, x, format.number(), text) }
+                        return .Some(json_text(text))
+                    }
+                }
             }
             .Err(o) => return .Some(outcome_answer(o, format))
         }

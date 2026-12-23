@@ -39,6 +39,8 @@ struct Entry {
     bare: bool
     /// Tells apart the answers it has had.
     stamp: u64
+    /// `answer` as HTTP clients get it, by format, once somebody has asked for it again.
+    texts: Map<u64, str>
     /// `answer` is right for snapshots from `at` until before `until`, or until further notice.
     at: u64
     until: Option<u64>
@@ -53,6 +55,10 @@ struct Entry {
 struct Commit { ts: u64, keys: Vec<u8> }
 
 struct Dep {
+    /// When the metadata changed last, as of `through`.
+    meta_ts: u64
+    /// Every commit that had happened by then is in `through`. By this machine's clock.
+    checked: u64
     /// All commits after `from` and up to `through` are in `log`.
     from: u64
     through: u64
@@ -63,6 +69,8 @@ struct Dep {
     entries: Map<u64, Entry>
     names: Map<str, u64>
     index: Index
+    /// How many times something is watched.
+    watches: u64
     used: u64
 }
 
@@ -177,16 +185,23 @@ pub fn Live.through(l: Live, dep: u64) -> Option<u64> {
     match l.deps.get_view(dep) { .Some(d) => .Some(d.through), .None => .None }
 }
 
+/// Whether every commit that had happened at `since`, by this machine's clock, is known here.
+pub fn Live.knows(l: Live, dep: u64, since: u64) -> bool { match l.deps.get_view(dep) { .Some(d) => d.checked >= since, .None => false } }
+
+/// Notes that everything is known that had happened at `began`.
+pub fn Live.has_checked(mut l: Live, dep: u64, began: u64) { let _ = l.deps.modify(dep, { mut d => d.checked = std.num.max(d.checked, began) }) }
+
 /// Starts to follow a deployment whose newest commit is `last`. When the log could not be read up to
 /// there, this is also how to go on: every result may then be wrong.
-pub fn Live.skip_to(mut l: Live, dep: u64, last: u64, now: u64) -> Todo {
+pub fn Live.skip_to(mut l: Live, dep: u64, last: u64, meta_ts: u64, now: u64) -> Todo {
     let todo = nothing()
     let held = l.deps.remove(dep)
-    let d = held ?? Dep { from: last, through: last, log: std.VecDeque.new(), log_bytes: 0, once: Map.new(), entries: Map.new(), names: Map.new(), index: Index.new(), used: now }
+    let d = held ?? Dep { meta_ts, checked: 0, from: last, through: last, log: std.VecDeque.new(), log_bytes: 0, once: Map.new(), entries: Map.new(), names: Map.new(), index: Index.new(), watches: 0, used: now }
     if last > d.through {
         let gap = d.through + 1
         d.from = last
         d.through = last
+        d.meta_ts = meta_ts
         d.log.clear()
         d.log_bytes = 0
         d.once.clear()
@@ -213,7 +228,7 @@ pub fn Live.absorb(mut l: Live, dep: u64, commits: [(u64, Vec<u8>)]) -> Todo {
             d.spoil(id, ts)
             spoiled.insert(id, true)
         }
-        d.note_once(keys, ts)
+        let _ = each_key(keys, { ix, key => if ix == blod.store.IX_ONCE { d.once.insert(hex(key), ts) } else if ix == blod.store.IX_META { d.meta_ts = ts } })
         d.log_bytes += keys.len() + 64
         d.log.push_back(Commit { ts, keys: keys.clone() })
     }
@@ -226,10 +241,6 @@ pub fn Live.absorb(mut l: Live, dep: u64, commits: [(u64, Vec<u8>)]) -> Todo {
     d.refresh_all(spoiled.keys(), mut l.next, dep, mut todo)
     l.deps.insert(dep, move d)
     todo
-}
-
-priv fn Dep.note_once(mut d: Dep, keys: [u8], ts: u64) {
-    let _ = each_key(keys, { ix, key => if ix == blod.store.IX_ONCE { d.once.insert(hex(key), ts) } })
 }
 
 priv fn Dep.forget_once(mut d: Dep, keys: [u8], ts: u64) {
@@ -295,17 +306,20 @@ pub fn Live.once_by(l: Live, dep: u64, once: blod.DocId, since: u64, to: u64) ->
     if since < d.from { .None } else { .Some(false) }
 }
 
-/// The deployments to follow. Those that nobody asks about any more are dropped first.
+/// The deployments to follow: those in which something is watched. For the others the log is read when
+/// somebody asks. Those that nobody asks about any more are dropped first.
 pub fn Live.followed(mut l: Live, now: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
     for dep in l.deps.keys() {
-        let rests = match l.deps.get_view(dep) { .Some(d) => d.used + MAX_REST < now && !d.watched(), .None => false }
+        let rests = match l.deps.get_view(dep) { .Some(d) => d.used + MAX_REST < now && d.watches == 0 && !d.running(), .None => false }
         if rests { let _ = l.deps.remove(dep) }
+        if (match l.deps.get_view(dep) { .Some(d) => d.watches > 0, .None => false }) { out.push(dep) }
     }
-    l.deps.keys()
+    out
 }
 
-priv fn Dep.watched(d: Dep) -> bool {
-    for e in d.entries.values_view() { if e.watchers.len() > 0 || e.runs.len() > 0 { return true } }
+priv fn Dep.running(d: Dep) -> bool {
+    for e in d.entries.values_view() { if e.runs.len() > 0 { return true } }
     false
 }
 
@@ -318,6 +332,7 @@ pub fn Live.watch(mut l: Live, conn: u64, call: blod.Call, who: str, now: u64) -
     d.used = now
     let id = d.entry_for(call, who, now, mut l.next)
     let _ = d.entries.modify(id, { mut e => e.watchers.insert(conn, (e.watchers.get_cloned(conn) ?? 0) + 1) })
+    d.watches += 1
     l.deps.insert(call.dep, move d)
     id
 }
@@ -344,7 +359,7 @@ priv fn Dep.entry_for(mut d: Dep, call: blod.Call, who: str, now: u64, mut next:
     next += 1
     d.names.insert(own.clone(), id)
     d.entries.insert(id, Entry {
-        call: call.clone(), who: who.clone(), names: [own], once_only: [], watchers: Map.new(), answer: .None, bare: false, stamp: 0, at: 0, until: .None, ranges: [], timed: .None, runs: [], idle: 0
+        call: call.clone(), who: who.clone(), names: [own], once_only: [], watchers: Map.new(), answer: .None, bare: false, stamp: 0, texts: Map.new(), at: 0, until: .None, ranges: [], timed: .None, runs: [], idle: 0
     })
     id
 }
@@ -353,10 +368,13 @@ priv fn Dep.entry_for(mut d: Dep, call: blod.Call, who: str, now: u64, mut next:
 pub fn Live.unwatch(mut l: Live, dep: u64, conn: u64, id: u64) {
     let held = l.deps.remove(dep)
     let .Some(d) = held else { return }
+    let was = false
     let _ = d.entries.modify(id, { mut e => {
         let n = e.watchers.get_cloned(conn) ?? 0
+        was = n > 0
         if n > 1 { e.watchers.insert(conn, n - 1) } else { let _ = e.watchers.remove(conn) }
     } })
+    if was { d.watches = d.watches.saturating_sub(1) }
     l.settle(mut d, dep, id)
     l.deps.insert(dep, move d)
 }
@@ -556,6 +574,7 @@ pub fn Live.finish(mut l: Live, j: Job, f: Finished) -> Todo {
             d.install(mut e, j.entry, f)
             e.bare = false
             e.stamp = l.next
+            e.texts.clear()
             l.next += 1
             let bytes = f.answer.body.len() + 1024
             l.held.push_back(Held { dep: j.dep, entry: j.entry, stamp: e.stamp, bytes })
@@ -581,6 +600,7 @@ fn Live.shed(mut l: Live, most: u64) {
 }
 
 priv fn Entry.strip(mut e: Entry) {
+    e.texts.clear()
     let held = std.mem.replace(mut e.answer, .None)
     if move held is .Some(a) {
         a.body = ""
@@ -657,31 +677,56 @@ priv fn Entry.give_up(mut e: Entry, run: u64) -> Vec<u64> {
     e.watchers.keys()
 }
 
+/// Which result an answer is.
+@derive(Copy)
+pub struct Kept { dep: u64, entry: u64, stamp: u64 }
+
 /// What is known about a query that is asked for once.
 pub enum Lookup {
-    Known { answer: Answer, at: u64 }
-    /// The caller must run it and then call `finish` or `give_up`.
-    Run { job: Job, at: u64 }
+    Known { answer: Answer, at: u64, kept: Kept }
+    /// It has been written in this format before.
+    Written(str)
+    /// The caller must run it and then call `finish` or `give_up`. The metadata changed last at `meta_ts`.
+    Run { job: Job, at: u64, meta_ts: u64 }
     /// The deployment is not followed.
     Strange
 }
 
-/// Looks for the present result of `call` without watching it.
-pub fn Live.look(mut l: Live, call: blod.Call, who: str, now: u64) -> Lookup {
+/// Keeps the text of a result for the next one who asks for it in the same format.
+pub fn Live.keep_text(mut l: Live, k: Kept, form: u64, text: str) {
+    let bytes = text.len()
+    let kept = false
+    let _ = l.deps.modify(k.dep, { mut d => { let _ = d.entries.modify(k.entry, { mut e => if e.stamp == k.stamp && !e.bare && !e.texts.contains(form) {
+        e.texts.insert(form, text.clone())
+        kept = true
+    } }) } })
+    if !kept { return }
+    l.held.push_back(Held { dep: k.dep, entry: k.entry, stamp: k.stamp, bytes })
+    l.held_bytes += bytes
+    l.shed(MAX_HELD_BYTES)
+}
+
+/// Looks for the present result of `call` without watching it, if possible as text in the format `form`.
+pub fn Live.look(mut l: Live, call: blod.Call, who: str, form: u64, now: u64) -> Lookup {
     let held = l.deps.remove(call.dep)
     let .Some(d) = held else { return .Strange }
     d.used = now
     let id = d.entry_for(call, who, now, mut l.next)
     let at = d.through
+    let meta_ts = d.meta_ts
     let out: Lookup = .Strange
     let run = l.next
     l.next += 1
     let _ = d.entries.modify(id, { mut e => {
         // A failure may have been bad luck, such as running out of time, so asking again tries again.
         let good = match e.answer { .Some(a) => a.ok && !e.bare, .None => false }
-        if good && e.right_at(at) { if e.answer is .Some(a) { out = .Known { answer: a.clone(), at } } } else {
+        if good && e.right_at(at) {
+            if e.texts.get_cloned(form) is .Some(text) { out = .Written(text) } else if e.answer is .Some(a) {
+                out = .Known { answer: a.clone(), at, kept: Kept { dep: call.dep, entry: id, stamp: e.stamp } }
+            }
+        } else {
             e.runs.push(Run { id: run, at, started: true, waiters: [], refresh: false })
-            out = .Run { job: Job { dep: call.dep, entry: id, run }, at }
+            out = .Run { job: Job { dep: call.dep, entry: id, run }, at, meta_ts }
         }
     } })
     l.deps.insert(call.dep, move d)

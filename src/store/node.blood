@@ -264,7 +264,7 @@ pub fn follow(mut c: Db, deps: [u64]) -> Vec<(u64, u64)> needs { Io } fails { bl
 /// Reads what is new in the log after `after`, and remembers it. False when it did not reach the end.
 priv fn read_log(mut c: Db, dep: u64, after: u64) -> bool needs { Io } fails { blod.StoreError } {
     let from = known_to(c.node, dep, after)
-    let r = query(mut c, "SELECT c.ts, c.keys, d.last_ts, coalesce((SELECT body::bigint FROM docs WHERE dep = $$1 AND tbl = 2 AND ts = 0), 0) FROM deployments d LEFT JOIN LATERAL ($LOG_AFTER) c ON true WHERE d.id = $$1 ORDER BY c.ts", [int(dep), int(from), int(MAX_LOG_ROWS)])?
+    let r = query(mut c, "SELECT c.ts, c.keys, d.last_ts, coalesce((SELECT body::bigint FROM docs WHERE dep = $$1 AND tbl = 2 AND id = decode(repeat('00', 16), 'hex') AND ts = 0), 0) FROM deployments d LEFT JOIN LATERAL ($LOG_AFTER) c ON true WHERE d.id = $$1 ORDER BY c.ts", [int(dep), int(from), int(MAX_LOG_ROWS)])?
     if r.rows.len() == 0 { fail blod.StoreError { why: "no such deployment", unknown: false } }
     let last = num(r, 0, 2)
     if from < num(r, 0, 3) { return false }

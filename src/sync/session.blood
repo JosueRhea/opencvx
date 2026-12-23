@@ -501,28 +501,48 @@ priv fn finished_run(o: blod.Outcome, at: u64, who: str) -> Finished needs { std
     Finished { at, answer: answer_of(o, who), ranges: merge(o.reads), timed: if o.saw_time { .Some(std.sys.Clock.now()) } else { .None } }
 }
 
-/// The result of a query as of now, for a caller that asks once: from memory if it is still right.
-/// Returns the snapshot too.
-pub fn query(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, call: blod.Call) -> (Answer, u64) needs { blod.exec.Env } fails { blod.StoreError } {
+pub enum Asked {
+    /// The text that was kept for this format.
+    Written(str)
+    /// The caller writes it. With `kept`, `keep` takes the text for the next one.
+    Fresh { outcome: blod.Outcome, kept: Option<Kept> }
+}
+
+/// Keeps what a caller made of a result in the format `form`.
+pub fn keep(hub: blod.Hub, k: Kept, form: u64, text: str) { hub.live.with({ mut l => l.keep_text(k, form, text) }) }
+
+/// The result of a query for a caller that asks once, at `since`: from memory if it is still right. It
+/// sees every commit that happened before `since`, on any node.
+pub fn query(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, call: blod.Call, since: u64, form: u64) -> Asked needs { blod.exec.Env } fails { blod.StoreError } {
     let who = who_is(call.caller)
     loop {
-        catch_up(hub, mut c, call.dep)?
+        if !hub.live.with({ mut l => l.knows(call.dep, since) }) { catch_up(hub, mut c, call.dep)? }
         let now = std.sys.Clock.now()
-        match hub.live.with({ mut l => l.look(call, who, now) }) {
-            .Known { answer, at } => return (answer.clone(), at)
-            .Strange => ()
-            .Run { job, at } => {
-                let o = try { blod.exec.run(mut k, mut c, call, .Some(at))? } catch { e => {
+        match hub.live.with({ mut l => l.look(call, who, form, now) }) {
+            .Written(text) => return .Written(text.clone())
+            .Known { answer, at, kept } => return .Fresh { outcome: outcome_of(answer, at)?, kept: .Some(kept) }
+            // Another thread has just stopped following it.
+            .Strange => catch_up(hub, mut c, call.dep)?
+            .Run { job, at, meta_ts } => {
+                let o = try { blod.exec.run_at(mut k, mut c, call, at, meta_ts)? } catch { e => {
                     let _ = hub.live.with({ mut l => l.give_up(job) })
                     fail e
                 } }
                 let f = finished_run(o, at, who)
-                let answer = f.answer.clone()
                 perform(hub, hub.live.with({ mut l => l.finish(job, f) }))
-                return (answer, at)
+                return .Fresh { outcome: o, kept: .None }
             }
         }
     }
+}
+
+/// What a successful run said, read back from what is kept of it.
+priv fn outcome_of(a: Answer, at: u64) -> blod.Outcome fails { blod.StoreError } {
+    let whole = blod.Val.parse("{${a.body}}") ?? fail blod.StoreError { why: "a kept result cannot be read", unknown: false }
+    let logs: Vec<str> = []
+    if whole.field("logLines") is .Some(.List(lines)) { for x in lines { if x is .Str(s) { logs.push(s.clone()) } } }
+    let value: blod.Val = match whole.field("value") { .Some(v) => v.to_owned(), .None => .Null }
+    blod.Outcome { result: .Ok(value), logs, ts: at, reads: [], journal: .None }
 }
 
 priv fn perform(hub: blod.Hub, todo: Todo) {
@@ -543,14 +563,25 @@ priv fn news(mut c: blod.store.Db, dep: u64, after: u64) -> Option<Vec<(u64, Vec
 
 /// Makes this node know every commit of `dep` that has happened so far, on any node.
 pub fn catch_up(hub: blod.Hub, mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+    let began = std.sys.Clock.now()
     let known = hub.live.with({ mut l => l.through(dep) })
     if known is .Some(after) && news(mut c, dep, after)? is .Some(commits) {
-        if commits.len() > 0 { perform(hub, hub.live.with({ mut l => l.absorb(dep, commits) })) }
+        let todo = hub.live.with({ mut l => {
+            let todo = if commits.len() > 0 { l.absorb(dep, commits) } else { nothing() }
+            l.has_checked(dep, began)
+            todo
+        } })
+        perform(hub, todo)
         return
     }
-    let last = blod.store.latest(mut c, dep)?.0
+    let (last, meta_ts) = blod.store.latest(mut c, dep)?
     let now = std.sys.Clock.now()
-    perform(hub, hub.live.with({ mut l => l.skip_to(dep, last, now) }))
+    let todo = hub.live.with({ mut l => {
+        let todo = l.skip_to(dep, last, meta_ts, now)
+        l.has_checked(dep, began)
+        todo
+    } })
+    perform(hub, todo)
 }
 
 /// Looks for commits to every deployment that is being watched here.

@@ -458,15 +458,26 @@ priv fn with_request_id(asked: blod.Call) -> blod.Call needs { std.sys.Random } 
 
 pub fn run(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, at: Option<u64>) -> blod.Outcome needs { Env } fails { blod.StoreError } {
     let call = with_request_id(asked)?
-    let s = if call.kind is .Action { Settled { ran: action(mut k, mut c, call, 0)?, ts: blod.store.latest(mut c, call.dep)?.0 } } else { settle(mut k, mut c, call, at)? }
+    let s = if call.kind is .Action { Settled { ran: action(mut k, mut c, call, 0)?, ts: blod.store.latest(mut c, call.dep)?.0 } } else { settle(mut k, mut c, call, at, .None)? }
     s.outcome(call)
 }
 
-priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<u64>) -> Settled needs { Env } fails { blod.StoreError } {
+/// Runs a query at `at` for a caller that knows when the metadata changed last, as of `at` or later.
+pub fn run_at(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, at: u64, meta_ts: u64) -> blod.Outcome needs { Env } fails { blod.StoreError } {
+    let call = with_request_id(asked)?
+    settle(mut k, mut c, call, .Some(at), .Some(meta_ts))?.outcome(call)
+}
+
+priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<u64>, known: Option<u64>) -> Settled needs { Env } fails { blod.StoreError } {
     let tries = 0u64
     loop {
-        let (last, meta_ts) = blod.store.latest(mut c, call.dep)?
-        let begin = at ?? last
+        let (begin, meta_ts) = match (at, known) {
+            (.Some(ts), .Some(changed)) => (ts, changed)
+            _ => {
+                let (last, changed) = blod.store.latest(mut c, call.dep)?
+                (at ?? last, changed)
+            }
+        }
         load_meta(mut k, mut c, call.dep, begin, meta_ts)?
         let .Some(meta) = k.metas.get_view(call.dep) else { fail vanished() }
         let now = wall_ms()

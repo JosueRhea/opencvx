@@ -44,6 +44,8 @@ pub struct Request {
     pub expects: bool
     /// The address at the other end of the connection.
     pub peer: str = ""
+    /// When all of it was here, by this machine's clock. What was committed before that it must see.
+    pub at: u64 = 0
 }
 
 pub fn Request.header(r: Request, name: str) -> Option<view str> {

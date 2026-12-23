@@ -357,7 +357,7 @@ priv fn tell_locked(mut all: Map<u64, Flow>, id: u64, news: News) -> bool {
 }
 
 /// Reads once and deals with what came.
-priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Net } {
+priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Clock, std.sys.Net } {
     if !c.reading { return }
     scratch.clear()
     let f = std.os.from_raw(c.fd)
@@ -399,7 +399,7 @@ priv fn broken(mut c: Conn, flows: std.sync.Mutex<Map<u64, Flow>>) {
 }
 
 /// Passes on everything complete in `input`, and keeps what has to wait.
-priv fn take(mut c: Conn, input: [u8], mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) {
+priv fn take(mut c: Conn, input: [u8], mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Clock } {
     let at = 0u64
     while c.ending == .No {
         if c.ws {
@@ -433,7 +433,7 @@ priv fn take(mut c: Conn, input: [u8], mut room: Room, into: std.sync.Channel<In
     }
 }
 
-priv fn begin(mut c: Conn, move request: Request, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) {
+priv fn begin(mut c: Conn, move request: Request, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Clock } {
     let r = move request
     r.conn = c.id
     r.peer = c.peer.clone()
@@ -463,11 +463,12 @@ priv fn begin(mut c: Conn, move request: Request, mut room: Room, into: std.sync
         c.paused = false
         flows.with({ mut all => all.insert(c.id, Flow.new()) })
     }
+    r.at = std.sys.Clock.now()
     let _ = into.send(.Http(r))
 }
 
 /// Gives the current request to the workers.
-priv fn hand_over(mut c: Conn, fault: Fault, into: std.sync.Channel<In>) {
+priv fn hand_over(mut c: Conn, fault: Fault, into: std.sync.Channel<In>) needs { std.sys.Clock } {
     let held = std.mem.replace(mut c.request, .None)
     if move held is .Some(r) {
         r.fault = fault
@@ -476,11 +477,12 @@ priv fn hand_over(mut c: Conn, fault: Fault, into: std.sync.Channel<In>) {
             c.plan = .Skip
         }
         r.body = std.mem.replace(mut c.body, [])
+        r.at = std.sys.Clock.now()
         let _ = into.send(.Http(r))
     }
 }
 
-priv fn on_body(mut c: Conn, piece: [u8], mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) {
+priv fn on_body(mut c: Conn, piece: [u8], mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Clock } {
     c.since = room.now
     c.got += piece.len()
     match c.plan {
@@ -540,7 +542,7 @@ priv fn missed(id: u64, o: Out, into: std.sync.Channel<In>, flows: std.sync.Mute
 priv fn drop_flow(flows: std.sync.Mutex<Map<u64, Flow>>, id: u64) { flows.with({ mut all => { let _ = all.remove(id) } }) }
 
 /// Queues one answer.
-priv fn send(mut c: Conn, move o: Out, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) {
+priv fn send(mut c: Conn, move o: Out, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Clock } {
     match move o {
         .Reply { head, body, .. } => {
             if !c.busy { return }
@@ -613,7 +615,7 @@ priv fn send(mut c: Conn, move o: Out, mut room: Room, into: std.sync.Channel<In
 }
 
 /// The response is complete. The connection carries the next request, or ends.
-priv fn finish(mut c: Conn, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) {
+priv fn finish(mut c: Conn, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Clock } {
     if c.flow { drop_flow(flows, c.id) }
     c.flow = false
     c.paused = false
