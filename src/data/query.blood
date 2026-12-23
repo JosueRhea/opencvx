@@ -287,7 +287,20 @@ priv fn no_index(tx: Tx, meta: blod.store.Meta, table: str, name: str) -> blod.U
         if blod.store.text_of(x, "state") == "backfilling" { return refuse("Index $full is currently backfilling and not available to query yet.") }
         if blod.store.flag_of(x, "staged") { return refuse("Index $full is currently staged and not available to query until it is enabled.") }
     }
+    if in_schema(meta, tx.component, table, name) { return refuse("Index $full is not a database index") }
     refuse("Index $full not found.")
+}
+
+/// Whether the schema has a text or vector index of that name.
+priv fn in_schema(meta: blod.store.Meta, component: str, table: str, name: str) -> bool {
+    let .Some(c) = meta.raw_component(component) else { return false }
+    let .Some(schema) = c.field("schema") else { return false }
+    for t in list_in(schema, "tables") {
+        if blod.store.text_of(t, "tableName") != table { continue }
+        for x in list_in(t, "searchIndexes") { if blod.store.text_of(x, "indexDescriptor") == name { return true } }
+        for x in list_in(t, "vectorIndexes") { if blod.store.text_of(x, "indexDescriptor") == name { return true } }
+    }
+    false
 }
 
 /// The next row of the index range itself, before any filter. `hint` is how many the caller wants.

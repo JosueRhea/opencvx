@@ -3,7 +3,7 @@
 namespace blod.data
 
 /// Why a value does not fit. `path` grows on the way out, so that a value that fits costs nothing.
-priv struct Unfit {
+struct Unfit {
     head: str
     path: str
     /// What follows on lines of its own. Without it, the path directly follows `head`.
