@@ -15,7 +15,7 @@ priv fn option(name: str, otherwise: str) -> str needs { std.sys.Env } {
     otherwise.clone()
 }
 
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots } {
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Signals } {
     let db = option("--db", std.sys.Env.var("BLOD_DB") ?? "postgres://blod@127.0.0.1:54329/postgres")
     let verb = std.sys.Env.arg(0) ?? ""
     provide { blod.exec.Jsx } {
@@ -56,19 +56,42 @@ priv fn create(mut c: blod.store.Db, name: str) -> Result<str, StoreError> needs
     } catch { e => .Err(e) }
 }
 
-/// Runs a node until its sockets fail.
-priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tasks.Tasks } fails { StoreError, std.sys.IoError } {
-    let c = blod.store.connect(config.db)?
-    let ready = try { blod.store.prepare(mut c, blod.exec.schema_sql())?; Option<StoreError>.None } catch { e => .Some(e) }
-    c.close()
-    if ready is .Some(e) { fail e }
+/// Makes the database ready. False when a signal came first.
+priv fn await_database(db: str, signals: std.sys.SignalWatcher) -> bool needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals } fails { std.sys.IoError } {
+    let said = ""
+    loop {
+        let trouble: Option<StoreError> = try {
+            let c = blod.store.connect(db)?
+            let r: Option<StoreError> = try { blod.store.prepare(mut c, blod.exec.schema_sql())?; .None } catch { e => .Some(e) }
+            c.close()
+            r
+        } catch { e => .Some(e) }
+        let .Some(e) = trouble else { return true }
+        if e.why != said {
+            std.sys.Stdio.eprintln("blod: waiting for the database: ${e.why}")
+            said = e.why.clone()
+        }
+        if std.sys.Signals.wait(signals, .Some(500_000_000))? is .Some(_) { return false }
+    }
+}
+
+/// Runs a node until its sockets fail or it is told to stop.
+priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { StoreError, std.sys.IoError } {
+    // Before the threads begin: on Linux they inherit from this one that signals are read, not obeyed.
+    let signals = std.sys.Signals.open([.Term, .Int])?
+    let r: Result<(), std.sys.IoError> = try { .Ok(if await_database(config.db, signals)? { run(config, signals)? }) } catch { e => .Err(e) }
+    std.sys.Signals.close(move signals) ?? ()
+    if r is .Err(e) { fail e }
+}
+
+priv fn run(move config: Config, signals: std.sys.SignalWatcher) needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks } fails { std.sys.IoError } {
     let api = blod.net.listen(config.host, config.port)?
     let site = blod.net.listen(config.host, config.site_port)?
     let poll = blod.net.open()?
     let waker = blod.net.waker(mut poll)?
     let hub = Hub {
         jobs: blod.cluster.Queue.new(config.workers), actions: blod.cluster.Queue.new(ACTION_THREADS), outs: std.sync.Channel.unbounded<blod.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<blod.exec.Acts>(blod.exec.Acts.new()), node: blod.store.Node.new(), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new())
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<blod.exec.Acts>(blod.exec.Acts.new()), node: blod.store.Node.new(), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new()), database_seen: std.sync.Atomic.new(std.sys.Clock.now()), stopping: std.sync.Atomic.new(false)
     }
     let arrived = std.sync.Channel.unbounded<blod.net.In>()
     std.sys.Stdio.eprintln("blod: listening on ${hub.config.port} and ${hub.config.site_port}")
@@ -81,7 +104,9 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
         tasks.push_linear(fork { tail(hub) })
         tasks.push_linear(fork { watch(hub) })
         tasks.push_linear(fork { background(hub) })
-        failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows)?; .None } catch { e => .Some(e) }
+        failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows, signals)?; .None } catch { e => .Some(e) }
+        let patience = std.sys.Clock.now() + 5_000_000_000
+        while hub.stopping.load(.SeqCst) && hub.busy() && std.sys.Clock.now() < patience { std.sys.Clock.sleep(std.time.millis(20)) }
         hub.jobs.close()
         hub.actions.close()
         arrived.close()
@@ -97,6 +122,11 @@ priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) needs { std.sys.C
     while (try arrived.recv()).ok() is .Some(m) {
         match move m {
             .Http(request) => {
+                // Nobody has to wait in a line to hear how this node is.
+                if blod.http.is_health(request) {
+                    blod.http.health(hub, request)
+                    continue
+                }
                 let dep = blod.http.line_of(hub, request)
                 let slow = blod.http.is_slow(request)
                 let back = if slow { hub.actions.put(dep, .Http(request)) } else { hub.jobs.put(dep, .Http(request)) }
@@ -106,6 +136,7 @@ priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) needs { std.sys.C
             .Full(conn) => hub.deliver(conn, .Full)
             .Drained(conn) => hub.deliver(conn, .Drained)
             .Gone(conn) => hub.deliver(conn, .Gone)
+            .Stop => hub.stop()
         }
     }
 }
@@ -115,17 +146,19 @@ priv fn watch(hub: Hub) needs { blod.exec.Jsx, std.sys.Poll, std.sys.Clock, std.
     try { blod.exec.watch(hub)? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("blod: actions cannot run: $kind") }
 }
 
-priv fn connect_or_say(hub: Hub) -> Option<blod.store.Db> needs { blod.store.Io, std.sys.Stdio } {
-    try { .Some(hub.node.connect(hub.config.db)?) } catch { e => {
-        std.sys.Stdio.eprintln("blod: ${e.why}")
-        .None
-    } }
+/// A connection for a thread. Later it comes back by itself. `None` when the node stops first.
+priv fn connect(hub: Hub) -> Option<blod.store.Db> needs { blod.store.Io, std.sys.Stdio } {
+    while !hub.jobs.is_closed() {
+        try { return .Some(hub.node.connect(hub.config.db)?) } catch { e => std.sys.Stdio.eprintln("blod: ${e.why}") }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    .None
 }
 
 /// Everything that happens on its own: one pass a second. Every node runs it, so each task must
 /// tolerate company.
 priv fn background(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
-    let .Some(c) = connect_or_say(hub) else { return }
+    let .Some(c) = connect(hub) else { return }
     while !hub.jobs.is_closed() {
         let failed: Option<StoreError> = try { blod.store.tick(mut c)?; .None } catch { e => .Some(e) }
         if failed is .Some(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }
@@ -138,7 +171,7 @@ priv fn background(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
 priv fn work(hub: Hub, jobs: blod.cluster.Queue) needs { blod.exec.Env, std.sys.Stdio } {
     let k = blod.exec.Caches.new()
     let f = blod.http.Finder.new()
-    let .Some(c) = connect_or_say(hub) else { return }
+    let .Some(c) = connect(hub) else { return }
     while jobs.take() is .Some(taken) {
         let blod.cluster.Taken { job, dep, stale, began } = move taken
         if stale && job is .Http(r) && blod.http.may_refuse(r) {
@@ -176,7 +209,7 @@ priv fn work(hub: Hub, jobs: blod.cluster.Queue) needs { blod.exec.Env, std.sys.
 /// Follows the log of every deployment that somebody here is watching, whichever node commits, and
 /// breaks long silences.
 priv fn tail(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
-    let .Some(c) = connect_or_say(hub) else { return }
+    let .Some(c) = connect(hub) else { return }
     let pinged = 0u64
     let looked = 0u64
     while !hub.jobs.is_closed() {
@@ -192,6 +225,8 @@ priv fn tail(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
         }
         if now - pinged > 1_000_000_000 {
             pinged = now
+            let alive = try { let _ = blod.store.query(mut c, "SELECT 1", [])?; true } catch { StoreError { .. } => false }
+            if alive { hub.database_seen.store(std.sys.Clock.now(), .SeqCst) }
             blod.sync.ping_all(hub, now)
         }
     }

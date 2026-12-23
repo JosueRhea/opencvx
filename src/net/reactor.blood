@@ -13,6 +13,8 @@ pub enum In {
     Drained { conn: u64 }
     /// The connection is over. Sent once for every connection that ever sent anything.
     Gone { conn: u64 }
+    /// This node goes away. Said once a second until all connections have ended.
+    Stop
 }
 
 /// What to send. Every request gets either one `Reply`, one `Upgrade`, or a `Start` followed by
@@ -89,6 +91,8 @@ const BYTE_TIME: u64 = 1_000_000
 const IDLE_TIME: u64 = 180_000_000_000
 const LINGER_TIME: u64 = 2_000_000_000
 const PING_EVERY: u64 = 5_000_000_000
+/// How long those that are still busy may take when the node is told to stop.
+const STOP_TIME: u64 = 25_000_000_000
 const PONG_WITHIN: u64 = 120_000_000_000
 
 @derive(Copy, Eq)
@@ -173,6 +177,8 @@ struct Room {
     date: str
     /// Bytes in collected bodies.
     held: u64
+    /// The node goes away: every connection ends with what it is doing now.
+    stopping: bool
 }
 
 priv fn quiet(e: std.sys.IoError) -> bool {
@@ -215,12 +221,14 @@ priv fn slot_of(conns: Vec<Conn>, id: u64) -> Option<u64> {
     if at < conns.len() && conns[at].id == id { .Some(at) } else { .None }
 }
 
-/// Serves until waiting itself fails.
-pub fn run(mut p: std.sys.Poller, api: i32, site: i32, into: std.sync.Channel<In>, from: std.sync.Channel<Out>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+/// Serves until waiting itself fails, or until a signal arrives and all connections have ended. It
+/// takes the listeners, and closes them.
+pub fn run(mut p: std.sys.Poller, api: i32, site: i32, into: std.sync.Channel<In>, from: std.sync.Channel<Out>, flows: std.sync.Mutex<Map<u64, Flow>>, signals: std.sys.SignalWatcher) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals } fails { std.sys.IoError } {
     let conns: Vec<Conn> = []
     let free: Vec<u64> = []
     let serial = 1u64
-    let room = Room { now: std.sys.Clock.now(), date: http_date(std.sys.Clock.wall()), held: 0 }
+    let room = Room { now: std.sys.Clock.now(), date: http_date(std.sys.Clock.wall()), held: 0, stopping: false }
+    let stop_by = 0u64
     let swept = room.now
     let _ = watch(mut p, api, API, true, false)
     let _ = watch(mut p, site, SITE, true, false)
@@ -252,12 +260,30 @@ pub fn run(mut p: std.sys.Poller, api: i32, site: i32, into: std.sync.Channel<In
         }
         outs = []
         if from.is_closed() { return }
+        if !room.stopping && std.sys.Signals.try_recv(signals)? is .Some(_) {
+            room.stopping = true
+            stop_by = room.now + STOP_TIME
+            swept = 0
+            // Who has got as far as the listener does not know that it closes.
+            accept_all(mut conns, mut free, mut serial, mut p, api, API, room.now)
+            accept_all(mut conns, mut free, mut serial, mut p, site, SITE, room.now)
+            for l in [api, site] {
+                let _ = watch(mut p, l, API, false, false)
+                close_fd(l)
+            }
+        }
+        if room.stopping {
+            if room.now > stop_by || free.len() == conns.len() { return }
+            for at in 0..conns.len() { if conns[at].id != 0 && resting(conns[at], room.now) { hang_up(mut conns, mut free, at, mut p, mut room, into, flows) } }
+        }
         if room.now - swept >= SECOND {
             swept = room.now
             room.date = http_date(std.sys.Clock.wall())
-            // Accepting stops when descriptors run out, or the listener would report itself ready forever.
-            let _ = watch(mut p, api, API, true, false)
-            let _ = watch(mut p, site, SITE, true, false)
+            if room.stopping { let _ = into.send(.Stop) } else {
+                // Accepting stops when descriptors run out, or the listener would report itself ready forever.
+                let _ = watch(mut p, api, API, true, false)
+                let _ = watch(mut p, site, SITE, true, false)
+            }
             for at in 0..conns.len() {
                 if conns[at].id == 0 { continue }
                 if expired(mut conns[at], room.now, flows) || settle(mut conns[at], mut p, mut room, into, flows) { hang_up(mut conns, mut free, at, mut p, mut room, into, flows) }
@@ -265,6 +291,10 @@ pub fn run(mut p: std.sys.Poller, api: i32, site: i32, into: std.sync.Channel<In
         }
     }
 }
+
+/// Nothing is going on, and probably no request is on its way: the last one was answered, or the
+/// connection was made, a while ago. Those that come anyway are told that they are the last.
+priv fn resting(c: Conn, now: u64) -> bool { now - c.since > SECOND && !c.busy && !c.ws && c.ending == .No && c.reader.idle() && c.inbox.len() == 0 && c.outbox.len() == c.sent }
 
 priv fn accept_all(mut conns: Vec<Conn>, mut free: Vec<u64>, mut serial: u64, mut p: std.sys.Poller, listener: i32, raw: u64, now: u64) needs { std.sys.Net, std.sys.Poll } {
     let l = std.os.from_raw(listener)
@@ -424,6 +454,7 @@ priv fn take(mut c: Conn, input: [u8], mut room: Room, into: std.sync.Channel<In
 
 priv fn begin(mut c: Conn, move request: Request, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) {
     let r = move request
+    if room.stopping { r.keep_alive = false }
     r.conn = c.id
     r.site = c.site
     c.busy = true
@@ -611,7 +642,7 @@ priv fn finish(mut c: Conn, mut room: Room, into: std.sync.Channel<In>, flows: s
     c.held = 0
     c.since = room.now
     if c.ending != .No { return }
-    if !c.keep || !c.whole {
+    if !c.keep || !c.whole || room.stopping && c.inbox.len() == 0 {
         c.ending = if c.whole && c.inbox.len() == 0 { .Flush } else { .Linger }
         return
     }

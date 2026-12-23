@@ -42,6 +42,8 @@ pub struct Session {
     /// The client does not read what it was sent. It gets no more until it does.
     full: bool
     spoke: u64
+    /// The node goes away.
+    stopping: bool
 }
 
 /// The next picture.
@@ -81,7 +83,7 @@ pub fn Session.new(conn: u64, dep: u64, admin_key: str, id: str, chunked: bool) 
         conn, dep, admin_key: admin_key.clone(), id: id.clone(), chunked, caller: .Anonymous, query_set: 0, identity: 0
         sent: Version { query_set: 0, identity: 0, ts: 0 }, known: Map.new(), pending: [], queries: Map.new(), recast: false
         owed: false, fresh: false, floor: 0, stirred: false, step: .None, mutations: std.VecDeque.new(), current: .None, actions: 0
-        skew: .None, full: false, spoke: 0
+        skew: .None, full: false, spoke: 0, stopping: false
     }
 }
 
@@ -102,6 +104,8 @@ pub fn work(hub: blod.Hub, mut c: blod.store.Db, conn: u64) needs { blod.exec.En
         try {
             for e in move events { if s.hear(hub, mut c, move e)? { gone = true } }
             if !gone { s.advance(hub, mut c)? }
+            // The client repeats its other mutations elsewhere, but not its actions.
+            if s.stopping && s.current is .None && s.actions == 0 { fail End { text: "", code: 1001, reason: "" } }
         } catch {
             End { text, code, reason } => {
                 if text != "" { hub.send(.Text { conn, text }) }
@@ -194,6 +198,7 @@ priv fn Session.hear(mut s: Session, hub: blod.Hub, mut c: blod.store.Db, move e
         .Full => s.full = true
         .Drained => s.full = false
         .Advance => s.stirred = true
+        .Stop => s.stopping = true
         .Answered(reply) => s.on_answer(hub, reply)
         .Mutated { text, ts } => {
             s.say(hub, text)
@@ -309,7 +314,7 @@ priv fn refuse_token(token: str) -> str {
 
 /// Starts the next mutation if none is running: a client's mutations happen in the order it sent them.
 priv fn Session.next_mutation(mut s: Session, hub: blod.Hub) needs { std.sys.Clock } {
-    if s.current is .Some(_) { return }
+    if s.current is .Some(_) || s.stopping { return }
     let .Some(m) = s.mutations.pop_front() else { return }
     s.current = .Some(Current { once: once_id(m.call.once), since: hub.live.with({ mut l => l.through(s.dep) }) ?? 0 })
     hub.jobs.send(.SessionMutation { conn: s.conn, request_id: m.request_id, call: m.call.clone() })

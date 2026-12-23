@@ -254,7 +254,7 @@ priv fn sent_for(method: str, site: bool, http10: bool, move answers: Vec<Out>) 
     let c = blank()
     c.id = 7
     c.site = site
-    let room = Room { now: 0, date: "D", held: 0 }
+    let room = Room { now: 0, date: "D", held: 0, stopping: false }
     let into = std.sync.Channel.unbounded<In>()
     let flows = std.sync.Mutex.new<Map<u64, Flow>>(Map.new())
     take(mut c, std.bytes.of_str("$method /nope HTTP/1.${if http10 { "0" } else { "1" }}\r\nHost: x\r\n\r\n"), mut room, into, flows)

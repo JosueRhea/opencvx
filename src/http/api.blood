@@ -19,6 +19,19 @@ pub fn plan(r: blod.net.Request) -> blod.net.Plan {
 /// Whether a request belongs on the threads for things that wait.
 pub fn is_slow(r: blod.net.Request) -> bool { match route_of(r) { .Some(route) => route.slow, .None => false } }
 
+/// A path that the reference does not have, for load balancers. Everything else on it is as for other paths.
+pub fn is_health(r: blod.net.Request) -> bool { !r.site && r.path() == "/_blod/health" }
+
+/// Says whether this node can do its work: it is not about to stop, and the database answers.
+pub fn health(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock } {
+    let silent = std.sys.Clock.now().saturating_sub(hub.database_seen.load(.SeqCst))
+    let why = if hub.stopping.load(.SeqCst) { "stopping" } else if silent > SILENT { "the database does not answer" } else { "ok" }
+    send(hub, r.conn, answer(if why == "ok" { 200 } else { 503 }, TEXT, why))
+}
+
+/// The database is asked every second.
+const SILENT: u64 = 5_000_000_000
+
 /// Whether a request may be told to come back later. Administration waits.
 pub fn may_refuse(r: blod.net.Request) -> bool { match route_of(r) { .Some(route) => route.size is .Small || route.size is .Site, .None => false } }
 

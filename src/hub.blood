@@ -48,6 +48,8 @@ pub enum Event {
     /// A mutation has ended. `text` is the message about it, `ts` when it committed.
     Mutated { text: str, ts: Option<u64> }
     Acted { text: str }
+    /// This node goes away. The client is sent to another one as soon as nothing would be lost.
+    Stop
 }
 
 pub struct Slot {
@@ -84,6 +86,10 @@ pub struct Hub {
     pub late: std.sync.Mutex<Vec<u64>>
     /// Deployments seen here, by name: tells whose line a request belongs in before anybody has looked at it.
     pub names: std.sync.Mutex<Map<str, u64>>
+    /// When the database last answered, by this machine's clock.
+    pub database_seen: std.sync.Atomic<u64>
+    /// This node has been told to stop. Nothing that could wait for another node should begin here.
+    pub stopping: std.sync.Atomic<bool>
 }
 
 pub struct Config {
@@ -200,6 +206,15 @@ pub fn Hub.deliver(h: Hub, conn: u64, move e: Event) needs { std.sys.Clock } {
         .TooMuch => h.send(.Close { conn, code: 1013, reason: "TooManyMessages" })
         .Fine => ()
     }
+}
+
+/// Whether anything runs or waits here.
+pub fn Hub.busy(h: Hub) -> bool { h.jobs.len() + h.actions.len() + h.acts.with({ mut a => a.len() }) > 0 }
+
+/// Tells every session that this node goes away.
+pub fn Hub.stop(h: Hub) needs { std.sys.Clock } {
+    h.stopping.store(true, .SeqCst)
+    for conn in h.slots.with({ mut slots => slots.keys() }) { h.deliver(conn, .Stop) }
 }
 
 /// Tells many sessions to look again.
