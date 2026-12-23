@@ -25,7 +25,7 @@ const PER_NODE = {
 // else, but a query that the reference found in memory may have run again.
 const UNORDERED = {
   opsLogs: /^(text|lines) \d+(?=:)/, opsNode: /^(end|lines) \d+(?=:)/, opsActions: /^(end|lines|text) \d+(?=:)/,
-  opsHooks: /^((?:console|function_execution) .*) \d+$/, opsServices: /^(sentry|record) \d+$|^(errors)$/,
+  opsHooks: /^((?:console|function_execution) .*) \d+$/, opsEdges: /^(entry) \d+$/, opsServices: /^(sentry|record) \d+$|^(errors)$/,
 };
 const sorted = (v) => JSON.stringify(v, (_, x) => (x && typeof x === "object" && !Array.isArray(x) ? Object.fromEntries(Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1))) : typeof x === "string" ? x.replace(/<(execution|request) \d+>/g, "<$1>") : x));
 const isHit = (v) => (v?.udfType === "Query" && v.cachedResult === true) || (v?.function?.type === "query" && v.function.cached === true);
