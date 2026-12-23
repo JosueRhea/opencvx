@@ -11,7 +11,7 @@ import { diff } from "../../conformance/lib/normalize.mjs";
 const HITS = "added: cacheHits ops:quiet Query", MISSES = "added: cacheMisses ops:quiet Query";
 const fewer = (want, got) => got(HITS) <= want(HITS) && got(HITS) + got(MISSES) === want(HITS) + want(MISSES);
 const PER_NODE = {
-  "authKeys: keys are asked for once": (want, got) => want === 1 && got > 1 && got <= 3,
+  "authKeys: keys are asked for once": (want, got) => want.ok === 1 && got.ok > 1 && got.ok <= 3,
   [`opsMetrics: ${HITS}`]: (want, got, { a, b }) => fewer(a, b),
   [`opsMetrics: ${MISSES}`]: (want, got, { a, b }) => fewer(a, b),
   // Without a hit there is no share of hits, and no line in the ranking.
