@@ -65,7 +65,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
     let waker = blod.net.waker(mut poll)?
     let hub = Hub {
         jobs: std.sync.Channel.unbounded<Job>(), actions: std.sync.Channel.unbounded<Job>(), outs: std.sync.Channel.unbounded<blod.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), waker, config, live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new())
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), waker, config, live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([])
     }
     let arrived = std.sync.Channel.unbounded<blod.net.In>()
     std.sys.Stdio.eprintln("blod: listening on ${hub.config.port} and ${hub.config.site_port}")
@@ -154,14 +154,18 @@ priv fn work(hub: Hub, jobs: std.sync.Channel<Job>) needs { blod.exec.Env, std.s
 priv fn tail(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
     let .Some(c) = connect_or_say(hub) else { return }
     let pinged = 0u64
+    let looked = 0u64
     while !hub.jobs.is_closed() {
-        std.sys.Clock.sleep(std.time.millis(10))
+        // Whoever was put off because the sockets were behind should not wait longer than that.
+        std.sys.Clock.sleep(std.time.millis(if blod.sync.wake_late(hub) { 1 } else { 10 }))
+        let now = std.sys.Clock.now()
+        if now - looked < 9_000_000 { continue }
+        looked = now
         let failed: Option<StoreError> = try { blod.sync.follow_all(hub, mut c)?; .None } catch { e => .Some(e) }
         if failed is .Some(e) {
             std.sys.Stdio.eprintln("blod: ${e.why}")
             std.sys.Clock.sleep(std.time.millis(200))
         }
-        let now = std.sys.Clock.now()
         if now - pinged > 1_000_000_000 {
             pinged = now
             blod.sync.ping_all(hub, now)

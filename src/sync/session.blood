@@ -71,6 +71,8 @@ const MAX_QUERIES: u64 = 10_000
 const MAX_CHANGES: u64 = 20_000
 const MAX_MUTATIONS: u64 = 1000
 const MAX_ACTIONS: u64 = 1000
+/// Messages on their way to the thread that writes them.
+const MAX_UNWRITTEN: u64 = 1000
 const SILENCE: u64 = 15_000_000_000
 
 /// `id` is a random UUID, for clients that never say who they are.
@@ -155,6 +157,15 @@ priv fn Session.say(mut s: Session, hub: blod.Hub, text: str) needs { std.sys.Cl
 /// Stops watching everything.
 priv fn Session.leave(s: Session, hub: blod.Hub) {
     hub.live.with({ mut l => for w in s.queries.values_view() { l.unwatch(s.dep, s.conn, w.entry) } })
+}
+
+/// Lets those that were put off go on, once there is room. True if there is none yet.
+pub fn wake_late(hub: blod.Hub) -> bool {
+    if hub.outs.len() > MAX_UNWRITTEN / 2 { return true }
+    let none: Vec<u64> = []
+    let late = hub.late.with({ mut late => std.mem.replace(mut late, none.clone()) })
+    hub.wake_all(late)
+    late.len() > 0
 }
 
 /// Sends a sign of life to everyone who has heard nothing for a while. Clients give up on a silent
@@ -342,6 +353,13 @@ priv fn Session.advance(mut s: Session, hub: blod.Hub, mut c: blod.store.Db) nee
     loop {
         if s.step is .None {
             if s.full || !(s.owed || s.stirred) { return }
+            // With more to write than the sockets take, results get old before they are sent. A client
+            // that owes its news to somebody else then skips some.
+            if !s.owed && hub.outs.len() > MAX_UNWRITTEN {
+                hub.late.with({ mut late => late.push(s.conn) })
+                s.stirred = false
+                return
+            }
             s.begin(hub, mut c)?
         }
         if !s.finish(hub) { return }

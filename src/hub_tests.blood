@@ -1,0 +1,14 @@
+namespace blod
+
+test "a session's inbox is bounded, and wakes a thread once" {
+    let s = Slot { inbox: [], busy: false, dep: 1, session: .None }
+    assert s.push(.Some(.Advance)) is .Start
+    assert s.push(.Some(.Advance)) is .Fine
+    assert s.inbox.len() == 1
+    for i in 1..MAX_INBOX { assert s.push(.Some(.Text("x"))) is .Fine }
+    assert s.push(.Some(.Text("x"))) is .TooMuch
+    // What the server itself has to say still gets in.
+    assert s.push(.Some(.Gone)) is .Fine
+    let big = Slot { inbox: [], busy: false, dep: 1, session: .None }
+    assert big.push(.Some(.Text(std.text.repeat("x", MAX_WAITING + 1)))) is .TooMuch
+}

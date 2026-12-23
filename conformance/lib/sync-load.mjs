@@ -1,4 +1,4 @@
-// node lib/sync-load.mjs [--sessions 2000] [--rate 50] [--seconds 10] [--only one|many]
+// node lib/sync-load.mjs [--sessions 2000] [--rate 50] [--seconds 10] [--writers 10] [--only one|many]
 // How fast do commits reach clients? Many sessions watch one document, then each its own, while
 // mutations commit at a steady rate. The latency runs from the commit's timestamp, which is this
 // machine's clock, to the arrival of the first transition that includes it.
@@ -17,7 +17,8 @@ const now = () => performance.timeOrigin + performance.now();
 async function connect(url, onMessage) {
   const ws = new WebSocket(`${url.replace("http", "ws")}/api/1.52.0/sync`, { perMessageDeflate: false });
   ws.on("message", (m) => onMessage(JSON.parse(m)));
-  await new Promise((r, no) => (ws.on("open", r), ws.on("error", no)));
+  // macOS queues only 128 new connections, so a burst loses some.
+  if (!(await new Promise((r) => (ws.on("open", () => r(true)), ws.on("error", () => r(false)))))) return connect(url, onMessage);
   ws.send(JSON.stringify({ type: "Connect", sessionId: randomUUID(), connectionCount: 0, lastCloseReason: null, clientTs: Date.now() }));
   return ws;
 }
@@ -65,7 +66,7 @@ if (!isMainThread) {
   const { freePorts } = await import("./proxy.mjs");
   const { ROOT } = await import("./targets.mjs");
   const opt = (n, d) => (process.argv.includes(`--${n}`) ? process.argv[process.argv.indexOf(`--${n}`) + 1] : d);
-  const sessions = +opt("sessions", 2000), rate = +opt("rate", 50), seconds = +opt("seconds", 10);
+  const sessions = +opt("sessions", 2000), rate = +opt("rate", 50), seconds = +opt("seconds", 10), writing = +opt("writers", 10);
   const [port, sitePort] = await freePorts(2);
   const target = await startBlod({ port, sitePort, log: `sync-load-${process.pid}` });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sync-load-"));
@@ -93,7 +94,7 @@ if (!isMainThread) {
       // Mutations of one session wait for each other, so they are spread over several.
       const commits = [], waits = new Map();
       let failed = 0;
-      const writers = await Promise.all(Array.from({ length: 10 }, (_, w) => connect(target.url, (m) => {
+      const writers = await Promise.all(Array.from({ length: writing }, (_, w) => connect(target.url, (m) => {
         if (m.type !== "MutationResponse") return;
         const [box, sent] = waits.get(`${w}:${m.requestId}`);
         if (m.success) commits.push([num(m.ts), box, now() - sent]);
@@ -103,8 +104,8 @@ if (!isMainThread) {
       const before = usage(), start = now();
       for (let n = 0; n < rate * seconds; n++) {
         const box = shared ? "shared" : `own${Math.floor(Math.random() * sessions)}`;
-        waits.set(`${n % 10}:${n}`, [box, now()]);
-        writers[n % 10].send(JSON.stringify({ type: "Mutation", requestId: n, udfPath: "sync:poke", args: [{ box, item: n }] }));
+        waits.set(`${n % writing}:${n}`, [box, now()]);
+        writers[n % writing].send(JSON.stringify({ type: "Mutation", requestId: n, udfPath: "sync:poke", args: [{ box, item: n }] }));
         await sleep(start + ((n + 1) * 1000) / rate - now());
       }
       const took = (now() - start) / 1000, after = usage();

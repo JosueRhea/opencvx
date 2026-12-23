@@ -59,6 +59,8 @@ pub struct Hub {
     pub waker: std.sys.Waker
     pub config: Config
     pub live: std.sync.Mutex<blod.sync.Live>
+    /// Sessions that wait until the sockets have caught up.
+    pub late: std.sync.Mutex<Vec<u64>>
 }
 
 pub struct Config {
@@ -95,7 +97,7 @@ pub fn Hub.wake_all(h: Hub, conns: [u64]) {
 }
 
 @derive(Copy)
-priv enum Pushed { Start, Fine, TooMuch }
+pub enum Pushed { Start, Fine, TooMuch }
 
 priv fn push_event(mut slots: Map<u64, Slot>, conn: u64, move e: Event) -> Pushed {
     let out: Pushed = .Fine
@@ -104,7 +106,7 @@ priv fn push_event(mut slots: Map<u64, Slot>, conn: u64, move e: Event) -> Pushe
     out
 }
 
-priv fn Slot.push(mut s: Slot, move given: Option<Event>) -> Pushed {
+pub fn Slot.push(mut s: Slot, move given: Option<Event>) -> Pushed {
     let .Some(e) = move given else { return .Fine }
     // One hint to look again is enough.
     let last = s.inbox.len()
@@ -120,11 +122,12 @@ priv fn Slot.push(mut s: Slot, move given: Option<Event>) -> Pushed {
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { jobs, actions, outs, slots, waker, live, .. } = move h
+    let Hub { jobs, actions, outs, slots, waker, live, late, .. } = move h
     jobs.release()
     actions.release()
     outs.release()
     let _ = std.sync.Mutex.into_inner(move slots)
     let _ = std.sync.Mutex.into_inner(move live)
+    let _ = std.sync.Mutex.into_inner(move late)
     waker.release()
 }

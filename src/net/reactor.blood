@@ -246,7 +246,11 @@ priv fn flush(mut p: std.sys.Poller, fd: i32, mut c: Conn, into: std.sync.Channe
 /// Queues one answer. Its connection may be gone, and then nobody misses it.
 priv fn send(mut s: Server, mut p: std.sys.Poller, o: Out, into: std.sync.Channel<In>) needs { std.sys.Net, std.sys.Poll } {
     let id = match o { .Reply { conn, .. } => conn, .Part { conn, .. } => conn, .Upgrade { conn, .. } => conn, .Text { conn, .. } => conn, .Close { conn, .. } => conn }
-    let .Some(fd) = s.fds.get_cloned(id) else { return }
+    let .Some(fd) = s.fds.get_cloned(id) else {
+        // The client left before its session existed, so the session has not heard of it.
+        if o is .Upgrade { .. } { let _ = into.send(.Gone(id)) }
+        return
+    }
     let held = s.conns.remove(fd)
     let .Some(c) = held else { return }
     match o {
