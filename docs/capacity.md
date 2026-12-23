@@ -1,0 +1,70 @@
+# Capacity
+
+**Measured on one laptop** (10 cores, 16 GB, a virtual machine for Docker), which also ran the clients, on 23 December 2026. The
+numbers show proportions. For your machines, measure:
+
+```sh
+node deploy/load.mjs https://load.example.com 'load|...'      # about a minute; needs `npm ci` in conformance/
+```
+
+Use a deployment made for it, and a machine that is not a node. The last column says how busy that machine was: near 100 % the
+result is its limit, not that of the cluster.
+
+## Workers
+
+`--workers N` is how many functions a node runs at once, not counting actions, which have 16 threads of their own. A worker waits for Postgres most of the
+time, so there should be more of them than cores. One node on 2 cores, Postgres on 2 others, 128 connections, the best of two to four runs:
+
+| Workers | New queries/s | Mutations/s, one deployment | Memory after the load |
+|---|---|---|---|
+| 2 | 1,590 | 984 | 156 MB |
+| 4 | 2,606 | 1,387 | 198 MB |
+| 8 | 3,013 | 1,995 | 283 MB |
+| 16 | 3,024 | 2,329 | 471 MB |
+| 32 | 2,803 | 2,487 | 750 MB |
+
+**Start with 4 for each core** that the node has for itself. More helps only writes, because the commits that wait at the same time share one
+transaction. Queries whose answer is still valid (26,000 to 50,000 a second here) need no JavaScript, and hardly any workers.
+
+## Connections to Postgres
+
+A node has **`workers` + 22** connections at rest, all open all the time. Uploads, downloads, exports and streams add up to 64.
+So `max_connections` must be at least
+
+```
+nodes × (workers + 86) + one more node, for upgrades + 20 for backups, standbys and yourself
+```
+
+`compose.yaml` has 320: two nodes with 10 workers, and room for a third. Each connection is a process of Postgres with a few MB. When there
+are not enough, nodes keep trying for 20 seconds, and then requests fail.
+
+## Memory
+
+- A fresh node has 45 MB, and grows by about **20 MB per worker** as they get to work.
+- Functions can need much more: each may use 96 MB of JavaScript heap at a time, and a worker keeps up to 8 warm contexts. A search
+  index is kept in memory too, up to 1 GB for all of them. During the conformance suite, with many apps and large values, a node
+  reached 2 GB.
+- So give a node **2 GB plus 100 MB per worker**, and an alarm before that. A node that the kernel kills loses no acknowledged write, but every
+  client has to reconnect.
+
+## The ceiling of one deployment
+
+All mutations of one deployment take turns at one row, so only faster commits help, not more nodes. Commits that wait together
+become one transaction; that is why more load gives more of them.
+
+| Where | Mutations/s of one deployment |
+|---|---|
+| macOS, every commit really flushed, depending on workers (package `cluster`) | 740 to 3,300 |
+| compose file, two nodes with 10 workers, 64 connections (3 runs) | 2,301 to 2,546 |
+| Linux container with 4 cores, 1, 2, 3 nodes with 2 workers each | 1,044, 1,790, 1,978 |
+
+These are small documents. On your disks the time of one flush decides: `pg_test_fsync` shows it. With a synchronous standby the way to it and
+back comes on top. An app that needs more must be split into several deployments.
+
+## More nodes
+
+In a container with 4 cores for everything, three nodes answered 1.3 times as many queries as one: then the cores
+were used up. **How a cluster grows over separate machines has not been measured.** Run `load.mjs` with one node behind the load
+balancer, then two, then three. A mutation reached a subscriber 5 to 7 ms after its answer (p99 9 to 24 ms).
+
+All deployments share one Postgres, which is the next limit. [shards.md](shards.md) says how that could change.

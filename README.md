@@ -34,7 +34,8 @@ npx convex run notes:add '{"text":"hello"}'
 npx convex run notes:all
 ```
 
-The last command prints `["hello"]`. An app that exists needs only the two variables. In a browser its client uses
+The last command prints a list with `hello`. An app that exists needs only the two variables. (macOS and Linux with
+systemd-resolved know every name under `localhost`. If yours does not, add `127.0.0.1 main.localhost` to `/etc/hosts`.) In a browser its client uses
 `http://main.localhost`. To remove everything, data included: `docker compose -f deploy/compose.yaml down -v`.
 
 ## What is where

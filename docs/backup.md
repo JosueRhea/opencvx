@@ -40,7 +40,8 @@ backups regularly.** What a restore brings with it:
 - What was committed after that moment is gone, and clients may have seen it. A client that is still open is refused until its deployment has
   a newer commit; reloading the page helps at once.
 - Scheduled functions that were due after that moment run (again). Mutations are right, because their effects are gone too. E-mails and
-  payments of actions happen twice. To look first, pause: `blod deployment pause NAME`, before the nodes start.
+  payments of actions happen twice. To look first, pause each deployment before any node starts:
+  `docker compose up -d --wait postgres && docker compose run --rm --no-deps blod-1 deployment pause NAME`.
 - Never let nodes that served the old state go on with the restored database. Their memory is of another past. Restart them.
 - The log of functions (`convex logs`) is not in backups.
 
