@@ -1,0 +1,357 @@
+/// The files that imports read: CSV, lines of JSON, a list in JSON, and the same in ZIP files. They are
+/// read piece by piece, and what is wrong with them is said in the reference's words.
+namespace blod.files
+
+/// An import cannot be done, and the user should know why.
+pub struct Refused { why: str }
+
+priv fn faulty(why: str) -> Refused { Refused { why: why.clone() } }
+/// The same with the words that the reference puts before most errors.
+priv fn hit(why: str) -> Refused { Refused { why: "Hit an error while importing:\n$why" } }
+priv fn bad_row(row: u64, why: str) -> Refused { faulty("Row $row wasn't a valid Convex value: $why") }
+priv fn bad_zip() -> Refused { hit("invalid zip file") }
+
+const MAX_LINE: u64 = 16_777_216
+const MAX_JSON: u64 = 16_777_216
+
+/// The bytes of a file, some of which are already in memory.
+struct Feed {
+    src: Source
+    at: u64
+    /// One for a file in a ZIP file, and none otherwise.
+    packed: Vec<Unpacking>
+    buf: Vec<u8>
+    used: u64
+}
+
+/// Reads on. False at the end.
+priv fn Feed.fill(mut f: Feed, mut c: blod.store.Db) -> bool needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let more: Vec<u8> = []
+    if f.packed.len() > 0 {
+        let next = try { f.packed[0].next(mut c)? } catch { NotZip {} => fail bad_zip(), _ => ? }
+        more = next ?? return false
+    } else {
+        more = f.src.read(mut c, f.at, PIECE / 4)?
+        if more.len() == 0 { return false }
+        f.at += more.len()
+    }
+    if f.used == f.buf.len() { f.buf = more } else {
+        let rest = std.bytes.Bytes.with_capacity(f.buf.len() - f.used + more.len())
+        rest.push_bytes(f.buf[f.used..])
+        rest.push_bytes(more)
+        f.buf = rest.into_vec()
+    }
+    f.used = 0
+    true
+}
+
+/// The next line with its end, or `None` after the last.
+priv fn Feed.line(mut f: Feed, mut c: blod.store.Db, number: u64) -> Option<Vec<u8>> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let seen = 0u64
+    loop {
+        let end = std.bytes.find_byte(f.buf, f.used + seen, f.buf.len(), '\n')
+        let whole = end < f.buf.len()
+        seen = end - f.used + if whole { 1 } else { 0 }
+        if seen > MAX_LINE { fail faulty("JSONL line $number exceeds the maximum length of $MAX_LINE bytes") }
+        if whole || !f.fill(mut c)? {
+            if seen == 0 { return .None }
+            let out = f.buf[f.used..f.used + seen].to_vec()
+            f.used += seen
+            return .Some(out)
+        }
+    }
+}
+
+/// The next byte, which stays where it is.
+priv fn Feed.peek(mut f: Feed, mut c: blod.store.Db) -> Option<u8> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    if f.used == f.buf.len() && !f.fill(mut c)? { return .None }
+    f.buf.get_cloned(f.used)
+}
+
+// ---- Rows -------------------------------------------------------------------------------------
+
+/// Which documents a file has, one after another, as raw JSON.
+struct Rows {
+    feed: Feed
+    how: How
+    /// The rows of a list in JSON, the last one first.
+    values: Vec<blod.Val>
+    /// One for CSV.
+    csv: Vec<Csv>
+    /// How many rows have been read.
+    count: u64
+}
+
+@derive(Copy)
+enum How { Lines, List, Csv }
+
+priv fn rows_of_lines(move feed: Feed) -> Rows { Rows { feed, how: .Lines, values: [], csv: [], count: 0 } }
+
+fn Rows.release(mut r: Rows) needs { blod.exec.Jsx } { if r.feed.packed.len() > 0 { r.feed.packed[0].release() } }
+
+/// The rows of a file that is not a ZIP file.
+priv fn open_rows(mut c: blod.store.Db, move src: Source, format: str) -> Rows needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let feed = Feed { src, at: 0, packed: [], buf: [], used: 0 }
+    match format {
+        "csv" => {
+            let csv = Csv.open(mut c, mut feed)?
+            Rows { feed, how: .Csv, values: [], csv: [csv], count: 0 }
+        }
+        "json_array" => {
+            if feed.src.size > MAX_JSON { fail faulty("Import is too large for JSON (${MAX_JSON + 1} bytes > maximum 16 MiB). Consider converting data to JSONLines") }
+            let b = feed.src.exact(mut c, 0, feed.src.size)?
+            if has_mark(b) { fail faulty(MARK) }
+            let all = try { blod.http.parse_json(b)? } catch { blod.BadValue { why } => fail faulty("Not valid JSON: $why") }
+            let .List(values) = move all else { fail faulty("Not a JSON array") }
+            values.reverse()
+            Rows { feed, how: .List, values, csv: [], count: 0 }
+        }
+        _ => rows_of_lines(feed)
+    }
+}
+
+const MARK: str = "UTF-8 BOM is not supported. Please save your file without BOM."
+priv fn has_mark(b: [u8]) -> bool { b.len() >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf }
+
+/// The next row. With `skip` it is only passed over, and what is returned means nothing.
+fn Rows.next(mut r: Rows, mut c: blod.store.Db, skip: bool) -> Option<blod.Val> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let row: Option<blod.Val> = match r.how {
+        .List => r.values.try_pop()
+        .Csv => r.csv[0].row(mut c, mut r.feed)?
+        .Lines => match r.feed.line(mut c, r.count + 1)? {
+            .None => .None
+            .Some(line) => if skip { .Some(.Null) } else {
+                if utf8_fault(line) is .Some((at, n)) {
+                    if r.feed.packed.len() > 0 { fail bad_zip() }
+                    fail faulty("Import wasn't valid UTF8: ${if n == 0 { "incomplete utf-8 byte sequence from index $at" } else { "invalid utf-8 sequence of $n bytes from index $at" }}")
+                }
+                if r.count == 0 && r.feed.packed.len() == 0 && has_mark(line) { fail faulty(MARK) }
+                .Some(try { blod.http.parse_json(line)? } catch { blod.BadValue { why } => fail faulty("Row ${r.count + 1} wasn't valid JSON: $why") })
+            }
+        }
+    }
+    if row is .Some(_) { r.count += 1 }
+    row
+}
+
+/// Where bytes stop being UTF-8, and how many of them cannot begin or continue a character. 0 means
+/// that the end is missing.
+priv fn utf8_fault(b: [u8]) -> Option<(u64, u64)> {
+    if (try std.text.from_utf8_slice(b)) is .Ok(_) { return .None }
+    let i = 0u64
+    while i < b.len() {
+        let x = b[i]
+        if x < 0x80 { i += 1; continue }
+        let need = if x >= 0xc2 && x <= 0xdf { 1u64 } else if x >= 0xe0 && x <= 0xef { 2 } else if x >= 0xf0 && x <= 0xf4 { 3 } else { return .Some((i, 1)) }
+        for k in 1..need + 1 {
+            if i + k >= b.len() { return .Some((i, 0)) }
+            let y = b[i + k]
+            let lo = if k > 1 { 0x80u8 } else { match x { 0xe0 => 0xa0u8, 0xf0 => 0x90u8, _ => 0x80u8 } }
+            let hi = if k > 1 { 0xbfu8 } else { match x { 0xed => 0x9fu8, 0xf4 => 0x8fu8, _ => 0xbfu8 } }
+            if y < lo || y > hi { return .Some((i, k)) }
+        }
+        i += need + 1
+    }
+    .None
+}
+
+/// Turns a row into a document. Exports write whole numbers for `Int`s and objects such as
+/// `{"$bytes":..}` for what JSON lacks, and say so in `generated_schema.jsonl`; elsewhere all numbers
+/// are doubles and such objects are mistakes.
+priv fn document_of(move row: blod.Val, exported: bool, number: u64) -> blod.Val fails { Refused } {
+    if !(row is .Obj(_)) { fail if exported { faulty("Row $number wasn't an object") } else { bad_row(number, "expected object, received ${raw_json(row)}") } }
+    let v = row
+    try {
+        plain(mut v, exported)?
+        let out = blod.data.to_value(v)?
+        if !(out is .Obj(_)) { fail faulty("Row $number wasn't an object") }
+        out
+    } catch {
+        blod.BadValue { why } => fail bad_row(number, why)
+        Refused { why } => fail Refused { why }
+    }
+}
+
+/// JSON as it was in the file.
+priv fn raw_json(v: blod.Val) -> str {
+    match v {
+        .Int(n) => "$n"
+        .Num(n) => blod.http.number_text(n)
+        .List(xs) => {
+            let parts: Vec<str> = []
+            for x in xs { parts.push(raw_json(x)) }
+            "[${std.text.join(parts, ",")}]"
+        }
+        .Obj(fs) => {
+            let parts: Vec<str> = []
+            for f in fs { parts.push("${text_json(f.key)}:${raw_json(f.val)}") }
+            "{${std.text.join(parts, ",")}}"
+        }
+        other => other.json()
+    }
+}
+
+priv fn reserved(key: str) -> blod.BadValue { blod.BadValue { why: "Field name $key starts with '$$', which is reserved." } }
+
+priv fn plain(mut v: blod.Val, exported: bool) fails { blod.BadValue } {
+    let taken = std.mem.replace(mut v, .Null)
+    v = match move taken {
+        .Int(n) => if exported { .Int(n) } else { .Num(n.to_f64()) }
+        .List(old) => {
+            let items = old
+            for x in mut items { plain(mut x, exported)? }
+            .List(items)
+        }
+        .Obj(old) => {
+            let fields = old
+            for f in mut fields {
+                // Only our own documents have the special one.
+                if f.key.starts_with("$$") && (!exported || f.key == "$$commitTs") { fail reserved(f.key) }
+                plain(mut f.val, exported)?
+            }
+            .Obj(blod.http.in_order_once(fields))
+        }
+        other => other
+    }
+}
+
+// ---- CSV --------------------------------------------------------------------------------------
+
+/// A CSV file after its header.
+struct Csv {
+    /// The names in the header in order, and the column of each.
+    names: Vec<(str, u64)>
+    columns: u64
+    /// Which record is next, the header being 0.
+    record: u64
+    line: u64
+    byte: u64
+    /// Fields that are left out when they are empty.
+    optional: Vec<str>
+}
+
+priv fn Csv.open(mut c: blod.store.Db, mut f: Feed) -> Csv needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    while f.buf.len() - f.used < 3 { if !f.fill(mut c)? { break } }
+    let csv = Csv { names: [], columns: 0, record: 0, line: 1, byte: 0, optional: [] }
+    if has_mark(f.buf[f.used..]) { f.used += 3 }
+    let head = csv.fields(mut c, mut f)? ?? []
+    csv.columns = head.len()
+    let all: Vec<(str, u64)> = []
+    for i in 0..head.len() {
+        let name: str = head[i].trim_matches(" ")
+        if blod.data.field_name_error(name) is .Some(why) { fail faulty("CSV header ${blod.http.debug(name)} isn't a valid field name: $why") }
+        all.push((name, i))
+    }
+    // The last of those with the same name counts.
+    all.sort_by({ a, b => match a.0.cmp(b.0) { .Equal => b.1.cmp(a.1), o => o } })
+    for x in move all { if csv.names.len() == 0 || csv.names[csv.names.len() - 1].0 != x.0 { csv.names.push(x) } }
+    csv
+}
+
+/// The next row as an object.
+priv fn Csv.row(mut csv: Csv, mut c: blod.store.Db, mut f: Feed) -> Option<blod.Val> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let cells = csv.fields(mut c, mut f)? ?? return .None
+    let out: Vec<blod.Field> = []
+    for n in csv.names {
+        let cell = cells.get_cloned(n.1) ?? ""
+        if cell == "" && csv.optional.contains(n.0) { continue }
+        out.push(blod.Field { key: n.0.clone(), val: match number_in(cell) { .Some(x) => if x.is_finite() { .Num(x) } else { .Null }, .None => .Str(cell) } })
+    }
+    .Some(.Obj(out))
+}
+
+/// The fields of the next record.
+priv fn Csv.fields(mut csv: Csv, mut c: blod.store.Db, mut f: Feed) -> Option<Vec<str>> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let (line, byte) = (csv.line, csv.byte)
+    let raw: Vec<Vec<u8>> = []
+    let field = std.bytes.Bytes.new()
+    let size = 0u64
+    // Whether anything of the record was seen, and whether the field is in quotes.
+    let begun = false
+    let fresh = true
+    let quoted = false
+    loop {
+        let next = f.peek(mut c)?
+        let .Some(x) = next else {
+            if !begun { return .None }
+            break
+        }
+        f.used += 1
+        csv.byte += 1
+        if x == '\n' { csv.line += 1 }
+        let ends = x == '\n' || x == '\r'
+        if !begun && ends { continue }
+        begun = true
+        size += 1
+        if size > MAX_LINE { fail faulty("CSV record ${csv.record + 1} exceeds the maximum length of $MAX_LINE bytes") }
+        if quoted {
+            if x != '"' { field.push_byte(x); continue }
+            // Two of them stand for one.
+            let double = match f.peek(mut c)? { .Some(y) => y == '"', .None => false }
+            if double {
+                f.used += 1
+                csv.byte += 1
+                size += 1
+                field.push_byte('"')
+            } else { quoted = false }
+            continue
+        }
+        if ends { break }
+        if x == ',' {
+            raw.push(std.mem.replace(mut field, std.bytes.Bytes.new()).into_vec())
+            fresh = true
+            continue
+        }
+        if x == '"' && fresh { quoted = true } else { field.push_byte(x) }
+        fresh = false
+    }
+    raw.push(field.into_vec())
+    if csv.record > 0 && raw.len() != csv.columns { fail faulty("CSV row $line doesn't have all of the fields in the header") }
+    let out: Vec<str> = []
+    for i in 0..raw.len() {
+        if utf8_fault(raw[i]) is .Some((at, _)) {
+            fail faulty("Failed to parse CSV row $line: CSV parse error: record ${csv.record} (line $line, field: ${i + 1}, byte: $byte): invalid utf-8: invalid UTF-8 in field ${i + 1} near byte index $at")
+        }
+        out.push(std.text.from_utf8_lossy(raw[i]))
+    }
+    csv.record += 1
+    .Some(out)
+}
+
+/// The number that a cell holds, if it holds one and nothing else.
+priv fn number_in(s: str) -> Option<f64> {
+    let n = s.len()
+    let i = 0u64
+    if n > 0 && (s.byte(0) == '-' || s.byte(0) == '+') { i = 1 }
+    let sign = if i == 1 && s.byte(0) == '-' { -1.0 } else { 1.0 }
+    if i < n && !std.text.is_ascii_digit(s.byte(i)) && s.byte(i) != '.' {
+        return match s.ascii_lower_str()[i..] { "inf" | "infinity" => .Some(sign * std.f64.INFINITY), "nan" => .Some(std.f64.NAN), _ => .None }
+    }
+    let whole = i
+    while i < n && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+    let digits: str = s[whole..i].clone()
+    let part = ""
+    if i < n && s.byte(i) == '.' {
+        i += 1
+        let from = i
+        while i < n && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+        part = s[from..i].clone()
+    }
+    if digits == "" && part == "" { return .None }
+    let power = ""
+    if i < n && (s.byte(i) == 'e' || s.byte(i) == 'E') {
+        let from = i
+        i += 1
+        if i < n && (s.byte(i) == '-' || s.byte(i) == '+') { i += 1 }
+        let first = i
+        while i < n && std.text.is_ascii_digit(s.byte(i)) { i += 1 }
+        if first == i { return .None }
+        power = s[from..i].clone()
+    }
+    if i != n { return .None }
+    // JSON's grammar wants digits on both sides of the point and no zeros in front.
+    let from = 0u64
+    while from + 1 < digits.len() && digits.byte(from) == '0' { from += 1 }
+    let text = "${if digits == "" { "0" } else { digits[from..].clone() }}.${if part == "" { "0" } else { part }}$power"
+    .Some(sign * (std.num.parse_f64(text) ?? std.f64.INFINITY))
+}

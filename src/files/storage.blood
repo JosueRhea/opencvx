@@ -205,6 +205,11 @@ fn Step.begin(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, component
 fn Step.commit(mut s: Step, mut c: blod.store.Db, tries: u64) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
     let entries = s.tx.finish(s.meta)
     if s.tx.txn.writes.len() == 0 { return true }
+    s.send_off(mut c, tries, entries)?
+}
+
+/// The same for a transaction that is complete.
+fn Step.send_off(s: Step, mut c: blod.store.Db, tries: u64, entries: [blod.store.Entry]) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
     try {
         let _ = blod.store.commit(mut c, s.tx.txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?
         true

@@ -82,8 +82,8 @@ priv fn fit_id(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val) fails {
     let want = blod.store.text_of(is, "tableName")
     let .Str(text) = v else { fail mismatch(v, is, false) }
     let .Some(id) = blod.DocId.decode(text) else { fail mismatch(v, is, false) }
-    let .Some(r) = tx.table_numbered(meta, id.table) else { fail mismatch(v, is, false) }
-    let name = at_ref(tx, meta, r).name
+    // System tables have their numbers even before they are made.
+    let name: str = match tx.table_numbered(meta, id.table) { .Some(r) => at_ref(tx, meta, r).name.clone(), .None => system_table(id.table) ?? fail mismatch(v, is, false) }
     if name == want { return }
     let from = if name.starts_with("_") { "a system table" } else { "table `$name`" }
     fail Unfit { head: "Found ID \"$text\" from $from, which does not match the table name in validator `v.id(\"$want\")`.", path: "", tail: .None }

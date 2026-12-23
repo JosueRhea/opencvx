@@ -86,6 +86,11 @@ pub fn Writer.finish(mut w: Writer, mut c: blod.store.Db) -> Content needs { blo
     Content { key: w.key.clone(), size: w.size, sha256: w.sha.finish() }
 }
 
+/// Gives a finished content more time to get an owner.
+priv fn hold(mut c: blod.store.Db, dep: u64, key: str, ms: u64) needs { blod.store.Io } fails { blod.StoreError } {
+    let _ = blod.store.query(mut c, "UPDATE loose_files SET until = $NOW_MS + $$3 WHERE dep = $$1 AND key = $$2", [blod.store.int(dep), pg.Param.text(key), blod.store.int(ms)])?
+}
+
 /// Gives up a content that will get no owner.
 priv fn discard(mut c: blod.store.Db, dep: u64, key: str) needs { blod.store.Io } fails { blod.StoreError } {
     let _ = blod.store.query(mut c, "UPDATE loose_files SET until = $NOW_MS WHERE dep = $$1 AND key = $$2", [blod.store.int(dep), pg.Param.text(key)])?

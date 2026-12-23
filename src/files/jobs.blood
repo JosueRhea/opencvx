@@ -108,6 +108,7 @@ priv fn do_job(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) -> Nex
     let table = match app.table_of(j.id.table) { .Some(t) => t.name.clone(), .None => return .Missing }
     match table {
         "_exports" => work_on_export(mut k, mut c, mut j)?
+        "_snapshot_imports" => work_on_import(mut k, mut c, mut j)?
         _ => .Missing
     }
 }

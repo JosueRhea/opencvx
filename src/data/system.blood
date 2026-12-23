@@ -523,7 +523,7 @@ priv fn kept_by_schema(component: blod.Val, name: str) -> Option<str> {
 }
 
 /// Whether a validator has `v.id(name)` anywhere inside.
-priv fn mentions(is: blod.Val, name: str) -> bool {
+pub fn mentions(is: blod.Val, name: str) -> bool {
     match is {
         .List(xs) => for x in xs { if mentions(x, name) { return true } }
         .Obj(fields) => {

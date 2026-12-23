@@ -1,0 +1,1038 @@
+/// Imports: the job that reads an uploaded file and fills tables with it.
+///
+/// A document of `_snapshot_imports` says how far each import is, and documents of
+/// `_snapshot_import_parts` own the uploaded bytes. New rows go into hidden tables, which take the
+/// place of the visible ones in the very commit that completes the import. A hidden table is an entry
+/// in its component's metadata under a name that begins with `_importing`, so that commits maintain its
+/// indexes. Each batch of rows is committed together with the place in the file it came from
+/// (`$at`), so whoever continues after a crash neither loses nor repeats a row.
+namespace blod.files
+
+const IMPORTS: str = "_snapshot_imports"
+const PARTS: str = "_snapshot_import_parts"
+/// How long after its creation an import may still begin.
+const MAX_AGE_MS: u64 = 604_800_000
+/// How long the list remembers one that is over.
+const FORGET_MS: u64 = 2_592_000_000
+/// What went wrong for a reason of ours is tried again so often.
+const MAX_FAILURES: u64 = 5
+/// The reference refuses duplicate IDs among as many rows.
+const MAX_ROWS: u64 = 8000
+const MAX_ROWS_BYTES: u64 = 8_388_608
+/// How much goes into one commit. The deployment's other commits wait meanwhile.
+const MAX_COMMIT: u64 = 500
+const MAX_COMMIT_BYTES: u64 = 1_048_576
+/// Numbers above it are so far away that tables numbered one after another never get there.
+const FAR_NUMBER: u64 = 1_000_000_000
+/// How many parts an upload may have.
+const MAX_PARTS: u64 = 10_000
+
+// ---- The document -----------------------------------------------------------------------------
+
+priv fn new_import(o: Options, state: blod.Val) -> blod.Val {
+    let format = fields_of([("format", .Str(o.format.clone()))])
+    if o.table != "" { format.set("table", .Some(.Str(o.table.clone()))) }
+    fields_of([
+        ("format", format), ("mode", .Str(o.mode.clone())), ("component_path", if o.component == "" { .Null } else { .Str(o.component.clone()) }), ("member_id", .Int(0))
+        ("requestor", fields_of([("type", .Str("snapshotImport"))])), ("fq_object_key", .Null), ("state", state.clone())
+    ])
+}
+
+/// What somebody wants imported, checked.
+pub struct Options {
+    /// `csv`, `jsonl`, `json_array` or `zip`.
+    format: str
+    /// `Append`, `Replace`, `ReplaceAll` or `RequireEmpty`.
+    mode: str
+    table: str
+    component: str
+}
+
+priv fn options_of(doc: blod.Val) -> Options {
+    let f = field(doc, "format")
+    Options { format: blod.store.text_of(f, "format"), mode: blod.store.text_of(doc, "mode"), table: blod.store.text_of(f, "table"), component: blod.store.text_of(doc, "component_path") }
+}
+
+priv fn stage_of(doc: blod.Val) -> str { blod.store.text_of(field(doc, "state"), "state") }
+
+priv fn staged(doc: blod.Val, stage: str, more: [(str, blod.Val)]) -> blod.Val {
+    let state = fields_of(more)
+    state.set("state", .Some(.Str(stage.clone())))
+    let out = doc.clone()
+    out.set("state", .Some(state))
+    out
+}
+
+priv fn failed_with(doc: blod.Val, why: str) -> blod.Val { staged(doc, "failed", [("error_message", .Str(why.clone()))]) }
+
+/// Tells how far the import is. `mark` also becomes one of the lines that stay.
+priv fn said(doc: blod.Val, text: str, mark: bool) -> blod.Val {
+    let old = field(doc, "state")
+    let lines: Vec<blod.Val> = match old.field("checkpoint_messages") { .Some(.List(xs)) => xs.clone(), _ => [] }
+    if mark { lines.push(.Str(text.clone())) }
+    staged(doc, "in_progress", [("progress_message", if mark { field(old, "progress_message") } else { .Str(text.clone()) }), ("checkpoint_messages", .List(lines))])
+}
+
+/// Notes how many rows of a table are written. The number never goes down.
+priv fn counted(mut doc: blod.Val, component: str, table: str, rows: u64) {
+    let list: Vec<blod.Val> = match doc.field("checkpoints") { .Some(.List(xs)) => xs.clone(), _ => [] }
+    for c in mut list {
+        if blod.store.text_of(c, "component_path") == component && blod.store.text_of(c, "display_table_name") == table && rows > time_of(c, "num_rows_written") { c.set("num_rows_written", .Some(time_val(rows))) }
+    }
+    doc.set("checkpoints", .Some(.List(list)))
+}
+
+priv fn age_of(doc: blod.Val) -> u64 needs { std.sys.Clock } {
+    let made = blod.store.num_of(doc, "_creationTime")
+    let now = now_ms()
+    if now > made { now - made } else { 0 }
+}
+
+// ---- The job ----------------------------------------------------------------------------------
+
+priv fn work_on_import(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) -> Next needs { blod.exec.Env } fails { blod.StoreError } {
+    let .Some(doc) = look_at(mut k, mut c, j.dep, j.id)? else { return .Missing }
+    let stage = stage_of(doc)
+    let age = age_of(doc)
+    if stage == "uploading" || stage == "waiting_for_confirmation" {
+        if age <= MAX_AGE_MS { return .After(MAX_AGE_MS - age + 1) }
+        let why = if stage == "uploading" { "Import upload expired. Start a new import to try again." } else { "Import expired before confirmation. Start a new import to try again." }
+        let _ = change(mut k, mut c, j.dep, j.id, { d => if stage_of(d) == stage { .To(failed_with(d, why)) } else { .Keep } })?
+        return .After(0)
+    }
+    if stage != "uploaded" && stage != "in_progress" {
+        clean_up(mut k, mut c, mut j)?
+        if age < FORGET_MS { return .After(std.num.min(FORGET_MS - age, 86_400_000)) }
+        let _ = change(mut k, mut c, j.dep, j.id, { _ => .Gone })?
+        return .Never
+    }
+    let halted: Option<str> = try {
+        if age > MAX_AGE_MS { fail hit("Import took too long. Try again or contact Convex.") }
+        let x = begin_import_run(mut k, mut c, j.dep, j.id, doc)?
+        if stage == "uploaded" { x.look_through(mut k, mut c, mut j)? } else { x.perform(mut k, mut c, mut j)? }
+        .None
+    } catch {
+        Refused { why } => .Some(why)
+        blod.StoreError { why, unknown } => {
+            if j.tries <= MAX_FAILURES { fail blod.StoreError { why, unknown } }
+            std.sys.Stdio.eprintln("blod: an import is given up: $why")
+            .Some("Hit an error while importing:\nYour request couldn't be completed. Try again later.")
+        }
+    }
+    if halted is .Some(why) { let _ = change(mut k, mut c, j.dep, j.id, { d => if stage_of(d) == stage { .To(failed_with(d, why)) } else { .Keep } })? }
+    .After(0)
+}
+
+/// Removes what an import that is over has left: its uploaded bytes and tables that never became visible.
+priv fn clean_up(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) needs { blod.exec.Env } fails { blod.StoreError } {
+    let mine = hidden_prefix(j.id)
+    for tries in 0..TRIES {
+        let s = Step.begin(mut k, mut c, j.dep, "")?
+        let raw = s.meta.raw.clone()
+        let any = false
+        for x in s.meta.components {
+            for t in x.tables {
+                if !t.name.starts_with(mine) { continue }
+                any = true
+                raw = without_table(raw, x.path, t.name)
+            }
+        }
+        if !any || s.commit_with(mut c, tries, .Some(raw))? { break }
+    }
+    loop {
+        j.renew(mut c)?
+        let s = Step.begin(mut k, mut c, j.dep, "")?
+        let some = s.list(mut c, PARTS, "by_import#system", .Some(.Str(j.id.encode())), 100)?
+        if some.len() == 0 { return }
+        for d in some { if blod.DocId.decode(blod.store.text_of(d, "_id")) is .Some(id) { s.put(mut c, id, .None)? } }
+        let _ = s.commit(mut c, 1)?
+    }
+}
+
+/// Like `commit`, and makes `raw` the metadata if it is given.
+fn Step.commit_with(mut s: Step, mut c: blod.store.Db, tries: u64, raw: Option<blod.Val>) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+    if raw is .Some(new) {
+        let entries = s.tx.finish(s.meta)
+        let write = blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(s.meta.raw.clone()), new: .Some(new.clone()) }
+        entries.append_move(blod.store.entries_of(s.meta, [write.clone()]))
+        s.tx.txn.writes.push(write)
+        return s.send_off(mut c, tries, entries)?
+    }
+    s.commit(mut c, tries)?
+}
+
+// ---- What is in the file ----------------------------------------------------------------------
+
+/// The rows of one table in the file. A table can have several of these.
+struct Sheet {
+    component: str
+    table: str
+    /// Which file in the ZIP file.
+    entry: u64
+}
+
+/// An import that somebody works on.
+struct Importer {
+    dep: u64
+    id: blod.DocId
+    doc: blod.Val
+    want: Options
+    src: Source
+    zip: Vec<Zip>
+    sheets: Vec<Sheet>
+    /// Component and table of those whose rows are written the way exports write them.
+    exported: Vec<(str, str)>
+}
+
+priv fn begin_import_run(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, doc: blod.Val) -> Importer needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let s = Step.begin(mut k, mut c, dep, "")?
+    let parts = s.list(mut c, PARTS, "by_import#system", .Some(.Str(id.encode())), MAX_PARTS)?
+    parts.sort_by({ a, b => blod.store.num_of(a, "number").cmp(blod.store.num_of(b, "number")) })
+    let src = Source.new(dep)
+    for p in parts { src.add(blod.store.text_of(p, "$$file"), blod.store.num_of(p, "size")) }
+    let want = options_of(doc)
+    let x = Importer { dep, id, doc: doc.clone(), want, src, zip: [], sheets: [], exported: [] }
+    if x.want.format != "zip" {
+        x.sheets.push(Sheet { component: x.want.component.clone(), table: x.want.table.clone(), entry: 0 })
+        return x
+    }
+    x.zip.push(try { open_zip(mut c, x.src.clone())? } catch { NotZip {} => fail bad_zip(), _ => ? })
+    for i in 0..x.zip[0].files.len() {
+        let name = x.zip[0].files[i].name.clone()
+        if table_in(name, "documents.jsonl") is .Some((folder, table)) {
+            let component = x.placed(folder, table)?
+            if table.starts_with("_") && table != "_tables" && table != "_storage" { continue }
+            x.sheets.push(Sheet { component, table, entry: i })
+        } else if table_in(name, "generated_schema.jsonl") is .Some((folder, table)) {
+            let component = x.placed(folder, table)?
+            let rows = x.rows(mut c, i)?
+            let way: Result<blod.Val, blod.StoreError> = try { .Ok(first_line(mut c, mut rows)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+            rows.release()
+            match way? {
+                .Str(s) => if s != "uniform" { fail hit("cannot parse $name: exports from before 2024 are not supported. Please export again.") }
+                _ => fail bad_row(1, "first line of generated_schema must be a string")
+            }
+            x.exported.push((component, table))
+        }
+    }
+    x
+}
+
+priv fn first_line(mut c: blod.store.Db, mut rows: Rows) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    rows.next(mut c, false)? ?? fail faulty("Row 1 wasn't valid JSON: EOF while parsing a value at line 1 column 0")
+}
+
+/// Where the last name of a path begins.
+priv fn name_at(path: str) -> u64 { match (try path.rfind("/")) { .Ok(i) => i + 1, .Err(_) => 0 } }
+
+/// The folder and the table of a path that ends in `TABLE/file`.
+priv fn table_in(path: str, file: str) -> Option<(str, str)> {
+    if !path.ends_with("/$file") { return .None }
+    let front: str = path[0..path.len() - file.len() - 1].clone()
+    let from = name_at(front)
+    if from == front.len() { return .None }
+    .Some((front[0..from].clone(), front[from..].clone()))
+}
+
+/// The component that a folder of a ZIP file belongs to, if the name of the table is one.
+fn Importer.placed(x: Importer, folder: str, table: str) -> str fails { Refused } {
+    if blod.data.identifier_error(table) is .Some(why) { fail hit("table name '$table' invalid: $why") }
+    component_in(folder, x.want.component)?
+}
+
+priv fn component_in(folder: str, base: str) -> str fails { Refused } {
+    let names: Vec<str> = []
+    let rest = folder.clone()
+    while rest.ends_with("/") {
+        let front: str = rest[0..rest.len() - 1].clone()
+        let from = name_at(front)
+        let name: str = front[from..].clone()
+        let before: str = front[0..from].clone()
+        if name == "" || !(before == "_components/" || before.ends_with("/_components/")) { break }
+        if blod.data.identifier_error(name) is .Some(why) { fail hit("component name '$name' invalid: $why") }
+        names.push(name)
+        rest = before[0..before.len() - "_components/".len()].clone()
+    }
+    names.reverse()
+    let out = base.clone()
+    for n in names {
+        if out != "" { out.push("/") }
+        out.push(n)
+    }
+    out
+}
+
+/// Opens the rows of the sheet or file number `entry`. Call `release` at last.
+fn Importer.rows(x: Importer, mut c: blod.store.Db, entry: u64) -> Rows needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    if x.zip.len() == 0 { return open_rows(mut c, x.src.clone(), x.want.format)? }
+    let u = try { x.zip[0].unpack(mut c, x.zip[0].files[entry])? } catch { NotZip {} => fail bad_zip(), _ => ? }
+    rows_of_lines(Feed { src: Source.new(x.dep), at: 0, packed: [u], buf: [], used: 0 })
+}
+
+// ---- The first look ---------------------------------------------------------------------------
+
+/// What an import will do to a table.
+struct Change { component: str, table: str, added: u64, no_id: bool, existing: u64, deleted: u64 }
+
+priv fn change_of(mut all: Vec<Change>, component: str, table: str) -> u64 {
+    all.find_index({ x => x.component == component && x.table == table }) ?? {
+        all.push(Change { component: component.clone(), table: table.clone(), added: 0, no_id: false, existing: 0, deleted: 0 })
+        all.len() - 1
+    }
+}
+
+/// Reads the whole file once, and says what would happen.
+fn Importer.look_through(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let all: Vec<Change> = []
+    for i in 0..x.sheets.len() {
+        let rows = x.rows(mut c, x.sheets[i].entry)?
+        let done: Result<(), blod.StoreError> = try { .Ok(count_rows(mut c, mut j, x.sheets[i], mut rows, mut all)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+        rows.release()
+        done?
+    }
+    let s = Step.begin(mut k, mut c, x.dep, "")?
+    let sizes = blod.store.table_sizes(mut c, x.dep)?
+    if x.want.mode == "ReplaceAll" {
+        for comp in s.meta.components { for t in comp.tables { if !t.name.starts_with("_") { let _ = change_of(mut all, comp.path, t.name) } } }
+    }
+    all.retain({ a => !a.table.starts_with("_") || a.table == "_storage" })
+    all.sort_by({ a, b => match a.component.cmp(b.component) { .Equal => a.table.cmp(b.table), o => o } })
+    for a in mut all {
+        if s.meta.component(a.component) is .Some(comp) && comp.table(a.table) is .Some(t) { a.existing = docs_in(sizes, t.tablet) }
+        if x.want.mode == "RequireEmpty" && a.existing > 0 { fail table_exists(a.table) }
+        if x.want.mode.starts_with("Replace") { a.deleted = a.existing }
+    }
+    let text = summary(all)
+    let ask = all.any({ a => a.deleted > 0 })
+    let list: Vec<blod.Val> = []
+    for a in all {
+        list.push(fields_of([
+            ("component_path", if a.component == "" { .Null } else { .Str(a.component.clone()) }), ("display_table_name", .Str(a.table.clone())), ("tablet_id", .Null), ("num_rows_written", .Int(0))
+            ("total_num_rows_to_write", time_val(a.added)), ("existing_rows_in_table", time_val(a.existing)), ("existing_rows_to_delete", time_val(a.deleted)), ("is_missing_id_field", .Bool(a.no_id))
+        ]))
+    }
+    for tries in 0..TRIES {
+        let s = Step.begin(mut k, mut c, x.dep, "")?
+        let doc = s.doc(mut c, x.id)? ?? return
+        if stage_of(doc) != "uploaded" { return }
+        let new = staged(doc, "waiting_for_confirmation", [("message_to_confirm", .Str(text.clone())), ("require_manual_confirmation", .Bool(ask))])
+        new.set("checkpoints", .Some(.List(list.clone())))
+        s.put(mut c, x.id, .Some(new))?
+        let raw = s.meta.raw.clone()
+        let made = add_component(mut raw, x.want.component)?
+        if s.commit_with(mut c, tries, if made { .Some(raw) } else { .None })? { return }
+    }
+    fail too_busy()
+}
+
+priv fn table_exists(table: str) -> Refused { faulty("Table $table already exists. Please choose a new table name or use replace/append modes.") }
+
+priv fn docs_in(sizes: [blod.store.TableSize], tablet: u32) -> u64 {
+    for s in sizes { if s.tablet == tablet { return s.docs } }
+    0
+}
+
+priv fn count_rows(mut c: blod.store.Db, mut j: Job, sheet: Sheet, mut rows: Rows, mut all: Vec<Change>) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let no_id = false
+    while rows.next(mut c, false)? is .Some(row) {
+        j.renew(mut c)?
+        if sheet.table == "_tables" { let _ = change_of(mut all, sheet.component, listed_name(row, rows.count)?) }
+        if row.field("_id") is .None { no_id = true }
+    }
+    let at = change_of(mut all, sheet.component, sheet.table)
+    all[at].added += rows.count
+    if no_id { all[at].no_id = true }
+}
+
+/// The name in a row of `_tables`.
+priv fn listed_name(row: blod.Val, number: u64) -> str fails { Refused } {
+    if !(row is .Obj(_)) { fail faulty("Row $number wasn't an object") }
+    let name = match row.field("name") { .Some(.Str(s)) => s.clone(), _ => fail bad_row(number, "table requires name") }
+    if blod.data.identifier_error(name) is .Some(why) { fail faulty("${blod.http.debug(name)} isn't a valid table name: $why") }
+    name
+}
+
+/// What the user is asked to confirm.
+priv fn summary(all: [Change]) -> str {
+    let out = ""
+    let i = 0u64
+    while i < all.len() {
+        let component = all[i].component.clone()
+        let table: Vec<(str, str, str)> = [("table", "create", "delete")]
+        while i < all.len() && all[i].component == component {
+            table.push((all[i].table.clone(), with_commas(all[i].added), "${with_commas(all[i].deleted)} of ${with_commas(all[i].existing)}${if all[i].table == "_storage" { " files" } else { "" }}"))
+            i += 1
+        }
+        let (a, b, d) = (0u64, 0u64, 0u64)
+        for t in table {
+            a = std.num.max(a, t.0.len())
+            b = std.num.max(b, t.1.len())
+            d = std.num.max(d, t.2.len())
+        }
+        if out == "" { out.push("Import change summary:\n") }
+        if component != "" { out.push("Component $component\n") }
+        for n in 0..table.len() {
+            out.push("${table[n].0}${" ".repeat(a - table[n].0.len())} | ${table[n].1}${" ".repeat(b - table[n].1.len())} | ${table[n].2}${" ".repeat(d - table[n].2.len())} |\n")
+            if n == 0 { out.push("${"-".repeat(a + b + d + 8)}\n") }
+        }
+    }
+    out.push("Once the import has started, it will run in the background.\nInterrupting `npx convex import` will not cancel it.")
+    out
+}
+
+/// Makes sure that a component and its parents are there. One that no push has brought is not mounted
+/// anywhere, and only holds tables.
+priv fn add_component(mut raw: blod.Val, path: str) -> bool needs { std.sys.Random } fails { blod.StoreError } {
+    if path == "" { return false }
+    let made = false
+    let front = ""
+    for name in path.split("/") {
+        if front != "" { front.push("/") }
+        front.push(name)
+        let there = match raw.field("components") { .Some(cs) => cs.field(front) is .Some(_), .None => false }
+        if there { continue }
+        let id = std.enc.hex_str(std.sys.Random.bytes(16) ?? fail trouble("no entropy"))
+        blod.data.with_in(mut raw, ["components", front.clone()], fields_of([("id", .Str(id)), ("state", .Str("unmounted")), ("name", .Str(name.clone())), ("definition", .Str(front.clone())), ("functions", blod.Val.empty_obj()), ("tables", blod.Val.empty_obj())]))
+        made = true
+    }
+    made
+}
+
+// ---- The plan ---------------------------------------------------------------------------------
+
+/// Where the rows of a table go: into the hidden table `hidden`, or into the visible one if that is
+/// empty. `number` is the one the table will have.
+struct Target { component: str, table: str, number: u32, hidden: str }
+
+priv fn hidden_prefix(id: blod.DocId) -> str { "_importing:${id.encode()}:" }
+
+priv fn plan_of(doc: blod.Val) -> Vec<Target> {
+    let out: Vec<Target> = []
+    if doc.field("$$plan") is .Some(.List(xs)) {
+        for x in xs { out.push(Target { component: blod.store.text_of(x, "component"), table: blod.store.text_of(x, "table"), number: blod.store.num_of(x, "number").to_u32(), hidden: blod.store.text_of(x, "hidden") }) }
+    }
+    out
+}
+
+priv fn plan_val(plan: [Target]) -> blod.Val {
+    let out: Vec<blod.Val> = []
+    for t in plan { out.push(fields_of([("component", .Str(t.component.clone())), ("table", .Str(t.table.clone())), ("number", .Num(t.number.to_f64())), ("hidden", .Str(t.hidden.clone()))])) }
+    .List(out)
+}
+
+/// The tables of a component in the metadata.
+priv fn tables_in(raw: blod.Val, component: str) -> blod.Val {
+    match raw.field("components") {
+        .Some(cs) => match cs.field(component) { .Some(x) => match x.field("tables") { .Some(t) => t.to_owned(), .None => blod.Val.empty_obj() }, .None => blod.Val.empty_obj() }
+        .None => blod.Val.empty_obj()
+    }
+}
+
+priv fn without_table(raw: blod.Val, component: str, table: str) -> blod.Val {
+    let tables = tables_in(raw, component)
+    tables.set(table, .None)
+    let out = raw.clone()
+    blod.data.with_in(mut out, ["components", component.clone(), "tables"], tables)
+    out
+}
+
+/// The metadata as it will be after the import. Rows are checked and written as if that were true
+/// already, so that they get the right IDs and references between new tables are valid.
+priv fn afterwards(raw: blod.Val, plan: [Target], all: bool) -> blod.Val {
+    let out = raw.clone()
+    let .Some(.Obj(cs)) = raw.field("components") else { return out }
+    for comp in cs {
+        let tables = tables_in(raw, comp.key)
+        let any = false
+        if all && tables is .Obj(ts) {
+            for t in ts.clone() { if !t.key.starts_with("_") { tables.set(t.key, .None); any = true } }
+        }
+        for t in plan {
+            if t.component != comp.key || t.hidden == "" { continue }
+            let .Some(entry) = tables.field(t.hidden) else { continue }
+            let new = entry.to_owned()
+            new.set("number", .Some(.Num(t.number.to_f64())))
+            tables.set(t.hidden, .None)
+            tables.set(t.table, .Some(new))
+            any = true
+        }
+        if any { blod.data.with_in(mut out, ["components", comp.key.clone(), "tables"], tables) }
+    }
+    out
+}
+
+/// The definitions of a table's indexes without what differs between two tables.
+priv fn bare_indexes(table: blod.Val) -> blod.Val {
+    let out = blod.Val.empty_obj()
+    if table.field("indexes") is .Some(.Obj(xs)) {
+        for x in xs {
+            let def = x.val.clone()
+            def.set("ix", .None)
+            def.set("state", .None)
+            out.set(x.key, .Some(def))
+        }
+    }
+    out
+}
+
+/// What must not change while an import runs: the schemas, of which rows are checked against one.
+priv fn schemas_in(raw: blod.Val) -> str {
+    let out = blod.Val.empty_obj()
+    if raw.field("components") is .Some(.Obj(cs)) {
+        for x in cs {
+            let (schema, pending) = (field(x.val, "schema"), field(x.val, "pending"))
+            if !(schema is .Null && pending is .Null) { out.set(x.key, .Some(.List([schema, pending]))) }
+        }
+    }
+    std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(out.json())))
+}
+
+priv fn conflict_with(table: str, component: str, existing: str) -> Refused {
+    let front = "New table `$table`${in_component(component)} has IDs that conflict with existing"
+    hit(match existing {
+        "_storage" | "_scheduled_functions" => "$front system table"
+        t if t.starts_with("_") => "$front internal table. Consider importing this table without `_id` fields or import into a new deployment."
+        _ => "$front table `$existing`. To delete all existing tables, import with `npx convex import --replace-all`."
+    })
+}
+
+/// A table with the number that it should get, or 0 for any.
+struct Numbered { component: str, table: str, number: u32 }
+
+priv fn position(all: [Numbered], component: str, table: str) -> Option<u64> { all.find_index({ x => x.component == component && x.table == table }) }
+
+/// Gives a table its number, which no other table of the import may have.
+priv fn assign(mut all: Vec<Numbered>, component: str, table: str, number: u32) fails { Refused } {
+    for x in all { if x.component == component && x.number == number { fail hit("conflict between `${x.table}` and `$table`${in_component(component)} with number $number") } }
+    all.push(Numbered { component: component.clone(), table: table.clone(), number })
+}
+
+/// The numbers that the file asks for: those in `_tables`, else those in the first ID of each table.
+fn Importer.asked_numbers(x: Importer, mut c: blod.store.Db) -> Vec<Numbered> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let out: Vec<Numbered> = []
+    for i in 0..x.sheets.len() {
+        if x.sheets[i].table != "_tables" { continue }
+        let rows = x.rows(mut c, x.sheets[i].entry)?
+        let done: Result<(), blod.StoreError> = try { .Ok(read_numbers(mut c, mut rows, x.sheets[i].component, mut out)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+        rows.release()
+        done?
+    }
+    for i in 0..x.sheets.len() {
+        let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
+        if table == "_tables" || position(out, component, table) is .Some(_) { continue }
+        let rows = x.rows(mut c, x.sheets[i].entry)?
+        let first: Result<Option<blod.Val>, blod.StoreError> = try { .Ok(rows.next(mut c, false)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+        rows.release()
+        let .Some(row) = first? else { continue }
+        if blod.DocId.decode(blod.store.text_of(row, "_id")) is .Some(id) { assign(mut out, component, table, id.table)? }
+    }
+    out
+}
+
+priv fn read_numbers(mut c: blod.store.Db, mut rows: Rows, component: str, mut out: Vec<Numbered>) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    while rows.next(mut c, false)? is .Some(row) {
+        let name = listed_name(row, rows.count)?
+        let given: Option<blod.Val> = match row.field("id") { .Some(v) => .Some(v.to_owned()), .None => .None }
+        let n: f64 = match given { .Some(.Int(n)) => n.to_f64(), .Some(.Num(n)) => n, _ => 0.0 }
+        let number = std.f64.min(std.f64.max(n, 0.0), 4294967295.0).to_u64().to_u32()
+        if number == 0 { fail bad_row(rows.count, "table requires id (received ${match given { .Some(v) => "Some(${debug_json(v)})", .None => "None" }})") }
+        if position(out, component, name) is .Some(_) { fail hit("`_tables` contains duplicate entries for `$name`${in_component(component)}") }
+        assign(mut out, component, name, number)?
+    }
+}
+
+/// JSON as Rust shows it for debugging.
+priv fn debug_json(v: blod.Val) -> str {
+    match v {
+        .Null => "Null"
+        .Bool(b) => "Bool($b)"
+        .Int(n) => "Number($n)"
+        .Num(n) => "Number(${blod.http.number_text(n)})"
+        .Str(s) => "String(${blod.http.debug(s)})"
+        .List(xs) => {
+            let parts: Vec<str> = []
+            for x in xs { parts.push(debug_json(x)) }
+            "Array [${std.text.join(parts, ", ")}]"
+        }
+        .Obj(fs) => {
+            let parts: Vec<str> = []
+            for f in fs { parts.push("${blod.http.debug(f.key)}: ${debug_json(f.val)}") }
+            "Object {${std.text.join(parts, ", ")}}"
+        }
+        other => other.json()
+    }
+}
+
+/// Decides where every table goes and makes the hidden ones, all in one commit. False if the import is
+/// not to be done any more.
+fn Importer.plan(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db) -> bool needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let asked = x.asked_numbers(mut c)?
+    for tries in 0..TRIES {
+        let s = Step.begin(mut k, mut c, x.dep, "")?
+        let doc = s.doc(mut c, x.id)? ?? return false
+        if stage_of(doc) != "in_progress" { return false }
+        let raw = s.meta.raw.clone()
+        for h in x.sheets { let _ = add_component(mut raw, h.component)? }
+        let schemas = schemas_in(raw)
+        let plan = x.targets(mut c, mut raw, asked)?
+        let new = doc.clone()
+        new.set("$$plan", .Some(plan_val(plan)))
+        new.set("$$schemas", .Some(.Str(schemas)))
+        new.set("$$at", .Some(fields_of([("sheet", .Num(0.0)), ("row", .Num(0.0)), ("total", .Num(0.0))])))
+        let list: Vec<blod.Val> = match new.field("checkpoints") { .Some(.List(xs)) => xs.clone(), _ => [] }
+        for p in mut list {
+            for t in plan { if t.hidden != "" && t.component == blod.store.text_of(p, "component_path") && t.table == blod.store.text_of(p, "display_table_name") { p.set("tablet_id", .Some(.Str("${blod.store.num_of(field(tables_in(raw, t.component), t.hidden), "tablet")}"))) } }
+        }
+        new.set("checkpoints", .Some(.List(list)))
+        s.put(mut c, x.id, .Some(new.clone()))?
+        if s.commit_with(mut c, tries, .Some(raw))? {
+            x.doc = new
+            return true
+        }
+    }
+    fail too_busy()
+}
+
+/// The targets of all tables. Hidden tables are added to `raw`.
+fn Importer.targets(x: Importer, mut c: blod.store.Db, mut raw: blod.Val, asked: [Numbered]) -> Vec<Target> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let live = blod.store.Meta.read(x.dep, raw, 0)
+    let all: Vec<Numbered> = asked.to_vec()
+    // Tables without IDs keep their number if it is free. Later any number will do.
+    let more: Vec<(str, str)> = []
+    for h in x.sheets { if h.table != "_tables" { more.push((h.component.clone(), h.table.clone())) } }
+    if x.want.mode == "ReplaceAll" {
+        // Tables of the schema that are not in the file become empty ones.
+        for comp in live.components { for t in items_in(schema_of(live, comp.path), "tables") { more.push((comp.path.clone(), blod.store.text_of(t, "tableName"))) } }
+    }
+    for m in more {
+        if position(all, m.0, m.1) is .Some(_) { continue }
+        let number = 0u32
+        if live.component(m.0) is .Some(comp) && comp.table(m.1) is .Some(t) { if !all.any({ o => o.component == m.0 && o.number == t.number }) { number = t.number } }
+        all.push(Numbered { component: m.0.clone(), table: m.1.clone(), number })
+    }
+    if x.want.mode != "ReplaceAll" {
+        for comp in live.components { for t in comp.tables {
+            if t.name.starts_with("_importing:") || position(all, comp.path, t.name) is .Some(_) { continue }
+            for o in all { if o.component == comp.path && o.number == t.number { fail conflict_with(o.table, comp.path, t.name) } }
+        } }
+    }
+    // Some system tables are only made when they are needed.
+    for o in all { if blod.data.system_table(o.number) is .Some(t) && t != o.table { fail conflict_with(o.table, o.component, t) } }
+    all.sort_by({ a, b => match a.component.cmp(b.component) { .Equal => a.table.cmp(b.table), o => o } })
+    let out: Vec<Target> = []
+    let sizes = blod.store.table_sizes(mut c, x.dep)?
+    for o in all {
+        if o.table != "_storage" && o.table.starts_with("_") { fail hit("Invalid table name ${o.table} starts with metadata prefix '_'") }
+        let there: Option<blod.store.Table> = match live.component(o.component) { .Some(comp) => match comp.table(o.table) { .Some(t) => .Some(t.to_owned()), .None => .None }, .None => .None }
+        if there is .Some(t) {
+            if x.want.mode == "RequireEmpty" && docs_in(sizes, t.tablet) > 0 { fail table_exists(o.table) }
+            if x.want.mode == "Append" {
+                if o.number != 0 && o.number != t.number { fail hit("table ${o.table}${in_component(o.component)} wants table number ${o.number} but was already assigned ${t.number}") }
+                out.push(Target { component: o.component.clone(), table: o.table.clone(), number: t.number, hidden: "" })
+                continue
+            }
+        }
+        let number = if o.number != 0 { o.number } else { free_number(live, out, o.component) }
+        let hidden = "${hidden_prefix(x.id)}${out.len()}"
+        let entry = hidden_copy(mut raw, field(tables_in(live.raw, o.component), o.table), o.table)
+        blod.data.with_in(mut raw, ["components", o.component.clone(), "tables", hidden.clone()], entry)
+        // Tables that are created from now on must not get the same number.
+        let next = field(raw, "next")
+        if number.to_u64() >= blod.store.num_of(next, "number") && number.to_u64() < FAR_NUMBER {
+            next.set("number", .Some(.Num((number + 1).to_f64())))
+            raw.set("next", .Some(next))
+        }
+        out.push(Target { component: o.component.clone(), table: o.table.clone(), number, hidden })
+    }
+    check_numbers(live, out, x.want.mode == "ReplaceAll")?
+    out
+}
+
+/// Whether the tables can be together once the import is done.
+priv fn check_numbers(live: blod.store.Meta, plan: [Target], all: bool) fails { Refused } {
+    for i in 0..plan.len() {
+        let t = plan[i]
+        for o in plan[i + 1..] { if o.component == t.component && o.number == t.number { fail hit("conflict between `${t.table}` and `${o.table}`${in_component(t.component)} with table number ${t.number}") } }
+        let .Some(comp) = live.component(t.component) else { continue }
+        for old in comp.tables {
+            let stays = !old.name.starts_with("_importing:") && !(all && !old.name.starts_with("_")) && !plan.any({ o => o.component == t.component && o.table == old.name })
+            if stays && old.number == t.number { fail conflict_with(t.table, t.component, old.name) }
+        }
+    }
+}
+
+/// The lowest number that no table of the component has.
+priv fn free_number(live: blod.store.Meta, plan: [Target], component: str) -> u32 {
+    let taken: Set<u32> = Set.new()
+    if live.component(component) is .Some(comp) { for t in comp.tables { let _ = taken.insert(t.number) } }
+    for t in plan { if t.component == component { let _ = taken.insert(t.number) } }
+    let n = 10001u32
+    while taken.contains(n) { n += 1 }
+    n
+}
+
+/// An empty table with the indexes of `old`, which may be missing.
+priv fn hidden_copy(mut raw: blod.Val, old: blod.Val, table: str) -> blod.Val {
+    let new = blod.data.new_table(mut raw, table, 0)
+    // Nobody may find it by the number of an ID.
+    new.set("number", .Some(.Num(0.0)))
+    if !(old is .Obj(_)) { return new }
+    let out = old.clone()
+    out.set("tablet", .Some(field(new, "tablet")))
+    out.set("number", .Some(.Num(0.0)))
+    let indexes = bare_indexes(old)
+    if indexes is .Obj(xs) {
+        for x in xs.clone() {
+            let def = x.val.clone()
+            def.set("ix", .Some(.Num(blod.store.take_next(mut raw, "ix").to_f64())))
+            indexes.set(x.key, .Some(def))
+        }
+    }
+    out.set("indexes", .Some(indexes))
+    out
+}
+
+priv fn schema_of(meta: blod.store.Meta, component: str) -> blod.Val { match meta.raw_component(component) { .Some(c) => field(c.to_owned(), "schema"), .None => .Null } }
+
+priv fn items_in(v: blod.Val, key: str) -> Vec<blod.Val> { match v.field(key) { .Some(.List(xs)) => xs.clone(), _ => [] } }
+
+// ---- Writing ----------------------------------------------------------------------------------
+
+/// The import was canceled or somebody else has finished it.
+@derive(Copy)
+struct Over {}
+
+fn Importer.perform(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    if x.zip.len() > 0 { for z in x.zip[0].files { if stored_in(z.name) is .Some((_, id)) && blod.DocId.decode(id) is .None { fail hit("_storage id '$id' invalid: ${undecodable(id)}") } } }
+    if x.doc.field("$$plan") is .None && !x.plan(mut k, mut c)? { return }
+    try {
+        let first = blod.store.num_of(field(x.doc, "$$at"), "sheet")
+        for i in first..x.sheets.len() {
+            if x.sheets[i].table == "_tables" { continue }
+            x.note(mut k, mut c, "Importing \"${shown_table(x.sheets[i].table)}\"${in_component(x.sheets[i].component)}")?
+            if x.sheets[i].table == "_storage" { x.write_files(mut k, mut c, mut j, i)?; continue }
+            let rows = x.rows(mut c, x.sheets[i].entry)?
+            let done: Result<Option<Over>, blod.StoreError> = try { x.write_rows(mut k, mut c, mut j, i, mut rows)?; .Ok(.None) } catch {
+                Refused { why } => { rows.release(); fail Refused { why } }
+                Over {} => .Ok(.Some(Over {}))
+                blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown })
+            }
+            rows.release()
+            if done? is .Some(_) { return }
+        }
+        x.finish(mut k, mut c)?
+    } catch {
+        // Somebody else has seen to it.
+        Over {} => return
+        _ => ?
+    }
+}
+
+priv fn shown_table(table: str) -> str { if table == "_storage" { "_file_storage" } else { table.clone() } }
+
+/// Changes the document, which must still be in progress.
+fn Importer.update(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, edit: blod.Val -> blod.Val) needs { blod.exec.Env } fails { blod.StoreError, Over } {
+    for tries in 0..TRIES {
+        let s = Step.begin(mut k, mut c, x.dep, "")?
+        let doc = s.doc(mut c, x.id)? ?? fail Over {}
+        if stage_of(doc) != "in_progress" { fail Over {} }
+        let new = edit(doc)
+        s.put(mut c, x.id, .Some(new.clone()))?
+        if s.commit(mut c, tries)? {
+            x.doc = new
+            return
+        }
+    }
+    fail too_busy()
+}
+
+fn Importer.note(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, text: str) needs { blod.exec.Env } fails { blod.StoreError, Over } {
+    x.update(mut k, mut c, { d => said(d, text, false) })?
+}
+
+fn Importer.write_rows(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job, i: u64, mut rows: Rows) needs { blod.exec.Env } fails { blod.StoreError, Refused, Over } {
+    let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
+    let exported = x.exported.any({ e => e.0 == component && e.1 == table })
+    if rows.csv.len() > 0 { rows.csv[0].optional = x.may_be_missing(mut k, mut c, component, table)? }
+    let at = field(x.doc, "$$at")
+    let before = if blod.store.num_of(at, "sheet") == i { blod.store.num_of(at, "row") } else { 0 }
+    while rows.count < before {
+        j.renew(mut c)?
+        if rows.next(mut c, true)? is .None { break }
+    }
+    let over = false
+    while !over {
+        let batch: Vec<blod.Val> = []
+        let size = 0u64
+        while batch.len() <= MAX_ROWS && size <= MAX_ROWS_BYTES {
+            let .Some(row) = rows.next(mut c, false)? else { over = true; break }
+            let doc = document_of(row, exported, rows.count)?
+            size += doc.size()
+            batch.push(doc)
+        }
+        if batch.len() == 0 { break }
+        x.write_batch(mut k, mut c, mut j, i, batch, rows.count - batch.len())?
+    }
+    let done = rows.count
+    let text = "Imported \"$table\"${in_component(component)} (${with_commas(done)} documents)"
+    x.update(mut k, mut c, { d => finished_sheet(said(d, text, true), i, component, table, done, done) })?
+}
+
+/// The document once a sheet is done and the next one begins.
+priv fn finished_sheet(move doc: blod.Val, i: u64, component: str, table: str, rows: u64, documents: u64) -> blod.Val {
+    let out = doc
+    counted(mut out, component, table, rows)
+    let total = blod.store.num_of(field(out, "$$at"), "total") + documents
+    out.set("$$at", .Some(fields_of([("sheet", .Num((i + 1).to_f64())), ("row", .Num(0.0)), ("total", .Num(total.to_f64()))])))
+    out
+}
+
+/// Fields that are optional in the schema are left out of a document where CSV has nothing.
+fn Importer.may_be_missing(x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, component: str, table: str) -> Vec<str> needs { blod.exec.Env } fails { blod.StoreError } {
+    let s = Step.begin(mut k, mut c, x.dep, "")?
+    let out: Vec<str> = []
+        for t in items_in(schema_of(s.meta, component), "tables") {
+        if blod.store.text_of(t, "tableName") != table { continue }
+        let is = field(t, "documentType")
+        let kinds: Vec<blod.Val> = if blod.store.text_of(is, "type") == "union" { items_in(is, "value") } else { [is] }
+        for o in kinds { if blod.store.text_of(o, "type") == "object" && o.field("value") is .Some(.Obj(fs)) { for f in fs { if blod.store.flag_of(f.val, "optional") { out.push(f.key.clone()) } } } }
+    }
+    out
+}
+
+/// Writes rows in several commits, each with the place in the file after it. `from` rows are before them.
+fn Importer.write_batch(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job, i: u64, batch: [blod.Val], from: u64) needs { blod.exec.Env } fails { blod.StoreError, Refused, Over } {
+    let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
+    let ids: Set<str> = Set.new()
+    for d in batch { if d.field("_id") is .Some(.Str(s)) { if !ids.insert(s.clone()) { fail hit("Objects in table \"$table\" have duplicate _id fields") } } }
+    let at = 0u64
+    while at < batch.len() {
+        j.renew(mut c)?
+        let size = 0u64
+        let to = at
+        while to < batch.len() && to - at < MAX_COMMIT && size < MAX_COMMIT_BYTES {
+            size += batch[to].size()
+            to += 1
+        }
+        let done = from + to
+        // What the reference says after as many rows.
+        let text = if to == batch.len() && batch.len() > MAX_ROWS { "Importing \"$table\" (${with_commas(done)} documents)" } else { "" }
+        x.insert(mut k, mut c, component, table, batch[at..to], { d => {
+            let out = if text == "" { d.clone() } else { said(d, text, false) }
+            counted(mut out, component, table, done)
+            let was = field(out, "$$at")
+            out.set("$$at", .Some(fields_of([("sheet", .Num(i.to_f64())), ("row", .Num(done.to_f64())), ("total", field(was, "total"))])))
+            out
+        } })?
+        at = to
+    }
+}
+
+/// Inserts documents and changes the import's own in one commit.
+fn Importer.insert(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, component: str, table: str, docs: [blod.Val], edit: blod.Val -> blod.Val) needs { blod.exec.Env } fails { blod.StoreError, Refused, Over } {
+    for tries in 0..TRIES {
+        let s = Step.begin(mut k, mut c, x.dep, "")?
+        let doc = s.doc(mut c, x.id)? ?? fail Over {}
+        if stage_of(doc) != "in_progress" { fail Over {} }
+        let plan = plan_of(doc)
+        let new = edit(doc)
+        s.put(mut c, x.id, .Some(new.clone()))?
+        s.meta = blod.store.Meta.read(x.dep, afterwards(s.meta.raw, plan, x.want.mode == "ReplaceAll"), s.meta.ts)
+        let target = match s.meta.component(component) { .Some(comp) => match comp.table(table) { .Some(t) => t.clone(), .None => fail trouble("a table that is being imported is gone") }, .None => fail trouble("a component that is being imported is gone") }
+        let ids: Vec<(u32, blod.DocId)> = []
+        for d in docs { if blod.DocId.decode(blod.store.text_of(d, "_id")) is .Some(id) && id.table == target.number { ids.push((target.tablet, id)) } }
+        let there = blod.store.get_many(mut c, x.dep, ids, s.tx.txn.begin)?
+        for n in 0..there.len() { if there[n] is .Some(_) { fail hit("Cannot create document with _id ${ids[n].1.encode()} that already exists. Try to update it with `db.patch` or `db.replace`.") } }
+        s.tx.component = component.clone()
+        for d in docs { let _ = try { s.tx.import(s.meta, table, d.clone())? } catch { blod.UdfError { message, .. } => fail hit(message), _ => ? } }
+        s.tx.component = ""
+        let entries = s.tx.finish(s.meta)
+        // That there was nothing with these IDs has been looked at too.
+        for t in ids {
+            let key = blod.store.id_key(t.0, t.1.encode())
+            let end = key.clone()
+            end.push(0)
+            s.tx.txn.reads.push(blod.KeyRange { ix: blod.store.IX_BY_ID, lo: key, hi: .Some(end) })
+        }
+        if s.send_off(mut c, tries, entries)? {
+            x.doc = new
+            return
+        }
+    }
+    fail too_busy()
+}
+
+// ---- Files ------------------------------------------------------------------------------------
+
+/// What `_storage/documents.jsonl` says about a file.
+struct Known { size: Option<u64>, mime: Option<str>, sum: Option<[u8; 32]>, uuid: str, time: blod.Val }
+
+/// Reads the list of files, then stores each. Files that are not in the list are taken too, and entries
+/// without a file are not.
+fn Importer.write_files(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job, i: u64) needs { blod.exec.Env } fails { blod.StoreError, Refused, Over } {
+    let component = x.sheets[i].component.clone()
+    let list: Map<str, Known> = Map.new()
+    let rows = x.rows(mut c, x.sheets[i].entry)?
+    let done: Result<(), blod.StoreError> = try { .Ok(read_files(mut c, mut j, mut rows, mut list)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+    rows.release()
+    done?
+    let total = list.len()
+    let files: Vec<(u64, str)> = []
+    for n in 0..x.zip[0].files.len() {
+        let name = x.zip[0].files[n].name.clone()
+        let .Some((folder, id)) = stored_in(name) else { continue }
+        if component_in(folder, x.want.component)? == component { files.push((n, id)) }
+    }
+    // Only the first list of a component gets the files.
+    for h in x.sheets[0..i] { if h.table == "_storage" && h.component == component { files = [] } }
+    let at = field(x.doc, "$$at")
+    let before = if blod.store.num_of(at, "sheet") == i { blod.store.num_of(at, "row") } else { 0 }
+    for n in before..files.len() {
+        let known = list.get_cloned(files[n].1) ?? Known { size: .None, mime: .None, sum: .None, uuid: "", time: .Null }
+        let content = x.store_file(mut c, mut j, files[n].0, known)?
+        let uuid = if known.uuid == "" { std.Uuid.text(std.Uuid.v4() ?? fail trouble("no entropy")) } else { known.uuid.clone() }
+        let doc = named_file(content, uuid, b64(content.sha256), match known.mime { .Some(m) => .Str(m), .None => .Null })
+        doc.set("_id", .Some(.Str(files[n].1.clone())))
+        if known.time is .Num(_) { doc.set("_creationTime", .Some(known.time)) }
+        let text = "Importing \"_storage\" (${with_commas(n + 1)}/${with_commas(total)} files)"
+        x.insert(mut k, mut c, component, "_storage", [doc], { d => {
+            let out = said(d, text, false)
+            counted(mut out, component, "_storage", n + 1)
+            let was = field(out, "$$at")
+            out.set("$$at", .Some(fields_of([("sheet", .Num(i.to_f64())), ("row", .Num((n + 1).to_f64())), ("total", field(was, "total"))])))
+            out
+        } })?
+    }
+    let n = files.len()
+    let text = "Imported \"_storage\"${in_component(component)} (${with_commas(n)} files)"
+    x.update(mut k, mut c, { d => finished_sheet(said(d, text, true), i, component, "_storage", n, 0) })?
+}
+
+/// The folder and the ID of a path like `_storage/ID.png`.
+priv fn stored_in(path: str) -> Option<(str, str)> {
+    let slash = path.rfind("/") ?? return .None
+    let front: str = path[0..slash + 1].clone()
+    if !front.ends_with("_storage/") { return .None }
+    let before: str = front[0..front.len() - "_storage/".len()].clone()
+    if before != "" && !before.ends_with("/") { before = "${before[0..name_at(before)]}" }
+    let file: str = path[slash + 1..].clone()
+    let dot = file.find(".") ?? file.len()
+    // A name ends in a dot only if something follows.
+    if dot == 0 || dot + 1 == file.len() { return .None }
+    let id: str = file[0..dot].clone()
+    if id == "documents" { .None } else { .Some((before, id)) }
+}
+
+/// Why a text is not an ID.
+priv fn undecodable(id: str) -> str {
+    if id.len() < 31 || id.len() > 37 { return "Unable to decode ID: Invalid ID length ${id.len()}" }
+    "Unable to decode ID"
+}
+
+priv fn read_files(mut c: blod.store.Db, mut j: Job, mut rows: Rows, mut out: Map<str, Known>) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    while rows.next(mut c, false)? is .Some(row) {
+        j.renew(mut c)?
+        let n = rows.count
+        let .Some(given) = row.field("_id") else { fail bad_row(n, "missing field `_id`") }
+        let .Str(id) = given else { fail bad_row(n, "invalid type for `_id`, expected a string") }
+        let at = blod.DocId.decode(id) ?? fail bad_row(n, undecodable(id))
+        if at.table != FILE_NUMBER { fail hit("_storage entry has invalid ID $id (TableNumber(${at.table}) != TableNumber($FILE_NUMBER))") }
+        let (mime, sum, uuid) = (blod.store.text_of(row, "contentType"), blod.store.text_of(row, "sha256"), blod.store.text_of(row, "internalId"))
+        let known = Known {
+            size: match row.field("size") { .Some(.Int(s)) => .Some(std.num.max(s, 0).to_u64()), .Some(.Num(s)) => .Some(std.f64.max(s, 0.0).to_u64()), _ => .None }
+            mime: if mime == "" { .None } else { .Some(try { normal_mime(mime)? } catch { blod.BadValue { why } => fail bad_row(n, why) }) }
+            sum: .None, uuid: "", time: .Null
+        }
+        if sum != "" {
+            let raw = try { base64(sum)? } catch { blod.BadValue { why } => fail bad_row(n, why) }
+            known.sum = .Some(sha_of(raw) ?? fail bad_row(n, "sha256 not 32 bytes"))
+        }
+        if uuid != "" { known.uuid = uuid_of(uuid) ?? fail bad_row(n, "Couldn't parse storage_id") }
+        match row.field("_creationTime") {
+            .Some(.Int(t)) => known.time = .Num(t.to_f64())
+            .Some(.Num(t)) => known.time = .Num(t)
+            _ => ()
+        }
+        if known.time is .Num(t) && t < 0.0 { fail bad_row(n, "Invalid creation time $t") }
+        out.insert(id.clone(), known)
+    }
+}
+
+/// Copies a file of the ZIP file to where files are stored.
+fn Importer.store_file(x: Importer, mut c: blod.store.Db, mut j: Job, entry: u64, known: Known) -> Content needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let u = try { x.zip[0].unpack(mut c, x.zip[0].files[entry])? } catch { NotZip {} => fail bad_zip(), _ => ? }
+    let w = Writer.open(mut c, x.dep)?
+    let done: Result<Option<Content>, blod.StoreError> = try {
+        while u.next(mut c)? is .Some(b) {
+            w.push(mut c, b)?
+            j.renew(mut c)?
+        }
+        .Ok(.Some(w.finish(mut c)?))
+    } catch { NotZip {} => .Ok(.None), blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+    u.release()
+    let why: Option<str> = match done? {
+        .None => .Some("invalid zip file")
+        .Some(content) => {
+            let bad: Option<str> = if known.size is .Some(n) && n != content.size { .Some("Content-Length mismatch. Expected: $n Actual: ${content.size}") } else if known.sum is .Some(want) { mismatch(want, content.sha256) } else { .None }
+            if bad is .None { return content }
+            bad
+        }
+    }
+    discard(mut c, x.dep, w.key)?
+    fail hit(why ?? "")
+}
+
+// ---- The end ----------------------------------------------------------------------------------
+
+/// Makes the new tables visible, all at once.
+fn Importer.finish(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let all = x.want.mode == "ReplaceAll"
+    for tries in 0..TRIES {
+        let s = Step.begin(mut k, mut c, x.dep, "")?
+        let doc = s.doc(mut c, x.id)? ?? return
+        if stage_of(doc) != "in_progress" { return }
+        let plan = plan_of(doc)
+        let raw = s.meta.raw.clone()
+        let changed = "Could not complete import because schema changed. Avoid modifying schema.ts while importing tables"
+        if schemas_in(raw) != blod.store.text_of(doc, "$$schemas") { fail hit(changed) }
+        for t in plan {
+            if t.hidden == "" { continue }
+            let tables = tables_in(raw, t.component)
+            let new = field(tables, t.hidden)
+            if new is .Null { fail trouble("a table that was imported is gone") }
+            // An index that was added meanwhile is missing in the new table.
+            if tables.field(t.table) is .Some(old) && bare_indexes(old) != bare_indexes(new) { fail hit(changed) }
+        }
+        x.check_references(mut c, s.meta, plan)?
+        check_numbers(s.meta, plan, all)?
+        let total = blod.store.num_of(field(doc, "$$at"), "total")
+        let new = staged(doc, "completed", [("timestamp", time_val(s.tx.txn.begin)), ("num_rows_written", time_val(total))])
+        for f in ["$$at", "$$plan", "$$schemas"] { new.set(f, .None) }
+        s.put(mut c, x.id, .Some(new))?
+        if s.commit_with(mut c, tries, .Some(afterwards(raw, plan, all)))? { return }
+    }
+    fail too_busy()
+}
+
+/// Documents that stay may point into a table that gets another number, and then their schema would
+/// not hold any more.
+fn Importer.check_references(x: Importer, mut c: blod.store.Db, meta: blod.store.Meta, plan: [Target]) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+    let sizes = blod.store.table_sizes(mut c, x.dep)?
+    for comp in meta.components {
+        let .Some(raw) = meta.raw_component(comp.path) else { continue }
+        let own = raw.to_owned()
+        for schema in [field(own, "schema"), field(field(own, "pending"), "schema")] {
+            for t in items_in(schema, "tables") {
+                let name = blod.store.text_of(t, "tableName")
+                if plan.any({ p => p.component == comp.path && p.table == name }) { continue }
+                let .Some(own) = comp.table(name) else { continue }
+                if docs_in(sizes, own.tablet) == 0 { continue }
+                for p in plan {
+                    if p.component != comp.path { continue }
+                    let .Some(old) = comp.table(p.table) else { continue }
+                    if old.number != p.number && blod.data.mentions(field(t, "documentType"), p.table) { fail hit("Import changes table '${p.table}' which is referenced by '$name' in the schema") }
+                }
+            }
+        }
+    }
+}

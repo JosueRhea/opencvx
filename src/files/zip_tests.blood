@@ -57,7 +57,7 @@ priv fn unpacked(mut c: blod.store.Db, dep: u64, bytes: [u8]) -> str needs { blo
     let content = put(mut c, dep, bytes)?
     let out = ""
     try {
-        let z = open_zip(mut c, dep, content.key, content.size)?
+        let z = open_zip(mut c, one_part(dep, content))?
         for f in z.files {
             let u = z.unpack(mut c, f)?
             let text = std.bytes.Bytes.new()
@@ -135,4 +135,10 @@ priv fn check_zips(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std.te
 
 test "ZIP files are written, read and mistrusted" {
     provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Zips)? }
+}
+
+priv fn one_part(dep: u64, content: Content) -> Source {
+    let s = Source.new(dep)
+    s.add(content.key, content.size)
+    s
 }

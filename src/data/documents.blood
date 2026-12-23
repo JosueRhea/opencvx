@@ -81,6 +81,37 @@ pub fn Tx.insert_system(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: 
     id
 }
 
+/// Inserts a document that an import brought, with its own ID and creation time if it has them. The
+/// caller knows that no document has this ID yet.
+pub fn Tx.import(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: blod.Val) -> blod.DocId needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+    let r = tx.table(meta, name) ?? fail blod.StoreError { why: "a table that is being imported is gone", unknown: false }
+    let number = at_ref(tx, meta, r).number
+    let id = match doc.field("_id") {
+        .Some(.Str(text)) => {
+            let id = blod.DocId.decode(text) ?? fail refuse("invalid _id '$text'")
+            let shown = if name == "_storage" { "_file_storage" } else { name.clone() }
+            if id.table != number { fail refuse("_id $text cannot be imported into '$shown' because it came from a different deployment and conflict with preexisting tables in this deployment. Try deleting preexisting tables or importing into an empty\n                         deployment.") }
+            id
+        }
+        _ => new_id(number)?
+    }
+    let time = match doc.field("_creationTime") {
+        .Some(.Num(t)) => {
+            if !(t >= 0.0 && t.is_finite()) || t.to_bits() >> 63 == 1 { fail blod.StoreError { why: "an import has an impossible creation time", unknown: false } }
+            t
+        }
+        _ => {
+            let t = tx.next_creation
+            tx.next_creation = std.f64.from_bits(t.to_bits() + 1)
+            t
+        }
+    }
+    let new = finished(doc, id, time)?
+    check_schema(tx, meta, name, new)?
+    tx.put(meta, r, id, .None, .Some(new))?
+    id
+}
+
 /// The document `id`, whatever table it is in.
 pub fn Tx.read(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: blod.DocId) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let .Some(r) = tx.table_numbered(meta, id.table) else { return .None }

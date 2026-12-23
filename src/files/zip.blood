@@ -187,8 +187,7 @@ pub struct Packed {
 }
 
 pub struct Zip {
-    dep: u64
-    key: str
+    src: Source
     /// Where the directory begins, and so where the files end.
     end: u64
     pub files: Vec<Packed>
@@ -208,10 +207,11 @@ priv fn u64_at(b: [u8], at: u64) -> u64 fails { NotZip } {
 }
 
 /// Reads the directory of a stored ZIP file.
-pub fn open_zip(mut c: blod.store.Db, dep: u64, key: str, size: u64) -> Zip needs { blod.exec.Env } fails { NotZip, blod.StoreError } {
+pub fn open_zip(mut c: blod.store.Db, move src: Source) -> Zip needs { blod.exec.Env } fails { NotZip, blod.StoreError } {
+    let size = src.size
     // The end is at the end, unless a comment follows.
     let tail_at = if size > 66_000 { size - 66_000 } else { 0 }
-    let tail = read_exact(mut c, dep, key, tail_at, size - tail_at)?
+    let tail = src.exact(mut c, tail_at, size - tail_at)?
     let e = end_in(tail) ?? fail NotZip {}
     let end = tail_at + e
     let count = u16_at(tail, e + 10)?
@@ -223,7 +223,7 @@ pub fn open_zip(mut c: blod.store.Db, dep: u64, key: str, size: u64) -> Zip need
         // The numbers with 64 bits. They stand right before, except if somebody extended them.
         let at = if u32_at(tail, e - 76)? == END64.to_u64() { end - 76 } else { u64_at(tail, e - 12)? }
         if at > end - 76 { fail NotZip {} }
-        let b = read_exact(mut c, dep, key, at, 56)?
+        let b = src.exact(mut c, at, 56)?
         if u32_at(b, 0)? != END64.to_u64() { fail NotZip {} }
         count = u64_at(b, 32)?
         length = u64_at(b, 40)?
@@ -233,8 +233,8 @@ pub fn open_zip(mut c: blod.store.Db, dep: u64, key: str, size: u64) -> Zip need
     if count > MAX_ENTRIES || length > MAX_DIRECTORY || length > border || start > border - length { fail NotZip {} }
     // Something may stand in front of the ZIP file, and then every place in it is off by that much.
     let shift = border - length - start
-    let files = read_directory(mut c, dep, key, start + shift, length, count, shift)?
-    let zip = Zip { dep, key: key.clone(), end: start + shift, files }
+    let files = read_directory(mut c, src, start + shift, length, count, shift)?
+    let zip = Zip { src, end: start + shift, files }
     zip.check()?
     zip
 }
@@ -251,9 +251,9 @@ priv fn end_in(tail: [u8]) -> Option<u64> {
     }
 }
 
-priv fn read_directory(mut c: blod.store.Db, dep: u64, key: str, start: u64, length: u64, count: u64, shift: u64) -> Vec<Packed> needs { blod.exec.Env } fails { NotZip, blod.StoreError } {
+priv fn read_directory(mut c: blod.store.Db, src: Source, start: u64, length: u64, count: u64, shift: u64) -> Vec<Packed> needs { blod.exec.Env } fails { NotZip, blod.StoreError } {
     let out: Vec<Packed> = []
-    let b = read_exact(mut c, dep, key, start, length)?
+    let b = src.exact(mut c, start, length)?
     let at = 0u64
     let total = 0u64
     for _ in 0..count {
@@ -307,8 +307,7 @@ fn Zip.check(z: Zip) fails { blod.StoreError } {
 
 /// A file that is being unpacked. Call `release` at last, whatever happens.
 pub struct Unpacking {
-    dep: u64
-    key: str
+    src: Source
     /// The packed bytes that were not read yet.
     from: u64
     to: u64
@@ -324,13 +323,13 @@ pub struct Unpacking {
 
 pub fn Zip.unpack(zip: Zip, mut c: blod.store.Db, f: Packed) -> Unpacking needs { blod.exec.Env } fails { NotZip, blod.StoreError } {
     if f.method != 0 && f.method != 8 { fail NotZip {} }
-    let h = read_exact(mut c, zip.dep, zip.key, f.at, 30)?
+    let h = zip.src.exact(mut c, f.at, 30)?
     if u32_at(h, 0)? != LOCAL.to_u64() { fail NotZip {} }
     let from = f.at + 30 + u16_at(h, 26)? + u16_at(h, 28)?
     if from + f.packed > zip.end { fail NotZip {} }
     let z = if f.method == 8 { blod.exec.Jsx.z_new(0) } else { 0 }
     if f.method == 8 && z == 0 { fail trouble("no memory to unpack") }
-    Unpacking { dep: zip.dep, key: zip.key.clone(), from, to: from + f.packed, input: [], used: 0, z, stored: f.method == 0, crc: 0, raw: 0, want_crc: f.crc, want_raw: f.raw }
+    Unpacking { src: zip.src.clone(), from, to: from + f.packed, input: [], used: 0, z, stored: f.method == 0, crc: 0, raw: 0, want_crc: f.crc, want_raw: f.raw }
 }
 
 const AT_A_TIME: u64 = 1_048_576
@@ -339,7 +338,7 @@ const AT_A_TIME: u64 = 1_048_576
 pub fn Unpacking.next(mut u: Unpacking, mut c: blod.store.Db) -> Option<Vec<u8>> needs { blod.exec.Env } fails { NotZip, blod.StoreError } {
     loop {
         if u.used == u.input.len() && u.from < u.to {
-            u.input = read(mut c, u.dep, u.key, u.from, std.num.min(AT_A_TIME, u.to - u.from))?
+            u.input = u.src.read(mut c, u.from, std.num.min(AT_A_TIME, u.to - u.from))?
             if u.input.len() == 0 { fail trouble("a stored content is incomplete") }
             u.from += u.input.len()
             u.used = 0

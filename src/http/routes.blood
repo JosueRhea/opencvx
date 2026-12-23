@@ -42,7 +42,7 @@ priv fn bare(move path: str, move methods: str) -> Route { Route { path, methods
 priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", size: .Site, slow: true, cors: false } }
 
 /// The first that fits counts.
-const ROUTES: [Route; 53] = [
+const ROUTES: [Route; 65] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -93,6 +93,18 @@ const ROUTES: [Route; 53] = [
     api("/api/export/set_expiration/{}", "POST", .Large, false)
     api("/api/export/delete/{}", "POST", .Large, false)
     api("/api/export/cancel/{}", "POST", .Large, false)
+    api("/api/import", "POST", .Stream, true)
+    api("/api/import/start_upload", "POST", .Large, false)
+    api("/api/import/upload_part", "POST", .Stream, true)
+    api("/api/import/finish_upload", "POST", .Large, true)
+    api("/api/perform_import", "POST", .Large, false)
+    api("/api/cancel_import", "POST", .Large, false)
+    api("/api/v1/imports", "POST", .Stream, true)
+    api("/api/v1/imports/{}", "GET,HEAD", .None, false)
+    api("/api/v1/imports/{}/parts/{}", "PUT", .Stream, true)
+    api("/api/v1/imports/{}/complete_upload", "POST", .Large, true)
+    api("/api/v1/imports/{}/confirm", "POST", .Large, false)
+    api("/api/v1/imports/{}/cancel", "POST", .Large, false)
     // Everything that is not below /api.
     api("/", "GET,HEAD", .None, false)
     api("/instance_name", "GET,HEAD", .None, false)
@@ -121,7 +133,7 @@ priv fn fits(pattern: str, path: str) -> bool {
     let at = pattern.find("{}") ?? return pattern == path
     if !path.starts_with(pattern[0..at]) { return false }
     let end = path.find_from("/", at) ?? path.len()
-    end > at && path[end..] == pattern[at + 2..]
+    end > at && fits(pattern[at + 2..].clone(), path[end..].clone())
 }
 
 /// The decoded segment number `i` of a path.

@@ -102,6 +102,7 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
         "/api/storage/upload" => .Some(blod.files.upload(hub, mut k, mut c, mut f, r)?)
         "/api/storage/{}" => blod.files.download(hub, mut k, mut c, mut f, r)?
         path if path.starts_with("/api/export/") => blod.files.exports(hub, mut k, mut c, mut f, r)?
+        path if path.starts_with("/api/import") || path.starts_with("/api/v1/imports") || path == "/api/perform_import" || path == "/api/cancel_import" => .Some(blod.files.imports(hub, mut k, mut c, mut f, r)?)
         "/api/delete_tables" => {
             let d = administered(hub, mut c, mut f, r)?
             blod.data.delete_tables(mut k, mut c, d.id, unpacked(r)?)?

@@ -8,6 +8,12 @@ pub enum Want {
     Text
     /// An integer that fits into a `u64`. It is kept as text.
     Whole
+    /// The same for a `u16`.
+    Short
+    /// One of these words. Unlike others it cannot be null, even if it may be missing.
+    Choice { names: Vec<str> }
+    /// A list of strings. It becomes an `Each` of one text each.
+    Texts
     /// Any JSON. It is kept as text, because only its user knows what it means.
     Any
     /// An object. Its name appears in errors.
@@ -64,14 +70,6 @@ pub fn read_json(b: [u8], name: str, fields: Vec<Slot>) -> Vec<Got> fails { blod
         if at < b.len() { fail ahead(b, at, "trailing characters") }
         got
     } catch { Wrong { syntax, why, at } => {
-        let line = 1u64
-        let start = 0u64
-        for i in 0..std.num.min(at, b.len()) {
-            if b[i] == '\n' {
-                line += 1
-                start = i + 1
-            }
-        }
         let place = ""
         for i in 0..path.len() {
             if i > 0 && !path[i].starts_with("[") { place.push(".") }
@@ -79,14 +77,122 @@ pub fn read_json(b: [u8], name: str, fields: Vec<Slot>) -> Vec<Got> fails { blod
         }
         if path.len() > 0 { place.push(": ") }
         let what = if syntax { "Failed to parse the request body as JSON" } else { "Failed to deserialize the JSON body into the target type" }
-        fail bad_body("$what: $place$why at line $line column ${at - start}")
+        fail bad_body("$what: $place$why${line_and_column(b, at)}")
     } }
+}
+
+priv fn line_and_column(b: [u8], at: u64) -> str {
+    let line = 1u64
+    let start = 0u64
+    for i in 0..std.num.min(at, b.len()) {
+        if b[i] == '\n' {
+            line += 1
+            start = i + 1
+        }
+    }
+    " at line $line column ${at - start}"
+}
+
+/// How deep JSON may be.
+const MAX_DEPTH: u64 = 127
+
+/// Reads any JSON as it is written: nothing in it is special. A number without point and exponent is
+/// an `Int` if it fits. Fields stay in the order in which they are written, even several with the same
+/// name: `in_order_once` puts that right.
+pub fn parse_json(b: [u8]) -> blod.Val fails { blod.BadValue } {
+    let at = 0u64
+    try {
+        let v = any(b, mut at, 0)?
+        skip_space(b, mut at)
+        if at < b.len() { fail ahead(b, at, "trailing characters") }
+        v
+    } catch { Wrong { why, at, .. } => fail blod.BadValue { why: "$why${line_and_column(b, at)}" } }
+}
+
+priv fn any(b: [u8], mut at: u64, depth: u64) -> blod.Val fails { Wrong } {
+    let c = peek(b, mut at, "a value")?
+    match c {
+        '"' => .Str(string(b, mut at)?)
+        'n' => { word(b, mut at, "null")?; .Null }
+        't' => { word(b, mut at, "true")?; .Bool(true) }
+        'f' => { word(b, mut at, "false")?; .Bool(false) }
+        '[' => {
+            if depth >= MAX_DEPTH { fail ahead(b, at, "recursion limit exceeded") }
+            at += 1
+            let items: Vec<blod.Val> = []
+            loop {
+                let c = peek(b, mut at, "a list")?
+                if c == ']' { break }
+                if items.len() > 0 {
+                    if c != ',' { fail ahead(b, at, "expected `,` or `]`") }
+                    at += 1
+                    if peek(b, mut at, "a value")? == ']' { fail ahead(b, at, "trailing comma") }
+                }
+                items.push(any(b, mut at, depth + 1)?)
+            }
+            at += 1
+            .List(items)
+        }
+        '{' => {
+            if depth >= MAX_DEPTH { fail ahead(b, at, "recursion limit exceeded") }
+            at += 1
+            let fields: Vec<blod.Field> = []
+            loop {
+                let c = peek(b, mut at, "an object")?
+                if c == '}' { break }
+                if fields.len() > 0 {
+                    if c != ',' { fail ahead(b, at, "expected `,` or `}`") }
+                    at += 1
+                    if peek(b, mut at, "a value")? == '}' { fail ahead(b, at, "trailing comma") }
+                }
+                if peek(b, mut at, "a value")? != '"' { fail ahead(b, at, "key must be a string") }
+                let key = string(b, mut at)?
+                if peek(b, mut at, "an object")? != ':' { fail ahead(b, at, "expected `:`") }
+                at += 1
+                let val = any(b, mut at, depth + 1)?
+                fields.push(blod.Field { key, val })
+            }
+            at += 1
+            .Obj(fields)
+        }
+        _ => {
+            let from = at
+            number(b, mut at)?
+            let text = std.bytes.to_str(b[from..at]) ?? ""
+            let whole = true
+            for x in b[from..at] { if x == '.' || x == 'e' || x == 'E' { whole = false } }
+            if whole && text != "-0" && (try std.num.parse_i64(text)).ok() is .Some(n) { return .Int(n) }
+            let x = std.num.parse_f64(text) ?? std.f64.INFINITY
+            if !x.is_finite() { fail here(at, "number out of range") }
+            .Num(x)
+        }
+    }
+}
+
+/// Fields by name, the last of those with the same one.
+pub fn in_order_once(move fields: Vec<blod.Field>) -> Vec<blod.Field> {
+    let sorted = true
+    for n in 1..std.num.max(fields.len(), 1) { if !(fields[n - 1].key.cmp(fields[n].key) is .Less) { sorted = false } }
+    if sorted { return fields }
+    let all: Vec<(u64, blod.Field)> = []
+    let i = 0u64
+    for f in move fields {
+        all.push((i, f))
+        i += 1
+    }
+    all.sort_by({ a, b => match a.1.key.cmp(b.1.key) { .Equal => b.0.cmp(a.0), o => o } })
+    let out: Vec<blod.Field> = []
+    for x in move all {
+        if out.len() > 0 && out[out.len() - 1].key == x.1.key { continue }
+        out.push(x.1)
+    }
+    out
 }
 
 priv fn bad_body(message: str) -> blod.ApiError { blod.ApiError { status: 400, code: "BadJsonBody", message: message.clone() } }
 
 /// `application/json` and `application/ANYTHING+json`, with or without parameters.
-priv fn is_json(content_type: str) -> bool {
+pub fn is_json(content_type: str) -> bool {
     let end = content_type.find(";") ?? content_type.len()
     let t = content_type[0..end].trim().ascii_lower_str()
     t == "application/json" || (t.starts_with("application/") && t.ends_with("+json"))
@@ -183,7 +289,7 @@ priv fn in_order(b: [u8], mut at: u64, mut path: Vec<str>, name: str, fields: Ve
 
 priv fn value(b: [u8], mut at: u64, mut path: Vec<str>, s: Slot) -> Got fails { Wrong } {
     let c = peek(b, mut at, "a value")?
-    if s.optional && c == 'n' {
+    if s.optional && c == 'n' && !(s.want is .Choice { .. }) {
         word(b, mut at, "null")?
         return .None
     }
@@ -192,13 +298,25 @@ priv fn value(b: [u8], mut at: u64, mut path: Vec<str>, s: Slot) -> Got fails { 
             if c != '"' { fail other(b, mut at, "a string")? }
             .Text(string(b, mut at)?)
         }
-        .Whole => {
-            let from = at
-            let wrong = other(b, mut at, "u64")?
-            let given = std.bytes.to_str(b[from..at]) ?? ""
-            if (try std.num.parse_u64(given)).ok() is .Some(_) { return .Text(given) }
-            if (try std.num.parse_i64(given)).ok() is .Some(n) && n < 0 { fail shape(at, "invalid value: integer `$given`, expected u64") }
-            fail wrong
+        .Whole => .Text(whole(b, mut at, "u64", 0xffff_ffff_ffff_ffff)?)
+        .Short => .Text(whole(b, mut at, "u16", 65_535)?)
+        .Choice { names } => {
+            if c != '"' { fail ahead(b, at, "expected value") }
+            let given = string(b, mut at)?
+            if !names.contains(given) { fail shape(at, unknown_variant(given, names)) }
+            .Text(given)
+        }
+        .Texts => {
+            if c != '[' { fail other(b, mut at, "a sequence")? }
+            at += 1
+            let items: Vec<Vec<Got>> = []
+            while next_item(b, mut at, items.len())? {
+                path.push("[${items.len()}]")
+                if peek(b, mut at, "a value")? != '"' { fail other(b, mut at, "a string")? }
+                items.push([Got.Text(string(b, mut at)?)])
+                let _ = path.pop() ?? ""
+            }
+            .Each(items)
         }
         .Any => {
             let from = at
@@ -211,17 +329,7 @@ priv fn value(b: [u8], mut at: u64, mut path: Vec<str>, s: Slot) -> Got fails { 
             if c != '[' { fail other(b, mut at, "a sequence")? }
             at += 1
             let items: Vec<Vec<Got>> = []
-            loop {
-                let c = peek(b, mut at, "a list")?
-                if c == ']' {
-                    at += 1
-                    break
-                }
-                if items.len() > 0 {
-                    if c != ',' { fail ahead(b, at, "expected `,` or `]`") }
-                    at += 1
-                    if peek(b, mut at, "a value")? == ']' { fail ahead(b, at, "trailing comma") }
-                }
+            while next_item(b, mut at, items.len())? {
                 path.push("[${items.len()}]")
                 items.push(object(b, mut at, mut path, name, fields)?)
                 let _ = path.pop() ?? ""
@@ -229,6 +337,39 @@ priv fn value(b: [u8], mut at: u64, mut path: Vec<str>, s: Slot) -> Got fails { 
             .Each(items)
         }
     }
+}
+
+/// Goes on to the next item of a list of which `n` have been read. False after the last.
+priv fn next_item(b: [u8], mut at: u64, n: u64) -> bool fails { Wrong } {
+    let c = peek(b, mut at, "a list")?
+    if c == ']' {
+        at += 1
+        return false
+    }
+    if n > 0 {
+        if c != ',' { fail ahead(b, at, "expected `,` or `]`") }
+        at += 1
+        if peek(b, mut at, "a value")? == ']' { fail ahead(b, at, "trailing comma") }
+    }
+    true
+}
+
+/// The text of an integer that is not negative and not above `most`.
+priv fn whole(b: [u8], mut at: u64, kind: str, most: u64) -> str fails { Wrong } {
+    let from = at
+    let wrong = other(b, mut at, kind)?
+    let given = std.bytes.to_str(b[from..at]) ?? ""
+    let n: Option<u64> = (try std.num.parse_u64(given)).ok()
+    if n is .Some(n) && n <= most { return given }
+    if n is .Some(_) || (try std.num.parse_i64(given)).ok() is .Some(_) { fail shape(at, "invalid value: integer `$given`, expected $kind") }
+    fail wrong
+}
+
+/// What is wrong with a word that is not one of `names`.
+pub fn unknown_variant(given: str, names: [str]) -> str {
+    let list: Vec<str> = []
+    for n in names { list.push("`$n`") }
+    "unknown variant `$given`, expected ${if names.len() == 1 { "" } else { "one of " }}${std.text.join(list, ", ")}"
 }
 
 /// The error for a value of the wrong type, unless its syntax is wrong too.

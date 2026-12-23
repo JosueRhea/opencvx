@@ -186,8 +186,23 @@ pub fn Tx.rollback(mut tx: Tx, move m: Mark) {
 /// Tables that `ctx.db.system` shows. Others whose name starts with `_` are nobody's business.
 priv fn is_shown_system_table(name: str) -> bool { name == "_storage" || name == "_scheduled_functions" }
 
-/// The number of a system table that IDs depend on: exports hold IDs of files.
-priv fn number_of(name: str) -> Option<u32> { if name == "_storage" { .Some(540) } else { .None } }
+/// The numbers of the reference's system tables. Imports bring IDs and table numbers along, so ours must
+/// be where users' tables never are, and `_storage` must have the same number everywhere.
+const SYSTEM_NUMBERS: [(str, u32); 10] = [
+    ("_exports", 516), ("_cron_jobs", 531), ("_cron_job_logs", 533), ("_scheduled_functions", 539), ("_storage", 540), ("_snapshot_imports", 541), ("_cron_next_run", 547)
+    ("_scheduled_job_args", 550), ("_backup_schedule", 557), ("_snapshot_import_parts", 559)
+]
+
+priv fn number_of(name: str) -> Option<u32> {
+    for i in 0..SYSTEM_NUMBERS.len() { if SYSTEM_NUMBERS[i].0 == name { return .Some(SYSTEM_NUMBERS[i].1) } }
+    .None
+}
+
+/// The system table that has or will have this number.
+pub fn system_table(number: u32) -> Option<str> {
+    for i in 0..SYSTEM_NUMBERS.len() { if SYSTEM_NUMBERS[i].1 == number { return .Some(SYSTEM_NUMBERS[i].0.clone()) } }
+    .None
+}
 
 /// The indexes a new table has, by name and field. Nobody can ask for one whose name has a `#`.
 priv fn indexes_of(name: str) -> Vec<(str, str)> {
@@ -195,6 +210,7 @@ priv fn indexes_of(name: str) -> Vec<(str, str)> {
     match name {
         "_storage" => out.push(("by_uuid#system", "$$uuid"))
         "_exports" => { out.push(("by_state#system", "state")); out.push(("by_start#system", "start_ts")) }
+        "_snapshot_import_parts" => { out.push(("by_import#system", "import")); out.push(("by_slot#system", "slot")) }
         "_snapshot_imports" => out.push(("by_state#system", "state.state"))
         _ => ()
     }
@@ -424,19 +440,8 @@ pub fn Tx.finish(mut tx: Tx, meta: blod.store.Meta) -> Vec<blod.store.Entry> {
     let raw = meta.raw.clone()
     for i in 0..tx.created.len() {
         let t = tx.created[i].clone()
-        let table = blod.Val.empty_obj()
-        table.set("tablet", .Some(.Num(blod.store.take_next(mut raw, "tablet").to_f64())))
-        let number = blod.store.take_next(mut raw, "number")
-        table.set("number", .Some(.Num((number_of(t.table.name) ?? number.to_u32()).to_f64())))
-        let indexes = blod.Val.empty_obj()
-        for x in t.table.indexes {
-            let index = blod.Val.empty_obj()
-            index.set("type", .Some(.Str("database")))
-            index.set("fields", .Some(.List([.Str(x.fields[0].clone())])))
-            index.set("ix", .Some(.Num(blod.store.take_next(mut raw, "ix").to_f64())))
-            indexes.set(x.name, .Some(index))
-        }
-        table.set("indexes", .Some(indexes))
+        let number = blod.store.take_next(mut raw, "number").to_u32()
+        let table = new_table(mut raw, t.table.name, number)
         with_in(mut raw, ["components", t.component, "tables", t.table.name], table)
     }
     let next = blod.store.Meta.read(meta.dep, raw, meta.ts)
@@ -447,8 +452,26 @@ pub fn Tx.finish(mut tx: Tx, meta: blod.store.Meta) -> Vec<blod.store.Entry> {
     entries
 }
 
+/// The metadata of a new table that has only the indexes every table has. A system table that has its
+/// own number does not get `number`.
+pub fn new_table(mut raw: blod.Val, name: str, number: u32) -> blod.Val {
+    let table = blod.Val.empty_obj()
+    table.set("tablet", .Some(.Num(blod.store.take_next(mut raw, "tablet").to_f64())))
+    table.set("number", .Some(.Num((number_of(name) ?? number).to_f64())))
+    let indexes = blod.Val.empty_obj()
+    for x in indexes_of(name) {
+        let index = blod.Val.empty_obj()
+        index.set("type", .Some(.Str("database")))
+        index.set("fields", .Some(.List([.Str(x.1.clone())])))
+        index.set("ix", .Some(.Num(blod.store.take_next(mut raw, "ix").to_f64())))
+        indexes.set(x.0, .Some(index))
+    }
+    table.set("indexes", .Some(indexes))
+    table
+}
+
 /// Sets the value at `path` inside `v`, creating objects on the way.
-priv fn with_in(mut v: blod.Val, path: [str], move to: blod.Val) {
+pub fn with_in(mut v: blod.Val, path: [str], move to: blod.Val) {
     if path.len() == 1 { v.set(path[0], .Some(to)); return }
     let inner = match v.field(path[0]) { .Some(x) => x.to_owned(), .None => blod.Val.empty_obj() }
     with_in(mut inner, path[1..], to)

@@ -149,7 +149,7 @@ pub fn upload(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
         if digest is .Some(_) { fail bad_header("digest") }
         digest = .Some(digest_of(h.value) ?? fail bad_header("digest"))
     }
-    let content = receive(hub, mut c, r, d.id)?
+    let content = receive(hub, mut c, r, d.id, 0xffff_ffff_ffff_ffff, blod.ApiError { status: 413, code: "RequestTooLarge", message: "length limit exceeded" })?
     if digest is .Some(want) && mismatch(want, content.sha256) is .Some(why) {
         discard(mut c, d.id, content.key)?
         fail blod.http.bad("Sha256Mismatch", why)
@@ -158,17 +158,23 @@ pub fn upload(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
     blod.http.json(fields_of([("storageId", .Str(file))]))
 }
 
-/// Stores the body of a request.
-priv fn receive(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request, dep: u64) -> Content needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+/// Stores the body of a request. `too_large` is the error if it has more than `most` bytes.
+priv fn receive(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request, dep: u64, most: u64, too_large: blod.ApiError) -> Content needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let w = Writer.open(mut c, dep)?
     if r.has_body() {
         loop {
             match hub.read_body(r.conn) {
-                .Data(bytes) => w.push(mut c, bytes)?
+                .Data(bytes) => {
+                    if bytes.len() > most - w.size {
+                        discard(mut c, dep, w.key)?
+                        fail too_large.clone()
+                    }
+                    w.push(mut c, bytes)?
+                }
                 .End => break
                 .Failed(fault) => {
                     discard(mut c, dep, w.key)?
-                    fail if fault == .TooLarge { blod.ApiError { status: 413, code: "RequestTooLarge", message: "length limit exceeded" } } else { blod.http.bad("BadBody", "error reading a body from connection") }
+                    fail if fault == .TooLarge { too_large.clone() } else { blod.http.bad("BadBody", "error reading a body from connection") }
                 }
                 .Gone => {
                     discard(mut c, dep, w.key)?

@@ -1,0 +1,44 @@
+namespace blod.files
+
+/// A file that was uploaded in parts, each of which is a content. Nobody ever joins them.
+pub struct Source {
+    dep: u64
+    parts: Vec<Part>
+    pub size: u64
+}
+
+struct Part { key: str, from: u64, size: u64 }
+
+fn Source.new(dep: u64) -> Source { Source { dep, parts: [], size: 0 } }
+
+/// Appends a content.
+fn Source.add(mut s: Source, key: str, size: u64) {
+    if size == 0 { return }
+    s.parts.push(Part { key: key.clone(), from: s.size, size })
+    s.size += size
+}
+
+/// Up to `n` bytes from `from` on, and at least one unless `from` is the end.
+fn Source.read(s: Source, mut c: blod.store.Db, from: u64, n: u64) -> Vec<u8> needs { blod.exec.Env } fails { blod.StoreError } {
+    if from >= s.size || n == 0 { return [] }
+    // The last part that begins at or before `from`.
+    let lo = 0u64
+    let hi = s.parts.len()
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2
+        if s.parts[mid].from <= from { lo = mid } else { hi = mid }
+    }
+    let at = from - s.parts[lo].from
+    read_exact_some(mut c, s.dep, s.parts[lo].key, at, std.num.min(n, s.parts[lo].size - at))?
+}
+
+/// Exactly the bytes `from .. from + n`.
+fn Source.exact(s: Source, mut c: blod.store.Db, from: u64, n: u64) -> Vec<u8> needs { blod.exec.Env } fails { blod.StoreError } {
+    let out = std.bytes.Bytes.new()
+    while out.len() < n {
+        let some = s.read(mut c, from + out.len(), n - out.len())?
+        if some.len() == 0 { fail trouble("a stored content is incomplete") }
+        out.push_bytes(some)
+    }
+    out.into_vec()
+}
