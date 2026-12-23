@@ -479,7 +479,7 @@ fn Tx.try_out(mut tx: Tx, meta: blod.store.Meta, r: TableRef, doc: blod.Val) {
     let found: Vec<Misfit> = []
     for x in t.trials {
         if tx.misfits.any({ m => m.run == x.run && m.table == t.name }) { continue }
-        try { fit(tx, meta, x.doc, doc, true)? } catch { u => found.push(Misfit { run: x.run.clone(), table: t.name.clone(), why: u.text() }) }
+        try { fit(tx, meta, x.doc, doc, true, true)? } catch { u => found.push(Misfit { run: x.run.clone(), table: t.name.clone(), why: u.text() }) }
     }
     tx.misfits.append_move(found)
 }

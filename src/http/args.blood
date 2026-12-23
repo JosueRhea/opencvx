@@ -42,10 +42,11 @@ priv fn read_value(mut p: std.json.Pull, level: u64) -> blod.Val fails { blod.Ba
                 let val = read_value(mut p, level + 1)?
                 fields.push(blod.Field { key, val })
             }
+            fields = sorted(fields)
             if fields.len() == 1 && fields[0].key.starts_with("$$") { return decoded(fields[0].key, fields[0].val)? }
             if level > MAX_NESTED { fail too_deep() }
             for f in fields { if f.key.starts_with("$$") { check_field_name(f.key)? } }
-            sorted(fields)
+            .Obj(fields)
         }
     }
 }
@@ -53,14 +54,14 @@ priv fn read_value(mut p: std.json.Pull, level: u64) -> blod.Val fails { blod.Ba
 priv fn too_deep() -> blod.BadValue { wrong("Value is too nested (nested ${MAX_NESTED + 1} levels deep > maximum nesting $MAX_NESTED)") }
 
 /// The fields by name. Of several with one name the last counts.
-priv fn sorted(fields: Vec<blod.Field>) -> blod.Val {
+pub fn sorted(fields: Vec<blod.Field>) -> Vec<blod.Field> {
     let xs = fields.clone()
     xs.sort_by({ a, b => a.key.cmp(b.key) })
     let out: Vec<blod.Field> = []
     for x in xs {
         if out.len() > 0 && out[out.len() - 1].key == x.key { out[out.len() - 1] = x.clone() } else { out.push(x.clone()) }
     }
-    .Obj(out)
+    out
 }
 
 priv fn check_field_name(key: str) fails { blod.BadValue } {

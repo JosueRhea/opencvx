@@ -50,3 +50,28 @@ test "a long message is cut between characters" {
     assert whole == text
     assert chunks(text, 6).len() == 1
 }
+
+test "whatever a client sends is read or refused" (seed: u64) {
+    let good = [
+        "{\"type\":\"Connect\",\"sessionId\":\"6f1c4e1e-9a52-4c57-8a1a-0d8a3c0f1b11\",\"connectionCount\":0,\"lastCloseReason\":null,\"maxObservedTimestamp\":\"AAAAAAAAAAA=\",\"clientTs\":1}"
+        "{\"type\":\"ModifyQuerySet\",\"baseVersion\":0,\"newVersion\":1,\"modifications\":[{\"type\":\"Add\",\"queryId\":4294967295,\"udfPath\":\"a/b.js:c\",\"args\":[{\"v\":{\"$$integer\":\"AQAAAAAAAAA=\"}}],\"journal\":\"x\",\"componentPath\":null},{\"type\":\"Remove\",\"queryId\":1}]}"
+        "{\"type\":\"Mutation\",\"requestId\":1,\"udfPath\":\"messages:send\",\"args\":[{\"b\":[1.5e3,-0,\"é\",\"\\ud83d\\ude00\"]}]}"
+        "{\"type\":\"Authenticate\",\"baseVersion\":0,\"tokenType\":\"Admin\",\"value\":\"k|1\",\"impersonating\":{\"issuer\":\"a\",\"subject\":\"b\"}}"
+    ]
+    let r = seed * 2654435761 % 4294967296 + 1
+    let refused = 0u64
+    for text in good { assert(why_not(text) == "fine") }
+    for _i in 0..400 {
+        r = (r * 1103515245 + 12345) & 0xffff_ffff
+        let b = std.bytes.of_str(good[(r >> 8) % 4])
+        for _j in 0..(r >> 20) % 5 {
+            if b.len() == 0 { break }
+            r = (r * 1103515245 + 12345) & 0xffff_ffff
+            let at = (r >> 8) % b.len()
+            let c = "{}[]\":,\\$.-/|%e09 \n".byte((r >> 3) % 19)
+            match (r >> 24) % 4 { 0 => b[at] = c, 1 => { let _ = b.try_remove(at) }, 2 => b[at] = (r >> 5 & 255).to_u8(), _ => b.truncate(at + 1) }
+        }
+        if why_not(std.text.from_utf8_lossy(b)) != "fine" { refused += 1 }
+    }
+    assert(refused > 0 && refused < 400)
+}

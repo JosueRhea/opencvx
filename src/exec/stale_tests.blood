@@ -1,0 +1,78 @@
+/// Queries of a node that stood still for longer than old versions are kept.
+namespace blod.exec
+
+const SERVER: str = "postgres://blod@127.0.0.1:54329/"
+
+/// This much later than it is.
+priv layer Late(by: u64): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() + by }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: std.sys.Clock.wall().ns + by.to_i64() } }
+    ..
+}
+
+/// Gives the documents of `t`.
+const READER: str = r##"
+export default { async invokeQuery() {
+  const ask = JSON.stringify({ query: { source: { type: "IndexRange", indexName: "t.by_id", range: [], order: "asc" }, operators: [] }, version: "1.0.0" });
+  const { queryId } = JSON.parse(Convex.syscall("1.0/queryStream", ask)), out = [];
+  for (;;) {
+    const r = JSON.parse(await Convex.asyncSyscall("1.0/queryStreamNext", JSON.stringify({ queryId })));
+    if (r.done) return JSON.stringify(out);
+    out.push(r.value.n);
+  }
+} };
+"##
+
+priv fn note(mut c: blod.store.Db, meta: blod.store.Meta, old: Option<blod.Val>, n: u64) -> (u64, blod.Val) needs { Env } fails { blod.StoreError, blod.Conflict } {
+    let id = blod.DocId { table: 10001, raw: [7u8; 16] }
+    let d = blod.Val.empty_obj()
+    d.set("_id", .Some(.Str(id.encode())))
+    d.set("_creationTime", .Some(.Num(1.0)))
+    d.set("n", .Some(.Num(n.to_f64())))
+    let writes = [blod.DocWrite { tablet: 16, id, old: old.clone(), new: .Some(d.clone()) }]
+    let txn = blod.Txn { dep: meta.dep, begin: blod.store.latest(mut c, meta.dep)?.0, reads: [], writes: writes.to_vec() }
+    (blod.store.commit(mut c, txn, blod.store.entries_of(meta, writes), 0, blod.store.new_token()?)?, d)
+}
+
+/// What a query says about a snapshot whose versions are gone, asked `by` nanoseconds later than now.
+priv fn ask_late(mut c: blod.store.Db, by: u64) -> str needs { Env, std.test.Asserts } fails { blod.StoreError, blod.Conflict, blod.BadValue } {
+    let pack = pack_of(READER)
+    let hash = std.crypto.sha256(pack)
+    let raw = "{\"next\":{\"ix\":18,\"tablet\":17,\"number\":10002},\"env\":{},\"components\":{\"\":{\"bundle\":\"\\\\x${std.enc.hex_str(hash)}\",\"modules\":[\"f.js\"],\"functions\":{\"f.js:default\":{\"kind\":\"Query\",\"public\":true}},\"tables\":{\"t\":{\"tablet\":16,\"number\":10001,\"indexes\":{}}}}}}"
+    let d = blod.store.create_deployment(mut c, "d$by", hash, raw)?
+    blod.store.put_bundle(mut c, d.id, hash, pack)?
+    let meta = blod.store.Meta.read(d.id, blod.Val.parse(raw)?, 1)
+    let (first, doc) = note(mut c, meta, .None, 1)?
+    let k = Caches.new()
+    let call = blod.Call { dep: d.id, component: "", path: "f", kind: .Query, args: .List([]), caller: .Anonymous, request_id: "r", allow_internal: false, journal: .None }
+    let whole = match run_at(mut k, mut c, call, first, 1)?.result { .Ok(v) => v.json(), .Err(e) => e.message.clone() }
+    assert whole == "[1]"
+    let _ = note(mut c, meta, .Some(doc), 2)?
+    let _ = blod.store.housekeep(mut c, d.id, 0, std.u64.MAX)?
+    provide { Late(by) } {
+        try { match run_at(mut k, mut c, call, first, 1)?.result { .Ok(v) => v.json(), .Err(e) => e.message.clone() } } catch { blod.StoreError { why, .. } => "! $why" }
+    }
+}
+
+priv fn on_server(sql: str) needs { blod.store.Io } fails { blod.StoreError } {
+    let s = blod.store.connect("${SERVER}postgres")?
+    let failed: Option<blod.StoreError> = try { let _ = blod.store.execute(mut s, sql, [])?; .None } catch { e => .Some(e) }
+    s.close()
+    if failed is .Some(e) { fail e }
+}
+
+test "a query whose snapshot is gone gives no result instead of a wrong one" {
+    provide { std.sys.Host, std.tasks.PoolTasks, blod.exec.Jsx } {
+        Jsx.init(0)
+        let name = "blod_exec_${std.bytes.load_u32_le(blod.store.new_token()?, 0)}"
+        on_server("CREATE DATABASE $name")?
+        let c = blod.store.connect("$SERVER$name")?
+        let said = try {
+            blod.store.prepare(mut c, std.sys.Fs.read_text("sql/schema.sql") ?? "")?
+            ask_late(mut c, 300_000_000_000)?
+        } catch { blod.StoreError { why, .. } => "failed: $why", blod.Conflict { .. } => "conflict", blod.BadValue { why } => "bad: $why" }
+        c.close()
+        on_server("DROP DATABASE IF EXISTS $name WITH (FORCE)")?
+        assert said == "! the snapshot is no longer there"
+    }
+}

@@ -28,3 +28,13 @@ export const burnAction = action({ args: { ms: v.number() }, handler: (_, { ms }
 export const hidden = internalMutation({ args: { box: v.string() }, handler: async (ctx, { box }) => { await ctx.db.insert("notes", { box, body: "hidden" }); } });
 export const waitThenPut = action({ args: { ms: v.number(), box: v.string() }, handler: async (ctx, { ms, box }) => { await new Promise((r) => setTimeout(r, ms)); await ctx.runMutation(internal.work.hidden, { box }); return await ctx.runQuery(api.work.list, { box }); } });
 export const fetchIt = action({ args: { url: v.string() }, handler: async (_, { url }) => { const r = await fetch(url); return [r.status, await r.text()]; } });
+// Holds on to answers without reading them.
+export const hoard = action({ args: { url: v.string(), times: v.number(), mb: v.number() }, handler: async (_, { url, times, mb }) => {
+  const kept = [];
+  for (let i = 0; i < times; i++) kept.push(await fetch(url, { method: "POST", body: new Uint8Array(mb << 20).fill(i + 1) }));
+  await new Promise((r) => setTimeout(r, 3000));
+  return kept.length;
+} });
+export const later = mutation({ args: { ms: v.number(), box: v.string(), after: v.number() }, handler: async (ctx, { ms, box, after }) => { await ctx.scheduler.runAfter(after, api.work.waitThenPut, { ms, box }); } });
+export const jobs = query({ args: {}, handler: (ctx) => ctx.db.system.query("_scheduled_functions").collect() });
+export const remove = mutation({ args: { id: v.id("notes") }, handler: (ctx, { id }) => ctx.db.delete(id) });

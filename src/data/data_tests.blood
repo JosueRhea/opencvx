@@ -141,8 +141,8 @@ test "validators explain themselves with the path" {
     let meta = small_meta()
     let tx = writer()
     let is = js("{\"type\":\"object\",\"value\":{\"a\":{\"fieldType\":{\"type\":\"array\",\"value\":{\"type\":\"number\"}},\"optional\":false}}}")
-    fit(tx, meta, is, js("{\"a\":[1,2]}"), false)?
-    let said = try { fit(tx, meta, is, js("{\"a\":[1,\"x\"]}"), false)?; "" } catch { u => u.text() }
+    fit(tx, meta, is, js("{\"a\":[1,2]}"), false, true)?
+    let said = try { fit(tx, meta, is, js("{\"a\":[1,\"x\"]}"), false, true)?; "" } catch { u => u.text() }
     assert said == "Value does not match validator.\nPath: .a[1]\nValue: \"x\"\nValidator: v.float64()"
 }
 
@@ -223,4 +223,15 @@ test "the books count each module, component and variable once" {
     let start = tx.usage.queries
     for what in ["module /a.js", "module /a.js", "variable A", "component "] { tx.consult(what) }
     assert tx.usage.queries == start + 2
+}
+
+test "of two fields with one name the last counts, for everybody who looks" {
+    assert raw_json("{\"b\":1,\"a\":2,\"b\":3,\"a\":{\"x\":1,\"x\":2}}")?.json() == "{\"a\":{\"x\":2},\"b\":3}"
+}
+
+test "values are the same only when a reader could not tell them apart" {
+    assert(!blod.Val.Num(0.0).same(.Num(-0.0)))
+    assert(blod.Val.Num(0.0 / 0.0).same(.Num(0.0 / 0.0)))
+    assert(!js("{\"a\":[0]}").same(js("{\"a\":[-0.0]}")))
+    assert(js("{\"a\":[1,\"x\",null]}").same(js("{\"a\":[1,\"x\",null]}")))
 }

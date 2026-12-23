@@ -219,7 +219,7 @@ fn Tx.update(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: blod.D
     }
     let new = finished(doc, id, creation_of(old))?
     check_schema(tx, meta, at_ref(tx, meta, r).name, new)?
-    if new == old { return }
+    if new.same(old) { return }
     tx.try_out(meta, r, new)
     tx.put(meta, r, id, .Some(old), .Some(new))?
 }

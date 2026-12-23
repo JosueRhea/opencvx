@@ -138,3 +138,6 @@ pub fn Client.takes_plain_json(c: Client) -> bool {
     let .Some(p) = c.parsed else { return true }
     match c.family() { .Npm => at_most(v(1, 4, 1), p), .Python => at_most(v(0, 5, 0), p), _ => true }
 }
+
+/// Whether the client can put a transition back together that was sent in pieces.
+pub fn Client.joins_chunks(c: Client) -> bool { c.name == "npm" && (match c.parsed { .Some(p) => at_most(v(1, 28, 0), p), .None => false }) }

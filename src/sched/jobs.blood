@@ -215,6 +215,8 @@ priv fn shown_duration(seconds: u64, nanos: u64) -> str {
 priv fn schedule(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call, args: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let now = std.time.wall_ns()
     let plan = read_plan(meta, call, args, now)?
+    // The reference looks for the function in its module.
+    tx.consult("module ${plan.component}/${blod.exec.split_path(plan.path).0}")
     let size = plan.args.size()
     if tx.usage.functions_scheduled >= MAX_SCHEDULED { fail refusal("Too many functions scheduled by this mutation (limit: $MAX_SCHEDULED)") }
     if tx.usage.scheduled_bytes + size > MAX_ARGS_BYTES { fail refusal("Too large total size of the arguments of scheduled functions from this mutation (limit: $MAX_ARGS_BYTES bytes)") }

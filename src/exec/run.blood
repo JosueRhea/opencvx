@@ -256,6 +256,10 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
         }
     }
     let t: Target = if f.loose is .Some(t) { t.clone() } else { try { resolve(meta, f.call)? } catch { e => return Ran { result: .Err(e) } } }
+    if f.call.args is .Str(text) {
+        let why = if text.starts_with("[") { try { let _ = blod.http.read_args(text)?; "" } catch { blod.BadValue { why } => why } } else { "" }
+        return Ran { result: .Err(refused(if why == "" { "Invalid arguments provided" } else { "Invalid arguments for ${t.path}${if t.name == "default" { "" } else { ":${t.name}" }}: $why" })) }
+    }
     let bundle = if f.loose is .Some(_) { t.bundle.clone() } else { load_bundle(mut c, f.call.dep, t.bundle)? }
     try { check_args(tx, meta, t.about, f.call.args)? } catch { e => return Ran { result: .Err(refused_by(e)) } }
     let more = std.bytes.Bytes.new()
@@ -481,9 +485,13 @@ pub fn run_at(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, at: u64, me
     settle(mut k, mut c, call, .Some(at), .Some(meta_ts))?.outcome(call)
 }
 
+/// Versions are kept for longer than this, so what was read within it was all there.
+const SURE_NS: u64 = 100_000_000_000
+
 priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<u64>, known: Option<u64>) -> Settled needs { Env } fails { blod.StoreError } {
     let tries = 0u64
     loop {
+        let chosen = std.sys.Clock.now()
         let (begin, meta_ts) = match (at, known) {
             (.Some(ts), .Some(changed)) => (ts, changed)
             _ => {
@@ -502,10 +510,16 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         if ran.result is .Ok(_) { tx.fail_trials(mut c)? }
         warn(mut ran.logs, tx)
         if ran.result is .Ok(v) { leave_job(mut tx, meta, mut c, call, v, ran.logs, began)? }
-        let entries = close_tx(mut tx, meta)
         // Written down with the commit's timestamp still missing: the commit fills it in here too.
         if ran.result is .Ok(v) { remember(mut tx, call, if ran.text == "" { v.clone() } else { value_of(raw_of(ran.text) ?? .Null) ?? v.clone() }, ran.logs) }
+        let entries = close_tx(mut tx, meta)
         if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {
+            // This node may have stood still while others deleted what it read. A commit looks for itself.
+            let slow = std.sys.Clock.now() - chosen > SURE_NS || at is .Some(_) && begin.saturating_add(SURE_NS) < std.time.wall_ns().to_u64()
+            if slow && begin < blod.store.floor(mut c, call.dep)? {
+                if at is .Some(_) { fail blod.StoreError { why: "the snapshot is no longer there", unknown: false } }
+                continue
+            }
             return Settled { ran, ts: begin, reads: tx.txn.reads.clone(), journal: journal_of(tx) }
         }
         let committed: Option<u64> = try { .Some(blod.store.commit(mut c, tx.txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?) } catch {
