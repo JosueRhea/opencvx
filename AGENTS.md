@@ -83,7 +83,8 @@ merged, change them only with their callers' agreement.
   `GATE_OUT=DIR` keeps the transcripts; `node conformance/lib/left.mjs DIR [SCENARIO]` lists what differs.
 - In scripts, search output for `identical`: when the reference dies, no `DIFF` line is printed either.
 - The machine is shared: one full gate per agent at a time. Use your own `--out` directory, free
-  ports and databases named `blod_NAME_*`; drop them afterwards. Stop only processes you started.
+  ports and databases named `blod_NAME_*`; drop them afterwards. Stop only processes you started,
+  **by PID**. Never `pkill`, `killall` or a kill by name: one such pattern matched `/Applications/` and closed the owner's apps.
 - Rebuild with `native/build.sh` after changing `native/`, `runtime/` or `sql/`: they are embedded in the library.
 - Your internal loop is `blood test`. Checks you write should finish in about a minute.
 - Builders do not start agents of their own.

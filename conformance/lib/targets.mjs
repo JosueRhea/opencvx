@@ -38,7 +38,22 @@ async function oracleBinary() {
   return bin;
 }
 
+// The reference starts processes of its own, which outlive it. Whoever ends a server ends those too,
+// also when this process is interrupted.
+const running = new Set();
+const below = (pid) => { try { return execFileSync("pgrep", ["-P", `${pid}`]).toString().split("\n").filter(Boolean).flatMap((p) => [+p, ...below(p)]); } catch { return []; } };
+export function end(child) {
+  running.delete(child);
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  const all = below(child.pid);
+  child.kill("SIGKILL");
+  for (const pid of all) try { process.kill(pid, "SIGKILL"); } catch {}
+}
+process.on("exit", () => { for (const c of [...running]) end(c); });
+for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => process.exit(1));
+
 export function track(child, log) {
+  running.add(child);
   const out = fs.createWriteStream(log);
   child.stdout.pipe(out);
   child.stderr.pipe(out);
@@ -70,7 +85,7 @@ export async function startOracle({ port, sitePort, log = "oracle" }) {
     log: p.log,
     status: p.status,
     stop() {
-      p.child.kill("SIGKILL");
+      end(p.child);
       fs.rmSync(dir, { recursive: true, force: true });
     },
   };
