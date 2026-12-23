@@ -1,5 +1,43 @@
 /// A deployment's metadata: tables, indexes, functions, routes and environment. It is one versioned
 /// document, so a transaction that reads it conflicts with a push exactly like with any write.
+///
+/// The keys of the document. Everything is optional except `next`, `env` and `components`.
+/// ```
+/// next         {ix, tablet, number}: the next free ones
+/// env          {NAME: value}: the deployment's environment variables
+/// envInfo      {NAME: {secret, ts, id, created}}: what the dashboard shows about them
+/// urls         {cloud?, site?}: canonical URLs that someone set
+/// origin       {cloud, site, name}: the default URLs and the deployment's name
+/// state        "paused", or absent while running
+/// auth         [provider]: from auth.config.ts; authConfig: true if that file exists
+/// components   {path: component}, the app itself at path ""
+/// ```
+/// A component:
+/// ```
+/// id, name     its public ID and the name its parent gave it
+/// state        "new" (being pushed for the first time), "active" or "unmounted"
+/// definition   path of the definition it is an instance of
+/// httpPrefix   where its HTTP routes are mounted
+/// mounts       {prefix: "_reference/childComponent/NAME"}: HTTP mounts of its children
+/// env          {NAME: {type: "value" | "envVar" | "function", ..}}: how its variables are bound
+/// variables    the variables its definition declares
+/// bundle       the package that holds its code
+/// modules      [path]: every module in it; hashes and environments are in the package
+/// functions    {"file.js:name": {kind, public, args, returns, pos}}; args and returns are JSON text
+/// crons        [{identifier, spec}]
+/// httpRoutes   [{route: {path, method}, pos}]
+/// serverVersion  of the `convex` package it was pushed with
+/// schema, schemaId   the active schema
+/// pending      {id, schema}: the submitted schema that is still being validated
+/// tables       {name: {tablet, number, doc?, indexes}}; `doc` is the validator, only while enforced
+/// ```
+/// `indexes` is `{key: {type, ix, fields | search and vector settings, fresh?, staged?, state?}}`. The
+/// key is `name` for an index in use, `name#pending` for one that a push is building and
+/// `name#staged` for a staged one. `state` is "backfilling" until the index is complete. A user's
+/// index name can never contain `#`.
+///
+/// The progress of a running push is not here but in a tablet of its own: writing this document
+/// conflicts with every running function.
 namespace blod.store
 
 /// The table that holds the metadata document, and the index whose single key stands for it.
