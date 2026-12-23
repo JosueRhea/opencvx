@@ -74,7 +74,7 @@ priv fn warn(mut ran: Ran, tx: blod.data.Tx, args: blod.Val) needs { std.sys.Clo
 }
 
 /// A line about a function that took more than four fifths of its time.
-priv fn slow(ns: u64, limit_ms: u64) -> Option<str> {
+fn slow(ns: u64, limit_ms: u64) -> Option<str> {
     let limit = limit_ms * 1_000_000
     if ns * 5 <= limit * 4 || ns > limit { return .None }
     let part = "${1_000_000 + ns % 1_000_000}"[1..].clone()

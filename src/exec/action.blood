@@ -412,6 +412,19 @@ priv fn opening(m: blod.Val) -> Opening {
     Opening { status: std.num.min(blod.store.num_of(m, "status"), 999).to_u16(), headers, size }
 }
 
+/// Adds the lines about limits that the action came close to. The reference has none for Node.js.
+fn Act.warn(mut a: Act, mut ran: Ran) needs { std.sys.Clock } {
+    if a.node is .Some(_) { return }
+    let all: Vec<str> = []
+    if a.call.kind is .Action && blod.data.nearly("Large size of the action arguments", a.call.args.size(), MAX_RESULT, " bytes", "") is .Some(line) { all.push(line) }
+    if slow(a.user, ACTION_CPU_MS) is .Some(line) { all.push(line) }
+    if a.call.kind is .Action && ran.result is .Ok(v) && blod.data.nearly("Large size of the action return value", v.size(), MAX_RESULT, " bytes", "") is .Some(line) { all.push(line) }
+    for w in all {
+        push_log(mut ran.logs, w, MAX_ACTION_LOG_LINES)
+        if a.lines.len() < MAX_ACTION_LOG_LINES { a.lines.push(own_line("WARN", w["[WARN] ".len()..].clone())) }
+    }
+}
+
 /// The result of an action, once JavaScript has ended with `over`.
 fn Act.result(a: Act, meta: blod.store.Meta, over: Result<str, Fault>) -> Ran {
     let ran = Ran { result: .Err(refused("")), logs: a.logs.clone() }
@@ -587,6 +600,7 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
                     fail e
                 } }
                 let ran = a.result(meta, over)
+                a.warn(mut ran)
                 tell_of(mut k.notes, a.end_note(ran))
                 leave(hub, id)
                 finish_act(hub, a.call, a.then, ran, true)
@@ -610,6 +624,7 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
                     fail e
                 } }
                 let ran = a.result(meta, over)
+                a.warn(mut ran)
                 tell_of(mut k.notes, a.end_note(ran))
                 if !(a.then is .Site(_)) || ran.result is .Err(_) && !a.sending.begun {
                     leave(hub, id)
@@ -757,6 +772,7 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, depth: u64
         if said.over is .Some(over) {
             pool_give(mut k.pool, a.h, said.healthy)
             let ran = a.result(current_meta(mut k, mut c, call.dep)?, over)
+            a.warn(mut ran)
             tell_of(mut k.notes, a.end_note(ran))
             return ran
         }

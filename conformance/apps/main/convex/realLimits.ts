@@ -1,4 +1,4 @@
-import { mutation, query } from "./_generated/server";
+import { action, mutation, query } from "./_generated/server";
 import { api } from "./_generated/api";
 import { v } from "convex/values";
 // Functions that come close to a limit.
@@ -21,3 +21,4 @@ export const around = mutation({ args: {}, handler: async (ctx) => {
   console.log("after");
   return (await ctx.runQuery(api.realLimits.large, { n: 14_000_000 })).length;
 } });
+export const acts = action({ args: { x: v.string(), n: v.number() }, handler: async (_, { x, n }) => { console.log("in", x.length); return "x".repeat(n); } });

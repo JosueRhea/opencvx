@@ -60,5 +60,6 @@ export const scenarios = {
     await call("query", "large", { n: 13_000_000 });
     await call("query", "large", { n: 14_000_000 });
     await call("query", "given", { x: "x".repeat(14_000_000) });
+    for (const [size, n] of [[14_000_000, 1], [1, 14_000_000], [14_000_000, 14_000_000]]) await call("action", "acts", { n, x: "x".repeat(size) });
   },
 };
