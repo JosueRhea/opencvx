@@ -1,0 +1,115 @@
+/// Every path the node answers. A package adds a route with one line in `ROUTES`, and one in `answer_for`
+/// in `api.blood`.
+namespace blod.http
+
+/// How big a body may be, and how it reaches its route.
+@derive(Copy, Eq)
+enum Size {
+    None
+    /// The public API.
+    Small
+    /// Administration.
+    Large
+    /// Pushes. These may be compressed.
+    Push
+    /// HTTP actions.
+    Site
+    /// The route reads the body in pieces while it arrives.
+    Stream
+}
+
+struct Route {
+    /// `{}` stands for one segment, `*` at the end for at least one byte, `**` for anything.
+    path: str
+    /// As the `allow` header lists them.
+    methods: str
+    size: Size
+    /// Runs on the threads for things that wait, not on those that answer queries.
+    slow: bool
+    /// Browsers on other sites may use it.
+    cors: bool
+}
+
+const MAX_SMALL: u64 = 16_779_216
+const MAX_LARGE: u64 = 33_554_432
+const MAX_PUSH: u64 = 500_000_000
+const MAX_ECHO: u64 = 134_217_728
+const MAX_SITE: u64 = 20_971_520
+
+priv fn api(move path: str, move methods: str, size: Size, slow: bool) -> Route { Route { path, methods, size, slow, cors: true } }
+priv fn bare(move path: str, move methods: str) -> Route { Route { path, methods, size: .None, slow: false, cors: false } }
+priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", size: .Site, slow: true, cors: false } }
+
+const ROUTES: [Route; 26] = [
+    api("/api/query", "GET,HEAD,POST", .Small, false)
+    api("/api/mutation", "POST", .Small, false)
+    api("/api/action", "POST", .Small, true)
+    api("/api/function", "POST", .Small, true)
+    api("/api/run/*", "POST", .Small, true)
+    api("/api/query_ts", "POST", .Small, false)
+    api("/api/query_at_ts", "POST", .Small, false)
+    api("/api/query_batch", "POST", .Small, false)
+    api("/api/sync", "GET,HEAD", .None, false)
+    api("/api/{}/sync", "GET,HEAD", .None, false)
+    api("/api/run_test_function", "POST", .Large, true)
+    api("/api/shapes2", "GET,HEAD", .None, false)
+    api("/api/public_openapi.json", "GET,HEAD", .None, false)
+    api("/api/dashboard_openapi.json", "GET,HEAD", .None, false)
+    // deploy
+    api("/api/get_config_hashes", "POST", .Large, false)
+    api("/api/deploy2/evaluate_schema", "POST", .Push, true)
+    api("/api/deploy2/start_push", "POST", .Push, true)
+    api("/api/deploy2/wait_for_schema", "POST", .Push, true)
+    api("/api/deploy2/finish_push", "POST", .Push, true)
+    api("/api/update_environment_variables", "POST", .Large, false)
+    // Everything that is not below /api.
+    api("/", "GET,HEAD", .None, false)
+    api("/instance_name", "GET,HEAD", .None, false)
+    api("/instance_version", "GET,HEAD", .None, false)
+    api("/echo", "POST", .Stream, true)
+    bare("/version", "GET,HEAD")
+    site("/http/**")
+]
+
+const SITE_VERSION: Route = bare("/version", "GET,HEAD")
+const SITE_ACTION: Route = site("/**")
+
+/// The route of a request. The site port has HTTP actions and nothing else.
+priv fn route_of(r: blod.net.Request) -> Option<Route> {
+    let path = r.path()
+    if r.site { return .Some(if path == SITE_VERSION.path { SITE_VERSION.clone() } else { SITE_ACTION.clone() }) }
+    for i in 0..ROUTES.len() { if fits(ROUTES[i].path, path) { return .Some(ROUTES[i].clone()) } }
+    .None
+}
+
+/// Whether `path` is what `pattern` describes.
+priv fn fits(pattern: str, path: str) -> bool {
+    let n = pattern.len()
+    if pattern.ends_with("**") { return path.starts_with(pattern[0..n - 2]) }
+    if pattern.ends_with("*") { return path.len() >= n && path.starts_with(pattern[0..n - 1]) }
+    let at = pattern.find("{}") ?? return pattern == path
+    if !path.starts_with(pattern[0..at]) { return false }
+    let end = path.find_from("/", at) ?? path.len()
+    end > at && path[end..] == pattern[at + 2..]
+}
+
+/// The decoded segment number `i` of a path.
+priv fn segment(path: str, i: u64) -> str {
+    let at = 0u64
+    for p in path.split("/") {
+        // The first piece is the nothing before the first slash.
+        if at == i + 1 {
+            let out = ""
+            std.enc.push_percent_decode_lossy(mut out, p)
+            return out
+        }
+        at += 1
+    }
+    ""
+}
+
+/// Whether `word` is in a list such as `GET,HEAD`.
+priv fn lists_word(list: str, word: str) -> bool {
+    for w in list.split(",") { if w == word { return true } }
+    false
+}

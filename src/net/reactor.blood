@@ -125,6 +125,8 @@ struct Conn {
     /// Not handed over yet: its body is still coming.
     request: Option<Request>
     body: Vec<u8>
+    /// The body is known to be too large, so there is no point in keeping any of it.
+    hopeless: bool
     held: u64
     got: u64
     http10: bool
@@ -147,7 +149,7 @@ struct Conn {
 priv fn blank() -> Conn {
     Conn {
         id: 0, fd: -1, site: false, reader: Reader.new(), inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), sent: 0, reading: false, writing: false, eof: false, ending: .No, since: 0, moved: 0
-        busy: false, whole: false, plan: .Skip, request: .None, body: [], held: 0, got: 0, http10: false, bodyless: false, keep: false, connection: "", framing: .Nothing, left: 0, flow: false, paused: false, parts: 0
+        busy: false, whole: false, plan: .Skip, request: .None, body: [], hopeless: false, held: 0, got: 0, http10: false, bodyless: false, keep: false, connection: "", framing: .Nothing, left: 0, flow: false, paused: false, parts: 0
         ws: false, frames: Frames.new(false), pinged: 0
     }
 }
@@ -421,23 +423,19 @@ priv fn begin(mut c: Conn, move request: Request, mut room: Room, into: std.sync
     c.connection = if r.http10 { if r.keep_alive { "keep-alive" } else { "" } } else if r.keep_alive { "" } else { "close" }
     c.plan = blod.http.plan(r)
     let max = match c.plan { .Whole { max } => max, .Stream { max } => max, .Skip => 0 }
-    let too_large = c.plan != .Skip && (r.length ?? 0) > max
-    let wants = c.plan != .Skip && !too_large
-    if wants && r.expects && r.has_body() { c.outbox.push_str("HTTP/1.1 100 Continue\r\n\r\n") }
+    // A body that is too large is still read up to the limit. A client that sends only a little too
+    // much then gets its answer on a connection that it can go on using.
+    let too_large = (r.length ?? 0) > max
+    if c.plan != .Skip && r.expects && r.has_body() { c.outbox.push_str("HTTP/1.1 100 Continue\r\n\r\n") }
     if c.plan is .Whole { .. } {
+        c.hopeless = too_large
         c.request = .Some(r)
-        if too_large { hand_over(mut c, .TooLarge, into) }
         return
     }
     if c.plan is .Stream { .. } {
         c.flow = true
         c.paused = false
-        let flow = Flow.new()
-        if too_large {
-            flow.fault = .TooLarge
-            c.plan = .Skip
-        }
-        flows.with({ mut all => all.insert(c.id, flow) })
+        flows.with({ mut all => all.insert(c.id, Flow.new()) })
     }
     let _ = into.send(.Http(r))
 }
@@ -466,6 +464,7 @@ priv fn on_body(mut c: Conn, piece: [u8], mut room: Room, into: std.sync.Channel
                 hand_over(mut c, .TooLarge, into)
                 return
             }
+            if c.hopeless { return }
             c.held += piece.len()
             room.held += piece.len()
             c.body.push_bytes(piece)
@@ -573,7 +572,8 @@ priv fn send(mut c: Conn, move o: Out, mut room: Room, into: std.sync.Channel<In
             c.busy = false
             c.ws = true
             c.frames = Frames.new(deflate)
-            c.pinged = 0
+            push_frame(mut c.outbox, OP_PING, [])
+            c.pinged = room.now
             c.since = room.now
             let waiting = std.mem.replace(mut c.inbox, std.bytes.Bytes.new())
             take(mut c, waiting.view_of(), mut room, into, flows)

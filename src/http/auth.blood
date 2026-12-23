@@ -1,0 +1,117 @@
+/// Who is asking: `Authorization` headers and admin keys.
+namespace blod.http
+
+/// What a request claims, before anything is verified.
+pub enum Token {
+    None
+    /// A JSON Web Token.
+    User { jwt: str }
+    /// `acting_as` holds the JSON of the identity to assume.
+    Admin { key: str, acting_as: Option<str> }
+}
+
+/// The key that administers a deployment.
+pub fn admin_key(d: blod.store.Deployment) -> str {
+    let mac: Vec<u8> = []
+    for b in std.crypto.hmac_sha256(d.secret, "admin key") { mac.push(b) }
+    "${d.name}|${std.text.to_hex(mac)}"
+}
+
+priv fn malformed() -> blod.ApiError { bad("HeaderParseFailure", "Malformed Authorization header.") }
+
+/// Reads the claim of a request. A header that makes no sense is refused here, before the body is read.
+pub fn token_of(r: blod.net.Request) -> Token fails { blod.ApiError } {
+    let .Some(h) = r.header("authorization") else {
+        let given = parameters(r.query(), ["adminKey"])?
+        let .Some(key) = given.get_cloned(0) ?? .None else { return .None }
+        return .Admin { key: plain_key(key), acting_as: .None }
+    }
+    for i in 0..h.len() {
+        let c = h.byte(i)
+        if (c < ' ' && c != '\t') || c > '~' { fail bad("HeaderParseFailure", "Failed to parse header ${debug_bytes(h)}") }
+    }
+    let text = h.trim_view()
+    if text.len() < 7 { fail bad("InvalidHeaderFailure", "Invalid authentication header") }
+    let scheme = text[0..7].clone().ascii_lower_str()
+    let rest: str = text[7..].trim_view().to_owned()
+    if scheme == "bearer " { return .User(rest) }
+    if scheme != "convex " { fail bad("InvalidAdminKey", "Invalid admin key") }
+    let from = rest.find("|") ?? 0
+    let colon = rest.find_from(":", from) ?? return .Admin { key: plain_key(rest), acting_as: .None }
+    let raw = std.enc.base64_decode_vec(std.bytes.of_str(rest[colon + 1..].clone()), .Standard) ?? fail malformed()
+    .Admin { key: plain_key(rest[0..colon].clone()), acting_as: .Some(assumed(std.bytes.to_str(raw) ?? fail malformed())?) }
+}
+
+/// A key may say what kind of deployment it is for: `prod:NAME|SECRET`.
+priv fn plain_key(key: str) -> str {
+    let bar = key.find("|") ?? return key.clone()
+    let colon = key.find(":") ?? return key.clone()
+    if colon < bar { key[colon + 1..].clone() } else { key.clone() }
+}
+
+/// Checks that an identity to assume says who it is.
+priv fn assumed(json: str) -> str fails { blod.ApiError } {
+    let v = blod.Val.parse(json) ?? fail malformed()
+    if !(has_text(v, "tokenIdentifier") || (has_text(v, "subject") && has_text(v, "issuer"))) { fail malformed() }
+    json.clone()
+}
+
+priv fn has_text(v: blod.Val, key: str) -> bool { v.field(key) is .Some(x) && x is .Str(_) }
+
+/// The header as Rust prints bytes for debugging.
+priv fn debug_bytes(s: str) -> str {
+    let out = "\""
+    for i in 0..s.len() {
+        let c = s.byte(i)
+        if c == '"' { out.push("\\\"") } else if c == '\\' { out.push("\\\\") } else if c == '\t' { out.push("\\t") } else if c >= ' ' && c <= '~' { out.push_byte(c) } else {
+            out.push("\\x")
+            out.push(std.enc.hex_str([c]))
+        }
+    }
+    out.push_byte('"')
+    out
+}
+
+/// Refuses a key that is not this deployment's.
+pub fn check_key(d: blod.store.Deployment, key: str) fails { blod.ApiError } {
+    if !std.crypto.ct_eq(key, admin_key(d)) { fail bad_key() }
+}
+
+priv fn bad_key() -> blod.ApiError { blod.ApiError { status: 401, code: "BadAdminKey", message: "The provided admin key was invalid for this instance" } }
+
+/// Verifies a claim.
+pub fn caller_of(d: blod.store.Deployment, t: Token) -> blod.Caller fails { blod.ApiError } {
+    match t {
+        .None => .Anonymous
+        .Admin { key, acting_as } => {
+            check_key(d, key)?
+            .Admin(acting_as.clone())
+        }
+        .User(jwt) => {
+            if !is_jwt(jwt) { fail blod.ApiError { status: 401, code: "InvalidAuthHeader", message: "Could not parse JWT payload. Check that the token is a valid JWT format with three base64-encoded parts separated by dots." } }
+            // Tokens are verified by the auth package. Until it is here no token is good.
+            fail blod.ApiError { status: 401, code: "NoAuthProvider", message: "No auth provider found matching the given token (no providers configured). Check convex/auth.config.ts." }
+        }
+    }
+}
+
+priv fn is_jwt(s: str) -> bool {
+    let parts: Vec<str> = []
+    for p in s.split(".") { parts.push(p.clone()) }
+    if parts.len() != 3 { return false }
+    for i in 0..2 {
+        let raw = std.enc.base64_decode_vec_with(std.bytes.of_str(parts[i]), .Url, .Lenient) ?? return false
+        let v = blod.Val.parse(std.bytes.to_str(raw) ?? return false) ?? return false
+        if v is .Obj(_) { continue }
+        return false
+    }
+    true
+}
+
+/// Refuses everybody but the deployment's administrator, going by the header.
+pub fn check_admin(d: blod.store.Deployment, r: blod.net.Request) fails { blod.ApiError } {
+    if caller_of(d, token_of(r)?)? is .Admin(_) { return }
+    fail not_admin()
+}
+
+priv fn not_admin() -> blod.ApiError { blod.ApiError { status: 403, code: "BadDeployKey", message: "The provided deploy key was invalid for this deployment. Double check that the environment this key was generated for matches the desired deployment." } }

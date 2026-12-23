@@ -1,0 +1,73 @@
+/// The rules for function paths such as `messages/list:recent`.
+namespace blod.http
+
+const MAX_IDENTIFIER: u64 = 64
+
+/// Refuses a path no function can have. Otherwise the same path, without slashes that say nothing.
+pub fn check_path(path: str) -> str fails { blod.ApiError } {
+    let at = path.rfind(":") ?? path.len()
+    let module = path[0..at].clone()
+    let why = bad_module(module)
+    if why is .Some(w) { why = .Some("Invalid module path '$module': $w") } else if at < path.len() { why = bad_identifier(path[at + 1..].clone()) }
+    if why is .Some(w) { fail blod.ApiError { status: 400, code: "BadConvexFunctionIdentifier", message: "$path is not a valid path to a Convex function. $w" } }
+    // The reference lets these pass its checks and then trips over them.
+    let from = if (try module.rfind("/")).ok() is .Some(s) { s + 1 } else { 0 }
+    let stem = module[from..].clone()
+    if stem.ends_with(".js") { stem = stem[0..stem.len() - 3].clone() }
+    if (stem.rfind(".") ?? 0) > 0 || (stem != "" && stem.replace("_", "").replace(".", "") == "") { fail internal() }
+    let end = at
+    while end > 0 && path.byte(end - 1) == '/' { end -= 1 }
+    "${path[0..end]}${path[at..]}"
+}
+
+/// Why a path cannot be a module's, or `None`.
+pub fn bad_module(module: str) -> Option<str> {
+    if module.starts_with("/") { return .Some("Module paths must be relative.") }
+    let parts: Vec<str> = []
+    for p in module.split("/") {
+        if p == ".." { return .Some("Invalid path component ParentDir.") }
+        if p == "." && parts.len() == 0 { return .Some("Invalid path component CurDir.") }
+        if p != "" && p != "." { parts.push(p.clone()) }
+    }
+    if parts.len() == 0 { return .Some("Module path doesn't have a filename.") }
+    let last = parts.len() - 1
+    let dot = parts[last].rfind(".") ?? 0
+    if dot > 0 && parts[last][dot..] != ".js" { return .Some("Module path has an extension that isn't 'js'.") }
+    if dot == 0 { parts[last] = "${parts[last]}.js" }
+    for p in parts {
+        if p.len() > MAX_IDENTIFIER { return .Some("Path component is too long (${p.len()} > maximum $MAX_IDENTIFIER): ${p[0..p.floor_char_boundary(MAX_IDENTIFIER)]}...") }
+        let alnum = false
+        for i in 0..p.len() {
+            let c = p.byte(i)
+            if std.text.is_ascii_alnum(c) { alnum = true } else if c != '_' && c != '.' { return .Some("Path component $p can only contain alphanumeric characters, underscores, or periods.") }
+        }
+        if !alnum { return .Some("Path component $p must have at least one alphanumeric character.") }
+    }
+    .None
+}
+
+pub fn bad_identifier(s: str) -> Option<str> {
+    if s.len() == 0 { return .Some("Identifier cannot be empty") }
+    let first = true
+    let letters = false
+    for c in s.chars() {
+        let letter = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+        let digit = c >= '0' && c <= '9'
+        if first && !letter && c != '_' { return .Some("Invalid first character ${quoted(c)} in $s: Identifiers must start with an alphabetic character or underscore") }
+        if !letter && !digit && c != '_' { return .Some("Identifier $s has invalid character ${quoted(c)}: Identifiers can only contain alphanumeric characters or underscores") }
+        first = false
+        if c != '_' { letters = true }
+    }
+    if s.len() > MAX_IDENTIFIER { return .Some("Identifier is too long (${s.len()} > maximum $MAX_IDENTIFIER)") }
+    if !letters { return .Some("Identifier $s cannot have exclusively underscores") }
+    .None
+}
+
+/// A character as Rust prints it for debugging.
+priv fn quoted(c: u32) -> str {
+    let s = std.text.from_scalar(c)
+    if c == '\'' { return "'\\''" }
+    if c == '"' { return "'\"'" }
+    let d = debug(s)
+    "'${d[1..d.len() - 1]}'"
+}

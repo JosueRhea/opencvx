@@ -1,7 +1,7 @@
 /// `blod serve` runs a node; `blod deployment create NAME` prints a new deployment's admin key.
 namespace blod
 
-const USAGE: str = "usage: blod serve [--db URL] [--port N] [--site-port N] [--site-url URL] [--workers N] [--deployment NAME]\n       blod deployment create NAME [--db URL]\n"
+const USAGE: str = "usage: blod serve [--db URL] [--port N] [--site-port N] [--site-url URL] [--workers N] [--deployment NAME] [--domain DOMAIN]\n       blod deployment create NAME [--db URL]\n"
 
 /// The value after `--name`.
 priv fn option(name: str, otherwise: str) -> str needs { std.sys.Env } {
@@ -23,7 +23,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns
                 let site = std.num.parse_u64(option("--site-port", "3211")) ?? 3211
                 let config = Config {
                     db, host: 0x7f000001, port: port.to_u16(), site_port: site.to_u16(), site_url: option("--site-url", "http://127.0.0.1:$site")
-                    workers: std.num.parse_u64(option("--workers", "10")) ?? 10, deployment: option("--deployment", "")
+                    workers: std.num.parse_u64(option("--workers", "10")) ?? 10, deployment: option("--deployment", ""), domain: option("--domain", "")
                 }
                 provide { std.tasks.PoolTasks } { serve(move config)? }
                 0
@@ -91,10 +91,9 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
 /// Sends what the sockets brought to the right place.
 priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) {
     while (try arrived.recv()).ok() is .Some(m) {
-        match m {
+        match move m {
             .Http(request) => {
-                let action = request.path() == "/api/action" || request.site
-                let _ = if action { hub.actions.send(.Http(request)) } else { hub.jobs.send(.Http(request)) }
+                let _ = if blod.http.is_slow(request) { hub.actions.send(.Http(request)) } else { hub.jobs.send(.Http(request)) }
             }
             .Text { conn, text } => hub.deliver(conn, .Text(text))
             .Gone(conn) => hub.deliver(conn, .Gone)
@@ -124,11 +123,13 @@ priv fn background(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
 /// A function thread: one database connection, some isolates, one job at a time.
 priv fn work(hub: Hub, jobs: std.sync.Channel<Job>) needs { blod.exec.Env, std.sys.Stdio } {
     let k = blod.exec.Caches.new()
+    let f = blod.http.Finder.new()
     let .Some(c) = connect_or_say(hub) else { return }
     while (try jobs.recv()).ok() is .Some(job) {
+        let conn = match job { .Session(conn) => conn, .SessionAction { conn, .. } => conn, _ => 0 }
         let failed: Option<StoreError> = try {
-            match job {
-                .Http(request) => blod.http.handle(hub, mut k, mut c, request)
+            match move job {
+                .Http(request) => blod.http.handle(hub, mut k, mut c, mut f, request)
                 .Session(conn) => blod.sync.work(hub, mut k, mut c, conn)?
                 .SessionAction { conn, request_id, call } => blod.sync.run_action(hub, mut k, mut c, conn, request_id, call)?
             }
@@ -137,7 +138,6 @@ priv fn work(hub: Hub, jobs: std.sync.Channel<Job>) needs { blod.exec.Env, std.s
         if failed is .Some(e) {
             std.sys.Stdio.eprintln("blod: ${e.why}")
             // The session lost its place. The client reconnects and gets everything again.
-            let conn = match job { .Session(conn) => conn, .SessionAction { conn, .. } => conn, _ => 0 }
             hub.send(.Close { conn, code: 1011, reason: "InternalServerError" })
         }
     }

@@ -49,11 +49,82 @@ pub struct Config {
     pub workers: u64
     /// The deployment served when nothing in the request names one.
     pub deployment: str
+    /// `NAME.DOMAIN` is the host of deployment `NAME`. Empty if deployments have no hosts of their own.
+    pub domain: str
 }
 
 pub fn Hub.send(h: Hub, move o: blod.net.Out) {
     let _ = h.outs.send(move o)
     h.waker.wake()
+}
+
+// ---- Bodies in pieces -------------------------------------------------------------------------
+// A worker on one side, the socket thread on the other, and at most `FLOW_ROOM` bytes in between.
+// These calls wait, so only the threads for actions use them.
+
+/// The next piece of a streamed request body.
+pub enum Piece {
+    Data { bytes: Vec<u8> }
+    End
+    Failed { fault: blod.net.Fault }
+    Gone
+}
+
+/// Begins a response whose body follows.
+pub fn Hub.start(h: Hub, conn: u64, head: blod.net.Head) {
+    h.flows.with({ mut all => if all.get_view(conn) is .None { all.insert(conn, blod.net.Flow.new()) } })
+    h.send(.Start { conn, head: head.clone() })
+}
+
+/// Sends a piece of the body, once the client has taken enough of the earlier ones. False when
+/// nobody is listening any more: the caller stops, and sends nothing else.
+pub fn Hub.part(h: Hub, conn: u64, move bytes: Vec<u8>) -> bool needs { std.sys.Clock } {
+    let n = bytes.len()
+    let pause = 1i64
+    loop {
+        let (gone, room) = h.flows.with({ mut all => {
+            let out = (true, false)
+            let _ = all.modify(conn, { mut f => {
+                let free = f.sent - f.taken < blod.net.FLOW_ROOM
+                if free && !f.gone { f.sent += n }
+                out = (f.gone, free)
+            } })
+            out
+        } })
+        if gone { return false }
+        if room { break }
+        std.sys.Clock.sleep(std.time.millis(pause))
+        pause = std.num.min(pause * 2, 20)
+    }
+    h.send(.Part { conn, bytes })
+    true
+}
+
+pub fn Hub.end(h: Hub, conn: u64) { h.send(.End(conn)) }
+/// The body ends too early, and the client must notice.
+pub fn Hub.abort(h: Hub, conn: u64) { h.send(.Abort(conn)) }
+
+/// Waits for the next piece of a streamed request body.
+pub fn Hub.read_body(h: Hub, conn: u64) -> Piece needs { std.sys.Clock } {
+    let pause = 1i64
+    loop {
+        let resume = false
+        let got: Option<Piece> = h.flows.with({ mut all => {
+            let out: Option<Piece> = .Some(.Gone)
+            let _ = all.modify(conn, { mut f => {
+                if f.gone { out = .Some(.Gone) } else if f.body.len() > 0 {
+                    out = .Some(.Data(std.mem.replace(mut f.body, [])))
+                    resume = f.paused
+                    f.paused = false
+                } else if f.fault != .None { out = .Some(.Failed(f.fault)) } else if f.ended { out = .Some(.End) } else { out = .None }
+            } })
+            out
+        } })
+        if resume { h.send(.More(conn)) }
+        if move got is .Some(p) { return p }
+        std.sys.Clock.sleep(std.time.millis(pause))
+        pause = std.num.min(pause * 2, 20)
+    }
 }
 
 /// Gives a session an event, and a thread if it has none.

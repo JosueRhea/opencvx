@@ -204,7 +204,7 @@ export const scenarios = {
   async httpTestFunction(t) {
     const w = 'import { query } from "convex:/_system/repl/wrappers.js"; ';
     const run = async (source, args = {}, o = {}) => {
-      const r = await t.fetch("/api/run_test_function", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ adminKey: t.target.adminKey, bundle: { path: "testQuery.js", source }, args, format: "convex_clean_json", ...o }) });
+      const r = await t.fetch("/api/run_test_function", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ adminKey: t.target.adminKey, bundle: { path: "testQuery.js", source }, args, format: "convex_clean_json", ...o }).padStart(1000) }); // Admin keys differ in length, and errors give positions.
       return { status: r.status, body: await r.json() };
     };
     await t.try("reads", () => run(w + 'export default query({handler: async (ctx, a) => { console.log("hi", a); return (await ctx.db.query("nothere").take(1)).length + a.a; }})', { a: 1 }));
