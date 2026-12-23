@@ -197,6 +197,8 @@ struct Runner {
   bool may_import = false;
   double clock = std::numeric_limits<double>::quiet_NaN();
   bool looked = false;
+  // What this isolate has of `g_code` and `g_memory`.
+  size_t code = 0, memory = 0;
   // Bytes of messages that Blood has not taken yet.
   size_t queued = 0;
   // CPU accounting: only time spent inside V8 counts against the budget.
@@ -1864,7 +1866,41 @@ int32_t call(Runner* r, const char* name, int argc, Local<Value>* argv) {
   return 0;
 }
 
-int32_t enter(Runner* r, const char* name, int64_t kind, int64_t id, const std::string& text, const std::string* bytes) {
+// All isolates share 128 MB for native code and 4 GB for their heaps, and V8 ends the process when
+// either is full. A thread inside V8 can add its isolate's limit at most, so what the many isolates
+// hold that only wait has to stay well below.
+constexpr size_t kMaxCode = 80 << 20, kMuchCode = 32 << 20, kMaxCodeOfOne = 32 << 20, kMaxMemory = size_t{1} << 30, kSmall = 8 << 20;
+std::atomic<size_t> g_code{0}, g_memory{0};
+
+void count(Runner* r, size_t code, size_t memory) {
+  g_code += code - r->code;
+  g_memory += memory - r->memory;
+  r->code = code;
+  r->memory = memory;
+}
+
+// Takes stock after a visit to V8. False if this isolate has to go for the others to go on.
+bool affordable(Runner* r) {
+  auto stock = [r] {
+    HeapStatistics all;
+    r->iso->GetHeapStatistics(&all);
+    HeapSpaceStatistics space;
+    size_t code = 0;
+    for (size_t i = 0; i < r->iso->NumberOfHeapSpaces(); i++)
+      if (r->iso->GetHeapSpaceStatistics(&space, i) && strstr(space.space_name(), "code")) code += space.space_size();
+    count(r, code, all.total_physical_size() + r->alloc->used);
+    return code;
+  };
+  size_t code = stock();
+  // An action may now wait for minutes. Its native code can be made again.
+  if (code && g_code > kMuchCode && r->inbox->tag) {
+    r->iso->LowMemoryNotification();
+    code = stock();
+  }
+  return code <= kMaxCodeOfOne && (g_memory <= kMaxMemory || r->memory <= kSmall);
+}
+
+int32_t visit(Runner* r, const char* name, int64_t kind, int64_t id, const std::string& text, const std::string* bytes) {
   Isolate* iso = r->iso;
   HandleScope hs(iso);
   Context::Scope cs(r->ctx.Get(iso));
@@ -1886,6 +1922,15 @@ int32_t enter(Runner* r, const char* name, int64_t kind, int64_t id, const std::
     if (int32_t bad = call(r, "unhandled", 1, why)) return bad;
   }
   return 0;
+}
+
+int32_t enter(Runner* r, const char* name, int64_t kind, int64_t id, const std::string& text, const std::string* bytes) {
+  int32_t st = visit(r, name, kind, id, text, bytes);
+  if (!affordable(r) && !st) {
+    r->oom = true;
+    return kOom;
+  }
+  return st;
 }
 
 // Compiles the prelude, which evaluates to a function, and calls it with the natives. What that
@@ -1972,7 +2017,8 @@ void jsx_init(int32_t allow_private) {
 #ifdef ICU_DATA
     V8::InitializeICU(ICU_DATA);
 #endif
-    V8::SetFlagsFromString("--single-threaded-gc --wasm-max-mem-pages=1024");
+    // The last two keep code that runs a few times out of the little room there is for native code.
+    V8::SetFlagsFromString("--single-threaded-gc --wasm-max-mem-pages=1024 --no-sparkplug --regexp-tier-up-ticks=50");
     g_platform = std::make_unique<Clocked>();
     V8::InitializePlatform(g_platform.get());
     V8::Initialize();
@@ -2069,9 +2115,13 @@ void jsx_free(int64_t h) {
     reset_run(r);
   }
   r->iso->Dispose();
+  count(r, 0, 0);
   EVP_CIPHER_CTX_free(r->rng);
   delete r;
 }
+
+// Whether another run that may wait for long can begin.
+int32_t jsx_room() { return g_code < kMaxCode && g_memory < kMaxMemory; }
 
 // Starts a run in a fresh context. `cpu_ms` is the JavaScript CPU budget of the whole run. `tag`,
 // unless 0, is what jsx_ready reports when something arrives for it.

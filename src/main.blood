@@ -74,7 +74,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..hub.config.workers { tasks.push_linear(fork { work(hub, hub.jobs) }) }
-        for i in 0..32 { tasks.push_linear(fork { work(hub, hub.actions) }) }
+        for i in 0..16 { tasks.push_linear(fork { work(hub, hub.actions) }) }
         tasks.push_linear(fork { sort(hub, arrived) })
         tasks.push_linear(fork { tail(hub) })
         tasks.push_linear(fork { watch(hub) })
