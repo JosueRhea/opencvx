@@ -83,6 +83,9 @@ const MAX_HELD: u64 = 536_870_912
 const SECOND: u64 = 1_000_000_000
 const HEAD_TIME: u64 = 30_000_000_000
 const STALL_TIME: u64 = 60_000_000_000
+/// What a client that is slow, but not stalled, may take for each byte. Whoever sends or takes less
+/// than 1000 bytes a second holds up a worker for nothing.
+const BYTE_TIME: u64 = 1_000_000
 const IDLE_TIME: u64 = 180_000_000_000
 const LINGER_TIME: u64 = 2_000_000_000
 const PING_EVERY: u64 = 5_000_000_000
@@ -120,6 +123,9 @@ struct Conn {
     since: u64
     /// When the socket last took output it had to wait for.
     moved: u64
+    /// Since when it has always had to wait, and what it has taken in that time.
+    stuck: u64
+    eaten: u64
 
     // The current request.
     busy: bool
@@ -133,6 +139,7 @@ struct Conn {
     hopeless: bool
     held: u64
     got: u64
+    began: u64
     http10: bool
     bodyless: bool
     keep: bool
@@ -154,8 +161,8 @@ struct Conn {
 
 priv fn blank() -> Conn {
     Conn {
-        id: 0, fd: -1, site: false, reader: Reader.new(), inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), sent: 0, reading: false, writing: false, eof: false, ending: .No, since: 0, moved: 0
-        busy: false, whole: false, plan: .Skip, request: .None, body: [], hopeless: false, held: 0, got: 0, http10: false, bodyless: false, keep: false, connection: "", framing: .Nothing, left: 0, flow: false, paused: false, parts: 0
+        id: 0, fd: -1, site: false, reader: Reader.new(), inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), sent: 0, reading: false, writing: false, eof: false, ending: .No, since: 0, moved: 0, stuck: 0, eaten: 0
+        busy: false, whole: false, plan: .Skip, request: .None, body: [], hopeless: false, held: 0, got: 0, began: 0, http10: false, bodyless: false, keep: false, connection: "", framing: .Nothing, left: 0, flow: false, paused: false, parts: 0
         ws: false, frames: Frames.new(false), pinged: 0, full: false
     }
 }
@@ -423,6 +430,7 @@ priv fn begin(mut c: Conn, move request: Request, mut room: Room, into: std.sync
     c.whole = false
     c.got = 0
     c.since = room.now
+    c.began = room.now
     c.http10 = r.http10
     c.bodyless = r.method == "HEAD"
     c.keep = r.keep_alive
@@ -643,7 +651,11 @@ priv fn settle(mut c: Conn, mut p: std.sys.Poller, mut room: Room, into: std.syn
 /// stopped reading.
 priv fn flush(mut c: Conn, now: u64, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool needs { std.sys.Net } {
     if c.outbox.len() == c.sent { return true }
-    if !c.writing { c.moved = now }
+    if !c.writing {
+        c.moved = now
+        c.stuck = now
+        c.eaten = 0
+    }
     let before = c.sent
     let open = true
     let f = std.os.from_raw(c.fd)
@@ -658,6 +670,7 @@ priv fn flush(mut c: Conn, now: u64, into: std.sync.Channel<In>, flows: std.sync
     let _ = std.os.into_raw(move f)
     if !open { return false }
     if c.sent > before { c.moved = now }
+    c.eaten += c.sent - before
     let unsent = c.outbox.len() - c.sent
     if unsent > MAX_UNSENT { return false }
     if unsent == 0 {
@@ -681,7 +694,7 @@ priv fn flush(mut c: Conn, now: u64, into: std.sync.Channel<In>, flows: std.sync
 
 /// Once a second for every connection. True means it has kept us waiting too long.
 priv fn expired(mut c: Conn, now: u64, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool {
-    if c.outbox.len() > c.sent && now - c.moved > STALL_TIME { return true }
+    if c.outbox.len() > c.sent && (now - c.moved > STALL_TIME || now - c.stuck > STALL_TIME + c.eaten * BYTE_TIME) { return true }
     let quiet_for = now - c.since
     if c.ending == .Lingering { return quiet_for > LINGER_TIME }
     if c.ending != .No { return false }
@@ -694,8 +707,8 @@ priv fn expired(mut c: Conn, now: u64, flows: std.sync.Mutex<Map<u64, Flow>>) ->
         return false
     }
     if !c.busy { return quiet_for > (if c.reader.idle() { IDLE_TIME } else { HEAD_TIME }) }
-    if c.whole || c.paused || quiet_for <= STALL_TIME { return false }
-    // The body has stopped coming. A worker may be waiting for it.
+    if c.whole || c.paused || (quiet_for <= STALL_TIME && now - c.began <= STALL_TIME + c.got * BYTE_TIME) { return false }
+    // The body has stopped coming, or almost. A worker may be waiting for it.
     if c.request is .Some(_) || c.plan == .Skip { return c.request is .Some(_) }
     broken(mut c, flows)
     false
