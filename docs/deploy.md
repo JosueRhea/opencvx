@@ -86,11 +86,14 @@ Apps do not notice how many nodes there are. Whoever watches a deployment can:
 
 - **Order of logs.** Each node writes down what has run on it about ten times a second. Entries of one node are in the order in
   which things ended. Those of different nodes may be swapped if they ended within a few tenths of a second, in `convex logs`, the dashboard and
-  log streams. None is missing and none comes twice; `timestamp` has the true order, as good as the clocks of the nodes. Sorting on
+  log streams. None is missing or comes twice for this reason; `timestamp` has the true order, as good as the clocks of the nodes. Sorting on
   arrival would not help: an entry that was read already cannot be put behind one that a slower node has yet to write.
 - **Cache.** Each node remembers results of queries for itself. The same query may run once on every node, so there are fewer hits in the metrics, and
   entries with `cachedResult: false`, with what they have read, where a single node would say `true`.
-- **A node that dies** takes along the logs and metrics of its last moments. A log stream may then send some events again, never fewer than are in the log.
+- **A node that dies** takes along the logs and metrics of its last moments. A log stream may then send some events again.
+- **Too much for anybody to read.** Of one deployment, a node keeps about 1200 runs in a tenth of a second for the logs. The rest is counted
+  in metrics and usage, but not logged. A log stream goes on without a batch that its receiver has refused 6 times, and one
+  that is more than 12,000 entries behind misses the oldest.
 
 `cluster-tests/tests/conformance.mjs` compares three nodes with the reference and allows for exactly the first two.
 
