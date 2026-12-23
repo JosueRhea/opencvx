@@ -146,7 +146,7 @@ pub fn floor(mut c: Db, dep: u64) -> u64 needs { Io } fails { blod.StoreError } 
 /// with the same `name` to keep it longer. False when the snapshot is gone already.
 pub fn pin(mut c: Db, dep: u64, name: str, at: u64, seconds: u64) -> bool needs { Io } fails { blod.StoreError } {
     let id = chore_id("pin", name)
-    let r = locked(mut c, dep, "INSERT INTO docs SELECT $$1, 3, $$2::bytea, $$3::bigint, '{\"kind\":\"pin\",\"until\":' || ((extract(epoch FROM clock_timestamp()) + $$4::bigint) * 1000)::bigint || '}' WHERE coalesce((SELECT body::bigint FROM docs WHERE dep = $$1 AND tbl = 2 AND ts = 0), 0) <= $$3::bigint ON CONFLICT (dep, tbl, id, ts) DO UPDATE SET body = excluded.body RETURNING 1", [int(dep), bytea(id), int(at), int(seconds)])?
+    let r = locked(mut c, dep, "INSERT INTO docs SELECT $$1, 3, $$2::bytea, $$3::bigint, '{\"kind\":\"pin\",\"until\":' || ((extract(epoch FROM clock_timestamp()) + $$4::bigint) * 1000)::bigint || '}' WHERE coalesce((SELECT body::bigint FROM docs WHERE dep = $$1 AND tbl = 2 AND id = '\\x00000000000000000000000000000000' AND ts = 0), 0) <= $$3::bigint ON CONFLICT (dep, tbl, id, ts) DO UPDATE SET body = excluded.body RETURNING 1", [int(dep), bytea(id), int(at), int(seconds)])?
     r.rows.len() > 0
 }
 
