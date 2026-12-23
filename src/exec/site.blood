@@ -1,6 +1,7 @@
 /// How an action answers an HTTP request by itself.
 namespace blod.exec
 
+@derive(Copy)
 enum Fate {
     /// Everything so far has left.
     Fine

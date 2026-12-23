@@ -1,0 +1,176 @@
+/// The JavaScript host as src/exec uses it, without a database.
+namespace blod.exec
+
+/// Calls whatever it can reach on `globalThis` with values that hardly anybody expects.
+const HOSTILE: str = r##"
+export const run = { async invokeAction(_, text) {
+  const [seed, rounds] = JSON.parse(text);
+  let s = seed;
+  const next = (n) => { s = (Math.imul(s, 1103515245) + 12345) >>> 0; return (s >>> 8) % n; };
+  const seen = new Set(), found = [], bad = new Set(["eval", "Function"]);
+  const walk = (o, path, depth) => {
+    if (o === null || (typeof o !== "object" && typeof o !== "function") || seen.has(o) || depth > 5) return;
+    seen.add(o);
+    for (const k of Reflect.ownKeys(o)) {
+      if (k === "globalThis" || bad.has(k)) continue;
+      const d = Object.getOwnPropertyDescriptor(o, k);
+      for (const f of [d.value, d.get, d.set]) {
+        if (typeof f === "function") found.push([`${path}.${String(k)}`, f, o]);
+        walk(f, `${path}.${String(k)}`, depth + 1);
+      }
+    }
+  };
+  walk(globalThis, "", 0);
+  const big = new Uint8Array(70000);
+  const pool = [undefined, null, 0, -0, -1, 1, 1.5, NaN, Infinity, 2 ** 31, 2 ** 32, 2 ** 53, 1e308, 5n, "", "a", "\ud800", "é".repeat(50), "x".repeat(70000), "http://127.0.0.1:1/", "utf-8", "AES-GCM", "SHA-256", "jwk", "raw", "P-256", "encrypt", true, Symbol("s"), Symbol.iterator, {}, [], [1, 2, 3], ["encrypt", "decrypt", "sign"], () => 1, async () => 1, function () { return this; }, class A {}, new Date(NaN), /a+/g, new Map(), new Set([1]), new ArrayBuffer(8), new ArrayBuffer(0), new ArrayBuffer(8, { maxByteLength: 64 }), new Uint8Array(3), new Float64Array(2), new DataView(new ArrayBuffer(4)), big, new Proxy({}, {}), new Proxy(function () {}, { get() { throw 1; } }), Object.create(null), globalThis, new Error("e"), { get a() { throw new Error("getter"); } }, { toString() { throw 2; } }, { valueOf: () => -5 }, { length: -1 }, { length: 1e6 }, { name: "AES-GCM", iv: new Uint8Array(12), length: 256 }, { name: "HMAC", hash: "SHA-1", length: 0 }, { name: "RSA-OAEP", hash: "SHA-256", modulusLength: 512, publicExponent: new Uint8Array([1, 0, 1]) }, { name: "ECDSA", namedCurve: "P-256", hash: "SHA-512" }, { name: "PBKDF2", salt: big, iterations: 1, hash: "SHA-256" }, { name: "HKDF", salt: big, info: big, hash: "SHA-256" }, { name: "X25519" }, { name: "Ed25519" }, { kty: "oct", k: "AA" }, { kty: "EC", crv: "P-256", x: "AA", y: "AA" }, { kty: "RSA", n: "AA", e: "AQAB" }, { method: "POST", body: "x", headers: [["a", "b"]] }, { stream: true, fatal: true, ignoreBOM: true }, { type: "bytes", autoAllocateChunkSize: 5, pull() {} }, new Request("http://a/"), new Response("x"), new Headers(), new Blob(["x"]), new File(["x"], "n"), new FormData(), new URL("http://a/?b"), new URLSearchParams("a=1"), new AbortController(), new ReadableStream(), new WritableStream(), new TransformStream(), new TextDecoder(), new TextEncoder(), crypto, crypto.subtle];
+  const skip = /jsSyscall|get mode|repeat|padStart|padEnd|Atomics|setTimeout|setInterval|console/;
+  const out = [], calls = found.filter(([p]) => !skip.test(p));
+  // Built-ins that were broken by a call are none of this test's business: it uses what it saved.
+  const apply = Reflect.apply, construct = Reflect.construct, freeze = Object.freeze, then = Promise.prototype.then, noop = () => {};
+  for (let i = 0; i < rounds; i++) {
+    const [, f, home] = calls[next(calls.length)];
+    const args = [];
+    for (let n = next(5); n > 0; n--) args[args.length] = next(9) === 0 && out.length ? out[next(out.length)] : pool[next(pool.length)];
+    const on = next(3) === 0 ? pool[next(pool.length)] : next(3) === 0 && out.length ? out[next(out.length)] : home;
+    if (on === Object.prototype || on === globalThis && next(9)) continue;
+    let r;
+    try { r = next(3) === 0 ? construct(f, args) : apply(f, on, args); } catch { continue; }
+    if (r !== null && typeof r === "object") {
+      if (r instanceof Promise) { try { apply(then, r, [(v) => { if (out.length < 300) out[out.length] = v; }, noop]); } catch {} }
+      else if (out.length < 300) out[out.length] = r; else out[next(300)] = r;
+    }
+    if (i % 200 === 0) await null;
+  }
+  return JSON.stringify(calls.length);
+} };
+"##
+
+priv fn pack_of(source: str) -> Vec<u8> {
+    let pack: Vec<u8> = []
+    push_module(mut pack, "f.js", source)
+    pack
+}
+
+/// The result of an expression, or how it failed.
+priv fn value(mut k: Caches, expression: str) -> str needs { Env } {
+    match evaluate(mut k, pack_of("export const run = { async invokeAction() { return String($expression); } };"), "f.js", "", "{}", 1000) { .Ok(s) => s, .Err(e) => "! $e" }
+}
+
+@derive(Copy)
+priv enum Check { Hostile, Values, Limits, Leaks, Garbage, Waiting, Positions }
+
+priv fn check(what: Check) needs { Env, std.test.Asserts } {
+    Jsx.init(0)
+    let k = Caches.new()
+    match what {
+        .Hostile => {
+            let pack = pack_of(HOSTILE)
+            for seed in 1..25u64 { let _ = evaluate(mut k, pack, "f.js", "[$seed,1500]", "{}", 3000) }
+            assert value(mut k, "1 + 1") == "2"
+        }
+        .Values => {
+            assert value(mut k, "[1, 'é'].join()") == "1,é"
+            assert value(mut k, "(() => { throw new TypeError('no') })()") == "! Uncaught TypeError: no"
+            for host in ["127.0.0.1", "169.254.169.254", "10.0.0.1", "192.168.1.1", "[::1]", "[::ffff:127.0.0.1]", "localhost", "0.0.0.0", "2130706433", "[fd00::1]", "100.64.0.1"] {
+                assert value(mut k, "await fetch('http://$host:1/').then(() => 'open', (e) => e.message)").ends_with("destination address is not allowed")
+            }
+            let r = evaluate(mut k, pack_of("import './nowhere.js';"), "f.js", "", "{}", 1000)
+            assert r == .Err("convex:/f.js:0:7: Couldn't find JavaScript module 'nowhere.js'. Did you forget to run `npx convex dev`?")
+        }
+        .Limits => {
+            for (greedy, word) in [
+                ("(() => { for (;;); })()", "timed out"), ("/(a+)+$$/.test('a'.repeat(40) + 'b')", "timed out")
+                ("(() => { const a = []; for (;;) a.push(new Array(1e5).fill(0)); })()", "out of memory"), ("(() => { const a = []; for (;;) a.push(new Uint8Array(1e7).fill(1)); })()", "out of memory")
+                ("JSON.stringify(new Array(3e7).fill('aaaaaaaaaaaaaaaaaaaa'))", "")
+            ] {
+                let said = value(mut k, greedy)
+                assert said.starts_with("! ")
+                assert said.contains(word)
+                assert value(mut k, "1") == "1"
+            }
+        }
+        .Leaks => {
+            let _ = value(mut k, "globalThis.left = Array.prototype.left = Object.prototype.left = 5")
+            assert value(mut k, "[globalThis.left, [].left, ({}).left]") == ",,"
+        }
+        .Garbage => {
+            // Whatever comes in, the process lives and the isolate can be used again.
+            let r = 7u64
+            let h = Jsx.new(HEAP_MB)
+            for round in 0..400u64 {
+                let junk: Vec<u8> = []
+                for _i in 0..(round % 40) { r = (r * 1103515245 + 12345) & 0xffff_ffff; junk.push(((r >> 16) & 255).to_u8()) }
+                let _ = Jsx.bundle_put("junk/$round", junk)
+                let _ = Jsx.begin(h, "junk/$round", if round % 3 == 0 { std.bytes.of_str("{\"kind\":\"action\",\"path\":\"f.js\"}") } else { junk }, 50, 0)
+                for kind in 0..12i32 {
+                    let _ = Jsx.event(h, kind, (r % 5).to_i64() - 1, junk, junk)
+                    let _ = Jsx.pump(h)
+                    let _ = take_out(h)
+                }
+                assert Jsx.blob_len(h, r) == 0
+                Jsx.end(h)
+            }
+            Jsx.free(h)
+            assert value(mut k, "2") == "2"
+        }
+        .Waiting => {
+            // Two hundred runs wait on one thread, and each goes on when its time has come.
+            let pack = pack_of("export default { invokeAction: async () => { await new Promise((r) => setTimeout(r, 300)); return 'late'; } };")
+            assert Jsx.bundle_put("waiting", pack) == 0
+            let t = Target { path: "f.js", name: "default", bundle: "waiting", env: "{}", pushed: 0.0, about: .Null }
+            let hs: Vec<i64> = []
+            let began = std.sys.Clock.now()
+            for i in 0..200u64 {
+                let h = Jsx.new(HEAP_MB)
+                assert Jsx.begin(h, "waiting", init_text("action", "[]", t, "", ""), 1000, i + 1) == OK
+                assert Jsx.pump(h) == WAITING
+                hs.push(h)
+            }
+            let late = 0u64
+            while late < 200 && std.sys.Clock.now() - began < 20_000_000_000 {
+                std.sys.Clock.sleep(std.time.millis(5))
+                for h in hs {
+                    if Jsx.pump(h) == MESSAGES { for m in messages(h) { if blod.store.text_of(m, "ok") == "late" { late += 1 } } }
+                }
+            }
+            assert late == 200
+            for h in hs { Jsx.end(h); Jsx.free(h) }
+        }
+        .Positions => {
+            let source = "export const run = { async invokeAction() { return JSON.stringify(globalThis.__position(run.invokeAction, 'f.js') ?? null); } };"
+            assert evaluate(mut k, pack_of(source), "f.js", "", "{}", 1000) == .Ok("null")
+            let mapped = pack_of(source)
+            push_module(mut mapped, "f.js.map", "{\"version\":3,\"sources\":[\"../convex/f.ts\"],\"names\":[],\"mappings\":\"AAEA\"}")
+            assert evaluate(mut k, mapped, "f.js", "", "{}", 1000) == .Ok("[\"../convex/f.ts\",2,0]")
+            // A map that makes no sense is no map.
+            for junk in ["", "{", "[]", "{\"mappings\":5}", "{\"version\":3,\"sources\":[],\"mappings\":\"AAAA;;;zzzzzzzzzzzzzzzzzz,,\"}"] {
+                let broken = pack_of(source)
+                push_module(mut broken, "f.js.map", junk)
+                assert evaluate(mut k, broken, "f.js", "", "{}", 1000) == .Ok("null")
+            }
+        }
+    }
+}
+
+test "nothing a function calls brings the process down" { provide { std.sys.Host, blod.exec.Jsx } { check(.Hostile) } }
+test "evaluating gives a string or an error" { provide { std.sys.Host, blod.exec.Jsx } { check(.Values) } }
+test "a greedy function is stopped, and the next one runs" { provide { std.sys.Host, blod.exec.Jsx } { check(.Limits) } }
+test "a run leaves nothing behind" { provide { std.sys.Host, blod.exec.Jsx } { check(.Leaks) } }
+test "the host takes any bytes" { provide { std.sys.Host, blod.exec.Jsx } { check(.Garbage) } }
+test "waiting costs no thread" { provide { std.sys.Host, blod.exec.Jsx } { check(.Waiting) } }
+test "positions come from source maps" { provide { std.sys.Host, blod.exec.Jsx } { check(.Positions) } }
+
+test "paths of functions" {
+    assert split_path("a/b:c") == ("a/b.js", "c")
+    assert split_path("a.js:c") == ("a.js", "c")
+    assert split_path("a") == ("a.js", "default")
+    assert split_path("") == (".js", "default")
+    assert split_path(":") == (".js", "")
+}
+
+test "log lines are bounded" {
+    let logs: Vec<str> = []
+    for i in 0..10 { push_log(mut logs, "$i", 4) }
+    assert logs.len() == 4
+    assert logs[3].contains("Log overflow (maximum 4)")
+}
