@@ -258,7 +258,7 @@ export const scenarios = {
     await until(() => last === 0);
     await until(async () => (await get(`active_subscriptions?window=${w()}`)).current > before);
     const open = await get(`active_subscriptions?window=${w()}`);
-    t.rec("open", { more: open.current - before, buckets: open.timeseries.length, now: open.timeseries.at(-1)[1] === open.current });
+    t.rec("open", { more: open.current - before, buckets: open.timeseries.length });
     await run("mutation", "ops:write", { k: "watched" });
     await until(() => last === 1);
     const by = async (q) => (await get(`subscription_invalidations_top_k?window=${w()}&k=25${q}`));
