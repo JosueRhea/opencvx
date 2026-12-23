@@ -7,6 +7,9 @@ ARG DAY=20261220T000000Z
 RUN printf 'Types: deb\nURIs: http://snapshot.debian.org/archive/debian/%s\nSuites: trixie trixie-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n\nTypes: deb\nURIs: http://snapshot.debian.org/archive/debian-security/%s\nSuites: trixie-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n' $DAY $DAY >/etc/apt/sources.list.d/debian.sources \
   && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\nAPT::Install-Recommends "false";\n' >/etc/apt/apt.conf.d/90snapshot
 
+# For actions in Node.js.
+FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS node
+
 FROM base AS tools
 RUN apt-get update -qq && apt-get install -y -qq ca-certificates clang curl git libcurl4-openssl-dev libssl-dev lld patchelf zlib1g-dev && rm -rf /var/lib/apt/lists/*
 COPY deploy/toolchain.sh /tmp/
@@ -16,8 +19,8 @@ ENV PATH=/opt/blood:$PATH
 # What the tests need as well. deploy/test-linux.sh uses it.
 FROM tools AS test
 # libnss-myhostname finds deployments at NAME.localhost, as macOS does.
-RUN apt-get update -qq && apt-get install -y -qq libatomic1 libnss-myhostname locales procps unzip && rm -rf /var/lib/apt/lists/* && useradd -m -u 1000 blod
-COPY --from=node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e /usr/local/ /usr/local/
+RUN apt-get update -qq && apt-get install -y -qq libatomic1 libnss-myhostname locales nftables procps unzip && rm -rf /var/lib/apt/lists/* && useradd -m -u 1000 blod
+COPY --from=node /usr/local/ /usr/local/
 USER blod
 WORKDIR /home/blod/src
 CMD ["sleep", "infinity"]
@@ -30,12 +33,16 @@ COPY . .
 RUN JSX_INSTALL_DIR=/usr/local/lib/blod native/build.sh && blood build -o bin/blod
 
 FROM base
-RUN apt-get update -qq && apt-get install -y -qq ca-certificates libatomic1 libcurl4t64 libssl3t64 libstdc++6 zlib1g && rm -rf /var/lib/apt/lists/* /var/cache/* /var/log/*
+RUN apt-get update -qq && apt-get install -y -qq ca-certificates libatomic1 libcurl4t64 libssl3t64 libstdc++6 nftables zlib1g && rm -rf /var/lib/apt/lists/* /var/cache/* /var/log/*
 COPY --from=build /opt/v8/lib/ /opt/v8/lib/
 COPY --from=build /opt/v8/icudtl.dat /opt/v8/LICENSE* /opt/v8/
 COPY --from=build /src/native/build/libjsx.so /usr/local/lib/blod/
 COPY --from=build /src/bin/blod /usr/local/bin/
-USER 65532:65532
+COPY --from=node /usr/local/bin/node /usr/local/bin/
+COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
+RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+# It runs as root, so that actions in Node.js of each deployment can be a user of their own, away from the
+# server's secrets. docs/deploy.md says which rights it needs. As another user, everything but these actions works.
 EXPOSE 3210 3211
 # The base has no HTTP client, but its bash can speak enough of it.
 HEALTHCHECK --interval=2s --timeout=4s --start-period=30s --retries=3 CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3210 && printf 'GET /_blod/health HTTP/1.1\\r\\nhost: x\\r\\nconnection: close\\r\\n\\r\\n' >&3 && read -r _ code _ <&3 && [ $code = 200 ]"]

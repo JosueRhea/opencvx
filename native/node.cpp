@@ -119,7 +119,11 @@ void read_keeper(int fd, uint64_t keeper, pid_t pid) {
 // Starts a keeper. Both locks are held.
 bool start_keeper() {
   std::string root = node_root();
-  if (root.empty()) return false;
+  if (root.empty()) {
+    // The answer to the app says that there is no Node.js, so the operator has to hear the rest.
+    fprintf(stderr, "blod: no directory for actions in Node.js can be made (%s): see docs/deploy.md\n", strerror(errno));
+    return false;
+  }
   int pair[2];
   if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0) return false;
   for (int fd : pair) fcntl(fd, F_SETFD, FD_CLOEXEC);

@@ -18,6 +18,9 @@ x-node: &node
   restart: unless-stopped
   read_only: true
   cap_drop: [ALL]
+  # All of these are for actions in Node.js: docs/deploy.md.
+  cap_add: [CHOWN, DAC_OVERRIDE, KILL, NET_ADMIN, SETGID, SETUID]
+  tmpfs: ["/var/tmp:exec,mode=755,size=${BLOD_NODE_DISK:-2g}"]
   security_opt: ["no-new-privileges:true"]
   # A node that is told to stop finishes what runs for up to 30 seconds.
   stop_grace_period: 40s

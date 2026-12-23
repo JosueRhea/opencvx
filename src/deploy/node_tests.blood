@@ -36,3 +36,11 @@ test "code packages are named after pushes, not after what is in them" {
     // The bundle is the same again, the push is not. What did not change stays where it was.
     assert now.contains(package_id("c", "3")) && now.contains(package_id("c", "1")) && !now.contains(package_id("c", "2"))
 }
+
+test "places that no file has do not stop the server" {
+    for n in ["1e300", "-1e300", "-1", "1.5", "18446744073709551615", "null", "\"x\""] {
+        let f = blod.Val.parse("{\"name\":\"a\",\"pos\":{\"start_lineno\":$n,\"start_col\":$n}}") ?? .Null
+        assert place_in(f).0 >= 1
+        assert by_position(f, f) is .Equal
+    }
+}
