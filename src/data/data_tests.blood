@@ -224,3 +224,7 @@ test "the books count each module, component and variable once" {
     for what in ["module /a.js", "module /a.js", "variable A", "component "] { tx.consult(what) }
     assert tx.usage.queries == start + 2
 }
+
+test "of two fields with one name the last counts, for everybody who looks" {
+    assert raw_json("{\"b\":1,\"a\":2,\"b\":3,\"a\":{\"x\":1,\"x\":2}}")?.json() == "{\"a\":{\"x\":2},\"b\":3}"
+}

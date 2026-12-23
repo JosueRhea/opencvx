@@ -45,7 +45,7 @@ priv fn raw_value(mut p: std.json.Pull, depth: u64) -> blod.Val fails { blod.Bad
                 if fields.len() > 0 && !(fields[fields.len() - 1].key.cmp(key) is .Less) { sorted = false }
                 fields.push(blod.Field { key, val })
             }
-            if !sorted { fields.sort_by({ a, b => a.key.cmp(b.key) }) }
+            if !sorted { fields = blod.http.sorted(fields) }
             .Obj(fields)
         }
     }

@@ -21,6 +21,7 @@ pub struct Ask {
     pub id: u64
     pub path: str
     pub component: str
+    /// See `blod.Call.args`.
     pub args: blod.Val
     pub journal: Option<str>
 }
@@ -79,7 +80,7 @@ pub fn parse_message(text: str) -> Message fails { Nonsense } {
         "Mutation" | "Action" => {
             check(v, [want("requestId", .Count), want("udfPath", .Text), want("componentPath", .TextOrNull)])?
             check_path(text_at(v, "udfPath") ?? "")?
-            let .Some(args) = args_at(v)? else { fail Nonsense { why: "$kind lacks args" } }
+            let .Some(args) = args_at(v) else { fail Nonsense { why: "$kind lacks args" } }
             let ask = Ask { id: count_at(v, "requestId"), path: text_at(v, "udfPath") ?? "", component: text_at(v, "componentPath") ?? "", args, journal: .None }
             if kind == "Mutation" { .Mutation(ask) } else { .Action(ask) }
         }
@@ -106,7 +107,7 @@ priv fn change(v: std.json.Value) -> Change fails { Nonsense } {
     check(v, [want("journal", .TextOrNull), want("componentPath", .TextOrNull)])?
     let path = text_at(v, "udfPath") ?? ""
     check_path(path)?
-    .Add(Ask { id: count_at(v, "queryId"), path, component: text_at(v, "componentPath") ?? "", args: args_at(v)? ?? .Null, journal: text_at(v, "journal") })
+    .Add(Ask { id: count_at(v, "queryId"), path, component: text_at(v, "componentPath") ?? "", args: args_at(v) ?? .Str("null"), journal: text_at(v, "journal") })
 }
 
 priv fn token(v: std.json.Value) -> Token fails { Nonsense } {
@@ -193,10 +194,12 @@ priv fn count_at(v: std.json.Value, key: str) -> u64 {
     match v.get_view(key) { .Some(x) => x.as_u64() ?? 0, .None => 0 }
 }
 
-priv fn args_at(v: std.json.Value) -> Option<blod.Val> fails { Nonsense } {
+priv fn args_at(v: std.json.Value) -> Option<blod.Val> {
     let .Some(a) = v.get_view("args") else { return .None }
     if a.is_null() { return .None }
-    try { .Some(blod.Val.parse(a.encode())?) } catch { blod.BadValue { why } => fail Nonsense { why } }
+    let text = a.encode()
+    if !a.is_array() { return .Some(.Str(text)) }
+    .Some(try { blod.http.read_args(text)? } catch { blod.BadValue { .. } => .Str(text) })
 }
 
 priv fn uuid(s: str) -> str fails { Nonsense } {

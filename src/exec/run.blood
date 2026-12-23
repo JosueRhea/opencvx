@@ -256,6 +256,10 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
         }
     }
     let t: Target = if f.loose is .Some(t) { t.clone() } else { try { resolve(meta, f.call)? } catch { e => return Ran { result: .Err(e) } } }
+    if f.call.args is .Str(text) {
+        let why = if text.starts_with("[") { try { let _ = blod.http.read_args(text)?; "" } catch { blod.BadValue { why } => why } } else { "" }
+        return Ran { result: .Err(refused(if why == "" { "Invalid arguments provided" } else { "Invalid arguments for ${t.path}${if t.name == "default" { "" } else { ":${t.name}" }}: $why" })) }
+    }
     let bundle = if f.loose is .Some(_) { t.bundle.clone() } else { load_bundle(mut c, f.call.dep, t.bundle)? }
     try { check_args(tx, meta, t.about, f.call.args)? } catch { e => return Ran { result: .Err(refused_by(e)) } }
     let more = std.bytes.Bytes.new()

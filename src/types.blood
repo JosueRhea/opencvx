@@ -96,6 +96,8 @@ pub struct Call {
     pub component: str
     pub path: str
     pub kind: UdfKind
+    /// A list. Or a client's JSON as text, if it is no list of values: then the call fails, but only if
+    /// there is such a function.
     pub args: Val
     pub caller: Caller
     pub request_id: str
