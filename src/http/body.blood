@@ -14,6 +14,8 @@ pub enum Want {
     Choice { names: Vec<str> }
     /// A list of strings. It becomes an `Each` of one text each.
     Texts
+    /// True or false, as a text.
+    Flag
     /// Any JSON. It is kept as text, because only its user knows what it means.
     Any
     /// An object. Its name appears in errors.
@@ -61,11 +63,16 @@ pub fn read_body(r: blod.net.Request, name: str, fields: Vec<Slot>) -> Vec<Got> 
     read_json(r.body, name, fields)?
 }
 
-pub fn read_json(b: [u8], name: str, fields: Vec<Slot>) -> Vec<Got> fails { blod.ApiError } {
+pub fn read_json(b: [u8], name: str, fields: Vec<Slot>) -> Vec<Got> fails { blod.ApiError } { read_object(b, name, fields, false)? }
+
+/// The same, but other fields are errors.
+pub fn read_strictly(b: [u8], name: str, fields: Vec<Slot>) -> Vec<Got> fails { blod.ApiError } { read_object(b, name, fields, true)? }
+
+priv fn read_object(b: [u8], name: str, fields: Vec<Slot>, strict: bool) -> Vec<Got> fails { blod.ApiError } {
     let at = 0u64
     let path: Vec<str> = []
     try {
-        let got = object(b, mut at, mut path, name, fields)?
+        let got = object(b, mut at, mut path, name, fields, strict)?
         skip_space(b, mut at)
         if at < b.len() { fail ahead(b, at, "trailing characters") }
         got
@@ -220,7 +227,7 @@ priv fn peek(b: [u8], mut at: u64, eof: str) -> u8 fails { Wrong } {
 }
 
 /// One object of known fields. A list of its values in order is accepted as well.
-priv fn object(b: [u8], mut at: u64, mut path: Vec<str>, name: str, fields: Vec<Slot>) -> Vec<Got> fails { Wrong } {
+priv fn object(b: [u8], mut at: u64, mut path: Vec<str>, name: str, fields: Vec<Slot>, strict: bool) -> Vec<Got> fails { Wrong } {
     let c = peek(b, mut at, "a value")?
     if c == '[' { return in_order(b, mut at, mut path, name, fields)? }
     if c != '{' { fail other(b, mut at, "struct $name")? }
@@ -248,6 +255,12 @@ priv fn object(b: [u8], mut at: u64, mut path: Vec<str>, name: str, fields: Vec<
         let key = string(b, mut at)?
         let slot = fields.find_index({ s => s.name == key })
         if slot is .Some(i) && seen[i] { fail shape(at, "duplicate field `$key`") }
+        if strict && slot is .None {
+            path.push(key.clone())
+            let names: Vec<str> = []
+            for s in fields { names.push("`${s.name}`") }
+            fail shape(at, "unknown field `$key`, expected ${if names.len() == 1 { "" } else { "one of " }}${std.text.join(names, ", ")}")
+        }
         if peek(b, mut at, "an object")? != ':' { fail ahead(b, at, "expected `:`") }
         at += 1
         path.push(key)
@@ -318,20 +331,25 @@ priv fn value(b: [u8], mut at: u64, mut path: Vec<str>, s: Slot) -> Got fails { 
             }
             .Each(items)
         }
+        .Flag => {
+            if c != 't' && c != 'f' { fail other(b, mut at, "a boolean")? }
+            word(b, mut at, if c == 't' { "true" } else { "false" })?
+            .Text(if c == 't' { "true" } else { "false" })
+        }
         .Any => {
             let from = at
             skip_value(b, mut at)?
             let json = std.bytes.to_str(b[from..at]) ?? fail here(at - 1, "invalid unicode code point")
             .Any(json)
         }
-        .Struct { name, fields } => .Struct(object(b, mut at, mut path, name, fields)?)
+        .Struct { name, fields } => .Struct(object(b, mut at, mut path, name, fields, false)?)
         .Each { name, fields } => {
             if c != '[' { fail other(b, mut at, "a sequence")? }
             at += 1
             let items: Vec<Vec<Got>> = []
             while next_item(b, mut at, items.len())? {
                 path.push("[${items.len()}]")
-                items.push(object(b, mut at, mut path, name, fields)?)
+                items.push(object(b, mut at, mut path, name, fields, false)?)
                 let _ = path.pop() ?? ""
             }
             .Each(items)

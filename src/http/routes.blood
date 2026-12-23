@@ -42,7 +42,7 @@ priv fn bare(move path: str, move methods: str) -> Route { Route { path, methods
 priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", size: .Site, slow: true, cors: false } }
 
 /// The first that fits counts.
-const ROUTES: [Route; 65] = [
+const ROUTES: [Route; 72] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -105,6 +105,13 @@ const ROUTES: [Route; 65] = [
     api("/api/v1/imports/{}/complete_upload", "POST", .Large, true)
     api("/api/v1/imports/{}/confirm", "POST", .Large, false)
     api("/api/v1/imports/{}/cancel", "POST", .Large, false)
+    api("/api/v1/backups", "GET,HEAD", .None, false)
+    api("/api/v1/backups/request", "POST", .Large, false)
+    api("/api/v1/backups/restore", "POST", .Large, false)
+    api("/api/v1/backups/schedule", "GET,HEAD,PUT,DELETE", .Large, false)
+    api("/api/v1/backups/{}", "GET,HEAD,DELETE", .None, false)
+    api("/api/v1/backups/{}/cancel", "POST", .Large, false)
+    api("/api/v1/backups/{}/download", "GET,HEAD", .None, false)
     // Everything that is not below /api.
     api("/", "GET,HEAD", .None, false)
     api("/instance_name", "GET,HEAD", .None, false)
