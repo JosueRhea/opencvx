@@ -2352,3 +2352,4 @@ void jsx_schema_copy(uint8_t* dst, size_t n) { memcpy(dst, kSchemaText, std::min
 
 #include "files.cpp"
 #include "auth.cpp"
+#include "node.cpp"
