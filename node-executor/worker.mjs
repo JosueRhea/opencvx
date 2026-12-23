@@ -64,21 +64,20 @@ const readMap = (text) => {
 // One line of a stack, or nothing for code that is not the deployment's. The official backend looks one
 // line too far down in the source map and counts lines from 0, so its positions are often a little off.
 const mapped = (f) => {
-  let { file, line, column } = f;
-  if (file !== null && line !== null && column !== null) {
-    const find = file.startsWith(`${USER}/`) ? mapOf(file.slice(USER.length + 1)) : null;
-    if (!find) return null;
-    const at = find(line, column);
-    if (at) ({ source: file, line, column } = at);
-  }
-  return { ...f, file, line, column };
+  const { file, line, column } = f;
+  if (file === null || line === null || column === null || !file.startsWith(`${USER}/`)) return null;
+  // Code that several modules share is in modules of the bundler. Only a push shows their frames.
+  if (!running?.analyzing && file.startsWith(`${USER}/_deps/`)) return null;
+  const find = mapOf(file.slice(USER.length + 1));
+  if (!find) return null;
+  const at = find(line, column);
+  return at ? { ...f, file: at.source, line: at.line, column: at.column } : f;
 };
-const placeIn = (f) => (f.native ? "native" : `${f.file ?? `${f.eval ? `${f.eval}, ` : ""}<anonymous>`}${f.line === null ? "" : `:${f.line}${f.column === null ? "" : `:${f.column}`}`}`);
+const placeIn = (f) => `${f.file}:${f.line}:${f.column}`;
 const shown = (f) => {
   const { fn, method, type } = f, async = f.async ? "async " : "";
-  if (f.all) return `${async}Promise.all (index ${f.index})`;
   if (f.construct) return `${async}new ${fn ?? "<anonymous>"} (${placeIn(f)})`;
-  if (f.top) return fn ? `${async}${fn} (${placeIn(f)})` : async + placeIn(f);
+  if (f.top) return `${async}${fn || "<anonymous>"} (${placeIn(f)})`;
   const name = fn ? `${type && fn.startsWith(type) ? `${type}.` : ""}${fn}${method && fn.endsWith(method) ? ` [as ${method}]` : ""}` : `${type ? `${type}.` : ""}${method ?? "<anonymous>"}`;
   return `${async}${name} (${placeIn(f)})`;
 };
@@ -116,7 +115,8 @@ const MAX_MESSAGE = 65536;
 const uncaught = (e, name) => {
   const message = wordOf(e);
   const named = name ? (message ? `${name}: ${message}` : name) : message;
-  return { text: `Uncaught ${named}`.slice(0, MAX_MESSAGE), ran: true };
+  // What another function has failed with says so already.
+  return { text: (name && message.startsWith(`Uncaught ${name}: `) ? message : `Uncaught ${named}`).slice(0, MAX_MESSAGE) };
 };
 const isConvexError = (e) => typeof e === "object" && e !== null && Symbol.for("ConvexError") in e;
 
@@ -369,9 +369,9 @@ process.on("unhandledRejection", crashed("unhandledRejection"));
 process.on("uncaughtException", crashed("uncaughtException"));
 process.exit = function exit(code) {
   const message = `process.exit() called with ${code === undefined ? "no exit code" : `exit code ${code}`}`;
-  if (running?.analyzing) last({ text: `Uncaught ${message}`, frames: "" });
   const e = new Error(message);
   Error.captureStackTrace(e, exit);
+  if (running?.analyzing) last({ text: `Uncaught ${message}`, frames: framesOf(e), logs: running.logs });
   last({ ...uncaught(e, "process.exit"), frames: framesOf(e) });
 };
 
@@ -481,7 +481,7 @@ const work = async (task) => {
   setVariables(task.env);
   const logs = [];
   if (task.op === "analyze") {
-    running = { loading: true, analyzing: true };
+    running = { loading: true, analyzing: true, logs };
     const out = await current.run({ log: newLog((l) => logs.push(l)) }, () => look(task, logs));
     say({ t: "done", ...out });
     running = null;

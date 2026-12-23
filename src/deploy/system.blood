@@ -210,6 +210,7 @@ priv fn api_spec_page(meta: blod.store.Meta, args: blod.Val) -> blod.Val fails {
 
 priv fn module_list(comp: blod.Val) -> blod.Val {
     let out: Vec<blod.Val> = []
+    let in_node = blod.store.strings(at(comp, ["node"]), "modules")
     for m in listed_modules(comp) {
         let functions: Vec<blod.Val> = []
         for f in functions_of(comp) {
@@ -221,6 +222,8 @@ priv fn module_list(comp: blod.Val) -> blod.Val {
             }
         }
         let bundle = if is_set(at(comp, ["packages"]), m) { text(at(comp, ["packages"]), m) } else { text(comp, "bundle") }
+        // Those for Node.js are a package of their own.
+        if has_str(in_node, m) { bundle = "node $bundle" }
         let entry = jo([("functions", .List(functions)), ("sourcePackageId", js(package_id(text(comp, "id"), bundle)))])
         if m == "crons.js" {
             let specs: Vec<blod.Val> = []

@@ -565,7 +565,9 @@ priv fn run_in_node(mut app: blod.Val, node: blod.Val, paths: [str]) {
         functions.set(f.key, .Some(entry))
     }
     app.set("functions", .Some(functions))
-    app.set("node", .Some(node.clone()))
+    let settings = node.clone()
+    if settings is .Obj(_) { settings.set("modules", .Some(strs(paths))) }
+    app.set("node", .Some(settings))
 }
 
 /// The dashboard shows which push a module came with. A module that did not change stays with the
@@ -606,8 +608,8 @@ priv fn component_diff(old: blod.Val, next: blod.Val, indexes: blod.Val) -> blod
     let has = blod.store.strings(next, "modules")
     let added: Vec<str> = []
     let removed: Vec<str> = []
-    for m in has { if !has_str(had, m) { added.push(m.clone()) } }
-    for m in had { if !has_str(has, m) { removed.push(m.clone()) } }
+    for m in has { if !m.starts_with("_deps/") && !has_str(had, m) { added.push(m.clone()) } }
+    for m in had { if !m.starts_with("_deps/") && !has_str(has, m) { removed.push(m.clone()) } }
     added.sort()
     removed.sort()
     let crons = [Vec.new<str>(), Vec.new<str>(), Vec.new<str>()]

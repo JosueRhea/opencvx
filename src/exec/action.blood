@@ -446,7 +446,7 @@ priv fn start(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, move p: Parked
         }
         .Err(e) => {
             leave(hub, id)
-            finish_act(hub, call, back, Ran { result: .Err(e) })
+            finish_act(hub, call, back, Ran { result: .Err(e) }, false)
         }
     }
 }
@@ -457,7 +457,7 @@ priv fn refuse_act(hub: blod.Hub, move p: Parked) needs { std.sys.Clock } {
     match move then {
         .Http(r) => blod.http.refuse_busy(hub, r, MAX_ACTS_OF_ONE)
         .Site(conn) => blod.http.refuse_site(hub, conn, MAX_ACTS_OF_ONE)
-        other => finish_act(hub, call, other, Ran { result: .Err(refused("Too many actions are running at once. Try again later.")) })
+        other => finish_act(hub, call, other, Ran { result: .Err(refused("Too many actions are running at once. Try again later.")) }, false)
     }
 }
 
@@ -501,7 +501,7 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
                 } }
                 let ran = a.result(meta, over)
                 leave(hub, id)
-                finish_act(hub, a.call, a.then, ran)
+                finish_act(hub, a.call, a.then, ran, true)
                 return
             }
         }
@@ -523,7 +523,7 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
                 let ran = a.result(meta, over)
                 if !(a.then is .Site(_)) || ran.result is .Err(_) && !a.sending.begun {
                     leave(hub, id)
-                    finish_act(hub, a.call, a.then, ran)
+                    finish_act(hub, a.call, a.then, ran, false)
                     return
                 }
                 if ran.result is .Err(_) { a.sending.broken = true }
@@ -550,11 +550,12 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
 }
 
 /// Tells whoever waits for an action how it ended.
-priv fn finish_act(hub: blod.Hub, call: blod.Call, move then: Then, ran: Ran) needs { std.sys.Clock } {
+/// `in_node`: whoever calls an action in Node.js does not get its log.
+priv fn finish_act(hub: blod.Hub, call: blod.Call, move then: Then, ran: Ran, in_node: bool) needs { std.sys.Clock } {
     match move then {
         .Act { act, call: id } => {
             let r: Result<str, blod.UdfError> = match ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(true)) }
-            poke(hub, act, .Some(Poke { kind: REPLY, id, text: reply_text(r), logs: ran.logs.clone() }))
+            poke(hub, act, .Some(Poke { kind: REPLY, id, text: reply_text(r), logs: if in_node { [] } else { ran.logs.clone() } }))
         }
         .Site(conn) => { if ran.result is .Err(e) { site_failure(hub, conn, call.request_id, e) } }
         .Job(run) => hub.actions.send(.Ended { run, result: ran.shown(), logs: ran.logs.clone() })

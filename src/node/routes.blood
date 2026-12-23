@@ -36,7 +36,7 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f
             let meta = blod.exec.current_meta(mut k, mut c, a.d.id)?
             let (last, _) = blod.store.latest(mut c, a.d.id)?
             try { blod.data.nearest(mut c, meta, a.d.id, call.component, last, "{\"query\":$query}")? } catch {
-                blod.UdfError { message, .. } => fail if message == blod.http.internal().message { blod.http.internal() } else { coded("InvalidVectorQuery", message) }
+                blod.UdfError { message, .. } => fail if message == blod.http.internal().message { blod.http.internal() } else { coded(vector_code(message), message) }
                 _ => ?
             }
         }
@@ -94,7 +94,6 @@ priv fn run(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blo
     if done is .Some(o) { return .Some(told(o, call.request_id)) }
     let once: blod.http.Want = .Struct { name: "MutationIdentifier", fields: [blod.http.need("sessionId", .Text), blod.http.need("requestId", .Whole)] }
     let got = blod.http.read_body(r, "NodeCallbackUdfPostRequest", [blod.http.may("path", .Text), blod.http.may("reference", .Text), blod.http.may("functionHandle", .Text), blod.http.need("args", .Any), blod.http.may("format", .Text), blod.http.may("mutationIdentifier", once)])?
-    if blod.http.opt_text_at(got, 4) is .Some(_) { fail blod.http.internal() }
     let given = blod.http.opt_text_at(got, 0)
     if given is .Some(p) && (blod.http.opt_text_at(got, 1) is .Some(_) || blod.http.opt_text_at(got, 2) is .Some(_)) { fail coded("InvalidUdfPathOrFunctionReference", "Both UDF path and function reference provided. Only one must be provided.") }
     let to = address(given, blod.http.opt_text_at(got, 1), blod.http.opt_text_at(got, 2)) ?? fail blod.http.internal()
@@ -117,7 +116,10 @@ priv fn run(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blo
         blod.exec.act_below(hub, mut k, mut c, inner, .Http(r.clone()), a.who.depth + 1)?
         return .None
     }
-    .Some(told(blod.exec.run(mut k, mut c, inner, .None)?, call.request_id))
+    let o = blod.exec.run(mut k, mut c, inner, .None)?
+    // The reference, too, finds this out when the function has run.
+    if blod.http.opt_text_at(got, 4) is .Some(_) { fail blod.http.internal() }
+    .Some(told(o, call.request_id))
 }
 
 priv fn failed(why: str) -> blod.http.Answer {
@@ -134,12 +136,22 @@ priv fn told(o: blod.Outcome, request_id: str) -> blod.http.Answer {
     blod.http.json_text(blod.http.outcome_text(out, .Encoded))
 }
 
+/// Why no function can have this path. The name is what follows the last colon.
+priv fn bad_path(path: str) -> Option<str> {
+    let at = path.rfind(":") ?? path.len()
+    let module: str = path[0..at].clone()
+    match blod.http.bad_module(if module == "" || module.ends_with(".js") { module } else { "$module.js" }) {
+        .Some(why) => .Some("Invalid module path '$module': $why")
+        .None => if at == path.len() { .None } else { blod.http.bad_identifier(path[at + 1..].clone()) }
+    }
+}
+
 /// The function that a request names, as `blod.deploy.target_of` takes it.
 priv fn address(path: Option<str>, reference: Option<str>, handle: Option<str>) -> blod.Val fails { blod.ApiError } {
     let out = blod.Val.empty_obj()
     if path is .Some(p) {
         if reference is .Some(_) || handle is .Some(_) { fail coded("InvalidUdfPath", "Both UDF path and function reference provided. Only one must be provided.") }
-        if blod.exec.bad_path(p) is .Some(why) { fail coded("InvalidUdfPath", why) }
+        if bad_path(p) is .Some(why) { fail coded("InvalidUdfPath", why) }
         put(mut out, "name", .Str(p.clone()))
     } else if handle is .Some(h) { put(mut out, "functionHandle", .Str(h.clone())) } else if reference is .Some(x) { put(mut out, "reference", .Str(x.clone())) } else { fail coded("InvalidUdfPath", "Missing UDF path or function reference. One must be provided.") }
     out
@@ -186,9 +198,13 @@ priv fn signing(r: blod.net.Request) -> str fails { blod.ApiError } {
     }
 }
 
+priv fn vector_code(message: str) -> str {
+    if message.starts_with("Index ") && message.ends_with(" not found.") { "IndexNotFoundError" } else if message.starts_with("Expected a vector with dimensions") { "VectorDimensionsMismatch" } else if message.starts_with("Vector queries can fetch at most") { "VectorLimitTooLargeError" } else { "InvalidVectorQuery" }
+}
+
 /// Refuses what is no vector query, before `blod.data.nearest`, which says little about it.
 priv fn check_vector_query(text: str) fails { blod.ApiError } {
-    let q = blod.Val.parse(text) ?? .Null
+    let q = blod.data.raw_json(text) ?? .Null
     if !(q is .Obj(_)) { fail coded("InvalidVectorQuery", "invalid type: ${blod.data.describe(q)}, expected struct VectorSearchJson") }
     for key in ["indexName", "vector"] { if q.field(key) is .None { fail coded("InvalidVectorQuery", "missing field `$key`") } }
 }
