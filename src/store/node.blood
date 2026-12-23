@@ -12,6 +12,7 @@ pub struct Node {
     priv turns: std.sync.Shared<std.sync.Mutex<Turns>>
     priv logs: std.sync.Shared<std.sync.Mutex<Logs>>
     priv bells: std.sync.Shared<Bells>
+    priv search: std.sync.Shared<Shelves>
 }
 
 /// One per connection: rung when its commit has ended, or when it is its turn to lead.
@@ -41,16 +42,18 @@ pub fn Node.new() -> Node {
         turns: std.sync.Shared.new_mutex<Turns>(Turns { queues: Map.new(), fates: Map.new(), free })
         logs: std.sync.Shared.new_mutex<Logs>(Logs { of: Map.new(), bytes: 0 })
         bells: std.sync.Shared.new<Bells>(Bells { all: bells, news: std.sync.Semaphore.new(0) })
+        search: std.sync.Shared.new<Shelves>(Shelves.new())
     }
 }
 
-pub fn Node.share(n: Node) -> Node { Node { turns: n.turns.share(), logs: n.logs.share(), bells: n.bells.share() } }
+pub fn Node.share(n: Node) -> Node { Node { turns: n.turns.share(), logs: n.logs.share(), bells: n.bells.share(), search: n.search.share() } }
 
 pub fn Node.release(move n: Node) {
-    let Node { turns, logs, bells } = move n
+    let Node { turns, logs, bells, search } = move n
     std.sync.Shared.release_mutex(move turns)
     std.sync.Shared.release_mutex(move logs)
     std.sync.Shared.release(move bells)
+    std.sync.Shared.release_with(move search, { move s => s.close() })
 }
 
 priv fn take_bell(n: Node) -> Option<u64> { n.turns.with_mutex { mut t => (try t.free.pop()).ok() } }
@@ -101,7 +104,7 @@ priv fn front(mut t: Turns, dep: u64) -> Vec<Request> {
     let queue = t.queues.remove(dep)
     let .Some(q) = queue else { return out }
     for w in mut q {
-        if w.request is .Some(r) { bytes += r.doc_bodies.len() + r.entry_keys.len() }
+        if w.request is .Some(r) { bytes += r.doc_bodies.len() + r.entry_keys.len() + r.search_bodies.len() }
         let meta = match w.request { .Some(r) => r.meta is .Some(_), .None => false }
         // A metadata change goes alone, because its chores are worked out from the metadata before it.
         if out.len() > 0 && (out.len() >= MAX_GROUP || bytes > MAX_GROUP_BYTES || meta) { break }

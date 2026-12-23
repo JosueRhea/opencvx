@@ -212,56 +212,10 @@ priv fn advance(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, path: s
 
 // ---- Indexes ----------------------------------------------------------------------------------
 
-/// Fills indexes that are still `backfilling`, one per call. True when there was none. The store's
-/// housekeeping does this in the background and in pages; until that is merged, waiting does it.
-priv fn fill_index(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
-    let (begin, meta) = snapshot(mut k, mut c, dep)?
-    for comp in fields(meta.raw, "components") {
-        for t in fields(comp.val, "tables") {
-            for x in fields(t.val, "indexes") {
-                if text(x.val, "state") != "backfilling" { continue }
-                let raw = meta.raw.clone()
-                edit_index(mut raw, comp.key, t.key, x.key)
-                let tablet = blod.store.num_of(t.val, "tablet").to_u32()
-                let range = table_range(tablet)
-                let whole = range.clone()
-                let write = blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(raw) }
-                let entries = blod.store.entries_of(meta, [write.clone()])
-                loop {
-                    let rows = blod.store.scan(mut c, dep, range, begin, false, 1000)?
-                    for r in rows { entries.push(blod.store.Entry { ix: blod.store.num_of(x.val, "ix").to_u32(), key: blod.store.index_key(blod.store.strings(x.val, "fields"), r.doc), tablet, id: r.id, present: true }) }
-                    if rows.len() < 1000 { break }
-                    range.lo = rows[rows.len() - 1].key.clone()
-                    range.lo.push(0)
-                }
-                let txn = blod.Txn { dep, begin, reads: [blod.store.meta_range(), whole], writes: [write] }
-                // After a conflict the next call begins again.
-                let _: Option<u64> = try { .Some(blod.store.commit(mut c, txn, entries, std.time.wall_ns().to_u64(), blod.store.new_token()?)?) } catch {
-                    blod.Conflict { .. } => .None
-                    _ => ?
-                }
-                return false
-            }
-        }
-    }
-    true
-}
-
-/// Takes the `backfilling` state off an index.
-priv fn edit_index(mut raw: blod.Val, component: str, table: str, index: str) {
-    let all = at(raw, ["components"])
-    let comp = at(all, [component.clone()])
-    let tables = at(comp, ["tables"])
-    let t = at(tables, [table.clone()])
-    let indexes = at(t, ["indexes"])
-    let x = at(indexes, [index.clone()])
-    x.set("state", .None)
-    indexes.set(index, .Some(x))
-    t.set("indexes", .Some(indexes))
-    tables.set(table, .Some(t))
-    comp.set("tables", .Some(tables))
-    all.set(component, .Some(comp))
-    raw.set("components", .Some(all))
+/// Fills indexes that are still `backfilling`, for up to a second. True when there was none. The store's
+/// housekeeping does the same, but whoever waits for an index should not wait for its turn.
+priv fn fill_index(mut c: blod.store.Db, dep: u64) -> bool needs { blod.store.Io } fails { blod.StoreError } {
+    blod.store.fill_indexes(mut c, dep, std.sys.Clock.now() + 1_000_000_000)?
 }
 
 // ---- Status -----------------------------------------------------------------------------------
@@ -311,7 +265,7 @@ priv fn wait_for(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ids: b
         if text(status, "type") != "inProgress" || std.sys.Clock.now() > stop { return status }
         let idle = true
         if ids is .Obj(all) { for w in all { if w.val is .Str(_) && !advance(mut k, mut c, dep, w.key)? { idle = false } } }
-        if !fill_index(mut k, mut c, dep)? { idle = false }
+        if !fill_index(mut c, dep)? { idle = false }
         if idle { std.sys.Clock.sleep(std.time.millis(20)) }
     }
 }

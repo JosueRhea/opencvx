@@ -215,6 +215,7 @@ priv fn opened(tx: Tx, meta: blod.store.Meta, id: u64, args: str) -> Stream fail
     let raw = a.need("query")?
     a.check_version()?
     let q = try { read_query(raw)? } catch { blod.BadValue { why } => fail a.bad("query", why) }
+    q.prefixes = a.prefixes()?
     tx.stream(meta, id, q)?
 }
 

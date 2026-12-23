@@ -70,7 +70,7 @@ priv fn schema_state(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id
     if parsed_id.table != SCHEMAS_NUMBER { fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } }
     // Whoever asks does a part of the work, like those who wait for a push.
     let _ = advance(mut k, mut c, dep, "")?
-    let _ = fill_index(mut k, mut c, dep)?
+    let _ = fill_index(mut c, dep)?
     let (begin, meta) = snapshot(mut k, mut c, dep)?
     let app: blod.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
     let state = jo([("state", js("overwritten"))])

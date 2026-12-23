@@ -31,6 +31,18 @@ CREATE TABLE idx (
 CREATE UNIQUE INDEX idx_scan ON idx (dep, ix, key, ts DESC);
 CREATE INDEX idx_scan_desc ON idx (dep, ix, key DESC, ts DESC);
 
+-- Every version of what the text and vector indexes know about each document (src/search). A null
+-- body means that the document left the index. Nodes load an index in order of `ts` and then follow it.
+CREATE TABLE search (
+  dep  bigint  NOT NULL,
+  id   bytea   NOT NULL,
+  ix   integer NOT NULL,
+  ts   bigint  NOT NULL,
+  body bytea STORAGE EXTERNAL,
+  PRIMARY KEY (dep, id, ix, ts)
+);
+CREATE INDEX search_news ON search (dep, ix, ts, id);
+
 -- The log every node tails. `keys` is what the commit touched, for conflict checks and
 -- subscriptions; `token` lets a node find out whether a commit it lost contact with happened.
 CREATE TABLE commits (

@@ -7,6 +7,8 @@ namespace blod.search
 const BLOCK: u64 = 1024
 pub const MAX_NEAREST: u64 = 256
 pub const MAX_SIZE: u64 = 4096
+/// Different values in the filters of one search.
+pub const MAX_VALUES: u64 = 64
 /// Shorter vectors than this are multiplied without lanes.
 const LANES: u64 = 16
 
@@ -159,3 +161,6 @@ priv fn Near.before(a: Near, b: Near) -> bool {
     if a.score < b.score { return false }
     a.id > b.id
 }
+
+pub fn VectorIndex.dimensions(x: VectorIndex) -> u32 { x.size.to_u32() }
+pub fn VectorIndex.fits(x: VectorIndex, size: u32) -> bool { x.size == size.to_u64() }

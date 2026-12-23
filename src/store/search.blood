@@ -1,0 +1,261 @@
+/// The text and vector indexes that a node keeps in memory. They hold nothing that is not in the table
+/// `search`: whoever needs one loads it or brings it up to its snapshot first. An index that does not fit
+/// is read from the database for each search instead, which is slow and never wrong.
+namespace blod.store
+
+const SHELVES: u64 = 512
+/// Memory for all indexes of a node together, and so the most for one.
+const SEARCH_BYTES: u64 = 1_000_000_000
+/// An index that was too large is tried again after this.
+const LARGE_NS: u64 = 600_000_000_000
+const SEARCH_ROWS: u64 = 1000
+const SEARCH_PAGE_BYTES: u64 = 8_000_000
+
+pub struct Shelves { list: std.sync.Mutex<Vec<Shelf>>, all: Vec<std.sync.Mutex<Held>> }
+
+/// Which index is on a shelf. Taking a shelf from an index that somebody uses right now is safe: every user
+/// looks at what the shelf really holds.
+@derive(Copy)
+priv struct Shelf { dep: u64, ix: u32, used: u64, bytes: u64, large_until: u64 }
+
+/// An index with every version that snapshots from `base` to `upto` can see.
+priv struct Held { dep: u64, ix: u32, base: u64, upto: u64, text: blod.search.TextIndex, vectors: blod.search.VectorIndex }
+
+priv fn Held.new(dep: u64, ix: u32, size: u32) -> Held { Held { dep, ix, base: 0, upto: 0, text: blod.search.TextIndex.new(.None), vectors: blod.search.VectorIndex.new(size) } }
+
+priv fn Held.add(mut h: Held, id: blod.search.Id, ts: u64, body: Option<Vec<u8>>, kind: blod.search.Kind) {
+    match kind { .Text => h.text.add(id, ts, body), .Vector => h.vectors.add(id, ts, body, h.base) }
+}
+
+priv fn Held.bytes(h: Held) -> u64 { h.text.bytes + h.vectors.bytes }
+
+fn Shelves.new() -> Shelves {
+    let all: Vec<std.sync.Mutex<Held>> = Vec.new_linear()
+    for _i in 0..SHELVES { all.push_linear(std.sync.Mutex.new(Held.new(0, 0, 0))) }
+    Shelves { list: std.sync.Mutex.new([]), all }
+}
+
+fn Shelves.close(move s: Shelves) {
+    let Shelves { list, all } = move s
+    let _ = std.sync.Mutex.into_inner(move list)
+    all.drain_with({ move m => { let _ = std.sync.Mutex.into_inner(move m) } })
+}
+
+/// A search in one index at one snapshot.
+pub struct Search { pub dep: u64, pub ix: u32, pub at: u64, pub what: Sought }
+
+pub enum Sought {
+    /// `own` holds the documents that the transaction itself wrote, and `changed` their IDs.
+    Text { q: blod.search.TextQuery, own: blod.search.TextIndex, changed: Vec<blod.search.Id> }
+    Vector { q: blod.search.VectorQuery }
+}
+
+pub struct Found { pub hits: Vec<blod.search.Hit>, pub near: Vec<blod.search.Near> }
+
+priv fn Sought.kind(w: Sought) -> blod.search.Kind { match w { .Text { .. } => .Text, .Vector { .. } => .Vector } }
+priv fn Sought.size(w: Sought) -> u32 { match w { .Text { .. } => 0, .Vector { q } => q.numbers.len().to_u32() } }
+
+/// Searches an index as of `s.at`.
+pub fn search(mut c: Db, s: Search) -> Found needs { Io } fails { blod.StoreError } {
+    let node = c.node.share()
+    let r = node.search.with({ all => search_in(mut c, all, s) })
+    node.release()
+    match move r { .Ok(f) => f, .Err(e) => fail e }
+}
+
+priv fn search_in(mut c: Db, all: Shelves, s: Search) -> Result<Found, blod.StoreError> needs { Io } {
+    let now = std.sys.Clock.now()
+    let (place, large) = all.list.with({ mut list => take_shelf(mut list, s, now) })
+    if !large {
+        let r: Result<Asked, blod.StoreError> = try use_shelf(mut c, all.all[place], s)
+        let Asked { found, bytes } = match move r { .Ok(a) => a, .Err(e) => return .Err(e) }
+        let crowded = all.list.with({ mut list => settle(mut list, place, s, bytes, if found is .None { now + LARGE_NS } else { 0 }) })
+        for p in crowded { empty_shelf(all.all[p]) }
+        if move found is .Some(f) { return .Ok(f) }
+    }
+    try stream(mut c, s)
+}
+
+/// The shelf of an index, and whether the index is known not to fit on it.
+priv fn take_shelf(mut list: Vec<Shelf>, s: Search, now: u64) -> (u64, bool) {
+    let oldest = 0u64
+    for i in 0..list.len() {
+        if list[i].dep == s.dep && list[i].ix == s.ix {
+            list[i].used = now
+            return (i, list[i].large_until > now)
+        }
+        if list[i].used < list[oldest].used { oldest = i }
+    }
+    let shelf = Shelf { dep: s.dep, ix: s.ix, used: now, bytes: 0, large_until: 0 }
+    if list.len() < SHELVES { list.push(shelf); return (list.len() - 1, false) }
+    list[oldest] = shelf
+    (oldest, false)
+}
+
+/// Notes the size of an index, and returns the shelves that must be emptied to stay within the memory.
+priv fn settle(mut list: Vec<Shelf>, place: u64, s: Search, bytes: u64, large_until: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    if place >= list.len() || list[place].dep != s.dep || list[place].ix != s.ix { return [place] }
+    list[place].bytes = bytes
+    list[place].large_until = large_until
+    let total = 0u64
+    for x in list { total += x.bytes }
+    while total > SEARCH_BYTES {
+        let oldest = place
+        for i in 0..list.len() { if i != place && list[i].bytes > 0 && (oldest == place || list[i].used < list[oldest].used) { oldest = i } }
+        if oldest == place { break }
+        total -= list[oldest].bytes
+        list[oldest].bytes = 0
+        out.push(oldest)
+    }
+    out
+}
+
+/// The answer and the size of the index, or no answer when the index does not fit.
+priv struct Asked { found: Option<Found>, bytes: u64 }
+
+priv fn use_shelf(mut c: Db, shelf: std.sync.Mutex<Held>, s: Search) -> Asked needs { Io } fails { blod.StoreError } {
+    shelf.with_try({ mut h => ask_held(mut c, mut h, s)? })
+}
+
+priv fn empty_shelf(shelf: std.sync.Mutex<Held>) { shelf.with({ mut h => h = Held.new(0, 0, 0) }) }
+
+priv fn ask_held(mut c: Db, mut h: Held, s: Search) -> Asked needs { Io } fails { blod.StoreError } {
+    if h.dep != s.dep || h.ix != s.ix || (s.what.size() > 0 && !h.vectors.fits(s.what.size())) { h = Held.new(s.dep, s.ix, s.what.size()) }
+    if h.upto < s.at && !(h.upto > 0 && catch_up(mut c, mut h, s.what.kind())?) {
+        h = Held.new(s.dep, s.ix, s.what.size())
+        if !load(mut c, mut h, s.what.kind())? {
+            h = Held.new(0, 0, 0)
+            return Asked { found: .None, bytes: 0 }
+        }
+    }
+    if s.at < h.base { fail blod.StoreError { why: "snapshot ${s.at} is gone", unknown: false } }
+    if s.at > h.upto { fail blod.StoreError { why: "snapshot ${s.at} does not exist yet", unknown: false } }
+    let found = Found { hits: [], near: [] }
+    match s.what {
+        .Text { q, own, changed } => found.hits = h.text.search(s.at, q, own, changed)
+        .Vector { q } => h.vectors.search(s.at, q, mut found.near)
+    }
+    Asked { found: .Some(found), bytes: h.bytes() }
+}
+
+/// Rows after a place, with the newest timestamp and the floor as of the same moment.
+const SEARCH_AFTER: str = "SELECT d.last_ts, coalesce((SELECT body::bigint FROM docs WHERE dep = $$1 AND tbl = 2 AND ts = 0), 0), s.ts, s.id, s.body FROM deployments d LEFT JOIN LATERAL (SELECT ts, id, body FROM (SELECT ts, id, body, sum(coalesce(octet_length(body), 0)) OVER (ORDER BY ts, id) - coalesce(octet_length(body), 0) AS before FROM (SELECT ts, id, body FROM search WHERE dep = $$1 AND ix = $$2 AND (ts, id) > ($$3::bigint, $$4::bytea) ORDER BY ts, id LIMIT $$5) l) w WHERE before < $SEARCH_PAGE_BYTES) s ON true WHERE d.id = $$1 ORDER BY s.ts, s.id"
+/// The same, but only versions that a snapshot sees.
+const SEARCH_LIVE: str = "SELECT ts, id, body FROM (SELECT ts, id, body, sum(octet_length(body)) OVER (ORDER BY ts, id) - octet_length(body) AS before FROM (SELECT ts, id, body FROM search l WHERE dep = $$1 AND ix = $$2 AND (ts, id) > ($$3::bigint, $$4::bytea) AND ts <= $$6 AND body IS NOT NULL AND NOT EXISTS (SELECT 1 FROM search n WHERE n.dep = $$1 AND n.id = l.id AND n.ix = $$2 AND n.ts > l.ts AND n.ts <= $$6) ORDER BY ts, id LIMIT $$5) l) w WHERE before < $SEARCH_PAGE_BYTES ORDER BY ts, id"
+/// All pages must show the same moment: housekeeping deletes old versions meanwhile.
+const BEGIN_LOOK: str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
+
+/// Adds what is new. False when it is too much for one look, or when it may be incomplete because the
+/// ends of old versions are deleted already.
+priv fn catch_up(mut c: Db, mut h: Held, kind: blod.search.Kind) -> bool needs { Io } fails { blod.StoreError } {
+    let r = query(mut c, SEARCH_AFTER, [int(h.dep), int(h.ix.to_u64()), int(h.upto), bytea([0xffu8; 17]), int(SEARCH_ROWS)])?
+    if r.rows.len() == 0 { fail blod.StoreError { why: "no such deployment", unknown: false } }
+    let floor = num(r, 0, 1)
+    if floor > h.upto { return false }
+    let bytes = 0u64
+    let n = 0u64
+    let rows: Vec<(u64, blod.search.Id, Option<Vec<u8>>)> = []
+    for i in 0..r.rows.len() {
+        if is_null(r, i, 2) { continue }
+        let body = search_body(r, i, 4)
+        if body is .Some(b) { bytes += b.len() }
+        n += 1
+        rows.push((num(r, i, 2), blod.search.Id.of(bytes_of(r, i, 3)), body))
+    }
+    if n >= SEARCH_ROWS || bytes >= SEARCH_PAGE_BYTES { return false }
+    h.base = std.num.max(h.base, floor)
+    for x in rows { h.add(x.1, x.0, x.2, kind) }
+    h.upto = num(r, 0, 0)
+    h.text.compact(h.base)
+    h.bytes() <= SEARCH_BYTES
+}
+
+priv fn search_body(r: pg.QueryResult, i: u64, j: u64) -> Option<Vec<u8>> { if is_null(r, i, j) { .None } else { .Some(bytes_of(r, i, j)) } }
+
+/// Fills an empty index. False when it does not fit.
+priv fn load(mut c: Db, mut h: Held, kind: blod.search.Kind) -> bool needs { Io } fails { blod.StoreError } {
+    let give_up = std.sys.Clock.now() + READ_PATIENCE_NS
+    let tries = 0u64
+    loop {
+        let r: Result<bool, Trouble> = try load_once(mut c, mut h, kind)
+        match move r {
+            .Ok(fits) => return fits
+            .Err(t) => if !t.again || std.sys.Clock.now() > give_up { fail blod.StoreError { why: t.why.clone(), unknown: false } }
+        }
+        h = Held.new(h.dep, h.ix, h.vectors.dimensions())
+        pause(tries)
+        tries += 1
+    }
+}
+
+priv fn load_once(mut c: Db, mut h: Held, kind: blod.search.Kind) -> bool needs { Io } fails { Trouble } {
+    let ts = 0u64
+    let id: Vec<u8> = []
+    loop {
+        let b = new_batch()
+        if ts == 0 { add(mut b, BEGIN_LOOK, []) }
+        add(mut b, SEARCH_AFTER, [int(h.dep), int(h.ix.to_u64()), int(ts), bytea(id), int(SEARCH_ROWS)])
+        let all = before_commit(mut c, move b)?
+        let r = all[all.len() - 1]
+        if r.rows.len() == 0 { roll_back(mut c); fail Trouble { why: "no such deployment", sent: false, again: false } }
+        h.base = num(r, 0, 1)
+        if is_null(r, 0, 2) {
+            h.upto = num(r, 0, 0)
+            break
+        }
+        for i in 0..r.rows.len() { h.add(blod.search.Id.of(bytes_of(r, i, 3)), num(r, i, 2), search_body(r, i, 4), kind) }
+        ts = num(r, r.rows.len() - 1, 2)
+        id = bytes_of(r, r.rows.len() - 1, 3)
+        if h.bytes() > SEARCH_BYTES { break }
+    }
+    roll_back(mut c)
+    h.bytes() <= SEARCH_BYTES
+}
+
+/// Searches without keeping the index.
+priv fn stream(mut c: Db, s: Search) -> Found needs { Io } fails { blod.StoreError } {
+    let give_up = std.sys.Clock.now() + READ_PATIENCE_NS
+    let tries = 0u64
+    loop {
+        let r: Result<Found, Trouble> = try stream_once(mut c, s)
+        match move r {
+            .Ok(f) => return f
+            .Err(t) => if !t.again || std.sys.Clock.now() > give_up { fail blod.StoreError { why: t.why.clone(), unknown: false } }
+        }
+        pause(tries)
+        tries += 1
+    }
+}
+
+priv fn stream_once(mut c: Db, s: Search) -> Found needs { Io } fails { Trouble } {
+    let found = Found { hits: [], near: [] }
+    // Of a text index only what matches is kept, of a vector index only the best so far.
+    let text = blod.search.TextIndex.new(match s.what { .Text { q, .. } => .Some(q.clone()), .Vector { .. } => .None })
+    let ts = 0u64
+    let id: Vec<u8> = []
+    loop {
+        let b = new_batch()
+        if ts == 0 { add(mut b, BEGIN_LOOK, []) }
+        add(mut b, SEARCH_LIVE, [int(s.dep), int(s.ix.to_u64()), int(ts), bytea(id), int(SEARCH_ROWS), int(s.at)])
+        let all = before_commit(mut c, move b)?
+        let r = all[all.len() - 1]
+        if r.rows.len() == 0 { break }
+        let page = blod.search.VectorIndex.new(s.what.size())
+        for i in 0..r.rows.len() {
+            let one = blod.search.Id.of(bytes_of(r, i, 1))
+            let body = search_body(r, i, 2)
+            match s.what {
+                .Text { changed, .. } => if !changed.contains(one) { text.add(one, num(r, i, 0), body) }
+                .Vector { .. } => page.add(one, num(r, i, 0), body, 0)
+            }
+        }
+        if s.what is .Vector { q } { page.search(s.at, q, mut found.near) }
+        ts = num(r, r.rows.len() - 1, 0)
+        id = bytes_of(r, r.rows.len() - 1, 1)
+        if text.bytes > SEARCH_BYTES { roll_back(mut c); fail Trouble { why: "a search matches too much text", sent: false, again: false } }
+    }
+    roll_back(mut c)
+    if s.what is .Text { q, own, .. } { found.hits = text.search(s.at, q, own, []) }
+    found
+}

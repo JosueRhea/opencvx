@@ -29,6 +29,7 @@ priv fn query_page(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, args
     let want = PageArgs { cursor: a.opt_text("cursor")?, size: a.count("pageSize")?, end: a.opt_text("endCursor")?, max_rows: a.opt_count("maximumRowsRead")?, max_bytes: a.opt_count("maximumBytesRead")? }
     a.check_version()?
     let q = try { read_query(raw)? } catch { blod.BadValue { why } => fail a.bad("query", why) }
+    q.prefixes = a.prefixes()?
     let p = tx.page(meta, mut c, q, want)?
     let out = std.bytes.Bytes.new()
     out.push_str("{\"page\":[")
@@ -97,7 +98,7 @@ fn Tx.page(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, move q: Quer
             }
         }
     }
-    let soft_rows = (want.max_rows ?? MAX_DOCS_READ) * 3 / 4
+    let soft_rows = (if s.search is .Some(_) { blod.search.MAX_HITS } else { want.max_rows ?? MAX_DOCS_READ }) * 3 / 4
     let soft_bytes = (want.max_bytes ?? MAX_BYTES_READ) / 4 * 3
     if status is .None && (s.rows > soft_rows || s.bytes > soft_bytes || docs.len() > LONG_PAGE) { status = .Some("SplitRecommended") }
     let position: Position = match end { .Some(e) => e.position.clone(), .None => s.position ?? fail blod.StoreError { why: "a page without a position", unknown: false } }

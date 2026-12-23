@@ -31,7 +31,17 @@ pub struct Entry {
     pub same: bool = false
     /// Where the timestamp of the commit belongs in `key`: the places of eight bytes each.
     pub stamps: Vec<u64> = []
+    /// Set for a row of the table `search`, which has no key and is not in the log.
+    pub search: Option<SearchRow> = .None
 }
+
+/// What a text or vector index is to know about a document from now on. `remake` is set when that depends on
+/// the timestamp of the commit.
+pub struct SearchRow { pub body: Option<Vec<u8>>, pub remake: Option<blod.search.Def> }
+
+/// In the log, this is added to the number of a text index. Its keys are words (see src/search/text.blood),
+/// and unlike other keys they are not in `idx`.
+pub const WORDS: u32 = 0x8000_0000
 
 /// Fills in the timestamp of the commit.
 pub fn Entry.stamp(mut e: Entry, ts: u64) {
@@ -145,6 +155,7 @@ pub fn scan(mut c: Db, dep: u64, range: blod.KeyRange, at: u64, desc: bool, limi
 pub fn pack_keys(entries: [Entry]) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
     for e in entries {
+        if e.search is .Some(_) { continue }
         out.push_u32_le(e.ix)
         out.push_u32_le(e.key.len().to_u32())
         out.push_bytes(e.key)

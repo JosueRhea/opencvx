@@ -256,6 +256,15 @@ fn Args.check_version(a: Args) fails { blod.UdfError } {
     if !good { fail a.wrong("Invalid client version $v") }
 }
 
+/// Whether the client's version is at least 1.6.1000, from which on searches complete their last word.
+fn Args.prefixes(a: Args) -> bool fails { blod.UdfError } {
+    let .Some(v) = a.opt_text("version")? else { return false }
+    let parts = v.split(".")
+    let major = std.num.parse_u64(parts.get(0) ?? "") ?? 0
+    let minor = std.num.parse_u64(parts.get(1) ?? "") ?? 0
+    major > 1 || (major == 1 && (minor > 6 || (minor == 6 && (std.num.parse_u64((parts.get(2) ?? "").split("-")[0]) ?? 0) >= 1000)))
+}
+
 /// Decodes a document ID.
 priv fn decode_id(text: str) -> blod.DocId fails { blod.BadValue } {
     if blod.DocId.decode(text) is .Some(id) { return id }

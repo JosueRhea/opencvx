@@ -127,6 +127,7 @@ pub struct Hit { pub score: f32, pub created: f64, pub id: Id }
 
 /// A version of a document, readable at snapshots from `from` up to but not including `to`.
 /// `before` is the version that it replaced, or `NONE`.
+@derive(Copy)
 priv struct TextDoc { id: Id, from: u64, to: u64, created: f64, words: u32, norm: u8, before: u32 }
 const NONE: u32 = 0xffff_ffff
 
@@ -279,12 +280,14 @@ priv fn TextIndex.used(t: TextIndex, v: View, p: u32) -> bool {
     false
 }
 
+/// Ends a walk early.
+@derive(Copy)
 priv struct Enough {}
 
 /// The first `most` terms in use that begin with `prefix`.
 priv fn TextIndex.beginning(t: TextIndex, v: View, prefix: str, most: u64) -> Vec<str> {
     let out: Vec<str> = []
-    try { t.walk(v, prefix, most, mut out)? } catch { Enough {} => () }
+    let _early: Option<()> = try t.walk(v, prefix, most, mut out)
     out
 }
 

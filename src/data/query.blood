@@ -24,6 +24,10 @@ pub struct Query {
     /// `None` is a scan of the whole table in order of creation.
     index: Option<str>
     steps: Vec<Step>
+    /// Set for a search in the text index `index`.
+    search: Option<Vec<SearchStep>>
+    /// The last word of a search stands for all that begin with it. Old clients did not expect that.
+    prefixes: bool
     desc: bool
     nodes: Vec<Node>
     /// The query as it was asked, which a cursor must match.
@@ -41,27 +45,30 @@ pub fn read_query(v: blod.Val) -> Query fails { blod.BadValue } {
     if !(v is .Obj(_)) { fail bad_value("invalid type: ${describe(v)}, expected struct Query") }
     let source = wanted(v, "source")?
     let kind = text_or(wanted(source, "type")?)?
-    let q = Query { table: "", index: .None, steps: [], desc: false, nodes: [], text: v.json() }
+    let q = Query { table: "", index: .None, steps: [], search: .None, prefixes: true, desc: false, nodes: [], text: v.json() }
     match kind {
         "FullTableScan" => {
             q.table = text_or(wanted(source, "tableName")?)?
             if identifier_error(q.table) is .Some(why) { fail bad_value(why) }
         }
         "IndexRange" => {
-            let name = text_or(wanted(source, "indexName")?)?
-            let parts = name.split(".")
-            if parts.len() < 2 { fail bad_value("Insufficient components in index name $name") }
-            if parts.len() > 2 { fail bad_value("Too many components in index name $name") }
-            for p in parts {
-                if !is_identifier(p) { fail bad_value("Invalid table name: ${quoted(p)}. Identifiers must start with a letter and can only contain letters, digits, and underscores.") }
-            }
-            q.table = parts[0].clone()
-            q.index = .Some(parts[1].clone())
+            let (table, index) = index_name(text_or(wanted(source, "indexName")?)?)?
+            q.table = table
+            q.index = .Some(index)
             let range = wanted(source, "range")?
             let .List(steps) = range else { fail bad_value("invalid type: ${describe(range)}, expected a sequence") }
             for s in steps { q.steps.push(read_step(s)?) }
         }
-        "Search" => fail bad_value("search queries are not implemented")
+        "Search" => {
+            let (table, index) = index_name(text_or(wanted(source, "indexName")?)?)?
+            q.table = table
+            q.index = .Some(index)
+            let filters = wanted(source, "filters")?
+            let .List(filters) = filters else { fail bad_value("invalid type: ${describe(filters)}, expected a sequence") }
+            let steps: Vec<SearchStep> = []
+            for f in filters { steps.push(read_search_step(f)?) }
+            q.search = .Some(steps)
+        }
         _ => fail bad_value("unknown variant `$kind`, expected one of `FullTableScan`, `IndexRange`, `Search`")
     }
     if source.field("order") is .Some(o) && !(o is .Null) {
@@ -76,6 +83,17 @@ pub fn read_query(v: blod.Val) -> Query fails { blod.BadValue } {
     for n in nodes { q.nodes.push(read_node(n)?) }
     if q.nodes.len() > MAX_OPERATORS { fail bad_value("Query has too many operators: ${q.nodes.len()}") }
     q
+}
+
+/// The table and the index in `table.index`.
+pub fn index_name(name: str) -> (str, str) fails { blod.BadValue } {
+    let parts = name.split(".")
+    if parts.len() < 2 { fail bad_value("Insufficient components in index name $name") }
+    if parts.len() > 2 { fail bad_value("Too many components in index name $name") }
+    for p in parts {
+        if !is_identifier(p) { fail bad_value("Invalid table name: ${quoted(p)}. Identifiers must start with a letter and can only contain letters, digits, and underscores.") }
+    }
+    (parts[0].clone(), parts[1].clone())
 }
 
 priv fn read_step(v: blod.Val) -> Step fails { blod.BadValue } {
@@ -186,6 +204,8 @@ priv struct Stream {
     id: u64
     /// Why it could not be opened. The first read says so.
     broken: Option<blod.UdfError>
+    /// What is wrong with a search. Unlike the above, JavaScript hears of it only at the first read.
+    refused: Option<blod.UdfError>
     /// The table is not there, so it is empty.
     missing: bool
     ix: u32
@@ -213,6 +233,8 @@ priv struct Stream {
     bytes: u64
     position: Option<Position>
     page: Option<PageRules>
+    /// Set when this is a search and not an index range.
+    search: Option<Finding>
 }
 
 /// What a page adds to a stream.
@@ -234,12 +256,18 @@ priv fn ceiling_key(key: [u8]) -> Vec<u8> { if key.len() > WHOLE_KEY { past(key[
 priv fn seen_to(key: [u8]) -> Vec<u8> { if key.len() > WHOLE_KEY { past(key[0..WHOLE_KEY]) } else { after(key) } }
 
 fn Stream.empty(id: u64) -> Stream {
-    Stream { id, broken: .None, missing: true, ix: 0, fields: [], desc: false, nodes: [], passed: [], lo: [], hi: [], from: [], to: [], long: false, ready: [], fetched: true, batch: FIRST_FETCH, dry: false, rows: 0, bytes: 0, position: .None, page: .None }
+    Stream { id, broken: .None, refused: .None, missing: true, ix: 0, fields: [], desc: false, nodes: [], passed: [], lo: [], hi: [], from: [], to: [], long: false, ready: [], fetched: true, batch: FIRST_FETCH, dry: false, rows: 0, bytes: 0, position: .None, page: .None, search: .None }
 }
 
 /// Finds the index and the range that `q` reads.
 fn Tx.stream(tx: Tx, meta: blod.store.Meta, id: u64, move q: Query) -> Stream fails { blod.UdfError } {
     let s = Stream.empty(id)
+    if q.search is .Some(steps) {
+        try { tx.find_text(meta, q, steps, mut s)? } catch { e => { s.search = .None; s.refused = .Some(e) } }
+        s.passed = [0 for _n in q.nodes]
+        s.nodes = q.nodes
+        return s
+    }
     let full = "${q.table}.${q.index ?? "by_creation_time"}"
     let hidden = q.table.starts_with("_") && !is_shown_system_table(q.table)
     let r: Option<TableRef> = if hidden { .None } else { tx.table(meta, q.table) }
@@ -304,7 +332,9 @@ priv fn in_schema(meta: blod.store.Meta, component: str, table: str, name: str) 
 }
 
 /// The next row of the index range itself, before any filter. `hint` is how many the caller wants.
-fn Tx.pull(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, hint: u64) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, Stop } {
+fn Tx.pull(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, hint: u64) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError, Stop } {
+    if s.refused is .Some(e) { fail blod.UdfError { message: e.message.clone(), data: e.data.clone() } }
+    if s.search is .Some(_) { return tx.pull_found(mut c, mut s, hint)? }
     // A page with a given end must reach it whatever it costs, or pages would not meet.
     let max_rows: Option<u64> = .None
     let max_bytes: Option<u64> = .None
