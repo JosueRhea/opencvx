@@ -276,7 +276,7 @@ const give = (w, task) => {
   task.timer = setTimeout(() => over(w, HUNG), task.timeout * 1000 + GRACE_MS);
   if (task.op === "install") return;
   signal(w, "SIGCONT");
-  w.process.stdio[4].write(JSON.stringify({ op: task.op, dir: task.dirs[0], own: w.own, env: task.env, timeout: task.timeout, memory: task.memory, ...task.request }) + "\n");
+  w.process.stdio[4].write(JSON.stringify({ op: task.op, dir: task.dirs[0], own: w.own, env: task.env, timeout: task.timeout, memory: task.memory, url: `http://127.0.0.1:${port}`, ...task.request }) + "\n");
 };
 
 const count = (dep) => { let n = 0; for (const w of workers) if (w.dep === dep) n++; return n; };

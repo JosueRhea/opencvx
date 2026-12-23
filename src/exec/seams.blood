@@ -117,6 +117,16 @@ priv fn file_step(call: blod.Call, ask: Ask) -> Option<blod.Call> {
 /// The path of such a call. No client can use it: a name with a slash in front is not a module's.
 const FILES: str = "_system//files/"
 
+/// What an action in Node.js can ask without calling back.
+priv fn node_about(meta: blod.store.Meta, call: blod.Call, t: Target) -> blod.node.About {
+    blod.node.About {
+        path: t.path.clone(), name: t.name.clone(), identity: identity_json(call.caller), request: request_json(call)
+        function: told(meta, call, "1.0/getFunctionMetadata"), deployment: told(meta, call, "1.0/getDeploymentMetadata")
+    }
+}
+
+priv fn told(meta: blod.store.Meta, call: blod.Call, op: str) -> str { ((try about_call(meta, call, op, "null")).ok() ?? .None) ?? "null" }
+
 /// A system call that needs nothing but the metadata. `None` if there is no such call.
 priv fn about_call(meta: blod.store.Meta, call: blod.Call, op: str, args: str) -> Option<str> fails { blod.UdfError } {
     blod.deploy.syscall(meta, call, op, blod.Val.parse(args) ?? .Null)?

@@ -8,7 +8,7 @@ const PUSHING: str = "Hit an error while pushing:\n"
 const MAX_ATTEMPTS: u64 = 30
 
 priv fn start_shape() -> str {
-    "{adminKey:s,dryRun:b?,forCodegen:b?,functions:s,appDefinition:{definition:$MODULE?,dependencies:[s],schema:$MODULE?,changedModules:[$MODULE],unchangedModuleHashes:[{path:s,environment:s,sha256:s}]?,udfServerVersion:s},componentDefinitions:[{definitionPath:s,definition:$MODULE,dependencies:[s],schema:$MODULE?,functions:[$MODULE],udfServerVersion:s}],nodeDependencies:[*]}"
+    "{adminKey:s,dryRun:b?,forCodegen:b?,functions:s,appDefinition:{definition:$MODULE?,dependencies:[s],schema:$MODULE?,changedModules:[$MODULE],unchangedModuleHashes:[{path:s,environment:s,sha256:s}]?,udfServerVersion:s},componentDefinitions:[{definitionPath:s,definition:$MODULE,dependencies:[s],schema:$MODULE?,functions:[$MODULE],udfServerVersion:s}],nodeDependencies:[{@NodeDependencyJson;name:s,version:s}],nodeVersion:s?,nodeDefaultMemoryMb:u?}"
 }
 
 /// The prefix that errors of a push have.
@@ -65,12 +65,12 @@ priv fn definitions_of(mut c: blod.store.Db, meta: blod.store.Meta, body: blod.V
         let own: Vec<Module> = []
         for f in items(x, "functions") {
             let m = read_module(f)?
-            if m.environment == "node" { fail while_pushing(bad("NodeActionsNotSupported", "Node actions are not supported in components. Remove `\"use node;\" from ${m.path}")) }
+            if m.environment == "node" { fail bad("InvalidConfig", "Node actions are not supported in components. Remove `\"use node;\" from ${m.path}") }
             own.push(m)
         }
         out.push(Definition { path, config: optional_module(at(x, ["definition"]))?, modules: own, schema_module: optional_module(at(x, ["schema"]))?, needs_first: blod.store.strings(x, "dependencies"), version: read_version(text(x, "udfServerVersion"))? })
     }
-    for d in out { if d.modules.any({ m => m.environment == "node" }) { fail while_pushing(bad("NotImplemented", "Node.js actions are not implemented")) } }
+    check_environments(out[0].modules)?
     for d in mut out {
         if d.config is .Some(m) { d.modules.push(m.clone()) }
         if d.schema_module is .Some(m) { d.modules.push(m.clone()) }
@@ -90,21 +90,29 @@ priv fn is_function_module(path: str) -> bool {
 
 priv fn function_modules(modules: [Module]) -> Vec<str> {
     let out: Vec<str> = []
-    for m in modules { if is_function_module(m.path) { out.push(m.path.clone()) } }
+    for m in modules { if m.environment != "node" && is_function_module(m.path) { out.push(m.path.clone()) } }
     out
 }
 
-/// Runs the code of every definition and fills in what it contains.
-priv fn analyze_definitions(mut k: blod.exec.Caches, mut all: Vec<Definition>, meta: blod.store.Meta) needs { blod.exec.Env } fails { blod.ApiError } {
+/// Runs the code of every definition and fills in what it contains. Returns the name of the packages from
+/// npm. When `only_evaluate`, nothing runs in Node.js: the reference finds errors there only when a push begins.
+priv fn analyze_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, mut all: Vec<Definition>, meta: blod.store.Meta, wish: NodeWish, only_evaluate: bool) -> Vec<u8> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let packages: Vec<u8> = []
     let env = environment(meta, "").json()
     let builtin = builtin_variables(meta).json()
     evaluate_definitions(mut k, mut all, env)?
     for d in mut all {
         let paths = function_modules(d.modules)
-        d.functions = if d.path == "" { analyze_modules(mut k, d.modules, paths, env)? } else { analyze_modules(mut k, d.modules, paths, builtin)? }
+        d.functions = if d.path == "" { analyze_modules(mut k, modules_for(d.modules, "isolate"), paths, env)? } else { analyze_modules(mut k, d.modules, paths, builtin)? }
+        if d.path == "" && !only_evaluate {
+            packages = install_packages(mut c, meta.dep, wish.dependencies)?
+            if analyze_node(mut c, meta, d.modules, wish, packages)? is .Obj(found) { for m in found { d.functions.set(m.key, .Some(m.val.clone())) } }
+        }
+        check_crons(d.functions)?
         if d.schema_module is .Some(m) { d.schema = evaluate_schema_module(mut k, m, false)? }
         if d.path != "" { d.definition.set("exports", .Some(listed_exports(d.functions))) }
     }
+    packages
 }
 
 // ---- Starting ---------------------------------------------------------------------------------
@@ -113,7 +121,7 @@ priv fn analyze_definitions(mut k: blod.exec.Caches, mut all: Vec<Definition>, m
 priv fn start_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Val, dep: u64, body: blod.Val, only_evaluate: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let (_, meta) = settled(mut k, mut c, home, dep)?
     let all = definitions_of(mut c, meta, body)?
-    start_definitions(mut k, mut c, meta, mut all, blod.store.flag_of(body, "forCodegen"), only_evaluate || blod.store.flag_of(body, "dryRun"), only_evaluate)?
+    start_definitions(mut k, mut c, meta, mut all, read_node_wish(body)?, blod.store.flag_of(body, "forCodegen"), only_evaluate || blod.store.flag_of(body, "dryRun"), only_evaluate)?
 }
 
 /// The metadata, with the addresses that a deployment lacks before its first push.
@@ -125,16 +133,20 @@ priv fn settled(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Val, d
     (begin, blod.store.Meta.read(dep, raw, meta.ts))
 }
 
-priv fn start_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, meta: blod.store.Meta, mut all: Vec<Definition>, codegen: bool, dry: bool, only_evaluate: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn start_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, meta: blod.store.Meta, mut all: Vec<Definition>, wish: NodeWish, codegen: bool, dry: bool, only_evaluate: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let dep = meta.dep
     let auth: blod.Val = .List([])
+    let external: Vec<u8> = []
     let tree = try {
-        analyze_definitions(mut k, mut all, meta)?
+        external = analyze_definitions(mut k, mut c, mut all, meta, wish, only_evaluate)?
         for m in all[0].modules { if m.path == "auth.config.js" { auth = evaluate_auth(mut k, m, environment(meta, ""))? } }
         let count = 0u64
         let prefix = at(all[0].definition, ["httpPrefix"])
         instantiate(all, "", "", blod.Val.empty_obj(), prefix, codegen, 0, mut count)?
-    } catch { e => fail while_pushing(e) }
+    } catch {
+        blod.ApiError { status, code, message } => fail while_pushing(blod.ApiError { status, code, message })
+        _ => ?
+    }
     let packages = blod.Val.empty_obj()
     let analysis = blod.Val.empty_obj()
     let wall = std.time.wall_ns()
@@ -143,8 +155,8 @@ priv fn start_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, meta: b
         let digest = std.crypto.sha256(p)
         if !dry { blod.store.put_bundle(mut c, dep, digest, p)? }
         let size = jo([("zippedSizeBytes", .Int(p.len().to_i64())), ("unzippedSizeBytes", .Int(p.len().to_i64()))])
-        let isolate = jo([("environment", js("isolate")), ("externalPackageId", .Null), ("nodeVersion", .Null), ("packageSize", size), ("sha256", .Bin(digest.to_vec())), ("storageKey", js(hex(digest)))])
-        packages.set(d.path, .Some(jo([("type", js("split")), ("isolate", isolate), ("node", .Null)])))
+        let isolate = jo([("environment", js("isolate")), ("externalPackageId", .Null), ("nodeVersion", .Null), ("packageSize", size.clone()), ("sha256", .Bin(digest.to_vec())), ("storageKey", js(hex(digest)))])
+        packages.set(d.path, .Some(jo([("type", js("split")), ("isolate", isolate), ("node", node_package(d.modules, wish, external, size, digest))])))
         let config = jo([("serverVersion", d.version.clone()), ("importPhaseRngSeed", .Bin(std.crypto.sha256(digest).to_vec())), ("importPhaseUnixTimestamp", .Int(wall))])
         analysis.set(d.path, .Some(jo([("definition", d.definition.clone()), ("schema", d.schema.clone()), ("functions", d.functions.clone()), ("udfConfig", config)])))
     }
@@ -161,7 +173,7 @@ priv fn start_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, meta: b
     }
     if only_evaluate { return jo([("schemaChange", change)]) }
     jo([
-        ("environmentVariables", variable_times(meta)), ("externalDepsId", .Null), ("componentDefinitionPackages", packages)
+        ("environmentVariables", variable_times(meta)), ("externalDepsId", packages_id(external)), ("componentDefinitionPackages", packages)
         ("appAuth", auth), ("analysis", analysis), ("app", tree), ("schemaChange", change)
     ])
 }
@@ -426,15 +438,20 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
     flatten(at(start, ["app"]), .None, mut nodes)
     let bundles = blod.Val.empty_obj()
     let contents = blod.Val.empty_obj()
+    let in_node: Vec<str> = []
     for p in fields(start, "componentDefinitionPackages") {
         let .Bin(digest) = at(p.val, ["isolate", "sha256"]) else { fail bad("BadPush", "startPush has no package for \"${p.key}\"") }
         let bundle = "\\x${hex(digest)}"
         let paths: Vec<str> = []
-        for m in stored_modules(mut c, dep, bundle)? { paths.push(m.path.clone()) }
+        for m in stored_modules(mut c, dep, bundle)? {
+            if p.key == "" && m.environment == "node" { in_node.push(m.path.clone()) }
+            paths.push(m.path.clone())
+        }
         if paths.len() == 0 && !dry { fail bad("BadPush", "The package of \"${p.key}\" is not stored") }
         bundles.set(p.key, .Some(js(bundle)))
         contents.set(p.key, .Some(strs(paths)))
     }
+    let node: blod.Val = if dry { .Null } else { node_settings(mut c, dep, start)? }
     let ids = at(start, ["schemaChange", "schemaIds"])
     let definition_diffs = blod.Val.empty_obj()
     for d in fields(start, "analysis") { definition_diffs.set(d.key, .Some(blod.Val.empty_obj())) }
@@ -468,6 +485,7 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
             if ready < all && !dry { fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } }
             let next = next_component(old, analysis, n, text(bundles, n.definition), at(contents, [n.definition.clone()]), id)
             let .Some(tables) = settle_tables(old, schema) else { fail bad("SchemaAlreadyOverwritten", "Schema has already been overwritten.") }
+            if n.path == "" { run_in_node(mut next, node, in_node) }
             next.set("tables", .Some(tables))
             next.set("staged", .Some(if id == "" { .Null } else if id == text(old, "schemaId") { at(old, ["staged"]) } else { at(old, ["pending", "staged"]) }))
             note_trials(mut next)
@@ -536,6 +554,18 @@ priv fn next_component(old: blod.Val, analysis: blod.Val, n: Installed, bundle: 
         ("bundle", js(bundle)), ("modules", modules.clone()), ("functions", functions), ("crons", crons), ("httpRoutes", routes)
         ("serverVersion", at(analysis, ["udfConfig", "serverVersion"])), ("schema", at(analysis, ["schema"])), ("schemaId", js(schema_id))
     ])
+}
+
+/// Notes which functions of the app run in Node.js, and how.
+priv fn run_in_node(mut app: blod.Val, node: blod.Val, paths: [str]) {
+    let functions = blod.Val.empty_obj()
+    for f in fields(app, "functions") {
+        let entry = f.val.clone()
+        if has_str(paths, blod.exec.split_path(f.key).0) { entry.set("node", .Some(.Bool(true))) }
+        functions.set(f.key, .Some(entry))
+    }
+    app.set("functions", .Some(functions))
+    app.set("node", .Some(node.clone()))
 }
 
 /// The dashboard shows which push a module came with. A module that did not change stays with the

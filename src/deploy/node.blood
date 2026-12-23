@@ -1,0 +1,170 @@
+/// Modules that run in Node.js, and the packages from npm that they use. Everything that is run on the way
+/// runs in processes of `blod.node`.
+namespace blod.deploy
+
+/// What a push says about Node.js.
+struct NodeWish {
+    /// Empty, `22`, `24` or `26`. The node runs what it has: it only says what the app was made for.
+    version: str
+    /// In MB. 0 is the default.
+    memory: u64
+    /// `[{name, version}]`
+    dependencies: blod.Val
+}
+
+const MAX_NODE_SIZE: f64 = 230_000_000.0
+
+priv fn read_node_wish(body: blod.Val) -> NodeWish fails { blod.ApiError } {
+    let version = text(body, "nodeVersion")
+    if version == "18" || version == "20" { fail bad("InvalidConfig", "Node $version is no longer supported. Upgrade to a newer Node version (https://docs.convex.dev/config/convex.json#configuring-the-nodejs-version).") }
+    if version != "" && version != "22" && version != "24" && version != "26" || version == "" && is_set(body, "nodeVersion") { fail bad("InvalidConfig", "Invalid node version: $version") }
+    let memory = blod.store.num_of(body, "nodeDefaultMemoryMb")
+    if is_set(body, "nodeDefaultMemoryMb") && memory != 512 && memory != 2048 { fail bad("InvalidConfig", "node.defaultMemoryMb must be one of 512, 2048 (got $memory).") }
+    let dependencies: Vec<blod.Val> = []
+    for d in items(body, "nodeDependencies") { dependencies.push(jo([("name", js(text(d, "name"))), ("version", js(text(d, "version")))])) }
+    dependencies.sort_by({ a, b => a.json().cmp(b.json()) })
+    NodeWish { version, memory, dependencies: .List(dependencies) }
+}
+
+/// Refuses modules for Node.js that have a meaning of their own in the other runtime, and paths that two
+/// modules have.
+priv fn check_environments(modules: [Module]) fails { blod.ApiError } {
+    let seen: Set<str> = Set.new()
+    for m in modules {
+        if m.environment == "node" && ["schema.js", "http.js", "crons.js", "auth.config.js"].any({ p => p == m.path }) { fail blod.http.internal() }
+        if !seen.insert(m.path.clone()) { fail blod.http.internal() }
+    }
+}
+
+priv fn modules_for(modules: [Module], environment: str) -> Vec<Module> {
+    let out: Vec<Module> = []
+    for m in modules { if m.environment == environment { out.push(m.clone()) } }
+    out
+}
+
+/// The modules for Node.js in a stored bundle, as the keeper wants them.
+pub fn node_modules_in(pack: [u8]) -> blod.Val {
+    let out: Vec<blod.Val> = []
+    for m in modules_for(unpack(pack), "node") { out.push(jo([("path", js(m.path)), ("source", js(m.source)), ("map", if m.map == "" { .Null } else { js(m.map) })])) }
+    .List(out)
+}
+
+priv fn cannot_run(why: str) -> blod.ApiError { bad(if why == blod.node.UNFIT { "DeploymentNotConfiguredForNodeActions" } else { "NodeActionsUnavailable" }, why) }
+
+/// Installs `dependencies` unless that was done before. Returns the name under which they are stored, which
+/// is empty for none.
+priv fn install_packages(mut c: blod.store.Db, dep: u64, dependencies: blod.Val) -> Vec<u8> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    if dependencies is .List(xs) && xs.len() == 0 { return [] }
+    let id = std.crypto.sha256("packages ${dependencies.json()}")[0..16].to_vec()
+    let archive: Vec<u8> = match blod.store.get_bundle(mut c, dep, id)? {
+        .Some(a) => a
+        .None => {
+            let m = match blod.node.install(mut c, dep, dependencies)? { .Ok(m) => m, .Err(why) => fail cannot_run(why) }
+            if is_set(m, "err") { fail bad("InvalidExternalModules", "Loading the pushed modules encountered the following error:\n${text(at(m, ["err"]), "text")}") }
+            let size = if at(m, ["large"]) is .Num(n) { n } else if at(m, ["size"]) is .Num(n) { n } else { 0.0 }
+            if size >= MAX_NODE_SIZE { fail bad("ModulesTooLarge", "Total size of Node.js modules and external packages exceeded the maximum (${mebibytes(size)} > maximum size ${mebibytes(MAX_NODE_SIZE)}). See https://docs.convex.dev/functions/bundling#code-size-limits to debug.") }
+            std.enc.base64_decode_vec(text(m, "archive"), .Standard) ?? fail cannot_run("The packages cannot be read")
+        }
+    }
+    // Also for those that are there: nobody may have used them for long.
+    blod.store.put_bundle(mut c, dep, id, archive)?
+    id
+}
+
+/// With up to two digits after the point.
+priv fn mebibytes(n: f64) -> str { "${((n / 1048576.0 * 100.0).round() / 100.0)} MiB" }
+
+priv fn bad_modules(why: str) -> blod.ApiError { bad("InvalidModules", "Loading the pushed modules encountered the following\n    error:\n$why") }
+
+/// What the modules for Node.js export, in the form of `analyze_modules`.
+priv fn analyze_node(mut c: blod.store.Db, meta: blod.store.Meta, modules: [Module], wish: NodeWish, packages: [u8]) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let out = blod.Val.empty_obj()
+    let own = modules_for(modules, "node")
+    let paths: Vec<str> = []
+    for m in own { if !m.path.starts_with("_deps/") { paths.push(m.path.clone()) } }
+    if paths.len() == 0 { return out }
+    let all = pack(modules)
+    let setup = blod.node.Setup { dep: meta.dep, bundle: hex(std.crypto.sha256(all)), packages: hex(packages), memory: if wish.memory == 0 { 512 } else { wish.memory }, env: environment(meta, "").json() }
+    let found = match blod.node.analyze(mut c, setup, all, paths)? { .Ok(m) => m, .Err(why) => fail cannot_run(why) }
+    if is_set(found, "err") {
+        let e = at(found, ["err"])
+        let logs = blod.store.strings(e, "logs")
+        let last: Vec<str> = logs[logs.len().saturating_sub(MAX_ANALYSIS_LINES)..].to_vec()
+        fail bad_modules("${text(e, "text")}\n${if last.len() == 0 { "" } else { "${join(last, "\n\n")}\n" }}${text(e, "frames")}")
+    }
+    for m in own {
+        let functions = items(at(found, ["modules"]), m.path)
+        if !has_str(paths, m.path) { continue }
+        for f in mut functions {
+            let name = text(f, "name")
+            let kind = text(f, "udfType")
+            if kind != "Action" { fail bad_modules("`$name` defined in `${m.path}` is a $kind function. Only actions can be defined in Node.js. See https://docs.convex.dev/functions/actions for more details.\n") }
+            check_function_name(m.path, name)?
+            let args = try { read_exported(f, "args", name, true)? } catch { _ => fail blod.http.internal() }
+            let returns = try { read_exported(f, "returns", name, false)? } catch { _ => fail blod.http.internal() }
+            f.set("args", .Some(if args is .Null { js("{\"type\":\"any\"}") } else { args }))
+            f.set("returns", .Some(if returns is .Null { js("null") } else { returns }))
+        }
+        functions.sort_by(by_position)
+        // A module whose source map cannot be read is left out without a word.
+        if m.map != "" && !(at(blod.Val.parse(m.map) ?? .Null, ["mappings"]) is .Str(_)) { continue }
+        let entry = jo([("functions", .List(functions)), ("httpRoutes", .Null), ("cronSpecs", .Null)])
+        let mapped: blod.Val = .Null
+        if m.map != "" {
+            mapped = entry.clone()
+            mapped.set("sourceIndex", .Some(jn(0)))
+        }
+        entry.set("sourceMapped", .Some(mapped))
+        out.set(m.path, .Some(entry))
+    }
+    out
+}
+
+const MAX_ANALYSIS_LINES: u64 = 100
+
+/// Those without a place first, then in the order of the source, then by name.
+priv fn by_position(a: blod.Val, b: blod.Val) -> std.Ordering {
+    let (x, y) = (place_in(a), place_in(b))
+    if x.0 != y.0 { return x.0.cmp(y.0) }
+    if x.1 != y.1 { return x.1.cmp(y.1) }
+    text(a, "name").cmp(text(b, "name"))
+}
+
+priv fn place_in(f: blod.Val) -> (u64, u64) {
+    if !is_set(f, "pos") { return (0, 0) }
+    let p = at(f, ["pos"])
+    (1 + blod.store.num_of(p, "start_lineno"), blod.store.num_of(p, "start_col"))
+}
+
+/// The name of stored packages, as `start_push` tells it.
+priv fn packages_id(packages: [u8]) -> blod.Val {
+    let raw: [u8; 16] = [0u8; 16]
+    if packages.len() != 16 { return .Null }
+    for i in 0..16 { raw[i] = packages[i] }
+    js(blod.DocId { table: PACKAGES_NUMBER, raw }.encode())
+}
+
+/// The node part of the package of the app.
+priv fn node_package(modules: [Module], wish: NodeWish, packages: [u8], size: blod.Val, digest: [u8]) -> blod.Val {
+    if !(modules.any({ m => m.environment == "node" })) { return .Null }
+    let out = jo([
+        ("environment", js("node")), ("externalPackageId", packages_id(packages)), ("nodeVersion", if wish.version == "" { .Null } else { js(wish.version) })
+        ("packageSize", size.clone()), ("sha256", .Bin(digest.to_vec())), ("storageKey", js(hex(digest)))
+    ])
+    if wish.memory != 0 { out.set("nodeDefaultMemoryMb", .Some(.Int(wish.memory.to_i64()))) }
+    out
+}
+
+/// What the metadata of the app keeps of that: `{packages, version, memory}`, or null.
+priv fn node_settings(mut c: blod.store.Db, dep: u64, start: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let node = at(start, ["componentDefinitionPackages", "", "node"])
+    if node is .Null { return .Null }
+    let packages = ""
+    if at(node, ["externalPackageId"]) is .Str(id) {
+        let .Some(d) = blod.DocId.decode(id) else { fail bad("BadPush", "Invalid package id $id") }
+        if d.table != PACKAGES_NUMBER || blod.store.get_bundle(mut c, dep, d.raw)? is .None { fail bad("BadPush", "The external packages are not stored") }
+        packages = hex(d.raw)
+    }
+    let memory: u64 = match at(node, ["nodeDefaultMemoryMb"]) { .Int(2048) => 2048, .Int(512) => 512, _ => 0 }
+    jo([("packages", js(packages)), ("version", at(node, ["nodeVersion"])), ("memory", if memory == 0 { .Null } else { jn(memory) })])
+}

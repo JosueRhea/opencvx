@@ -231,7 +231,6 @@ priv fn analyze_modules(mut k: blod.exec.Caches, modules: [Module], paths: [str]
         let crons: blod.Val = if is_set(m.val, "crons") { read_crons(text(m.val, "crons"))? } else { .Null }
         out.set(m.key, .Some(jo([("functions", .List(functions)), ("httpRoutes", at(m.val, ["httpRoutes"])), ("cronSpecs", crons), ("sourceMapped", .Null)])))
     }
-    check_crons(out)?
     out
 }
 

@@ -53,7 +53,7 @@ pub shareable extern service Jsx {
     fn get_copy(id: i64, body: i32, mut dst: [u8]) = "jsx_get_copy"
     fn get_close(id: i64) = "jsx_get_close"
     // For src/node, in native/node.cpp.
-    fn node_init(port: i32, open: i32) = "jsx_node_init"
+    fn node_init(port: i32) = "jsx_node_init"
     fn node_open(tag: u64) -> i64 = "jsx_node_open"
     fn node_send(id: i64, line: [u8]) -> i32 = "jsx_node_send"
     fn node_len(id: i64) -> i64 = "jsx_node_len"

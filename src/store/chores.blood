@@ -77,6 +77,8 @@ priv fn uses_of(raw: blod.Val) -> Uses {
         // Metadata writes a hash the way Postgres does, as `\x` and hexadecimal digits.
         let bundle = text_of(c.val, "bundle").replace("\\x", "")
         if bundle != "" { out.bundles.push(bundle) }
+        // Packages from npm are stored like modules.
+        if c.val.field("node") is .Some(node) && text_of(node, "packages") != "" { out.bundles.push(text_of(node, "packages")) }
         let .Some(ts) = c.val.field("tables") else { continue }
         let .Obj(ts) = ts else { continue }
         for t in ts {

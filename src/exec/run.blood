@@ -168,6 +168,11 @@ priv fn finish(done: blod.Val) -> Result<str, Fault> {
 }
 
 priv fn parse_result(t: Target, text: str) -> Result<blod.Val, Fault> {
+    // An isolate has written JSON. A process may have said anything.
+    if blod.store.flag_of(t.about, "node") {
+        let why: Option<str> = try { let _ = blod.http.parse_json(std.bytes.of_str(text))?; .None } catch { blod.BadValue { why } => .Some(why) }
+        if why is .Some(why) { return .Err(refused("Function ${t.path}:${t.name} failed. Could not parse return value as json: $why")) }
+    }
     try { .Ok(value_of(raw_of(text)?)?) } catch { blod.BadValue { why } => .Err(refused("Function ${t.path}:${t.name} return value invalid: $why")) }
 }
 

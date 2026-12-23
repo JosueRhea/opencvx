@@ -36,7 +36,6 @@ int64_t g_node_last = 0;
 int g_node_fd = -1;
 uint64_t g_node_keeper = 0;
 int g_node_port = 0;
-bool g_node_open = false;
 
 bool make_dirs(const std::string& path) {
   for (size_t end = 1; end != std::string::npos;) {
@@ -162,7 +161,7 @@ bool start_keeper() {
   for (auto& e : env) envp.push_back(e.data());
   envp.push_back(nullptr);
   std::string script = root + "/keeper.mjs";
-  std::string told = "{\"root\":" + json_text(root) + ",\"port\":" + std::to_string(g_node_port) + ",\"open\":" + (g_node_open ? "true" : "false") + "}";
+  std::string told = "{\"root\":" + json_text(root) + ",\"port\":" + std::to_string(g_node_port) + ",\"open\":" + (g_allow_private ? "true" : "false") + "}";
   char* argv[] = {const_cast<char*>("node"), script.data(), told.data(), nullptr};
   pid_t pid = 0;
   int e = posix_spawnp(&pid, "node", &files, &how, argv, envp.data());
@@ -200,10 +199,9 @@ bool send_all(int fd, const std::string& s) {
 extern "C" {
 
 // Before anything else. Actions may reach servers of this machine if `open`, and else only `port`.
-void jsx_node_init(int32_t port, int32_t open) {
+void jsx_node_init(int32_t port) {
   std::lock_guard<std::mutex> l(g_node_mu);
   g_node_port = port;
-  g_node_open = open != 0;
 }
 
 int64_t jsx_node_open(uint64_t tag) {

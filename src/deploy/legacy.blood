@@ -2,19 +2,19 @@
 /// `push_config`, and `get_config` with its hashes. They are the newer push in other words.
 namespace blod.deploy
 
-const CONFIG_SHAPE: str = "{adminKey:s,config:*,modules:[$MODULE],udfServerVersion:s?,schemaId:s?}"
+const CONFIG_SHAPE: str = "{adminKey:s,config:*,modules:[$MODULE],udfServerVersion:s?,schemaId:s?,nodeDependencies:[{@NodeDependencyJson;name:s,version:s}]?,nodeVersion:s?,nodeDefaultMemoryMb:u?}"
 const PREPARE_SHAPE: str = "{bundle:$MODULE,adminKey:s,dryRun:b?}"
 
 /// The code that is current, without the generated config of the CLI around it.
-priv fn current_config(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> (Vec<Module>, blod.Val) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn current_config(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> (Vec<Module>, blod.Val, blod.Val) needs { blod.exec.Env } fails { blod.StoreError } {
     let (_, meta) = snapshot(mut k, mut c, dep)?
     let app: blod.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
-    (stored_modules(mut c, dep, text(app, "bundle"))?, at(app, ["serverVersion"]))
+    (stored_modules(mut c, dep, text(app, "bundle"))?, at(app, ["serverVersion"]), at(app, ["node"]))
 }
 
 /// `POST /api/get_config`
 priv fn get_config(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError } {
-    let (modules, version) = current_config(mut k, mut c, dep)?
+    let (modules, version, _) = current_config(mut k, mut c, dep)?
     let out: Vec<blod.Val> = []
     for m in modules { out.push(jo([("path", js(m.path)), ("source", js(m.source)), ("sourceMap", if m.map == "" { .Null } else { js(m.map) }), ("environment", js(m.environment))])) }
     jo([("config", jo([("functions", js("convex/"))])), ("modules", .List(out)), ("udfServerVersion", version)])
@@ -22,13 +22,12 @@ priv fn get_config(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> b
 
 /// `POST /api/get_config_hashes`: what the CLI need not send again.
 priv fn get_config_hashes(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError } {
-    let (modules, version) = current_config(mut k, mut c, dep)?
+    let (modules, version, node) = current_config(mut k, mut c, dep)?
     let out: Vec<blod.Val> = []
     for m in modules { out.push(jo([("path", js(m.path)), ("hash", js(module_hash(m))), ("environment", js(m.environment))])) }
     jo([
         ("config", jo([("functions", js("convex/"))])), ("moduleHashes", .List(out)), ("udfServerVersion", version)
-        // These two would say how Node actions run.
-        ("nodeVersion", .Null), ("nodeDefaultMemoryMb", .Null)
+        ("nodeVersion", at(node, ["version"])), ("nodeDefaultMemoryMb", at(node, ["memory"]))
     ])
 }
 
@@ -100,10 +99,10 @@ priv fn push_config(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
     let version = try { read_version(text(body, "udfServerVersion"))? } catch { _ => fail while_pushing(bad("InvalidVersion", "The function version is invalid")) }
     let modules: Vec<Module> = []
     for x in items(body, "modules") { modules.push(read_module(x)?) }
-    if modules.any({ m => m.environment == "node" }) { fail while_pushing(bad("NotImplemented", "Node.js actions are not implemented")) }
+    check_environments(modules)?
     modules.sort_by({ a, b => a.path.cmp(b.path) })
     let all: Vec<Definition> = [Definition { path: "", config: .None, modules, schema_module: .None, needs_first: [], version, schema }]
-    let start = start_definitions(mut k, mut c, meta, mut all, false, false, false)?
+    let start = start_definitions(mut k, mut c, meta, mut all, read_node_wish(body)?, false, false, false)?
     try { let _ = finish_push(mut k, mut c, home, dep, start, false)? } catch {
         blod.ApiError { status, code, message } => fail while_pushing(blod.ApiError { status, code, message })
         _ => ?

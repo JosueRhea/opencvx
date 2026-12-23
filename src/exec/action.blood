@@ -71,6 +71,8 @@ struct Act {
     t: Target
     /// The isolate, or 0 once JavaScript is done and only its answer is still on the way.
     h: i64
+    /// It runs in Node.js instead.
+    node: Option<blod.node.Task> = .None
     depth: u64
     logs: Vec<str> = []
     /// Calls without a reply.
@@ -278,6 +280,8 @@ struct Said {
     asks: Vec<Ask> = []
     over: Option<Result<str, Fault>> = .None
     healthy: bool = true
+    /// Node.js had no process for it in time.
+    busy: bool = false
 }
 
 /// Lets the action run until it waits.
@@ -330,6 +334,32 @@ fn Act.go(mut a: Act, move pokes: Vec<Poke>, late: bool) -> Said needs { Jsx } {
     }
 }
 
+/// Takes what an action in Node.js has said since the last time. Its calls do not come this way: they are
+/// requests of its own.
+fn Act.hear(mut a: Act, mut c: blod.store.Db, task: blod.node.Task, late: bool) -> Said needs { Jsx, blod.store.Io, std.sys.Stdio } {
+    let said = Said {}
+    while said.over is .None {
+        match blod.node.hear(task.id) {
+            .Silence => {
+                if late { said.over = .Some(.Err(Fault { text: "Function execution timed out (maximum duration: ${blod.node.MAX_ACTION_S}s)", ran: true })) }
+                return said
+            }
+            .Log(line) => push_log(mut a.logs, line, MAX_ACTION_LOG_LINES)
+            .Need(what) => try { blod.node.feed(mut c, task, what, [])? } catch { blod.StoreError { why, .. } => {
+                std.sys.Stdio.eprintln("blod: $why")
+                said.over = .Some(.Err(refused(SERVER_ERROR)))
+            } }
+            .Done(m) => said.over = .Some(finish(m))
+            .Busy => {
+                said.busy = true
+                said.over = .Some(.Err(refused("")))
+            }
+            .Lost(why) => said.over = .Some(.Err(refused(why)))
+        }
+    }
+    said
+}
+
 priv fn opening(m: blod.Val) -> Opening {
     let headers: Vec<(str, str)> = []
     if m.field("headers") is .Some(hs) && hs is .List(hs) {
@@ -357,11 +387,19 @@ priv fn open_act(mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then
     load_meta(mut k, mut c, call.dep, last, meta_ts)?
     let .Some(meta) = k.metas.get_view(call.dep) else { fail vanished() }
     let t = try { resolve(meta, call)? } catch { e => return .Err(e) }
-    let bundle = load_bundle(mut c, call.dep, t.bundle)?
     if call.kind is .Action {
         let tx = new_tx(call, last, wall_ms())
         try { check_args(tx, meta, t.about, call.args)? } catch { e => return .Err(refused_by(e)) }
     }
+    if blod.store.flag_of(t.about, "node") {
+        let setup = blod.node.setup_of(meta, call.component, t.bundle, t.env)
+        let about = node_about(meta, call, t)
+        return match blod.node.start(mut c, setup, call, about, depth, tag)? {
+            .Ok(task) => .Ok(Act { call: call.clone(), t, h: 0, node: .Some(task), depth, then, begun: .None, sending: Sending { parts: std.VecDeque.new() } })
+            .Err(why) => .Err(refused(why))
+        }
+    }
+    let bundle = load_bundle(mut c, call.dep, t.bundle)?
     let h = pool_take(mut k.pool)
     let begun = Jsx.begin(h, bundle, init_text(if call.kind is .Action { "action" } else { "http" }, call.args.json(), t, call.request_id, more), ACTION_CPU_MS, tag)
     .Ok(Act { call: call.clone(), t, h, depth, then, begun: .Some(begun), sending: Sending { parts: std.VecDeque.new() } })
@@ -372,6 +410,11 @@ priv fn open_act(mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then
 /// Starts the action `call`. `then` hears of its end.
 pub fn act(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, asked: blod.Call, move then: Then) needs { Env } fails { blod.StoreError } {
     begin(hub, mut k, mut c, with_request_id(asked)?, then, 0, "", [])?
+}
+
+/// The same for an action that is `depth` calls below the first one.
+pub fn act_below(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then: Then, depth: u64) needs { Env } fails { blod.StoreError } {
+    begin(hub, mut k, mut c, call, then, depth, "", [])?
 }
 
 priv fn begin(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then: Then, depth: u64, more: str, move body: Vec<u8>) needs { Env } fails { blod.StoreError } {
@@ -395,6 +438,7 @@ priv fn start(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, move p: Parked
         .Ok(a) => {
             let a = a
             a.body = body
+            if a.node is .Some(_) { hub.acts.with({ mut h => { let _ = h.seats.modify(id, { mut s => s.end = now + (blod.node.MAX_ACTION_S + blod.node.PATIENCE_S) * 1_000_000_000 }) } }) }
             let _ = put_down(hub.acts, id, a, false)
             // This thread goes on with it: what it needs is warm here.
             let _ = nudge(hub.acts, id, .None)
@@ -442,6 +486,25 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
         let .Some(turn) = pick_up(hub.acts, id) else { return }
         let Turn { act, pokes, late } = move turn
         let a = act
+        if a.node is .Some(task) {
+            let said = a.hear(mut c, task, late)
+            if said.over is .Some(over) {
+                Jsx.node_close(task.id)
+                if said.busy {
+                    leave(hub, id)
+                    refuse_act(hub, Parked { until: 0, call: a.call.clone(), then: a.then, depth: a.depth, more: "", body: [] })
+                    return
+                }
+                let meta = try { current_meta(mut k, mut c, a.call.dep)? } catch { e => {
+                    leave(hub, id)
+                    fail e
+                } }
+                let ran = a.result(meta, over)
+                leave(hub, id)
+                finish_act(hub, a.call, a.then, ran)
+                return
+            }
+        }
         if a.h != 0 {
             let said = a.go(pokes, late)
             let held = Jsx.held(a.h)
@@ -554,6 +617,7 @@ priv fn action_target(meta: blod.store.Meta, call: blod.Call, kind: blod.UdfKind
 /// Notices what happens outside, and gives the actions concerned a thread. One thread of the node
 /// does nothing else.
 pub fn watch(hub: blod.Hub) needs { Jsx, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    Jsx.node_init(hub.config.port.to_i32())
     let p = std.sys.Poll.open()?
     let fd = Jsx.ready_fd()
     std.sys.Poll.register(mut p, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
@@ -585,6 +649,11 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, call: blod.Call, depth: u64)
     let end = std.sys.Clock.now() + MAX_ACTION_S * 1_000_000_000
     let opened = open_act(mut k, mut c, call, .Act { act: 0, call: 0 }, depth, 0, "")?
     let a = match move opened { .Ok(a) => a, .Err(e) => return Ran { result: .Err(e) } }
+    if a.node is .Some(task) {
+        // What it calls comes to the node as requests, which this has none for.
+        Jsx.node_close(task.id)
+        return Ran { result: .Err(refused("Actions in Node.js need a server")) }
+    }
     let pokes: Vec<Poke> = []
     loop {
         let said = a.go(std.mem.replace(mut pokes, []), std.sys.Clock.now() > end)

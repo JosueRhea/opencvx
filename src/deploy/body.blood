@@ -3,7 +3,8 @@
 ///
 /// A shape is written as text: `s` string, `b` boolean, `n` number, `*` anything, `=a|b;` one of
 /// these strings, `[..]` list, `{key:shape,..}` object. A `?` behind a shape allows null and
-/// absence. An object that starts with `!` refuses unknown keys.
+/// absence. An object that starts with `!` refuses unknown keys. `u` is a whole number of 32 bits.
+/// `{@Name;` starts an object that messages call by that name.
 namespace blod.deploy
 
 /// Reads `text` as a body of this shape.
@@ -88,7 +89,7 @@ priv fn walk(mut p: std.json.Pull, text: str, shape: str, i: u64, path: str) -> 
     }
     match shape.byte(i) {
         '*' => p.skip_value()?
-        '{' => if kind is .Object { walk_object(mut p, text, shape, i + 1, path)? } else { fail mistaken(mut p, text, path, "a map")? }
+        '{' => if kind is .Object { walk_object(mut p, text, shape, after_name(shape, i), path)? } else { fail mistaken(mut p, text, path, if shape.byte(i + 1) == '@' { "struct ${shape[i + 2..after_name(shape, i) - 1]}" } else { "a map" })? }
         '[' => {
             if !(kind is .Array) { fail mistaken(mut p, text, path, "a sequence")? }
             p.enter_array()?
@@ -109,11 +110,20 @@ priv fn walk(mut p: std.json.Pull, text: str, shape: str, i: u64, path: str) -> 
                 if !has_str(names, found) { fail wrong(text, p.offset(), path, "unknown variant `$found`, expected ${listed(names)}") }
             }
         }
+        'u' => {
+            if !(kind is .Number) { fail mistaken(mut p, text, path, "u32")? }
+            let raw = std.text.from_utf8_lossy(p.read_raw()?)
+            if raw.contains(".") || raw.contains("e") { fail wrong(text, p.offset(), path, "invalid type: floating point `$raw`, expected u32") }
+            if (std.num.parse_u64(raw) ?? 4_294_967_296) > 4_294_967_295 { fail wrong(text, p.offset(), path, "invalid value: integer `$raw`, expected u32") }
+        }
         'b' => if kind is .Bool { let _ = p.read_bool()? } else { fail mistaken(mut p, text, path, "a boolean")? }
         _ => if kind is .Number { let _ = p.read_f64()? } else { fail mistaken(mut p, text, path, "a number")? }
     }
     end
 }
+
+/// Where the keys of the object that starts at `i` begin.
+priv fn after_name(shape: str, i: u64) -> u64 { if shape.byte(i + 1) == '@' { (shape.find_from(";", i) ?? i) + 1 } else { i + 1 } }
 
 /// `a`, `b` and so on, as the message about an unknown name lists them.
 priv fn listed(names: [str]) -> str {
