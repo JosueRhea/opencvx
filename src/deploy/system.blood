@@ -235,8 +235,9 @@ priv fn module_list(comp: blod.Val) -> blod.Val {
                 functions.push(jo_some([("name", js("${text(at(r, ["route"]), "method")} ${text(at(r, ["route"]), "path")}")), ("lineno", line_of(r)), ("udfType", js("HttpAction")), ("visibility", jo([("kind", js("public"))]))]))
             }
         }
-        let bundle = if is_set(at(comp, ["packages"]), m) { text(at(comp, ["packages"]), m) } else { text(comp, "bundle") }
-        let entry = jo([("functions", .List(functions)), ("sourcePackageId", js(package_id(text(comp, "id"), bundle)))])
+        let came = at(comp, ["came"])
+        let push = if is_set(came, m) { blod.store.num_of(came, m) } else { blod.store.num_of(comp, "pushes") }
+        let entry = jo([("functions", .List(functions)), ("sourcePackageId", js(package_id(text(comp, "id"), push)))])
         if m == "crons.js" {
             let specs: Vec<blod.Val> = []
             for x in items(comp, "crons") { specs.push(.List([at(x, ["identifier"]), shown_cron(at(x, ["spec"]))])) }
@@ -247,9 +248,9 @@ priv fn module_list(comp: blod.Val) -> blod.Val {
     .List(out)
 }
 
-/// The ID of a code package. Every component has its own, even of equal code.
-priv fn package_id(component: str, bundle: str) -> str {
-    let digest = std.crypto.sha256("package:$component:$bundle")
+/// The ID of the code package that a push made. Every component has its own, even of equal code.
+priv fn package_id(component: str, push: u64) -> str {
+    let digest = std.crypto.sha256("package:$component:$push")
     let raw = [0u8; 16]
     for i in 0..16 { raw[i] = digest[i] }
     blod.DocId { table: PACKAGES_NUMBER, raw }.encode()

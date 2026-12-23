@@ -68,4 +68,24 @@ export const scenarios = {
       await deploy("restore the app");
     }
   },
+
+  // A change that is taken back is a push of its own, though its code is that of an earlier one.
+  async reviewPushTakenBack(t) {
+    const file = t.tmp("convex/schema.ts"), text = fs.readFileSync(file, "utf8");
+    const deploy = (label) => t.cli(label, ["deploy", "--typecheck", "disable", "--codegen", "disable", "-y"]);
+    const look = (when) => t.try(when, async () => {
+      const r = await t.fetch("/api/query", { method: "POST", headers: { "content-type": "application/json", authorization: `Convex ${t.target.adminKey}` }, body: JSON.stringify({ path: "_system/frontend/modules:list", args: {}, format: "json" }) });
+      const of = Object.fromEntries((await r.json()).value.map(([path, m]) => [path, m.sourcePackageId]));
+      return { "schema.js came with fns.js": of["schema.js"] === of["fns.js"], "auth.js came with fns.js": of["auth.js"] === of["fns.js"] };
+    });
+    await deploy("as it is");
+    t.write(file, `${text}\nexport const reviewed = 1;\n`);
+    await deploy("change");
+    await look("changed");
+    t.write(file, text);
+    await deploy("take it back");
+    await look("taken back");
+    await deploy("nothing new");
+    await look("the same");
+  },
 };
