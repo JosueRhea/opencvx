@@ -28,13 +28,15 @@ pub struct Book {
     past: Vec<(u64, Counts)>
     /// By deployment and kind of function, how long all runs since the last look took together.
     busy: Map<str, u64>
+    /// Who had WebSockets open at the last look. The database has to hear once when there are none any more.
+    connected: Vec<u64>
     /// What each deployment has used, for its limits.
     used: Map<u64, Used>
     /// The present minute, as far as the book knows.
     newest: u64
 }
 
-pub fn Book.new() -> Book { Book { pages: Map.new(), size: 0, waits: [], counts: Map.new(), past: [], busy: Map.new(), used: Map.new(), newest: 0 } }
+pub fn Book.new() -> Book { Book { pages: Map.new(), size: 0, waits: [], counts: Map.new(), past: [], busy: Map.new(), connected: [], used: Map.new(), newest: 0 } }
 
 /// Notes runs that have happened here.
 pub fn add(hub: blod.Hub, notes: [Note]) needs { std.sys.Clock } {

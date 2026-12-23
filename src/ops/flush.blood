@@ -207,6 +207,13 @@ priv fn write_stats(mut c: blod.store.Db, node: str, r: Rows) needs { blod.store
     }
 }
 
+/// Notes how many WebSockets each deployment has open.
+fn Book.note_open(mut b: Book, minute: u64, open: Map<u64, u64>) {
+    for dep in b.connected { if !open.contains(dep) { b.gauge(dep, minute, "sockets", 0, true) } }
+    b.connected = open.keys()
+    for dep in open.keys() { b.gauge(dep, minute, "sockets", open.get_cloned(dep) ?? 0, true) }
+}
+
 /// Counts what is open and what is late, once a second.
 priv fn take_stock(hub: blod.Hub, mut c: blod.store.Db, elapsed: u64) needs { blod.store.Io } fails { blod.StoreError } {
     let minute = std.time.wall_ns().to_u64() / MINUTE
@@ -216,8 +223,7 @@ priv fn take_stock(hub: blod.Hub, mut c: blod.store.Db, elapsed: u64) needs { bl
     let waiting: Vec<(u64, str, u64)> = hub.jobs.lengths()
     let late = blod.store.query(mut c, "SELECT dep, (clock_ns() - due) / 1000000 FROM wakes WHERE pool = 0 AND due < clock_ns() - 1000000000 ORDER BY due LIMIT 1000", [])?
     hub.book.with({ mut b => {
-        for dep in b.counts.keys() { if !open.contains(dep) && (match b.counts.get_view(dep) { .Some(x) => (x.n.get_cloned("$GAUGE\nsockets") ?? 0) > 0, .None => false }) { open.insert(dep, 0) } }
-        for dep in open.keys() { b.gauge(dep, minute, "sockets", open.get_cloned(dep) ?? 0, true) }
+        b.note_open(minute, open)
         for (dep, n, waiting) in running {
             b.gauge(dep, minute, "isolate:Action:running", n, false)
             b.gauge(dep, minute, "isolate:Action:queued", waiting, false)
