@@ -97,7 +97,10 @@ export const scenarios = {
   },
   async runtimeLimits(t) {
     const kinds = await t.http.query("runtimeCalls:greedKinds", {});
-    await Promise.all(kinds.map((kind) => limited(t, `query ${kind}`, () => t.http.query("runtimeCalls:greed", { kind }))));
+    const greed = (kind) => limited(t, `query ${kind}`, () => t.http.query("runtimeCalls:greed", { kind }));
+    // Fills its memory just before its time is up, so it runs alone.
+    await greed("microtasks");
+    await Promise.all(kinds.filter((kind) => kind !== "microtasks").map(greed));
     await Promise.all(["loop", "heap", "buffer", "regex"].map((kind) => limited(t, `nested ${kind}`, () => t.http.query("runtimeCalls:greedNested", { kind }))));
     await Promise.all(["heap", "buffer", "bigBuffer", "bigResult", "smallBuffers"].map((kind) => limited(t, `action ${kind}`, () => t.http.action("runtimeCalls:greedA", { kind }))));
     // Everybody else keeps working.
