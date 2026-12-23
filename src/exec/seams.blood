@@ -46,7 +46,12 @@ priv fn table_numbers(tx: blod.data.Tx, meta: blod.store.Meta) -> str { tx.table
 priv fn tables_made(tx: blod.data.Tx) -> u64 { tx.tables_rev }
 priv fn new_tables(tx: blod.data.Tx) -> str { tx.new_tables() }
 
-priv fn open_stream(mut tx: blod.data.Tx, meta: blod.store.Meta, id: u64, args: str) { blod.data.open(mut tx, meta, id, args) }
+priv fn open_stream(mut tx: blod.data.Tx, meta: blod.store.Meta, id: u64, args: str) -> Option<blod.UdfError> {
+    blod.data.open(mut tx, meta, id, args)
+    let i = tx.streams.find_index({ s => s.id == id }) ?? return .None
+    let .Some(s) = tx.streams.get_view(i) else { return .None }
+    match s.broken { .Some(e) => .Some(blod.UdfError { message: e.message.clone(), data: e.data.clone() }), .None => .None }
+}
 priv fn close_stream(mut tx: blod.data.Tx, id: u64) { blod.data.close(mut tx, id) }
 
 /// A system call about documents. `None` if there is no such call.
@@ -106,7 +111,7 @@ pub fn http_action(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, dep: u64,
         }
         let body: Vec<u8> = match r.body { .Some(b) => b.clone(), .None => [] }
         let call = blod.Call { dep, component, path: "http.js:default", kind: .HttpAction, args: .Null, caller: r.caller.clone(), request_id: r.request_id.clone(), allow_internal: true, journal: .None }
-        begin(hub, mut k, mut c, call, .Site(r.conn), 0, request_fields(r, method, route), body)?
+        begin(hub, mut k, mut c, call, .Site(r.conn), 0, request_fields(r, route), body)?
     } else {
         site_text(hub, r.conn, 404, standstill(meta) ?? "This Convex deployment does not have HTTP actions enabled.")
     }
@@ -133,12 +138,17 @@ priv fn site_text(hub: blod.Hub, conn: u64, status: u16, text: str) {
 }
 
 /// What `start` in the prelude reads about a request.
-priv fn request_fields(r: blod.http.HttpCall, method: str, route: str) -> str {
+priv fn request_fields(r: blod.http.HttpCall, route: str) -> str {
     let headers: Vec<blod.Val> = []
-    for h in r.headers { headers.push(.List([.Str(h.name.clone()), .Str(h.value.clone())])) }
+    // Values of one name come together, where the first of them was.
+    for i in 0..r.headers.len() {
+        let name = r.headers[i].name.clone()
+        if (r.headers.find_index({ h => h.name == name }) ?? i) < i { continue }
+        for j in i..r.headers.len() { if r.headers[j].name == name { headers.push(.List([.Str(name.clone()), .Str(r.headers[j].value.clone())])) } }
+    }
     let q = blod.Val.empty_obj()
     q.set("url", .Some(.Str(r.url.clone())))
-    q.set("method", .Some(.Str(method.clone())))
+    q.set("method", .Some(.Str(r.method.clone())))
     q.set("headers", .Some(.List(headers)))
     q.set("body", .Some(.Bool(r.body is .Some(_))))
     let out = std.bytes.Bytes.new()
