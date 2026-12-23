@@ -33,6 +33,14 @@ priv fn check_admin(d: blod.store.Deployment, r: blod.net.Request, body: blod.Va
     if !std.crypto.ct_eq(key, admin_key(d)) { fail unauthorized("The provided deploy key was invalid for this instance") }
 }
 
+pub fn plan(r: blod.net.Request) -> blod.net.Plan { .Whole(209_715_200) }
+
+priv fn reply(hub: blod.Hub, conn: u64, a: Answer) {
+    let head = blod.net.Head.new(a.status)
+    if a.content_type != "" { head.add("content-type", a.content_type) }
+    hub.send(.Reply { conn, head, body: std.bytes.of_str(a.body) })
+}
+
 /// Answers one request.
 pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request) needs { blod.exec.Env } {
     let conn = r.conn
@@ -47,7 +55,7 @@ pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: b
             failure(500, "InternalServerError", "Your request couldn't be completed. Try again later.")
         }
     }
-    hub.send(.Reply { conn, bytes: blod.net.response(a.status, a.content_type, CORS, a.body) })
+    reply(hub, conn, a)
 }
 
 priv fn failure(status: u16, code: str, message: str) -> Answer {
@@ -65,13 +73,16 @@ priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request) needs 
         blod.ApiError { .. } => .None
     }
     let path = r.path()
-    if d is .Some(d) && path.starts_with("/api/") && path.ends_with("/sync") && blod.net.handshake(r) is .Some(bytes) {
+    if d is .Some(d) && path.starts_with("/api/") && path.ends_with("/sync") && r.header("sec-websocket-key") is .Some(key) {
         let dep = d.id
         hub.slots.with({ mut slots => slots.insert(conn, blod.Slot { inbox: [], busy: false, dep, session: .Some(blod.sync.Session.new(conn, dep)) }) })
-        hub.send(.Upgrade { conn, bytes })
+        let head = blod.net.Head.new(101)
+        head.add("upgrade", "websocket")
+        head.add("sec-websocket-accept", blod.net.accept_key(key))
+        hub.send(.Upgrade { conn, head, deflate: false })
         return
     }
-    hub.send(.Reply { conn, bytes: blod.net.response(404, "", CORS, "") })
+    reply(hub, conn, Answer { status: 404, content_type: "", body: "" })
 }
 
 priv fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
@@ -84,7 +95,7 @@ priv fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: b
     }
     if r.method != "POST" { return Answer { status: 404, content_type: "", body: "" } }
     let bytes = r.body.clone()
-    if r.header("content-encoding") is .Some("br") { bytes = brotli.decompress(r.body, blod.net.MAX_BODY) ?? fail blod.deploy.bad("BadBody", "The body is not valid brotli") }
+    if r.header("content-encoding") is .Some("br") { bytes = brotli.decompress(r.body, 209_715_200) ?? fail blod.deploy.bad("BadBody", "The body is not valid brotli") }
     let text = std.bytes.to_str(bytes) ?? fail blod.deploy.bad("BadJsonBody", "The body is not UTF-8")
     let body = try { blod.Val.parse(text)? } catch { blod.BadValue { why } => fail blod.deploy.bad("BadJsonBody", why) }
     let d = deployment_of(hub, mut c)?

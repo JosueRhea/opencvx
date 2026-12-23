@@ -1,0 +1,194 @@
+/// WebSocket: the upgrade, and a reader that takes frames in pieces of any size. Nothing here
+/// does I/O.
+namespace blod.net
+
+/// The limits of the reference's library.
+const MAX_FRAME: u64 = 16_777_216
+const MAX_MESSAGE: u64 = 67_108_864
+/// How far back compressed data may refer.
+const WINDOW: u64 = 32_768
+
+const OP_TEXT: u8 = 1
+const OP_CLOSE: u8 = 8
+const OP_PING: u8 = 9
+const OP_PONG: u8 = 10
+
+/// The value of `sec-websocket-accept` for a client's key.
+pub fn accept_key(key: str) -> str {
+    let digest = std.crypto.sha1("${key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11")
+    std.enc.base64_str(digest, .Standard)
+}
+
+/// What a client's bytes amount to.
+pub enum Frame {
+    More
+    Text { text: str }
+    Ping { data: Vec<u8> }
+    Pong
+    /// The peer is done. 0 stands for no code at all.
+    Close { code: u16, reason: str }
+    /// The peer broke the protocol, or sent something no part of ours takes.
+    Bad
+}
+
+pub struct Frames {
+    /// The client compresses its messages.
+    priv deflate: bool
+    /// The header of the current frame, as far as it has come.
+    priv head: Vec<u8>
+    /// Inside the payload; `left` bytes of it are still to come.
+    priv payload: bool
+    priv left: u64
+    priv op: u8
+    priv fin: bool
+    priv mask: [u8; 4]
+    priv turn: u64
+    priv control: Vec<u8>
+    priv message: Vec<u8>
+    /// A message has begun and its last frame has not come.
+    priv open: bool
+    priv packed: bool
+    /// The end of what the client has sent so far, uncompressed. New data may refer to it.
+    priv window: Vec<u8>
+}
+
+pub fn Frames.new(deflate: bool) -> Frames {
+    Frames { deflate, head: [], payload: false, left: 0, op: 0, fin: false, mask: [0, 0, 0, 0], turn: 0, control: [], message: [], open: false, packed: false, window: [] }
+}
+
+pub fn Frames.step(mut f: Frames, input: [u8], mut at: u64) -> Frame {
+    loop {
+        if !f.payload {
+            while f.head.len() < f.head_size() {
+                if at >= input.len() { return .More }
+                f.head.push(input[at])
+                at += 1
+            }
+            if !f.begin() { return .Bad }
+        }
+        let n = std.num.min(f.left, input.len() - at)
+        if f.op >= 8 { unmask(mut f.control, input[at..at + n], f.mask, mut f.turn) } else { unmask(mut f.message, input[at..at + n], f.mask, mut f.turn) }
+        at += n
+        f.left -= n
+        if f.left > 0 { return .More }
+        f.payload = false
+        f.head.clear()
+        if f.op >= 8 { return f.control_frame() }
+        if f.fin {
+            f.open = false
+            let data = std.mem.replace(mut f.message, [])
+            if f.packed { data = f.unpack(data) ?? return .Bad }
+            return .Text(data.into_str() ?? return .Bad)
+        }
+    }
+}
+
+/// How long the header is, judging by the part that is here.
+priv fn Frames.head_size(f: Frames) -> u64 {
+    // Without its mask bit a frame is refused, so the rest of its header does not matter.
+    if f.head.len() < 2 || f.head[1] & 0x80 == 0 { return 2 }
+    match f.head[1] & 0x7f { 126 => 8, 127 => 14, _ => 6 }
+}
+
+/// Reads a complete header. False means it is not acceptable.
+priv fn Frames.begin(mut f: Frames) -> bool {
+    let b0 = f.head[0]
+    let b1 = f.head[1]
+    let size = f.head.len()
+    let op = b0 & 15
+    if b1 & 0x80 == 0 { return false }
+    let n = (b1 & 0x7f).to_u64()
+    if size > 6 {
+        n = 0
+        for i in 2..size - 4 { n = (n << 8) | f.head[i].to_u64() }
+    }
+    f.fin = b0 & 0x80 != 0
+    let packed = b0 & 0x40 != 0
+    if b0 & 0x30 != 0 || n > MAX_FRAME { return false }
+    match op {
+        0 => if !f.open || packed { return false }
+        1 => {
+            if f.open || (packed && !f.deflate) { return false }
+            f.open = true
+            f.packed = packed
+        }
+        8 | 9 | 10 => if !f.fin || n > 125 || packed { return false }
+        _ => return false
+    }
+    if op < 8 && f.message.len() + n > MAX_MESSAGE { return false }
+    for i in 0..4 { f.mask[i] = f.head[size - 4 + i] }
+    f.op = op
+    f.left = n
+    f.turn = 0
+    f.payload = true
+    true
+}
+
+priv fn unmask(mut into: Vec<u8>, from: [u8], mask: [u8; 4], mut turn: u64) {
+    let start = into.len()
+    into.push_bytes(from)
+    let t = turn
+    let fresh = into.slice_mut(start, start + from.len())
+    for i in 0..fresh.len() { fresh[i] = fresh[i] ^ mask[(t + i) & 3] }
+    turn = (t + from.len()) & 3
+}
+
+priv fn Frames.control_frame(mut f: Frames) -> Frame {
+    let data = std.mem.replace(mut f.control, [])
+    if f.op == OP_PING { return .Ping(data) }
+    if f.op == OP_PONG { return .Pong }
+    if data.len() == 0 { return .Close { code: 0, reason: "" } }
+    if data.len() == 1 { return .Bad }
+    let code = (data[0].to_u16() << 8) | data[1].to_u16()
+    .Close { code, reason: std.bytes.to_str(data.view_of()[2..]) ?? return .Bad }
+}
+
+/// Codes an endpoint may send. The others only describe a connection to its own side.
+priv fn may_close_with(code: u16) -> bool { (code >= 1000 && code <= 1003) || (code >= 1007 && code <= 1013) || (code >= 3000 && code <= 4999) }
+
+/// Decompresses one message. The standard library has no decoder that keeps its history, so the
+/// history goes in front of the message as uncompressed data, and off the result again.
+priv fn Frames.unpack(mut f: Frames, data: Vec<u8>) -> Option<Vec<u8>> {
+    let seen = f.window.len()
+    let input: Vec<u8> = Vec.with_capacity(seen + data.len() + 14)
+    input.push_byte(0)
+    input.push_u16_le(seen.to_u16())
+    input.push_u16_le(seen.to_u16() ^ 0xffff)
+    input.push_bytes(f.window)
+    input.push_bytes(data)
+    // The end every message leaves out, and then a last, empty block.
+    input.push_bytes([0, 0, 0xff, 0xff, 1, 0, 0, 0xff, 0xff])
+    let options = std.compress.deflate.Options { max_out: seen + MAX_MESSAGE, max_blocks: std.compress.deflate.DEFAULT_MAX_BLOCKS }
+    let out = (try std.compress.deflate.inflate(input, options)).ok() ?? return .None
+    if out.len() < seen { return .None }
+    let keep = std.num.min(out.len(), WINDOW)
+    f.window = out.view_of()[out.len() - keep..].to_vec()
+    out.drop_front(seen)
+    .Some(out)
+}
+
+priv fn push_frame(mut out: std.bytes.Bytes, op: u8, data: [u8]) {
+    out.push_byte(0x80 | op)
+    if data.len() < 126 {
+        out.push_byte(data.len().to_u8())
+    } else if data.len() < 65536 {
+        out.push_byte(126)
+        out.push_u16_be(data.len().to_u16())
+    } else {
+        out.push_byte(127)
+        out.push_u64_be(data.len())
+    }
+    out.push_bytes(data)
+}
+
+/// A close frame. Code 0 sends none, which is how a side with nothing to say closes.
+priv fn push_close(mut out: std.bytes.Bytes, code: u16, reason: str) {
+    let data = std.bytes.Bytes.new()
+    if code != 0 {
+        data.push_u16_be(code)
+        // A control frame holds 125 bytes, and a cut must not split a character.
+        let text = std.bytes.of_str(reason)
+        data.push_bytes(text.view_of()[0..std.bytes.utf8_safe_prefix_len(text, std.num.min(text.len(), 123))])
+    }
+    push_frame(mut out, OP_CLOSE, data)
+}

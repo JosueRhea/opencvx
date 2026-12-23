@@ -34,6 +34,8 @@ pub struct Hub {
     pub actions: std.sync.Channel<Job>
     pub outs: std.sync.Channel<blod.net.Out>
     pub slots: std.sync.Mutex<Map<u64, Slot>>
+    /// Bodies that move in pieces between a worker and its connection.
+    pub flows: std.sync.Mutex<Map<u64, blod.net.Flow>>
     pub waker: std.sys.Waker
     pub config: Config
 }
@@ -73,10 +75,11 @@ priv fn push_event(mut slots: Map<u64, Slot>, conn: u64, e: Event) -> bool {
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { jobs, actions, outs, slots, waker, .. } = move h
+    let Hub { jobs, actions, outs, slots, flows, waker, .. } = move h
     jobs.release()
     actions.release()
     outs.release()
     let _ = std.sync.Mutex.into_inner(move slots)
+    let _ = std.sync.Mutex.into_inner(move flows)
     waker.release()
 }

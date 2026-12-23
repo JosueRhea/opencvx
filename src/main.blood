@@ -65,7 +65,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
     let waker = blod.net.waker(mut poll)?
     let hub = Hub {
         jobs: std.sync.Channel.unbounded<Job>(), actions: std.sync.Channel.unbounded<Job>(), outs: std.sync.Channel.unbounded<blod.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), waker, config
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config
     }
     let arrived = std.sync.Channel.unbounded<blod.net.In>()
     std.sys.Stdio.eprintln("blod: listening on ${hub.config.port} and ${hub.config.site_port}")
@@ -77,7 +77,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
         tasks.push_linear(fork { sort(hub, arrived) })
         tasks.push_linear(fork { tail(hub) })
         tasks.push_linear(fork { background(hub) })
-        failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs)?; .None } catch { e => .Some(e) }
+        failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows)?; .None } catch { e => .Some(e) }
         hub.jobs.close()
         hub.actions.close()
         arrived.close()

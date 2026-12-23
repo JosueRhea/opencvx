@@ -7,44 +7,158 @@ pub enum In {
     Http { request: Request }
     /// A whole text message on an upgraded connection.
     Text { conn: u64, text: str }
+    /// The connection is over. Sent once for every connection that ever sent anything.
     Gone { conn: u64 }
 }
 
-/// What to send.
+/// What to send. Every request gets either one `Reply`, one `Upgrade`, or a `Start` followed by
+/// parts and an `End` or `Abort`.
 pub enum Out {
-    /// The end of a response. The connection may then carry the next request.
-    Reply { conn: u64, bytes: Vec<u8> }
-    /// Part of a response.
+    /// A whole response.
+    Reply { conn: u64, head: Head, body: Vec<u8> }
+    /// A response whose body follows in parts. With a `content-length` among its headers the parts
+    /// must add up to it.
+    Start { conn: u64, head: Head }
     Part { conn: u64, bytes: Vec<u8> }
+    End { conn: u64 }
+    /// The rest of the body will not come. The client sees a broken connection, not a short body.
+    Abort { conn: u64 }
+    /// There is room again for the body of a streamed request.
+    More { conn: u64 }
     /// Answers an upgrade request; from here on the connection speaks WebSocket.
-    Upgrade { conn: u64, bytes: Vec<u8> }
+    Upgrade { conn: u64, head: Head, deflate: bool }
     Text { conn: u64, text: str }
+    /// Code 0 closes without giving one.
     Close { conn: u64, code: u16, reason: str }
 }
 
-struct Conn {
-    id: u64
-    site: bool
-    inbox: std.bytes.Bytes
-    outbox: std.bytes.Bytes
-    /// A request is being answered, so later ones wait in `inbox`.
-    busy: bool
-    ws: bool
-    /// The pieces of a fragmented message.
-    partial: Vec<u8>
-    close_after: bool
+/// What to do with a request's body. Its route decides.
+@derive(Copy, Eq)
+pub enum Plan {
+    /// Collect it, and hand over the request when it is complete.
+    Whole { max: u64 }
+    /// Hand over the request at once. The worker takes the body from its `Flow`.
+    Stream { max: u64 }
+    /// Nobody reads it.
+    Skip
 }
 
-struct Server {
-    conns: Map<i32, Conn>
-    fds: Map<u64, i32>
-    next_id: u64
+/// A body in motion between a worker and its connection. It exists only for streamed requests and
+/// responses.
+pub struct Flow {
+    /// Request body that no worker has taken yet.
+    pub body: Vec<u8>
+    pub ended: bool
+    pub fault: Fault
+    /// The reactor stopped reading until the worker catches up.
+    pub paused: bool
+    pub gone: bool
+    /// Response bytes the worker has sent, and how many of them the client's socket has taken.
+    pub sent: u64
+    pub taken: u64
 }
+
+pub fn Flow.new() -> Flow { Flow { body: [], ended: false, fault: .None, paused: false, gone: false, sent: 0, taken: 0 } }
+
+/// How much of a body waits between a worker and a socket before the faster side has to wait.
+pub const FLOW_ROOM: u64 = 1_048_576
 
 const API: u64 = 0x8000_0000_0000_0000
 const SITE: u64 = 0x8000_0000_0000_0001
 const WAKE: u64 = 0x8000_0000_0000_0002
-const MAX_UNSENT: u64 = 268_435_456
+/// The low bits of a connection's ID are its slot. The rest count, so an ID never comes back.
+const SLOT_BITS: u64 = 24
+const READ: u64 = 262_144
+/// A client this far behind is not reading.
+const MAX_UNSENT: u64 = 134_217_728
+/// What pipelined requests may occupy while an earlier one is being answered.
+const MAX_AHEAD: u64 = 65_536
+/// What all collected bodies of a node may occupy.
+const MAX_HELD: u64 = 536_870_912
+
+const SECOND: u64 = 1_000_000_000
+const HEAD_TIME: u64 = 30_000_000_000
+const STALL_TIME: u64 = 60_000_000_000
+const IDLE_TIME: u64 = 180_000_000_000
+const LINGER_TIME: u64 = 2_000_000_000
+const PING_EVERY: u64 = 5_000_000_000
+const PONG_WITHIN: u64 = 120_000_000_000
+
+@derive(Copy, Eq)
+enum Ending {
+    No
+    /// Close when everything is sent.
+    Flush
+    /// The same, but the client may still be sending. Closing on unread bytes would reset the
+    /// connection and could destroy the answer, so they are read and thrown away for a moment.
+    Linger
+    /// Everything is sent and the client knows it.
+    Lingering
+}
+
+struct Conn {
+    /// 0 for a free slot.
+    id: u64
+    fd: i32
+    site: bool
+    reader: Reader
+    /// Input that waits for the current response to finish.
+    inbox: std.bytes.Bytes
+    outbox: std.bytes.Bytes
+    /// How much of `outbox` is sent.
+    sent: u64
+    reading: bool
+    writing: bool
+    /// The client will send nothing more.
+    eof: bool
+    ending: Ending
+    /// When the thing we are waiting for last made progress.
+    since: u64
+    /// When the socket last took output it had to wait for.
+    moved: u64
+
+    // The current request.
+    busy: bool
+    /// Its body has been read to the end.
+    whole: bool
+    plan: Plan
+    /// Not handed over yet: its body is still coming.
+    request: Option<Request>
+    body: Vec<u8>
+    held: u64
+    got: u64
+    http10: bool
+    bodyless: bool
+    keep: bool
+    connection: str
+    framing: Framing
+    left: u64
+    /// A `Flow` exists.
+    flow: bool
+    paused: bool
+    parts: u64
+
+    /// It speaks WebSocket.
+    ws: bool
+    frames: Frames
+    pinged: u64
+}
+
+priv fn blank() -> Conn {
+    Conn {
+        id: 0, fd: -1, site: false, reader: Reader.new(), inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), sent: 0, reading: false, writing: false, eof: false, ending: .No, since: 0, moved: 0
+        busy: false, whole: false, plan: .Skip, request: .None, body: [], held: 0, got: 0, http10: false, bodyless: false, keep: false, connection: "", framing: .Nothing, left: 0, flow: false, paused: false, parts: 0
+        ws: false, frames: Frames.new(false), pinged: 0
+    }
+}
+
+/// What connections share.
+struct Room {
+    now: u64
+    date: str
+    /// Bytes in collected bodies.
+    held: u64
+}
 
 priv fn quiet(e: std.sys.IoError) -> bool {
     match e.kind { .WouldBlock => true, .Other(code) => code == std.os.EINTR, _ => false }
@@ -62,8 +176,13 @@ pub fn open() -> std.sys.Poller needs { std.sys.Poll } fails { std.sys.IoError }
 
 pub fn waker(mut p: std.sys.Poller) -> std.sys.Waker fails { std.sys.IoError } { p.waker(std.sys.Token { raw: WAKE })? }
 
-priv fn watch(mut p: std.sys.Poller, fd: i32, raw: u64, writable: bool) -> bool needs { std.sys.Poll } {
-    let interest = if writable { std.sys.Interest.of(.Readable).with(.Writable) } else { std.sys.Interest.of(.Readable) }
+priv fn watch(mut p: std.sys.Poller, fd: i32, raw: u64, readable: bool, writable: bool) -> bool needs { std.sys.Poll } {
+    if !readable && !writable {
+        std.sys.Poll.deregister(mut p, fd) ?? ()
+        return true
+    }
+    let interest = std.sys.Interest.of(if readable { .Readable } else { .Writable })
+    if readable && writable { interest = interest.with(.Writable) }
     let token = std.sys.Token { raw }
     let changed = try { std.sys.Poll.modify(mut p, fd, token, interest)?; true } catch { std.sys.IoError { .. } => false }
     if changed { return true }
@@ -75,185 +194,509 @@ priv fn close_fd(fd: i32) needs { std.sys.Net } {
     std.sys.Net.close_quiet(move f)
 }
 
+/// The slot of a connection that is still the one meant.
+priv fn slot_of(conns: Vec<Conn>, id: u64) -> Option<u64> {
+    let at = id & ((1 << SLOT_BITS) - 1)
+    if at < conns.len() && conns[at].id == id { .Some(at) } else { .None }
+}
+
 /// Serves until waiting itself fails.
-pub fn run(mut p: std.sys.Poller, api: i32, site: i32, into: std.sync.Channel<In>, from: std.sync.Channel<Out>) needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
-    let s = Server { conns: Map.new(), fds: Map.new(), next_id: 1 }
-    let _ = watch(mut p, api, API, false)
-    let _ = watch(mut p, site, SITE, false)
+pub fn run(mut p: std.sys.Poller, api: i32, site: i32, into: std.sync.Channel<In>, from: std.sync.Channel<Out>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Net, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    let conns: Vec<Conn> = []
+    let free: Vec<u64> = []
+    let serial = 1u64
+    let room = Room { now: std.sys.Clock.now(), date: http_date(std.sys.Clock.wall()), held: 0 }
+    let swept = room.now
+    let _ = watch(mut p, api, API, true, false)
+    let _ = watch(mut p, site, SITE, true, false)
+    let scratch = std.bytes.Bytes.with_capacity(READ)
     let ready: Vec<std.sys.PollEvent> = Vec.with_capacity(std.sys.POLL_BATCH)
     let outs: Vec<Out> = []
     loop {
-        let _ = std.sys.Poll.wait(mut p, mut ready, .Some(50_000_000))?
+        let _ = std.sys.Poll.wait(mut p, mut ready, .Some(100_000_000))?
+        room.now = std.sys.Clock.now()
         for i in 0..ready.len() {
             let raw = ready[i].token.raw
-            if raw == API || raw == SITE { accept_all(mut s, mut p, if raw == API { api } else { site }, raw == SITE) } else if raw != WAKE {
-                let fd = (raw - 1).to_i32()
-                let dead = ready[i].error
-                on_socket(mut s, mut p, fd, ready[i].readable || ready[i].hangup, dead, into)
+            if raw == API || raw == SITE {
+                accept_all(mut conns, mut free, mut serial, mut p, if raw == API { api } else { site }, raw, room.now)
+            } else if raw != WAKE && slot_of(conns, raw) is .Some(at) {
+                if ready[i].readable || ready[i].hangup || ready[i].error { receive(mut conns[at], mut scratch, mut room, into, flows) }
+                if settle(mut conns[at], mut p, mut room, flows) { hang_up(mut conns, mut free, at, mut p, mut room, into, flows) }
             }
         }
         let _ = from.drain(mut outs)
-        for o in outs { send(mut s, mut p, o, into) }
-        outs.clear()
+        for o in move outs {
+            let id = conn_of(o)
+            match slot_of(conns, id) {
+                .Some(at) => {
+                    send(mut conns[at], move o, mut room, into, flows)
+                    if settle(mut conns[at], mut p, mut room, flows) { hang_up(mut conns, mut free, at, mut p, mut room, into, flows) }
+                }
+                .None => missed(id, o, into, flows)
+            }
+        }
+        outs = []
         if from.is_closed() { return }
+        if room.now - swept >= SECOND {
+            swept = room.now
+            room.date = http_date(std.sys.Clock.wall())
+            // Accepting stops when descriptors run out, or the listener would report itself ready forever.
+            let _ = watch(mut p, api, API, true, false)
+            let _ = watch(mut p, site, SITE, true, false)
+            for at in 0..conns.len() {
+                if conns[at].id == 0 { continue }
+                if expired(mut conns[at], room.now, flows) || settle(mut conns[at], mut p, mut room, flows) { hang_up(mut conns, mut free, at, mut p, mut room, into, flows) }
+            }
+        }
     }
 }
 
-priv fn accept_all(mut s: Server, mut p: std.sys.Poller, listener: i32, site: bool) needs { std.sys.Net, std.sys.Poll } {
+priv fn accept_all(mut conns: Vec<Conn>, mut free: Vec<u64>, mut serial: u64, mut p: std.sys.Poller, listener: i32, raw: u64, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    let l = std.os.from_raw(listener)
+    let stuck = false
     loop {
-        let l = std.os.from_raw(listener)
-        let next: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(l)?) } catch { std.sys.IoError { .. } => .None }
-        let _ = std.os.into_raw(move l)
-        match next {
+        let next: Option<std.os.Fd> = try { .Some(std.sys.Net.accept_nonblocking(l)?) } catch { e => {
+            // A client that left again before we looked is no reason to stop.
+            stuck = match e.kind { .WouldBlock => false, .Other(code) => code != std.os.EINTR && code != std.os.ECONNABORTED, _ => false }
+            .None
+        } }
+        match move next {
             .None => break
             .Some(client) => {
                 let fd = std.os.into_raw(move client)
-                if watch(mut p, fd, fd.to_u64() + 1, false) {
-                    let id = s.next_id
-                    s.next_id += 1
-                    s.fds.insert(id, fd)
-                    s.conns.insert(fd, Conn { id, site, inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), busy: false, ws: false, partial: [], close_after: false })
-                } else { close_fd(fd) }
+                let at = (try free.pop()).ok() ?? conns.len()
+                if at >> SLOT_BITS != 0 {
+                    close_fd(fd)
+                    continue
+                }
+                if at == conns.len() { conns.push(blank()) }
+                let id = (serial << SLOT_BITS) | at
+                serial += 1
+                let c = blank()
+                c.id = id
+                c.fd = fd
+                c.site = raw == SITE
+                c.since = now
+                c.reading = true
+                conns[at] = c
+                if !watch(mut p, fd, id, true, false) {
+                    conns[at] = blank()
+                    free.push(at)
+                    close_fd(fd)
+                }
             }
         }
     }
+    let _ = std.os.into_raw(move l)
+    if stuck { let _ = watch(mut p, listener, raw, false, false) }
 }
 
-priv fn hang_up(mut s: Server, mut p: std.sys.Poller, fd: i32, into: std.sync.Channel<In>) needs { std.sys.Net, std.sys.Poll } {
-    if s.conns.remove(fd) is .Some(c) {
-        let _ = s.fds.remove(c.id)
-        std.sys.Poll.deregister(mut p, fd) ?? ()
-        close_fd(fd)
-        let _ = into.send(.Gone(c.id))
+priv fn hang_up(mut conns: Vec<Conn>, mut free: Vec<u64>, at: u64, mut p: std.sys.Poller, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Net, std.sys.Poll } {
+    let c = std.mem.replace(mut conns[at], blank())
+    free.push(at)
+    room.held -= c.held
+    if c.reading || c.writing { std.sys.Poll.deregister(mut p, c.fd) ?? () }
+    close_fd(c.fd)
+    if c.flow { let _ = tell(flows, c.id, .Gone) }
+    if c.busy || c.ws { let _ = into.send(.Gone(c.id)) }
+}
+
+/// What the reactor tells a flow.
+enum News {
+    Body { bytes: Vec<u8> }
+    Ended
+    Fault { fault: Fault }
+    Gone
+    Taken { bytes: u64 }
+}
+
+/// Updates a flow, if a worker still cares about it. True means it is full.
+priv fn tell(flows: std.sync.Mutex<Map<u64, Flow>>, id: u64, news: News) -> bool { flows.with({ mut all => tell_locked(mut all, id, news) }) }
+
+priv fn tell_locked(mut all: Map<u64, Flow>, id: u64, news: News) -> bool {
+    let .Some(f) = all.remove(id) else { return false }
+    match news {
+        .Body(bytes) => {
+            f.body.push_bytes(bytes)
+            f.paused = f.body.len() > FLOW_ROOM
+        }
+        .Ended => f.ended = true
+        .Fault(fault) => f.fault = fault
+        .Gone => f.gone = true
+        .Taken(bytes) => f.taken = bytes
     }
+    let full = f.paused
+    all.insert(id, f)
+    full
 }
 
-/// Reads what is there, passes on whole messages and writes what is waiting.
-priv fn on_socket(mut s: Server, mut p: std.sys.Poller, fd: i32, readable: bool, dead: bool, into: std.sync.Channel<In>) needs { std.sys.Net, std.sys.Poll } {
-    if dead {
-        hang_up(mut s, mut p, fd, into)
+/// Reads once and deals with what came.
+priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Net } {
+    if !c.reading { return }
+    scratch.clear()
+    let f = std.os.from_raw(c.fd)
+    let got: Option<u64> = try { .Some(std.sys.Net.recv_upto(f, mut scratch, READ)?) } catch { e => if quiet(e) { .None } else { .Some(0) } }
+    let _ = std.os.into_raw(move f)
+    let .Some(n) = got else { return }
+    if n == 0 {
+        c.eof = true
+        ended(mut c, flows)
         return
     }
-    let held = s.conns.remove(fd)
-    let .Some(c) = held else { return }
-    let open = true
-    if readable {
-        let f = std.os.from_raw(fd)
-        open = try { std.sys.Net.recv_upto(f, mut c.inbox, 262144)? > 0 } catch { e => quiet(e) }
-        let _ = std.os.into_raw(move f)
-        if open { open = take(mut c, into) }
+    if c.ending != .No { return }
+    if c.busy && c.whole && !c.ws {
+        c.inbox.push_bytes(scratch)
+        return
     }
-    if open { open = flush(mut p, fd, mut c) }
-    s.conns.insert(fd, move c)
-    if !open { hang_up(mut s, mut p, fd, into) }
+    if c.reader.idle() && !c.ws { c.since = room.now }
+    take(mut c, scratch.view_of(), mut room, into, flows)
 }
 
-/// Passes on every whole message in the inbox. False means the peer broke the protocol.
-priv fn take(mut c: Conn, into: std.sync.Channel<In>) -> bool {
-    loop {
-        if c.close_after { return true }
+/// The client has sent its last byte. A complete request still gets its answer.
+priv fn ended(mut c: Conn, flows: std.sync.Mutex<Map<u64, Flow>>) {
+    c.keep = false
+    if c.ending != .No || c.ws || !c.busy || c.request is .Some(_) {
+        // Nothing is owed to it.
+        c.ending = .Lingering
+        c.outbox.clear()
+        c.sent = 0
+        return
+    }
+    if !c.whole { broken(mut c, flows) }
+}
+
+/// The body of the current request will never be complete.
+priv fn broken(mut c: Conn, flows: std.sync.Mutex<Map<u64, Flow>>) {
+    c.keep = false
+    if c.plan is .Stream { .. } { let _ = tell(flows, c.id, .Fault(.Broken)) }
+    c.plan = .Skip
+}
+
+/// Passes on everything complete in `input`, and keeps what has to wait.
+priv fn take(mut c: Conn, input: [u8], mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) {
+    let at = 0u64
+    while c.ending == .No {
         if c.ws {
-            match parse_frame(c.inbox.view_of()) {
-                .More => return true
-                .Bad(_) => return false
-                .Whole { value, used } => {
-                    let f = value.clone()
-                    c.inbox.consume(used)
-                    if !on_frame(mut c, f, into) { return false }
-                }
+            if !take_frame(mut c, input, mut at, room.now, into) { return }
+            continue
+        }
+        if c.busy && c.whole {
+            if at < input.len() { c.inbox.push_bytes(input[at..]) }
+            return
+        }
+        match move c.reader.step(input, mut at) {
+            .More => return
+            .Head(request) => begin(mut c, move request, mut room, into, flows)
+            .Body { from, to } => on_body(mut c, input[from..to], mut room, into, flows)
+            .End => {
+                c.whole = true
+                if c.request is .Some(_) { hand_over(mut c, .None, into) } else if c.plan is .Stream { .. } { let _ = tell(flows, c.id, .Ended) }
             }
-        } else {
-            if c.busy || c.inbox.len() == 0 { return true }
-            match parse_request(c.inbox.view_of(), c.id, c.site) {
-                .More => return true
-                .Bad(status) => {
-                    c.outbox.push_bytes(response(status, "text/plain", "connection: close\r\n", reason(status)))
-                    c.close_after = true
-                    return true
+            .Bad(status) => {
+                if status == 0 {
+                    if c.request is .Some(_) { hand_over(mut c, .Broken, into) } else { broken(mut c, flows) }
+                    c.plan = .Skip
+                    c.keep = false
+                    // The rest means nothing. The reader stays broken and swallows it.
+                    return
                 }
-                .Whole { value, used } => {
-                    c.busy = true
-                    c.close_after = false
-                    let r = value.clone()
-                    c.inbox.consume(used)
-                    let _ = into.send(.Http(r))
-                    return true
-                }
+                push_head(mut c.outbox, Head.new(status), .Length(0), false, "close", room.date)
+                c.ending = .Linger
             }
         }
     }
 }
 
-priv fn on_frame(mut c: Conn, f: Frame, into: std.sync.Channel<In>) -> bool {
-    match f.op {
-        0 | 1 | 2 => {
-            if c.partial.len() + f.data.len() > MAX_FRAME { return false }
-            c.partial.append_copy(f.data)
-            if f.fin {
-                let whole = std.mem.replace(mut c.partial, [])
-                let text = std.bytes.to_str(whole) ?? return false
-                let _ = into.send(.Text { conn: c.id, text })
+priv fn begin(mut c: Conn, move request: Request, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) {
+    let r = move request
+    r.conn = c.id
+    r.site = c.site
+    c.busy = true
+    c.whole = false
+    c.got = 0
+    c.since = room.now
+    c.http10 = r.http10
+    c.bodyless = r.method == "HEAD"
+    c.keep = r.keep_alive
+    c.connection = if r.http10 { if r.keep_alive { "keep-alive" } else { "" } } else if r.keep_alive { "" } else { "close" }
+    c.plan = blod.http.plan(r)
+    let max = match c.plan { .Whole { max } => max, .Stream { max } => max, .Skip => 0 }
+    let too_large = c.plan != .Skip && (r.length ?? 0) > max
+    let wants = c.plan != .Skip && !too_large
+    if wants && r.expects && r.has_body() { c.outbox.push_str("HTTP/1.1 100 Continue\r\n\r\n") }
+    if c.plan is .Whole { .. } {
+        c.request = .Some(r)
+        if too_large { hand_over(mut c, .TooLarge, into) }
+        return
+    }
+    if c.plan is .Stream { .. } {
+        c.flow = true
+        c.paused = false
+        let flow = Flow.new()
+        if too_large {
+            flow.fault = .TooLarge
+            c.plan = .Skip
+        }
+        flows.with({ mut all => all.insert(c.id, flow) })
+    }
+    let _ = into.send(.Http(r))
+}
+
+/// Gives the current request to the workers.
+priv fn hand_over(mut c: Conn, fault: Fault, into: std.sync.Channel<In>) {
+    let held = std.mem.replace(mut c.request, .None)
+    if move held is .Some(r) {
+        r.fault = fault
+        if fault != .None {
+            c.body = []
+            c.plan = .Skip
+        }
+        r.body = std.mem.replace(mut c.body, [])
+        let _ = into.send(.Http(r))
+    }
+}
+
+priv fn on_body(mut c: Conn, piece: [u8], mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) {
+    c.since = room.now
+    c.got += piece.len()
+    match c.plan {
+        .Skip => ()
+        .Whole { max } => {
+            if c.got > max || room.held + piece.len() > MAX_HELD {
+                hand_over(mut c, .TooLarge, into)
+                return
             }
+            c.held += piece.len()
+            room.held += piece.len()
+            c.body.push_bytes(piece)
         }
-        8 => {
-            c.outbox.push_bytes(frame(OP_CLOSE, f.data))
-            c.close_after = true
+        .Stream { max } => {
+            let over = c.got > max
+            c.paused = tell(flows, c.id, if over { .Fault(.TooLarge) } else { .Body(piece.to_vec()) }) && !over
+            if over { c.plan = .Skip }
         }
-        9 => c.outbox.push_bytes(frame(OP_PONG, f.data))
-        _ => ()
+    }
+}
+
+/// One frame. False means the input is used up or the connection is over.
+priv fn take_frame(mut c: Conn, input: [u8], mut at: u64, now: u64, into: std.sync.Channel<In>) -> bool {
+    c.since = now
+    match move c.frames.step(input, mut at) {
+        .More => return false
+        .Text(text) => { let _ = into.send(.Text { conn: c.id, text }) }
+        .Ping(data) => push_frame(mut c.outbox, OP_PONG, data)
+        .Pong => ()
+        .Close { code, reason } => {
+            if code != 0 && !may_close_with(code) { push_close(mut c.outbox, 1002, "Protocol violation") } else { push_close(mut c.outbox, code, reason) }
+            c.ending = .Flush
+        }
+        .Bad => {
+            push_close(mut c.outbox, 1011, "InternalServerError")
+            c.ending = .Linger
+        }
     }
     true
 }
 
-/// Writes until the outbox is empty or the socket is full. False means the connection is over.
-priv fn flush(mut p: std.sys.Poller, fd: i32, mut c: Conn) -> bool needs { std.sys.Net, std.sys.Poll } {
-    if c.outbox.len() == 0 { return !c.close_after }
-    let f = std.os.from_raw(fd)
-    let at = 0u64
+priv fn conn_of(o: Out) -> u64 {
+    match o { .Reply { conn, .. } => conn, .Start { conn, .. } => conn, .Part { conn, .. } => conn, .End(conn) => conn, .Abort(conn) => conn, .More(conn) => conn, .Upgrade { conn, .. } => conn, .Text { conn, .. } => conn, .Close { conn, .. } => conn }
+}
+
+/// An answer for a connection that is gone. Whoever is behind it must learn that.
+priv fn missed(id: u64, o: Out, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) {
+    match o {
+        .Reply { .. } | .End(_) | .Abort(_) => drop_flow(flows, id)
+        .Start { .. } => { let _ = tell(flows, id, .Gone) }
+        .Upgrade { .. } => { let _ = into.send(.Gone(id)) }
+        _ => ()
+    }
+}
+
+priv fn drop_flow(flows: std.sync.Mutex<Map<u64, Flow>>, id: u64) { flows.with({ mut all => { let _ = all.remove(id) } }) }
+
+/// Queues one answer.
+priv fn send(mut c: Conn, move o: Out, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) {
+    match move o {
+        .Reply { head, body, .. } => {
+            if !c.busy { return }
+            let framing: Framing = if bodiless(head.status) { .Nothing } else if !c.bodyless { .Length(body.len()) } else if length_in(head) is .Some(n) { .Length(n) } else if body.len() > 0 { .Length(body.len()) } else { .Nothing }
+            push_head(mut c.outbox, head, framing, c.http10, c.connection, room.date)
+            if !c.bodyless && !bodiless(head.status) { c.outbox.push_bytes(body) }
+            finish(mut c, mut room, into, flows)
+        }
+        .Start { head, .. } => {
+            if !c.busy { return }
+            c.flow = true
+            c.parts = 0
+            c.framing = if bodiless(head.status) { .Nothing } else if length_in(head) is .Some(n) { .Length(n) } else if c.bodyless { .Nothing } else if c.http10 { .UntilClose } else { .Chunked }
+            // The reference's proxy in front of HTTP actions says this about a body it never sees.
+            if c.bodyless && c.site && c.framing == .Nothing && !bodiless(head.status) { c.framing = .Length(0) }
+            push_head(mut c.outbox, head, c.framing, c.http10, c.connection, room.date)
+            if c.bodyless { c.framing = .Nothing }
+            if c.framing is .Length(n) { c.left = n }
+            if c.framing == .UntilClose { c.keep = false }
+        }
+        .Part { bytes, .. } => {
+            c.parts += bytes.len()
+            if bytes.len() == 0 { return }
+            match c.framing {
+                .Nothing => ()
+                .UntilClose => c.outbox.push_bytes(bytes)
+                .Length(_) => {
+                    let n = std.num.min(c.left, bytes.len())
+                    c.outbox.push_bytes(bytes.view_of()[0..n])
+                    c.left -= n
+                }
+                .Chunked => {
+                    c.outbox.push_hex(bytes.len(), 1, .Upper)
+                    c.outbox.push_str("\r\n")
+                    c.outbox.push_bytes(bytes)
+                    c.outbox.push_str("\r\n")
+                }
+            }
+        }
+        .End(_) => {
+            if !c.busy { return }
+            if c.framing == .Chunked { c.outbox.push_str("0\r\n\r\n") }
+            if c.framing is .Length(_) && c.left > 0 { c.ending = .Flush }
+            finish(mut c, mut room, into, flows)
+        }
+        .Abort(_) => {
+            if !c.busy { return }
+            c.ending = .Flush
+            finish(mut c, mut room, into, flows)
+        }
+        .More(_) => c.paused = false
+        .Upgrade { head, deflate, .. } => {
+            if !c.busy { return }
+            push_head(mut c.outbox, head, .Nothing, false, "upgrade", room.date)
+            c.busy = false
+            c.ws = true
+            c.frames = Frames.new(deflate)
+            c.pinged = 0
+            c.since = room.now
+            let waiting = std.mem.replace(mut c.inbox, std.bytes.Bytes.new())
+            take(mut c, waiting.view_of(), mut room, into, flows)
+        }
+        .Text { text, .. } => if c.ending == .No && c.ws { push_frame(mut c.outbox, OP_TEXT, text) }
+        .Close { code, reason, .. } => if c.ending == .No && c.ws {
+            push_close(mut c.outbox, code, reason)
+            c.ending = .Linger
+        }
+    }
+}
+
+/// The response is complete. The connection carries the next request, or ends.
+priv fn finish(mut c: Conn, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) {
+    if c.flow { drop_flow(flows, c.id) }
+    c.flow = false
+    c.paused = false
+    c.busy = false
+    c.framing = .Nothing
+    room.held -= c.held
+    c.held = 0
+    c.since = room.now
+    if c.ending != .No { return }
+    if !c.keep || !c.whole {
+        c.ending = if c.whole && c.inbox.len() == 0 { .Flush } else { .Linger }
+        return
+    }
+    if c.inbox.len() > 0 {
+        let waiting = std.mem.replace(mut c.inbox, std.bytes.Bytes.new())
+        take(mut c, waiting.view_of(), mut room, into, flows)
+    }
+}
+
+/// Writes what it can and decides what to wait for next. True means the connection is over.
+priv fn settle(mut c: Conn, mut p: std.sys.Poller, mut room: Room, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool needs { std.sys.Net, std.sys.Poll } {
+    if !flush(mut c, room.now, flows) { return true }
+    let unsent = c.outbox.len() - c.sent
+    if unsent == 0 {
+        if c.eof && (c.ending != .No || !c.busy) { return true }
+        match c.ending {
+            .Flush => return true
+            .Linger => {
+                let f = std.os.from_raw(c.fd)
+                std.sys.Net.shutdown_write(f) ?? ()
+                let _ = std.os.into_raw(move f)
+                c.ending = .Lingering
+                c.since = room.now
+            }
+            _ => ()
+        }
+    }
+    let reading = !c.eof && !c.paused && c.inbox.len() < MAX_AHEAD
+    let writing = unsent > 0
+    if reading == c.reading && writing == c.writing { return false }
+    c.reading = reading
+    c.writing = writing
+    !watch(mut p, c.fd, c.id, reading, writing)
+}
+
+/// Writes until the outbox is empty or the socket is full. False means the client is gone or has
+/// stopped reading.
+priv fn flush(mut c: Conn, now: u64, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool needs { std.sys.Net } {
+    if c.outbox.len() == c.sent { return true }
+    if !c.writing { c.moved = now }
+    let before = c.sent
     let open = true
-    while at < c.outbox.len() {
-        let n = try { std.sys.Net.send_from(f, c.outbox, at)? } catch { e => {
+    let f = std.os.from_raw(c.fd)
+    while c.sent < c.outbox.len() {
+        let n = try { std.sys.Net.send_from(f, c.outbox, c.sent)? } catch { e => {
             open = quiet(e)
             0
         } }
         if n == 0 { break }
-        at += n
+        c.sent += n
     }
     let _ = std.os.into_raw(move f)
-    c.outbox.consume(at)
-    if !open || c.outbox.len() > MAX_UNSENT { return false }
-    if c.outbox.len() == 0 && c.close_after { return false }
-    watch(mut p, fd, fd.to_u64() + 1, c.outbox.len() > 0)
+    if !open { return false }
+    if c.sent > before { c.moved = now }
+    let unsent = c.outbox.len() - c.sent
+    if unsent > MAX_UNSENT { return false }
+    if unsent == 0 {
+        // What one large response needed is not kept for ten thousand idle connections.
+        if c.outbox.cap() > 16384 { c.outbox = std.bytes.Bytes.new() } else { c.outbox.clear() }
+        c.sent = 0
+    } else if c.sent > c.outbox.len() / 2 {
+        c.outbox.consume(c.sent)
+        c.sent = 0
+    }
+    if c.flow {
+        let taken = c.parts - std.num.min(c.parts, unsent)
+        let _ = tell(flows, c.id, .Taken(taken))
+    }
+    true
 }
 
-/// Queues one answer. Its connection may be gone, and then nobody misses it.
-priv fn send(mut s: Server, mut p: std.sys.Poller, o: Out, into: std.sync.Channel<In>) needs { std.sys.Net, std.sys.Poll } {
-    let id = match o { .Reply { conn, .. } => conn, .Part { conn, .. } => conn, .Upgrade { conn, .. } => conn, .Text { conn, .. } => conn, .Close { conn, .. } => conn }
-    let .Some(fd) = s.fds.get_cloned(id) else { return }
-    let held = s.conns.remove(fd)
-    let .Some(c) = held else { return }
-    match o {
-        .Part { bytes, .. } => c.outbox.push_bytes(bytes)
-        .Reply { bytes, .. } => {
-            c.outbox.push_bytes(bytes)
-            c.busy = false
+/// Once a second for every connection. True means it has kept us waiting too long.
+priv fn expired(mut c: Conn, now: u64, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool {
+    if c.outbox.len() > c.sent && now - c.moved > STALL_TIME { return true }
+    let quiet_for = now - c.since
+    if c.ending == .Lingering { return quiet_for > LINGER_TIME }
+    if c.ending != .No { return false }
+    if c.ws {
+        if quiet_for > PONG_WITHIN { return true }
+        if now - c.pinged >= PING_EVERY {
+            c.pinged = now
+            push_frame(mut c.outbox, OP_PING, [])
         }
-        .Upgrade { bytes, .. } => {
-            c.outbox.push_bytes(bytes)
-            c.busy = false
-            c.ws = true
-        }
-        .Text { text, .. } => c.outbox.push_bytes(frame(OP_TEXT, text))
-        .Close { code, reason, .. } => {
-            let data = std.bytes.Bytes.new()
-            data.push_u16_be(code)
-            data.push_str(reason)
-            c.outbox.push_bytes(frame(OP_CLOSE, data))
-            c.close_after = true
-        }
+        return false
     }
-    // A pipelined request may have been waiting for this answer.
-    let open = take(mut c, into) && flush(mut p, fd, mut c)
-    s.conns.insert(fd, move c)
-    if !open { hang_up(mut s, mut p, fd, into) }
+    if !c.busy { return quiet_for > (if c.reader.idle() { IDLE_TIME } else { HEAD_TIME }) }
+    if c.whole || c.paused || quiet_for <= STALL_TIME { return false }
+    // The body has stopped coming. A worker may be waiting for it.
+    if c.request is .Some(_) || c.plan == .Skip { return c.request is .Some(_) }
+    broken(mut c, flows)
+    false
 }
+
+/// `Sun, 06 Nov 1994 08:49:37 GMT`.
+priv fn http_date(t: std.time.Timestamp) -> str {
+    let secs = std.num.max(t.ns, 0).to_u64() / SECOND
+    let d = std.time.civil_from_days((secs / 86400).to_i64())
+    let s = secs % 86400
+    "${std.time.weekday_short(std.time.weekday(d))}, ${two(d.day.to_u64())} ${std.time.month_short(d.month)} ${d.year} ${two(s / 3600)}:${two(s / 60 % 60)}:${two(s % 60)} GMT"
+}
+
+priv fn two(n: u64) -> str { if n < 10 { "0$n" } else { "$n" } }
