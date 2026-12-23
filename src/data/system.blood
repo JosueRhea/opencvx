@@ -62,23 +62,29 @@ pub fn system(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str
     let .Some(d) = described(name) else { return .None }
     if d.0 is .Query && !(tx.kind is .Query) || d.0 is .Mutation && !(tx.kind is .Mutation) { fail refuse("System function $name was called as another kind of function than it is.\n") }
     try { .Some(checked(mut tx, meta, mut c, name, d.1, args)?) } catch {
+        // This one does not come from JavaScript, so it ends without an empty line.
+        blod.UdfError { message, .. } if message.starts_with(NOT_A_COMPONENT) => fail refuse("Uncaught Error: $message")
         blod.UdfError { message, data } => fail blod.UdfError { message: "Uncaught ${if data is .Some(_) { "ConvexError" } else { "Error" }}: $message\n", data }
         _ => ?
     }
 }
 
+const NOT_A_COMPONENT: str = "Invalid arguments for `runUdf`: "
+
 priv fn checked(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str, takes: str, args: blod.Val) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
     let a = blod.Val.empty_obj()
     if args is .List(xs) && xs.get_view(0) is .Some(x) { a = x.to_owned() }
     let is = raw_json(takes) ?? .Null
-    try { fit(tx, meta, is, a, false)? } catch { u => fail refuse("${u.text()}\n") }
+    // IDs in the arguments are those of the component.
     let id = blod.store.text_of(a, "componentId")
-    if id == "" { return answer(mut tx, meta, mut c, name, a)? }
-    let path = component_path(meta, id) ?? {
-        let _ = try { decode_id(id)? } catch { blod.BadValue { why } => fail refuse("Invalid arguments for `runUdf`: $why\n") }
+    let path = component_path(meta, id)
+    let outside = tx.component.clone()
+    if path is .Some(p) { tx.component = p.clone() }
+    try { fit(tx, meta, is, a, false)? } catch { u => fail refuse(u.text()) }
+    if id != "" && path is .None {
+        let _ = try { decode_id(id)? } catch { blod.BadValue { why } => fail refuse("$NOT_A_COMPONENT$why") }
         fail refuse("Component $id not found")
     }
-    let outside = std.mem.replace(mut tx.component, path)
     let out = answer(mut tx, meta, mut c, name, a)?
     tx.component = outside
     out

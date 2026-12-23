@@ -14,7 +14,7 @@ priv fn start_shape() -> str {
 /// The prefix that errors of a push have.
 priv fn while_pushing(e: blod.ApiError) -> blod.ApiError {
     // Problems with the request itself come before the push.
-    if e.code == "InvalidConfig" || e.message.starts_with(PUSHING) { return blod.ApiError { status: e.status, code: e.code.clone(), message: e.message.clone() } }
+    if e.code == "InvalidConfig" || e.status == 500 || e.message.starts_with(PUSHING) { return blod.ApiError { status: e.status, code: e.code.clone(), message: e.message.clone() } }
     blod.ApiError { status: e.status, code: e.code.clone(), message: "$PUSHING${e.message}" }
 }
 

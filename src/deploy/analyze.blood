@@ -211,7 +211,26 @@ priv fn analyze_modules(mut k: blod.exec.Caches, modules: [Module], paths: [str]
         let crons: blod.Val = if is_set(m.val, "crons") { read_crons(text(m.val, "crons"))? } else { .Null }
         out.set(m.key, .Some(jo([("functions", .List(functions)), ("httpRoutes", at(m.val, ["httpRoutes"])), ("cronSpecs", crons), ("sourceMapped", .Null)])))
     }
+    check_crons(out)?
     out
+}
+
+/// Crons run mutations and actions that exist.
+priv fn check_crons(modules: blod.Val) fails { blod.ApiError } {
+    let .Obj(all) = modules else { return }
+    for m in all { for x in items(m.val, "cronSpecs") {
+        let path = text(at(x, ["spec"]), "udfPath")
+        let (module, name) = blod.exec.split_path(path)
+        let kind = ""
+        for f in items(at(modules, [module]), "functions") { if text(f, "name") == name { kind = text(f, "udfType") } }
+        let why = match kind {
+            "Mutation" | "Action" => continue
+            "Query" => "a query function, only actions and mutations can be scheduled"
+            "HttpAction" => "an HTTP action, only actions and mutations can be scheduled"
+            _ => "a function that does not exist"
+        }
+        fail bad("Error", "The cron job '${text(x, "identifier")}' schedules $why: $path\n")
+    } }
 }
 
 priv fn check_function_name(path: str, name: str) fails { blod.ApiError } {
@@ -315,7 +334,7 @@ priv fn read_cron(v: blod.Val) -> blod.Val fails { blod.ApiError } {
     }
     let (module, name) = blod.exec.split_path(text(v, "name"))
     let bytes: Vec<blod.Val> = []
-    for b in std.bytes.of_str(args.json()) { bytes.push(jn(b.to_u64())) }
+    for b in std.bytes.of_str(blod.exec.float_json(args)) { bytes.push(jn(b.to_u64())) }
     jo([("udfPath", js("$module:$name")), ("udfArgs", .List(bytes)), ("cronSchedule", out)])
 }
 

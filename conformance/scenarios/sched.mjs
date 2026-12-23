@@ -197,7 +197,7 @@ export const scenarios = {
     await t.try("when", async () => (await jobs()).filter((j) => !/interval/.test(j.cronSpec.cronSchedule.type)).map(when));
     await t.try("as a user", () => go("POST", "/api/query", { path: "_system/frontend/listCronJobs:default", args: {}, format: "json" }, null));
     await t.try("wrong arguments", () => sys("listCronJobRuns:default", { x: 1 }));
-    for (const n of ["every second", "sched fails", "sched action", "sched talks"]) await t.try(`run of ${n}`, async () => plain({ ...(await runs(n)).at(-1), _id: "<id>" }));
+    for (const n of ["every second", "sched fails", "sched action", "sched talks"]) await t.try(`run of ${n}`, async () => plain({ ...(await runs(n)).filter((r) => r.status.type !== "canceled").at(-1), _id: "<id>" }));
     await t.try("a failed run leaves nothing", () => t.http.query("sched:value", { name: "sched cron fails" }));
     await t.try("logs are few", async () => (await until(async () => (await runs("every second")).length === 5)) && (await sleep(2300), (await runs("every second")).length));
     await t.try("a second apart", async () => { const r = (await runs("every second")).filter((x) => x.status.type === "success").map((x) => BigInt(x.ts)); return r.length > 1 && (r.at(-1) - r.at(-2)) % 1000000000n === 0n; });

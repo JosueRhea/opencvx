@@ -138,7 +138,10 @@ priv fn read_plan(meta: blod.store.Meta, call: blod.Call, args: str, now: i64) -
     if a.field("ts") is .Some(v) && !(v is .Num(_)) { fail wrong("invalid type: ${blod.data.describe(v)}, expected f64") }
     let .Num(ts) = part(a, "ts") else { fail wrong("missing field `ts`") }
     if a.field("args") is .None { fail wrong("missing field `args`") }
-    let (component, path) = address(meta, call.component, a)?
+    let (component, path) = try { address(meta, call.component, a)? } catch { blod.UdfError { message, .. } => {
+        let steps = blod.store.text_of(a, "reference").split("/")
+        fail refusal(if call.kind is .Action && message.starts_with("Child component") { "Couldn't resolve ${std.text.join(steps[2..].to_vec(), ".")}" } else { message })
+    } }
     let given: blod.Val = match part(a, "args") { .List(xs) => .List(xs), x => .List([x]) }
     let args = try { blod.data.to_value(given)? } catch { blod.BadValue { why } => fail refusal("Invalid argument `args` for `scheduler`: $why") }
     let at = nanos_of(ts, now)?
@@ -171,7 +174,7 @@ priv fn address(meta: blod.store.Meta, component: str, a: blod.Val) -> (str, str
         let _ = try { blod.data.decode_id(id)? } catch { blod.BadValue { why } => fail wrong(why) }
         return blod.deploy.target_of(meta, component, a)?
     }
-    if reference is .Str(s) {
+    if reference is .Str(s) && !(part(a, "name") is .Str(_)) {
         let steps = s.split("/")
         if steps[0] != "_reference" || steps.len() < 3 { fail wrong("Invalid reference: $s") }
         if steps[1] == "currentSystemUdfInComponent" {

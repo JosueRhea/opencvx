@@ -112,10 +112,13 @@ priv fn watch(hub: Hub) needs { blod.exec.Jsx, std.sys.Poll, std.sys.Clock, std.
 }
 
 priv fn connect_or_say(hub: Hub) -> Option<blod.store.Db> needs { blod.store.Io, std.sys.Stdio } {
-    try { .Some(hub.node.connect(hub.config.db)?) } catch { e => {
-        std.sys.Stdio.eprintln("blod: ${e.why}")
-        .None
-    } }
+    // A server that has no connection to spare has one later. Without this thread the node would be
+    // up, and never do what this thread is for.
+    while !hub.jobs.is_closed() {
+        try { return .Some(hub.node.connect(hub.config.db)?) } catch { e => std.sys.Stdio.eprintln("blod: ${e.why}") }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    .None
 }
 
 /// Everything that happens on its own: one pass a second. Every node runs it, so each task must
