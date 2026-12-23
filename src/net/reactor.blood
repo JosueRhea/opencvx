@@ -13,6 +13,8 @@ pub enum In {
     Drained { conn: u64 }
     /// The connection is over. Sent once for every connection that ever sent anything.
     Gone { conn: u64 }
+    /// This node goes away soon. Until then it works as always, and whoever chooses nodes should choose others.
+    Leave
     /// This node goes away. Said once a second until all connections have ended.
     Stop
 }
@@ -183,6 +185,8 @@ struct Room {
     held: u64
     held_by: Map<str, u64>
     /// The node goes away: every connection ends with what it is doing now.
+    /// Every answer from now on is the last one of its connection.
+    leaving: bool = false
     stopping: bool
 }
 
@@ -244,11 +248,16 @@ priv fn slot_of(conns: Vec<Conn>, id: u64) -> Option<u64> {
 
 /// Serves until waiting itself fails, or until a signal arrives and all connections have ended. It
 /// takes the listeners, and closes them.
-pub fn run(mut p: std.sys.Poller, api: i32, site: i32, into: std.sync.Channel<In>, from: std.sync.Channel<Out>, flows: std.sync.Mutex<Map<u64, Flow>>, signals: std.sys.SignalWatcher) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.os.Libc } fails { std.sys.IoError } {
+///
+/// A load balancer needs a moment to hear that a node goes away. What it sends until then would meet a closed
+/// door, or a connection that ends at that very moment. So after a request to terminate, everything stays open
+/// for `notice` nanoseconds. A second signal, or an interrupt from a keyboard, ends that.
+pub fn run(mut p: std.sys.Poller, api: i32, site: i32, into: std.sync.Channel<In>, from: std.sync.Channel<Out>, flows: std.sync.Mutex<Map<u64, Flow>>, signals: std.sys.SignalWatcher, notice: u64) needs { std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.os.Libc } fails { std.sys.IoError } {
     let conns: Vec<Conn> = []
     let free: Vec<u64> = []
     let serial = 1u64
     let room = Room { now: std.sys.Clock.now(), date: http_date(std.sys.Clock.wall()), held: 0, held_by: Map.new(), stopping: false }
+    let stop_at = std.u64.MAX
     let stop_by = 0u64
     let swept = room.now
     let _ = watch(mut p, api, API, true, false)
@@ -281,7 +290,12 @@ pub fn run(mut p: std.sys.Poller, api: i32, site: i32, into: std.sync.Channel<In
         }
         outs = []
         if from.is_closed() { return }
-        if !room.stopping && std.sys.Signals.try_recv(signals)? is .Some(_) {
+        if !room.stopping && std.sys.Signals.try_recv(signals)? is .Some(s) {
+            stop_at = if room.leaving || s == .Int { room.now } else { room.now.saturating_add(notice) }
+            room.leaving = true
+            let _ = into.send(.Leave)
+        }
+        if !room.stopping && room.now >= stop_at {
             room.stopping = true
             stop_by = room.now + STOP_TIME
             swept = 0
@@ -485,7 +499,7 @@ priv fn take(mut c: Conn, input: [u8], mut room: Room, into: std.sync.Channel<In
 
 priv fn begin(mut c: Conn, move request: Request, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Clock } {
     let r = move request
-    if room.stopping { r.keep_alive = false }
+    if room.leaving { r.keep_alive = false }
     r.conn = c.id
     r.peer = c.peer.clone()
     r.site = c.site

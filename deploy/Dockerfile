@@ -35,5 +35,8 @@ COPY --from=build /opt/v8/icudtl.dat /opt/v8/LICENSE* /opt/v8/
 COPY --from=build /src/native/build/libjsx.so /usr/local/lib/blod/
 COPY --from=build /src/bin/blod /usr/local/bin/
 USER 65532:65532
+EXPOSE 3210 3211
+# The base has no HTTP client, but its bash can speak enough of it.
+HEALTHCHECK --interval=2s --timeout=4s --start-period=30s --retries=3 CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3210 && printf 'GET /_blod/health HTTP/1.1\\r\\nhost: x\\r\\nconnection: close\\r\\n\\r\\n' >&3 && read -r _ code _ <&3 && [ $code = 200 ]"]
 ENTRYPOINT ["blod"]
-CMD ["serve"]
+CMD ["serve", "--host", "0.0.0.0"]

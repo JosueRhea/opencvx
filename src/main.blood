@@ -1,7 +1,7 @@
 /// `blod serve` runs a node; `blod deployment` manages the deployments of a database.
 namespace blod
 
-const USAGE: str = "usage: blod serve [--db URL] [--host IP] [--port N] [--site-port N] [--url URL] [--site-url URL] [--workers N] [--deployment NAME]\n       blod deployment create NAME [--db URL]   prints its admin key, also when it exists\n       blod deployment pause|resume|delete NAME [--db URL]\n       blod deployment rotate-key NAME [--db URL]\n       blod deployment list [--db URL]\n       The address of the database is better given in the variable BLOD_DB: others can see arguments.\n"
+const USAGE: str = "usage: blod serve [--db URL] [--host IP] [--port N] [--site-port N] [--url URL] [--site-url URL] [--workers N] [--deployment NAME] [--notice SECONDS]\n       blod deployment create NAME [--db URL]   prints its admin key, also when it exists\n       blod deployment pause|resume|delete NAME [--db URL]\n       blod deployment rotate-key NAME [--db URL]\n       blod deployment list [--db URL]\n       The address of the database is better given in the variable BLOD_DB: others can see arguments.\n"
 
 const ACTION_THREADS: u64 = 16
 
@@ -34,7 +34,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns
                     db, host: host.bits(), port: port.to_u16(), site_port: site.to_u16(), url: option("--url", "http://127.0.0.1:$port"), site_url: option("--site-url", "http://127.0.0.1:$site")
                     workers: std.num.parse_u64(option("--workers", "10")) ?? 10, deployment: option("--deployment", "")
                 }
-                provide { std.tasks.PoolTasks, std.os.Libc } { serve(move config)? }
+                let notice = std.num.parse_u64(option("--notice", "5")) ?? 5
+                provide { std.tasks.PoolTasks, std.os.Libc } { serve(move config, std.num.min(notice, 3600) * 1_000_000_000)? }
                 0
             } else if verb == "deployment" {
                 let c = blod.store.connect(db)?
@@ -128,16 +129,16 @@ priv fn await_database(db: str, signals: std.sys.SignalWatcher) -> bool needs { 
     }
 }
 
-/// Runs a node until its sockets fail or it is told to stop.
-priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+/// Runs a node until its sockets fail or it is told to stop. Then it still works for `notice` nanoseconds.
+priv fn serve(move config: Config, notice: u64) needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
     // Before the threads begin: on Linux they inherit from this one that signals are read, not obeyed.
     let signals = std.sys.Signals.open([.Term, .Int])?
-    let r: Result<(), std.sys.IoError> = try { .Ok(if await_database(config.db, signals)? { run(config, signals)? }) } catch { e => .Err(e) }
+    let r: Result<(), std.sys.IoError> = try { .Ok(if await_database(config.db, signals)? { run(config, signals, notice)? }) } catch { e => .Err(e) }
     std.sys.Signals.close(move signals) ?? ()
     if r is .Err(e) { fail e }
 }
 
-priv fn run(move config: Config, signals: std.sys.SignalWatcher) needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+priv fn run(move config: Config, signals: std.sys.SignalWatcher, notice: u64) needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
     let api = blod.net.listen(config.host, config.port)?
     let site = blod.net.listen(config.host, config.site_port)?
     let poll = blod.net.open()?
@@ -161,7 +162,7 @@ priv fn run(move config: Config, signals: std.sys.SignalWatcher) needs { blod.ex
         tasks.push_linear(fork { background(hub) })
         tasks.push_linear(fork { seek(hub) })
         tasks.push_linear(fork { blod.auth.keep(hub) })
-        failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows, signals)?; .None } catch { e => .Some(e) }
+        failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows, signals, notice)?; .None } catch { e => .Some(e) }
         let patience = std.sys.Clock.now() + 5_000_000_000
         while hub.stopping.load(.SeqCst) && hub.busy() && std.sys.Clock.now() < patience { std.sys.Clock.sleep(std.time.millis(20)) }
         hub.jobs.close()
@@ -192,6 +193,8 @@ priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) needs { std.sys.C
             .Full(conn) => hub.deliver(conn, .Full)
             .Drained(conn) => hub.deliver(conn, .Drained)
             .Gone(conn) => hub.deliver(conn, .Gone)
+            // The load balancer hears it from /_blod/health.
+            .Leave => hub.stopping.store(true, .SeqCst)
             .Stop => hub.stop()
         }
     }
