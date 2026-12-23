@@ -1,0 +1,46 @@
+/// Tokens with which actions in Node.js call back.
+namespace blod.node
+
+priv fn a_deployment(id: u64, name: str, secret: str) -> blod.store.Deployment { blod.store.Deployment { id, name: name.clone(), secret: std.bytes.of_str(secret) } }
+
+priv fn a_call(caller: blod.Caller, job: Option<blod.JobRef>) -> blod.Call {
+    blod.Call {
+        dep: 7, component: "", path: "a.js:b", kind: .Action, args: .List([.Str("secret")]), caller: caller.clone(), request_id: "r1", allow_internal: true, journal: .None
+        from: blod.Origin { ip: .Some("1.2.3.4"), user_agent: .None }, job: job.clone()
+    }
+}
+
+test "a token brings back who called" {
+    let d = a_deployment(7, "one", "s1")
+    let job: Option<blod.JobRef> = .Some(blod.JobRef { component: "c", id: "j", cron: true })
+    for caller in [blod.Caller.Anonymous, .User("{\"subject\":\"ann\"}"), .Admin(.None), .Admin(.Some("{\"subject\":\"eve\"}")), .Unknown("why")] {
+        let token = seal(d, a_call(caller, job), 3, 1000)
+        assert name_in(token) == .Some("one")
+        let .Some(back) = unseal(d, token, 1000) else { assert false; return }
+        assert back.depth == 3
+        assert back.call.caller == caller
+        assert back.call.path == "a.js:b" && back.call.request_id == "r1"
+        assert back.call.from.ip == .Some("1.2.3.4") && back.call.from.user_agent is .None
+        assert match back.call.job { .Some(j) => j.id == "j" && j.component == "c" && j.cron && !j.whole, .None => false }
+        // Arguments are nobody's business.
+        assert !std.text.from_utf8_lossy(std.enc.base64_decode_vec(token[0..token.find(".") ?? 0], .Url) ?? []).contains("secret")
+    }
+}
+
+test "a token is good for one deployment and for a while" {
+    let d = a_deployment(7, "one", "s1")
+    let token = seal(d, a_call(.Anonymous, .None), 0, 1000)
+    assert unseal(d, token, 999) is .Some(_)
+    assert unseal(d, token, 1001) is .None
+    assert unseal(a_deployment(8, "two", "s2"), token, 0) is .None
+    // Another deployment, or a later one of the same name, does not take it even with the same secret.
+    assert unseal(a_deployment(8, "one", "s1"), token, 0) is .None
+    let dot = token.find(".") ?? 0
+    let other = seal(d, a_call(.Admin(.None), .None), 0, 1000)
+    let (payload, signature): (str, str) = (other[0..other.find(".") ?? 0].clone(), token[dot..].clone())
+    assert unseal(d, "$payload$signature", 0) is .None
+    for junk in ["", ".", "a.b", "${token}0", token[0..dot].clone(), "${token[0..dot]}."] {
+        assert unseal(d, junk, 0) is .None
+    }
+    assert name_in("") is .None && name_in("e30=.x") is .None && name_in("!!.x") is .None
+}

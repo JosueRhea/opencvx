@@ -284,3 +284,9 @@ priv fn check_bundles(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails 
 test "bundles live as long as metadata mentions them" {
     provide { std.sys.Host } { in_rig(.Bundles)? }
 }
+
+test "packages for Node.js are bundles in use" {
+    let raw = blod.Val.parse("{\"components\":{\"\":{\"bundle\":\"\\\\x0a\",\"node\":{\"packages\":\"0b\"}},\"c\":{\"bundle\":\"\",\"node\":null}}}")?
+    assert uses_of(raw).bundles == ["0a", "0b"]
+    assert duties(raw, blod.Val.empty_obj(), 0).add.len() == 2
+}
