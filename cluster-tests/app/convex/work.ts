@@ -37,3 +37,4 @@ export const hoard = action({ args: { url: v.string(), times: v.number(), mb: v.
 } });
 export const later = mutation({ args: { ms: v.number(), box: v.string(), after: v.number() }, handler: async (ctx, { ms, box, after }) => { await ctx.scheduler.runAfter(after, api.work.waitThenPut, { ms, box }); } });
 export const jobs = query({ args: {}, handler: (ctx) => ctx.db.system.query("_scheduled_functions").collect() });
+export const remove = mutation({ args: { id: v.id("notes") }, handler: (ctx, { id }) => ctx.db.delete(id) });
