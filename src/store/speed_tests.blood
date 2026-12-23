@@ -3,7 +3,7 @@
 namespace blod.store
 
 priv fn hammer(url: str, node: Option<view Node>, meta: Meta, k0: u64, n: u64) -> u64 needs { Io } {
-    let opened: Option<Db> = try { match node { .Some(x) => .Some(x.connect(url)?), .None => .Some(connect(url)?) } } catch { _e => .None }
+    let opened: Option<Db> = try { match node { .Some(x) => .Some(x.connect(url)?), .None => .Some(connect(url)?) } } catch { blod.StoreError { .. } => .None }
     let .Some(c) = move opened else { return 0 }
     let done = 0u64
     for i in 0..n {

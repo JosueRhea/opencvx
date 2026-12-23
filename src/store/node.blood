@@ -15,7 +15,11 @@ pub struct Node {
 }
 
 /// One per connection: rung when its commit has ended, or when it is its turn to lead.
-priv struct Bells { all: Vec<std.sync.Semaphore> }
+priv struct Bells {
+    all: Vec<std.sync.Semaphore>
+    /// Rung after every commit made here, so that the tail need not wait for its next look.
+    news: std.sync.Semaphore
+}
 
 priv struct Turns {
     queues: Map<u64, Vec<Waiting>>
@@ -36,7 +40,7 @@ pub fn Node.new() -> Node {
     Node {
         turns: std.sync.Shared.new_mutex<Turns>(Turns { queues: Map.new(), fates: Map.new(), free })
         logs: std.sync.Shared.new_mutex<Logs>(Logs { of: Map.new(), bytes: 0 })
-        bells: std.sync.Shared.new<Bells>(Bells { all: bells })
+        bells: std.sync.Shared.new<Bells>(Bells { all: bells, news: std.sync.Semaphore.new(0) })
     }
 }
 
@@ -72,6 +76,7 @@ priv fn commit_grouped(mut c: Db, move r: Request) -> Fate needs { Io } {
     let fates = commit_all(mut c, group)
     let ring = c.node.turns.with_mutex { mut t => leave(mut t, dep, fates) }
     c.node.bells.with { b => for i in ring { b.all[i].release(1) } }
+    c.node.bells.with { b => if b.news.available_permits() == 0 { b.news.release(1) } }
     first_of(fates)
 }
 
@@ -200,4 +205,88 @@ priv fn judge_in(all: Logs, dep: u64, after: u64, upto: u64, reads: [blod.KeyRan
         if e.ts <= upto && touched_range(e.keys, reads) is .Some(t) { return .Touched(t) }
     }
     .Clean
+}
+
+priv fn entries_between(all: Logs, dep: u64, after: u64) -> Option<Vec<LogEntry>> {
+    let .Some(l) = all.of.get_view(dep) else { return .None }
+    if after < l.from { return .None }
+    let out: Vec<LogEntry> = []
+    let i = l.entries.len()
+    while i > 0 {
+        i -= 1
+        let .Some(e) = l.entries.get(i) else { break }
+        if e.ts <= after { break }
+        out.push(e.to_owned())
+    }
+    out.reverse()
+    .Some(out)
+}
+
+// ---- Following the log ------------------------------------------------------------------------
+
+/// Waits for a commit by this node, at most `timeout_ms`. Commits of other nodes do not wake it, so
+/// whoever calls this looks at the log afterwards either way.
+pub fn Node.wait_for_commit(n: Node, timeout_ms: u64) {
+    n.bells.with { b => { let _ = b.news.acquire_timeout(1, std.time.millis(timeout_ms.to_i64())) } }
+}
+
+/// The newest commit of `dep` that this node has heard of. It may be behind, but it is a snapshot
+/// that exists, and it includes every commit made here.
+pub fn Node.newest(n: Node, dep: u64) -> Option<u64> {
+    n.logs.with_mutex { mut all => match all.of.get_view(dep) { .Some(l) => .Some(l.to), .None => .None } }
+}
+
+/// Brings the memory of these deployments' logs up to date and returns their newest timestamps.
+/// One query, and one more for all that changed: this is what a node polls with, however many
+/// sessions it has.
+pub fn follow(mut c: Db, deps: [u64]) -> Vec<(u64, u64)> needs { Io } fails { blod.StoreError } {
+    let out: Vec<(u64, u64)> = []
+    if deps.len() == 0 { return out }
+    let r = query(mut c, "SELECT id, last_ts FROM deployments WHERE id = ANY($$1::bigint[])", [pg.Param.text(ints_text(deps))])?
+    let behind: Vec<(u64, u64)> = []
+    for i in 0..r.rows.len() {
+        let dep = num(r, i, 0)
+        let last = num(r, i, 1)
+        out.push((dep, last))
+        match c.node.newest(dep) {
+            // Nobody here has asked about the past, so remembering starts now.
+            .None => learn(c.node, dep, last, last, [])
+            .Some(to) => if to < last { behind.push((dep, to)) }
+        }
+    }
+    for b in behind { let _ = read_log(mut c, b.0, b.1)? }
+    out
+}
+
+/// Reads what is new in the log after `after`, and remembers it. False when that is too much.
+priv fn read_log(mut c: Db, dep: u64, after: u64) -> bool needs { Io } fails { blod.StoreError } {
+    let from = known_to(c.node, dep, after)
+    let r = query(mut c, "SELECT c.ts, c.keys, d.last_ts FROM deployments d LEFT JOIN LATERAL (SELECT ts, keys FROM commits WHERE dep = $$1 AND ts > $$2 ORDER BY ts LIMIT $$3) c ON true WHERE d.id = $$1 ORDER BY c.ts", [int(dep), int(from), int(MAX_LOG_ROWS + 1)])?
+    if r.rows.len() == 0 { fail blod.StoreError { why: "no such deployment", unknown: false } }
+    if r.rows.len() > MAX_LOG_ROWS { return false }
+    let rows = if is_null(r, 0, 0) { [] } else { log_rows(r) }
+    learn(c.node, dep, from, num(r, 0, 2), move rows)
+    true
+}
+
+/// Which of `watched` may have been touched by commits after `after` and up to `upto`. When the log
+/// does not reach back that far, all of them.
+pub fn changed(mut c: Db, dep: u64, after: u64, upto: u64, watched: [Vec<blod.KeyRange>]) -> Vec<bool> needs { Io } fails { blod.StoreError } {
+    let out: Vec<bool> = []
+    if watched.len() == 0 { return out }
+    if known_to(c.node, dep, after) < upto { let _ = read_log(mut c, dep, after)? }
+    c.node.logs.with_mutex { mut all =>
+        for w in watched { out.push(!(judge_in(all, dep, after, upto, w) is .Clean)) }
+    }
+    out
+}
+
+/// Commits after `after`: `(timestamp, keys)` in order.
+pub fn log_since(mut c: Db, dep: u64, after: u64) -> Vec<(u64, Vec<u8>)> needs { Io } fails { blod.StoreError } {
+    let whole = read_log(mut c, dep, after)?
+    let found: Option<Vec<LogEntry>> = if whole { c.node.logs.with_mutex { mut all => entries_between(all, dep, after) } } else { .None }
+    let .Some(entries) = found else { fail blod.StoreError { why: "the log no longer reaches back to $after", unknown: false } }
+    let out: Vec<(u64, Vec<u8>)> = []
+    for e in move entries { out.push((e.ts, e.keys)) }
+    out
 }

@@ -36,6 +36,7 @@ pub struct Hub {
     pub slots: std.sync.Mutex<Map<u64, Slot>>
     pub waker: std.sys.Waker
     pub config: Config
+    pub node: blod.store.Node
 }
 
 pub struct Config {
@@ -73,10 +74,11 @@ priv fn push_event(mut slots: Map<u64, Slot>, conn: u64, e: Event) -> bool {
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { jobs, actions, outs, slots, waker, .. } = move h
+    let Hub { jobs, actions, outs, slots, waker, node, .. } = move h
     jobs.release()
     actions.release()
     outs.release()
     let _ = std.sync.Mutex.into_inner(move slots)
     waker.release()
+    node.release()
 }

@@ -27,13 +27,13 @@ priv fn rig() -> str needs { Io, std.sys.Fs } fails { blod.StoreError } {
         }
         let _ = execute(mut c, "CREATE DATABASE $name", [])?
         true
-    } catch { _e => false }
+    } catch { blod.StoreError { .. } => false }
     c.close()
     if !made { fail blod.StoreError { why: "cannot create a database", unknown: false } }
     let url = "$SERVER$name"
     let d = connect(url)?
     let sql = std.sys.Fs.read_text("sql/schema.sql") ?? ""
-    let ready = try { prepare(mut d, sql)?; true } catch { _e => false }
+    let ready = try { prepare(mut d, sql)?; true } catch { blod.StoreError { .. } => false }
     d.close()
     if !ready { fail blod.StoreError { why: "cannot prepare", unknown: false } }
     url

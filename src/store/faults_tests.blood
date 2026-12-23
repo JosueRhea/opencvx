@@ -29,7 +29,7 @@ priv fn fires(left: std.sync.Shared<std.sync.Atomic<u64>>) -> bool {
 }
 
 /// Adds one to a counter document, once for every point where the connection can break.
-priv fn count_up(url: str, left: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 needs { Io, std.test.Asserts } fails { blod.StoreError, blod.BadValue, blod.Conflict } {
+priv fn count_up(url: str, left: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 needs { Io, std.test.Asserts } fails { blod.StoreError } {
     let c = connect(url)?
     let ran = try {
         let d = create_deployment(mut c, "d", [1], first_meta())?

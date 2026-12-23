@@ -140,14 +140,6 @@ priv fn log_rows(r: pg.QueryResult) -> Vec<LogEntry> {
     out
 }
 
-/// Commits after `after`: `(timestamp, keys)` in order.
-pub fn log_since(mut c: Db, dep: u64, after: u64) -> Vec<(u64, Vec<u8>)> needs { Io } fails { blod.StoreError } {
-    let r = query(mut c, "SELECT ts, keys FROM commits WHERE dep = $$1 AND ts > $$2 ORDER BY ts", [int(dep), int(after)])?
-    let out: Vec<(u64, Vec<u8>)> = []
-    for i in 0..r.rows.len() { out.push((num(r, i, 0), bytes_of(r, i, 1))) }
-    out
-}
-
 pub fn committed(mut c: Db, dep: u64, token: [u8; 16]) -> Option<u64> needs { Io } fails { blod.StoreError } {
     let r = query(mut c, "SELECT ts FROM commits WHERE dep = $$1 AND token = $$2", [int(dep), pg.Uuid.from_bytes(token).to_param()])?
     if r.rows.len() == 0 { .None } else { .Some(num(r, 0, 0)) }

@@ -65,7 +65,7 @@ priv fn serve(move config: Config) needs { blod.exec.Env, std.sys.Stdio, std.tas
     let waker = blod.net.waker(mut poll)?
     let hub = Hub {
         jobs: std.sync.Channel.unbounded<Job>(), actions: std.sync.Channel.unbounded<Job>(), outs: std.sync.Channel.unbounded<blod.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), waker, config
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), waker, config, node: blod.store.Node.new()
     }
     let arrived = std.sync.Channel.unbounded<blod.net.In>()
     std.sys.Stdio.eprintln("blod: listening on ${hub.config.port} and ${hub.config.site_port}")
@@ -103,7 +103,7 @@ priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) {
 }
 
 priv fn connect_or_say(hub: Hub) -> Option<blod.store.Db> needs { blod.store.Io, std.sys.Stdio } {
-    try { .Some(blod.store.connect(hub.config.db)?) } catch { e => {
+    try { .Some(hub.node.connect(hub.config.db)?) } catch { e => {
         std.sys.Stdio.eprintln("blod: ${e.why}")
         .None
     } }
@@ -149,14 +149,16 @@ priv fn tail(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
     let .Some(c) = connect_or_say(hub) else { return }
     let seen: Map<u64, u64> = Map.new()
     while !hub.jobs.is_closed() {
-        std.sys.Clock.sleep(std.time.millis(10))
+        hub.node.wait_for_commit(10)
         let live = hub.slots.with({ mut slots => live_sessions(slots) })
+        let deps: Set<u64> = Set.new()
+        for s in live { let _ = deps.insert(s.1) }
+        let newest: Map<u64, u64> = Map.new()
+        let failed: Option<StoreError> = try { for n in blod.store.follow(mut c, deps.items_view())? { newest.insert(n.0, n.1) }; .None } catch { e => .Some(e) }
+        if failed is .Some(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }
         for s in live {
             let (conn, dep) = s
-            let last = try { blod.store.latest(mut c, dep)?.0 } catch { e => {
-                std.sys.Stdio.eprintln("blod: ${e.why}")
-                0
-            } }
+            let last = newest.get_cloned(dep) ?? 0
             if last > 0 && (seen.get_cloned(conn) ?? 0) != last {
                 seen.insert(conn, last)
                 hub.deliver(conn, .Advance)
