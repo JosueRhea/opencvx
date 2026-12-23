@@ -138,6 +138,8 @@ export const scenarios = {
     await follow(t, "/api/stream_udf_execution?", from, ends("ops:later", 2));
     t.rec("bad arguments", (await run("action", "ops:act", {})).status);
     for (const [m, p] of [["GET", "/ops/page"], ["GET", "/ops/page?status=503"], ["GET", "/ops/page?fail=1"], ["POST", "/ops/under/x"], ["GET", "/nothing-of-ops"]]) t.rec(`${m} ${p}`, (await fetch(t.target.siteUrl + p, { method: m })).status);
+    // The end of a request may be written down a moment after its answer.
+    await sleep(100);
     await run("query", "ops:many", { n: 1 });
     const { entries } = await follow(t, "/api/stream_function_logs?", from, ends("ops:many"), CLI);
     const n = namer();
@@ -274,6 +276,7 @@ export const scenarios = {
     const by = async (q) => (await get(`subscription_invalidations_top_k?window=${w()}&k=25${q}`));
     await until(async () => (await by("&path=ops:write&udfType=Mutation")).length);
     await t.try("by table", async () => (await by("&path=ops:write&udfType=Mutation")).map(([n, ps]) => [n, ps.reduce((a, [, v]) => a + (v ?? 0), 0)]));
+    await until(async () => (await by("")).some(([n]) => n.includes("opsRows")));
     await t.try("by mutation", async () => (await by("")).map(([n]) => n).filter((n) => n.includes("opsRows")));
     await t.try("rate", async () => (await get(`udf_rate?window=${w()}&metric=subscriptionInvalidations&path=ops:write&udfType=Mutation`)).reduce((a, [, v]) => a + (v ?? 0), 0) > 0);
     await run("query", "ops:many", { n: 1 });

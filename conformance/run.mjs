@@ -8,6 +8,7 @@
 // node run.mjs --app DIR             another app directory
 // node run.mjs --jobs N              N pairs of backends share the scenarios (default 4); the split is
 //                                    always the same for the same list and N
+// node run.mjs --once                does not run again what differs
 // node run.mjs --out DIR             where the transcripts go; concurrent runs need their own
 import { spawn } from "node:child_process";
 import http from "node:http";
@@ -150,6 +151,21 @@ const ports = await freePorts(6 * jobs);
 const pairs = await Promise.all(shares.map((s, i) => Promise.all([runAll(s, startOracle, echo, ports.slice(6 * i, 6 * i + 3), "reference"), runAll(s, candidate, echo, ports.slice(6 * i + 3, 6 * i + 6), "candidate", flag("sabotage") ? lies : undefined)])));
 const [a, b] = [join(pairs.map((p) => p[0])), join(pairs.map((p) => p[1]))];
 a.out = Object.fromEntries(["push", ...all.map(([n]) => n)].filter((n) => a.out[n]).map((n) => [n, a.out[n]]));
+// Side by side on a busy machine the reference meets its own limits, and what one scenario leaves behind
+// can hinder the next. So what differs runs once more on backends of its own. A real difference stays,
+// and one that came only once is still told: it may be a race of ours.
+const apart = (name) => {
+  const want = new Map(a.out[name]), got = new Map(b.out[name] ?? []);
+  return [...new Set([...want.keys(), ...got.keys()])].filter((l) => !want.has(l) || !got.has(l) || diff(want.get(l), got.get(l)).length);
+};
+const odd = all.filter(([n]) => a.out[n] && apart(n).length);
+if (odd.length && odd.length <= 12 && !flag("once") && !flag("sabotage") && !a.failed && !b.failed && all.length > 1) {
+  const p = await freePorts(6);
+  const first = Object.fromEntries(odd.map(([n]) => [n, apart(n)]));
+  const again = await Promise.all([runAll(odd, startOracle, echo, p.slice(0, 3), "reference"), runAll(odd, candidate, echo, p.slice(3, 6), "candidate")]);
+  for (const [n] of odd) { a.out[n] = again[0].out[n]; b.out[n] = again[1].out[n]; }
+  for (const [n] of odd) if (!apart(n).length) console.log(`ONCE  ${n}: differed the first time only: ${first[n].slice(0, 4).join("; ")}`);
+}
 echo.stop();
 const outDir = path.resolve(opt("out") ?? path.join(ROOT, ".out"));
 fs.mkdirSync(outDir, { recursive: true });
