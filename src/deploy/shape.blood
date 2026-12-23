@@ -9,7 +9,7 @@ const MAX_KINDS: u64 = 16
 const MAX_NAMED_FIELDS: u64 = 64
 
 /// Everything seen in one place.
-priv struct Shape {
+struct Shape {
     /// The simple types seen: `null`, `bigint`, `boolean` and `bytes`.
     simple: Vec<str> = []
     normal_float: bool = false
@@ -32,9 +32,9 @@ priv struct Shape {
     values: Vec<Shape> = []
 }
 
-priv struct ShapeField { name: str, seen: u64, shape: Shape }
+struct ShapeField { name: str, seen: u64, shape: Shape }
 
-priv fn Shape.simple_type(mut s: Shape, kind: str) { if !has_str(s.simple, kind) { s.simple.push(kind.clone()) } }
+fn Shape.simple_type(mut s: Shape, kind: str) { if !has_str(s.simple, kind) { s.simple.push(kind.clone()) } }
 
 /// The shape in `list`, which has none before something was put there.
 priv fn put_into(mut list: Vec<Shape>, v: blod.Val) {
@@ -43,7 +43,7 @@ priv fn put_into(mut list: Vec<Shape>, v: blod.Val) {
 }
 
 /// Adds a value.
-priv fn Shape.add(mut s: Shape, v: blod.Val) {
+fn Shape.add(mut s: Shape, v: blod.Val) {
     match v {
         .Null => s.simple_type("null")
         .Bool(_) => s.simple_type("boolean")
@@ -73,20 +73,20 @@ priv fn Shape.add(mut s: Shape, v: blod.Val) {
     }
 }
 
-priv fn Shape.add_text(mut s: Shape, text: str) {
+fn Shape.add_text(mut s: Shape, text: str) {
     let id = blod.DocId.decode(text)
     if id is .Some(id) { if !s.ids.contains(id.table) && s.ids.len() <= MAX_KINDS { s.ids.push(id.table) } }
     else if is_identifier(text) { if s.words.len() <= MAX_KINDS && !has_str(s.words, text) { s.words.push(text.clone()) } }
     else { s.prose = true }
 }
 
-priv fn Shape.add_entry(mut s: Shape, key: str, v: blod.Val) {
+fn Shape.add_entry(mut s: Shape, key: str, v: blod.Val) {
     put_into(mut s.keys, .Str(key.clone()))
     put_into(mut s.values, v)
 }
 
 /// From now on objects here are dictionaries, and so are those that were seen before.
-priv fn Shape.make_record(mut s: Shape) {
+fn Shape.make_record(mut s: Shape) {
     if s.record { return }
     s.record = true
     for f in s.fields {
@@ -105,7 +105,7 @@ priv fn merge_into(mut list: Vec<Shape>, more: [Shape]) {
     }
 }
 
-priv fn Shape.merge(mut s: Shape, o: Shape) {
+fn Shape.merge(mut s: Shape, o: Shape) {
     for x in o.simple { s.simple_type(x) }
     if o.normal_float { s.normal_float = true }
     if o.special_float { s.special_float = true }
@@ -135,7 +135,7 @@ priv fn Shape.merge(mut s: Shape, o: Shape) {
 }
 
 /// Whether the strings here are too different to be told apart.
-priv fn Shape.any_text(s: Shape) -> bool {
+fn Shape.any_text(s: Shape) -> bool {
     let others = s.simple.len() + (if s.normal_float { 1u64 } else { 0 }) + (if s.special_float { 1 } else { 0 }) + (if s.arrays { 1 } else { 0 }) + (if s.record || s.objects > 0 { 1 } else { 0 })
     s.prose || s.words.len() + s.ids.len() + others > MAX_KINDS
 }
@@ -143,7 +143,7 @@ priv fn Shape.any_text(s: Shape) -> bool {
 priv fn typed(kind: str) -> blod.Val { jo([("type", js(kind))]) }
 
 /// The shape as the dashboard reads it.
-priv fn Shape.show(s: Shape, component: blod.store.Component) -> blod.Val {
+fn Shape.show(s: Shape, component: blod.store.Component) -> blod.Val {
     let kinds: Vec<blod.Val> = []
     let text = s.words.len() > 0 || s.any_text()
     if !s.any_text() {
@@ -176,7 +176,7 @@ priv fn Shape.show(s: Shape, component: blod.store.Component) -> blod.Val {
 priv fn shown(list: [Shape], component: blod.store.Component) -> blod.Val { if list.len() == 0 { jo([("type", js("Never"))]) } else { list[0].show(component) } }
 
 /// The narrowest validator that accepts everything seen here.
-priv fn Shape.validator(s: Shape, component: blod.store.Component) -> blod.Val {
+fn Shape.validator(s: Shape, component: blod.store.Component) -> blod.Val {
     let all: Vec<blod.Val> = []
     for x in s.simple { all.push(typed(x)) }
     if s.normal_float || s.special_float { all.push(typed("number")) }

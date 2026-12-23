@@ -41,7 +41,7 @@ priv fn write_docs(mut c: Db, dep: u64, from: u64, to: u64, add: u64) needs { Io
 priv fn tally(mut c: Db, sql: str) -> u64 needs { Io } fails { blod.StoreError } { num(query(mut c, "SELECT count(*) FROM $sql", [])?, 0, 0) }
 
 @derive(Copy)
-priv enum Case { Drops, Floor, Sizes, Bundles, Reads, Stuck, Tick }
+priv enum Case { Once, Checks, Drops, Floor, Sizes, Bundles, Reads, Stuck, Tick }
 
 /// Runs a check with a fresh database and a deployment in it, and cleans up when it succeeds.
 priv fn in_rig(what: Case) needs { Io, std.sys.Fs, std.test.Asserts } fails { blod.StoreError } {
@@ -50,6 +50,8 @@ priv fn in_rig(what: Case) needs { Io, std.sys.Fs, std.test.Asserts } fails { bl
     let r: Result<(), blod.StoreError> = try {
         let d = create_deployment(mut c, "d", [1], first_meta())?
         .Ok(match what {
+            .Once => check_once(mut c, d.id)?
+            .Checks => check_checks(mut c, d.id)?
             .Drops => check_drops(mut c, d.id)?
             .Floor => check_floor(mut c, d.id, url)?
             .Sizes => check_sizes(mut c, d.id)?
@@ -151,6 +153,65 @@ priv fn check_drops(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { 
     assert tally(mut c, "idx WHERE tbl = 16")? == 0
     assert table_sizes(mut c, dep)?.len() == 0
     assert tally(mut c, "docs WHERE tbl = 3")? == 0
+}
+
+priv fn put_once(mut c: Db, dep: u64, i: u64) needs { Io } fails { blod.StoreError } {
+    let begin = latest(mut c, dep)?.0
+    let meta = current(mut c, dep)?
+    try { let _ = put_all(mut c, meta, begin, [], [blod.DocWrite { tablet: ONCE_TABLET, id: doc_id(i), old: .None, new: .Some(a_doc(i, 0, i)) }])? } catch { blod.Conflict { .. } => (), _ => ? }
+}
+
+priv fn check_once(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+    for i in 0..5 { put_once(mut c, dep, i)? }
+    let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
+    assert tally(mut c, "docs WHERE tbl = 3 AND ts > 9000000000000000000")? == 1
+    assert tally(mut c, "docs WHERE tbl = 2")? == 6
+    // Fifteen days go by for all but the first two, and more than a page of others comes along.
+    let _ = query(mut c, "UPDATE docs SET ts = ts - 1296000000000000 WHERE tbl = 2 AND ts > 0 AND ts > (SELECT min(ts) FROM docs WHERE tbl = 2 AND ts > (SELECT min(ts) FROM docs WHERE tbl = 2 AND ts > 0))", [])?
+    let _ = query(mut c, "UPDATE idx SET ts = docs.ts FROM docs WHERE ix = 2 AND docs.tbl = 2 AND docs.id = idx.key", [])?
+    let _ = query(mut c, "INSERT INTO docs SELECT $$1, 2, sha256(n::text::bytea), 5, '{}' FROM generate_series(1, 2500) n", [int(dep)])?
+    let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
+    assert tally(mut c, "docs WHERE tbl = 2")? == 2506
+    let _ = query(mut c, "UPDATE docs SET ts = 9000000000000000001 WHERE tbl = 3", [])?
+    for _i in 0..5 { let _ = tick(mut c)? }
+    assert tally(mut c, "docs WHERE tbl = 2 AND ts > 0")? == 2
+    assert tally(mut c, "idx WHERE ix = 2")? == 2
+    assert tally(mut c, "docs WHERE tbl = 3 AND ts > 9000000000000086400 AND body = '{\"kind\":\"once\"}'")? == 1
+    // With the last answer, the chore goes too.
+    let _ = query(mut c, "DELETE FROM docs WHERE tbl = 2 AND ts > 0", [])?
+    let _ = query(mut c, "UPDATE docs SET ts = 9000000000000000001 WHERE tbl = 3", [])?
+    let _ = tick(mut c)?
+    assert tally(mut c, "docs WHERE tbl = 3")? == 0
+}
+
+test "answers of mutations are forgotten after two weeks" {
+    provide { std.sys.Host } { in_rig(.Once)? }
+}
+
+const ON_TRIAL: str = "{\"next\":{\"ix\":30,\"tablet\":30,\"number\":10030},\"env\":{},\"components\":{\"\":{\"bundle\":\"\",\"tables\":{\"t\":{\"tablet\":16,\"number\":10001,\"trials\":[{\"run\":\"r1\",\"doc\":{},\"staged\":true}],\"indexes\":{}}}}}}"
+
+priv fn check_checks(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+    let _ = push_meta(mut c, dep, meta_text(""))?
+    assert unchecked(mut c, dep)?.len() == 0
+    let _ = push_meta(mut c, dep, ON_TRIAL)?
+    assert unchecked(mut c, dep)? == ["r1"]
+    assert tick(mut c)? == [dep]
+    // It keeps no old version alive, and lasts until somebody says it is done.
+    let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
+    assert floor(mut c, dep)? == latest(mut c, dep)?.0
+    let _ = tick(mut c)?
+    checked(mut c, dep, "r1")?
+    let _ = push_meta(mut c, dep, ON_TRIAL)?
+    assert tick(mut c)?.len() == 0
+    let _ = push_meta(mut c, dep, meta_text(""))?
+    let _ = push_meta(mut c, dep, ON_TRIAL)?
+    assert unchecked(mut c, dep)? == ["r1"]
+    let _ = push_meta(mut c, dep, meta_text(""))?
+    assert unchecked(mut c, dep)?.len() == 0
+}
+
+test "documents are checked as long as a validator is on trial" {
+    provide { std.sys.Host } { in_rig(.Checks)? }
 }
 
 test "what a push drops is deleted once nobody can read it" {

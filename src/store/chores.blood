@@ -4,7 +4,8 @@
 /// twice and at once.
 ///
 /// All of it lives in `docs`, in tablets that no metadata can hand out:
-///   tablet 2  one row, whose body is the floor: the oldest snapshot that can still be read
+///   tablet 2  one row, whose body is the floor: the oldest snapshot that can still be read. The other
+///             rows are the answers of mutations that happen once (see `blod.sync.recall`)
 ///   tablet 3  chores: `ts` is the snapshot they are about, `body` is JSON (see `Chore`)
 ///   tablet 4  one row per table, whose body is its document count and its size: `12 3456`
 namespace blod.store
@@ -26,10 +27,16 @@ const BUNDLE_NS: u64 = 86_400_000_000_000
 /// The `ts` of chores that hold no snapshot.
 const NO_SNAPSHOT: u64 = 9_000_000_000_000_000_000
 
+/// How long a client may take to ask again what its mutation did, and how often a deployment looks
+/// for answers that are older. That chore's `ts` is `NO_SNAPSHOT` plus the second when it is due.
+const ONCE_S: u64 = 1_209_600
+const ONCE_PAUSE_S: u64 = 86_400
+const ONCE_ROWS: u64 = 1000
+
 /// The `ts` of chores that check documents. They hold no snapshot either, but are more urgent.
 const CHECKS: u64 = NO_SNAPSHOT - 1
 
-/// `kind` is `fill`, `check`, `drop_index`, `drop_table`, `drop_ids`, `bundle` or `pin`; `key` names
+/// `kind` is `fill`, `check`, `drop_index`, `drop_table`, `drop_ids`, `bundle`, `once` or `pin`; `key` names
 /// its object. The store does all of them but `check`, for which it lacks the validators: see `tick`.
 priv struct Chore {
     id: Vec<u8>
@@ -223,7 +230,7 @@ pub fn put_bundle(mut c: Db, dep: u64, hash: [u8], pack: [u8]) needs { Io } fail
 pub fn tick(mut c: Db) -> Vec<u64> needs { Io } fails { blod.StoreError } {
     let stop = std.sys.Clock.now() + TICK_NS
     let trouble: Option<blod.StoreError> = .None
-    let r = query(mut c, "SELECT d.id, coalesce((SELECT min(ts) FROM commits WHERE dep = d.id), $$4::bigint) < (extract(epoch FROM clock_timestamp()) * 1000000000)::bigint - $$3::bigint OR EXISTS (SELECT 1 FROM docs WHERE dep = d.id AND tbl = 3) FROM (SELECT id FROM deployments WHERE id > $$1 ORDER BY id LIMIT $$2) d ORDER BY d.id", [int(c.round), int(TICK_DEPLOYMENTS), int(WINDOW_NS), int(NO_SNAPSHOT)])?
+    let r = query(mut c, "SELECT d.id, coalesce((SELECT min(ts) FROM commits WHERE dep = d.id), $$4::bigint) < (extract(epoch FROM clock_timestamp()) * 1000000000)::bigint - $$3::bigint OR EXISTS (SELECT 1 FROM docs WHERE dep = d.id AND tbl = 3 AND ts <= $$4::bigint + extract(epoch FROM clock_timestamp())::bigint) FROM (SELECT id FROM deployments WHERE id > $$1 ORDER BY id LIMIT $$2) d ORDER BY d.id", [int(c.round), int(TICK_DEPLOYMENTS), int(WINDOW_NS), int(NO_SNAPSHOT)])?
     c.round = if r.rows.len() < TICK_DEPLOYMENTS { 0 } else { num(r, r.rows.len() - 1, 0) }
     for i in 0..r.rows.len() {
         if cell(r, i, 1) != "t" { continue }
@@ -327,6 +334,7 @@ priv fn sweep(mut c: Db, dep: u64, low: u64) -> bool needs { Io } fails { blod.S
     if r.rows.len() == 0 { return false }
     let keys = Touched.new()
     let docs = Touched.new()
+    let once = false
     for e in log_rows(r) {
         let at = 0u64
         while at + 8 <= e.keys.len() {
@@ -335,6 +343,7 @@ priv fn sweep(mut c: Db, dep: u64, low: u64) -> bool needs { Io } fails { blod.S
             if at + 8 + n > e.keys.len() { break }
             let key = e.keys.view_of()[at + 8..at + 8 + n]
             keys.add(ix, stored_key(key), e.ts)
+            if ix == IX_ONCE { once = true }
             if ix == IX_META { docs.add(META_TABLET, meta_id().raw[0..16].to_vec(), e.ts) }
             // `id_key`: the tablet, a tag, the ID as text, a zero.
             if ix == IX_BY_ID && n > 6 {
@@ -347,6 +356,10 @@ priv fn sweep(mut c: Db, dep: u64, low: u64) -> bool needs { Io } fails { blod.S
     // Repeating any of these is harmless, and the log goes last.
     let _ = query(mut c, "DELETE FROM idx i USING unnest($$2::int[], $$3::bytea[], $$4::bigint[]) AS u(x, k, s), $NEWEST_KEY WHERE i.dep = $$1 AND i.ix = u.x AND i.key = u.k AND i.ts <= n.ts AND (i.ts < n.ts OR n.gone)", keys.params(dep))?
     let _ = query(mut c, "DELETE FROM docs i USING unnest($$2::int[], $$3::bytea[], $$4::bigint[]) AS u(x, k, s), $NEWEST_DOC WHERE i.dep = $$1 AND i.tbl = u.x AND i.id = u.k AND i.ts <= n.ts AND (i.ts < n.ts OR n.gone)", docs.params(dep))?
+    if once {
+        let id = bytea(chore_id("once", ""))
+        let _ = query(mut c, "INSERT INTO docs SELECT $$1, 3, $$2, $$3::bigint + extract(epoch FROM clock_timestamp())::bigint, '{\"kind\":\"once\"}' WHERE NOT EXISTS (SELECT 1 FROM docs WHERE dep = $$1 AND tbl = 3 AND id = $$2) ON CONFLICT DO NOTHING", [int(dep), id, int(NO_SNAPSHOT + ONCE_PAUSE_S)])?
+    }
     let _ = query(mut c, "DELETE FROM commits WHERE dep = $$1 AND ts <= $$2", [int(dep), int(through)])?
     true
 }
@@ -374,6 +387,7 @@ priv fn do_chore(mut c: Db, dep: u64, mut x: Chore, low: u64, now_ms: u64) -> bo
             if !c.checks.contains(dep) { c.checks.push(dep) }
             true
         }
+        "once" => if x.at > NO_SNAPSHOT + now_ms / 1000 { true } else { forget_once(mut c, dep, mut x, now_ms / 1000)? }
         "pin" => {
             if num_of(x.body, "until") < now_ms { end_chore(mut c, dep, x)? }
             true
@@ -414,6 +428,19 @@ priv fn drop_index(mut c: Db, dep: u64, mut x: Chore, ix: u64, lo: [u8], hi: [u8
 priv fn drop_bundle(mut c: Db, dep: u64, x: Chore) needs { Io } fails { blod.StoreError } {
     let hash = text_of(x.body, "hash")
     let _ = locked(mut c, dep, "WITH e AS (DELETE FROM docs WHERE dep = $$1 AND tbl = 3 AND id = $$3 AND ts = $$4) DELETE FROM bundles WHERE dep = $$1 AND hash = $$2 AND NOT EXISTS (SELECT 1 FROM docs WHERE dep = $$1 AND tbl = 3 AND id = $$3 AND ts <> $$4) AND position($$5 IN (SELECT body FROM docs WHERE dep = $$1 AND tbl = 1 ORDER BY id, ts DESC LIMIT 1)) = 0", [int(dep), bytea(pg.decode_bytea_hex("\\x$hash") ?? []), bytea(x.id), int(x.at), pg.Param.text(hash)])?
+}
+
+/// Deletes the next few answers that nobody will ask for any more. At the end of a round it sets the
+/// time of the next one, or ends the chore when no answers are left: the next one brings it back.
+priv fn forget_once(mut c: Db, dep: u64, mut x: Chore, now_s: u64) -> bool needs { Io } fails { blod.StoreError } {
+    let from = cursor_of(x)
+    // The floor has the first place in this tablet.
+    if from.len() == 0 { from = [0u8; 16].to_vec() }
+    let r = query(mut c, "WITH g AS (SELECT id, ts FROM docs WHERE dep = $$1 AND tbl = 2 AND id > $$2 ORDER BY id, ts LIMIT $$3), o AS (SELECT id, ts FROM g WHERE ts < $$4), i AS (DELETE FROM idx USING o WHERE idx.dep = $$1 AND idx.ix = 2 AND idx.key = o.id AND idx.ts = o.ts), d AS (DELETE FROM docs USING o WHERE docs.dep = $$1 AND docs.tbl = 2 AND docs.id = o.id AND docs.ts = o.ts) SELECT id FROM g ORDER BY id DESC LIMIT 1", [int(dep), bytea(from), int(ONCE_ROWS), int(now_s.saturating_sub(ONCE_S) * 1_000_000_000)])?
+    if r.rows.len() > 0 { move_on(mut c, dep, mut x, bytes_of(r, 0, 0))?; return false }
+    let _ = query(mut c, "DELETE FROM docs WHERE dep = $$1 AND tbl = 3 AND id = $$2 AND NOT EXISTS (SELECT 1 FROM docs WHERE dep = $$1 AND tbl = 2 AND id > $$3)", [int(dep), bytea(x.id), bytea([0u8; 16])])?
+    let _ = query(mut c, "UPDATE docs SET ts = $$4, body = '{\"kind\":\"once\"}' WHERE dep = $$1 AND tbl = 3 AND id = $$2 AND ts = $$3", [int(dep), bytea(x.id), int(x.at), int(NO_SNAPSHOT + now_s + ONCE_PAUSE_S)])?
+    true
 }
 
 priv fn cursor_of(x: Chore) -> Vec<u8> { pg.decode_bytea_hex("\\x${text_of(x.body, "cursor")}") ?? [] }
