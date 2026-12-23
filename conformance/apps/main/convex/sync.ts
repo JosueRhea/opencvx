@@ -54,3 +54,12 @@ export const waitThenAdd = action({
     return item;
   },
 });
+// One document per box, changed in place: what conformance/lib/sync-load.mjs measures with.
+export const poke = mutation({
+  args: { box: v.string(), item: v.any() },
+  handler: async (ctx, { box, item }) => {
+    const d = await ctx.db.query("syncItems").withIndex("by_box", (q) => q.eq("box", box)).first();
+    if (d) await ctx.db.patch(d._id, { item });
+    else await ctx.db.insert("syncItems", { box, item });
+  },
+});
