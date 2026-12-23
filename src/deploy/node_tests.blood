@@ -26,3 +26,13 @@ test "packages are found again by their name" {
     assert match blod.DocId.decode(id) { .Some(d) => d.table == PACKAGES_NUMBER && d.raw.to_vec() == raw, .None => false }
     assert packages_id([]) is .Null
 }
+
+test "code packages are named after pushes, not after what is in them" {
+    let comp = jo([("id", js("c")), ("bundle", js("same")), ("modules", strs(["a.js", "b.js"])), ("packages", jo([("b.js", js("first"))])), ("package", js("second"))])
+    let later = comp.clone()
+    later.set("package", .Some(js("third")))
+    let (was, now) = (module_list(comp).json(), module_list(later).json())
+    assert was.contains(package_id("c", "second")) && was.contains(package_id("c", "first"))
+    // The bundle is the same again, the push is not. What did not change stays where it was.
+    assert now.contains(package_id("c", "third")) && now.contains(package_id("c", "first")) && !now.contains(package_id("c", "second"))
+}

@@ -221,10 +221,10 @@ priv fn module_list(comp: blod.Val) -> blod.Val {
                 functions.push(jo_some([("name", js("${text(at(r, ["route"]), "method")} ${text(at(r, ["route"]), "path")}")), ("lineno", line_of(r)), ("udfType", js("HttpAction")), ("visibility", jo([("kind", js("public"))]))]))
             }
         }
-        let bundle = if is_set(at(comp, ["packages"]), m) { text(at(comp, ["packages"]), m) } else { text(comp, "bundle") }
+        let package = if is_set(at(comp, ["packages"]), m) { text(at(comp, ["packages"]), m) } else { package_of(comp) }
         // Those for Node.js are a package of their own.
-        if has_str(in_node, m) { bundle = "node $bundle" }
-        let entry = jo([("functions", .List(functions)), ("sourcePackageId", js(package_id(text(comp, "id"), bundle)))])
+        if has_str(in_node, m) { package = "node $package" }
+        let entry = jo([("functions", .List(functions)), ("sourcePackageId", js(package_id(text(comp, "id"), package)))])
         if m == "crons.js" {
             let specs: Vec<blod.Val> = []
             for x in items(comp, "crons") { specs.push(.List([at(x, ["identifier"]), shown_cron(at(x, ["spec"]))])) }
@@ -235,9 +235,12 @@ priv fn module_list(comp: blod.Val) -> blod.Val {
     .List(out)
 }
 
+/// What the push that brought the current bundle called its package.
+priv fn package_of(comp: blod.Val) -> str { if is_set(comp, "package") { text(comp, "package") } else { text(comp, "bundle") } }
+
 /// The ID of a code package. Every component has its own, even of equal code.
-priv fn package_id(component: str, bundle: str) -> str {
-    let digest = std.crypto.sha256("package:$component:$bundle")
+priv fn package_id(component: str, package: str) -> str {
+    let digest = std.crypto.sha256("package:$component:$package")
     let raw = [0u8; 16]
     for i in 0..16 { raw[i] = digest[i] }
     blod.DocId { table: PACKAGES_NUMBER, raw }.encode()

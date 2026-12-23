@@ -96,6 +96,7 @@ export const scenarios = {
       await t.try(`${what} with a wrong token`, () => post(what, {}, { [token]: "nonsense" }));
       await t.try(`${what} with a changed token`, () => post(what, {}, { [token]: borrowed[token].slice(0, -3) + (borrowed[token].endsWith("aaa") ? "bbb" : "aaa") }));
       await t.try(`${what} GET`, () => send(t, "GET", `/api/actions/${what}`, undefined, borrowed));
+      await t.try(`${what} GET without a token`, () => send(t, "GET", `/api/actions/${what}`, undefined, bare));
       await each(what, { "with nothing": {}, "with no JSON": "{", "with a list": [], "with no body": undefined });
     }
     const read = { path: "nodeFar:read", args: [{ name: "x" }] };
@@ -213,6 +214,18 @@ export const scenarios = {
     await t.cli("run a reexport", ["run", "nodeTmp:give", '{"v":1}']);
     fs.rmSync(convex("nodeTmp.ts"));
     await t.cli("restore the app", deploy);
+    // Modules that are as they were at first came with the push that brought them back.
+    const packageOf = async (path) => (await system(t, "_system/frontend/modules:list")).body.value.find(([p]) => p === path)?.[1].sourcePackageId;
+    const lib = fs.readFileSync(convex("nodeLib/helper.ts"), "utf8");
+    await t.try("package at first", () => packageOf("nodeLib/helper.js"));
+    t.write(convex("nodeLib/helper.ts"), `${lib}\nexport const more = 1;\n`);
+    await t.cli("a changed module", deploy);
+    await t.try("package after a change", () => packageOf("nodeLib/helper.js"));
+    t.write(convex("nodeLib/helper.ts"), lib);
+    await t.cli("the module as it was", deploy);
+    await t.try("package after the change is undone", () => packageOf("nodeLib/helper.js"));
+    await t.cli("the same again", deploy);
+    await t.try("package after nothing changed", () => packageOf("nodeLib/helper.js"));
   },
   async nodeLimits(t) {
     for (const n of [5 << 20, (5 << 20) + 3000000, 15 << 20]) await t.try(`arguments of ${n}`, () => run(t, "nodeActs:size", { v: "x".repeat(n) }));

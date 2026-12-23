@@ -492,6 +492,8 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
             let kept = runs_in(next)
             for r in runs_in(old) { if !has_str(kept, r) { more.push(no_run(r)) } }
             next.set("packages", .Some(kept_packages(mut c, dep, old, text(next, "bundle"))?))
+            // Named after the push and not after its contents: who goes back to earlier code gets a new package.
+            next.set("package", .Some(js(if text(old, "bundle") == text(next, "bundle") { package_of(old) } else { random_id(PACKAGES_NUMBER)? })))
             diffs.set(n.path, .Some(component_diff(old, next, finished_diff(old, schema))))
             components.set(n.path, .Some(next))
         }
@@ -571,7 +573,7 @@ priv fn run_in_node(mut app: blod.Val, node: blod.Val, paths: [str]) {
 }
 
 /// The dashboard shows which push a module came with. A module that did not change stays with the
-/// bundle it had: `{path: bundle}` for those that are older than `bundle`.
+/// package it had: `{path: package}` for those that are older than `bundle`.
 priv fn kept_packages(mut c: blod.store.Db, dep: u64, old: blod.Val, bundle: str) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
     let had = text(old, "bundle")
     let packages: blod.Val = if at(old, ["packages"]) is .Obj(_) { at(old, ["packages"]) } else { blod.Val.empty_obj() }
@@ -582,7 +584,7 @@ priv fn kept_packages(mut c: blod.store.Db, dep: u64, old: blod.Val, bundle: str
     for m in after {
         let i = before.find_index({ x => x.path == m.path }) ?? continue
         if before[i].source != m.source || before[i].map != m.map || before[i].environment != m.environment { continue }
-        out.set(m.path, .Some(if is_set(packages, m.path) { at(packages, [m.path.clone()]) } else { js(had) }))
+        out.set(m.path, .Some(if is_set(packages, m.path) { at(packages, [m.path.clone()]) } else { js(package_of(old)) }))
     }
     out
 }

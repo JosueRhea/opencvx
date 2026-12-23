@@ -23,6 +23,11 @@ priv fn asking(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut
 /// Answers one of these requests. An action that was called comes back here with its outcome in `done`.
 pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, done: Option<blod.Outcome>) -> Option<blod.http.Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let a = asking(hub, mut k, mut c, mut f, r)?
+    if r.method != "POST" {
+        let refused = blod.http.empty(405)
+        refused.head.add("allow", "POST")
+        return .Some(refused)
+    }
     let call = a.who.call
     let what: str = r.path()["/api/actions/".len()..].clone()
     let text: str = match what {
