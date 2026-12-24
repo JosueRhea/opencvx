@@ -33,18 +33,20 @@ CMD ["/sbin/init"]
 try {
   docker(["build", "-q", "-t", machine, base]);
   docker(["run", "-d", "--name", machine, "--privileged", "--cgroupns=private", "--tmpfs", "/run", "-p", `127.0.0.1:${port}:80`, machine]);
+  docker(["run", "-d", "--name", store, "chrislusf/seaweedfs:4.03", "server", "-s3", "-dir=/data"]);
   sh(`mkdir -p /srv/releases/download/v${first}`);
   docker(["cp", path.join(from, archive), `${machine}:/srv/releases/download/v${first}/`]);
   docker(["cp", path.join(here, "install.sh"), `${machine}:/srv/releases/install.sh`]);
   await until(() => { try { return sh("systemctl is-system-running || true") !== "starting"; } catch { return false; } }, 30000, 200);
-  sh(`cd /srv/releases/download/v${first} && sha256sum *.gz >SHA256SUMS
-    make() { mkdir -p /srv/releases/download/v$1 && cd /srv/releases/download/v$1 && tar -xzf ../v${first}/${archive} && mv opencvx-${first} opencvx-$1 && sed -i 's/${first.replaceAll(".", "\\.")}/'$1/g opencvx-$1/bin/opencvx; }
+  sh(`cd /srv/releases/download/v${first} && sha256sum *.gz >SHA256SUMS`);
+  // Goes on while the first one is installed.
+  const others = later(`make() { mkdir -p /srv/releases/download/v$1 && cd /srv/releases/download/v$1 && tar -xzf ../v${first}/${archive} && mv opencvx-${first} opencvx-$1 && sed -i 's/${first.replaceAll(".", "\\.")}/'$1/g opencvx-$1/bin/opencvx; }
     pack() { cd /srv/releases/download/v$1 && tar -c opencvx-$1 | gzip -1 >opencvx-$1-linux-${arch}.tar.gz && sha256sum *.gz >SHA256SUMS && rm -rf opencvx-$1; }
-    (make ${good}; pack ${good}) & (make ${bad}; printf '#!/bin/sh\\n[ "$1" = version ] && echo ${bad} || { echo broken; exit 1; }\\n' >opencvx-${bad}/bin/opencvx; pack ${bad}) & wait`);
+    make ${good}; pack ${good}; make ${bad}; printf '#!/bin/sh\\n[ "$1" = version ] && echo ${bad} || { echo broken; exit 1; }\\n' >opencvx-${bad}/bin/opencvx; pack ${bad}`);
 
   const refused = await later(`${release} OPENCVX_VERSION=${first} sh /srv/releases/install.sh`);
   check("without a domain it says what is missing", refused[0] === 1 && /say the domain/.test(refused[1]), refused);
-  const damaged = await later(`cp -r /srv/releases /tmp/r; echo x >>/tmp/r/download/v${good}/opencvx-${good}-linux-${arch}.tar.gz
+  const damaged = await later(`d=/tmp/r/download/v${good}; mkdir -p $d; cd $d; cp /srv/releases/download/v${first}/${archive} opencvx-${good}-linux-${arch}.tar.gz; sha256sum *.gz >SHA256SUMS; echo x >>opencvx-${good}-linux-${arch}.tar.gz
     OPENCVX_RELEASES=file:///tmp/r OPENCVX_VERSION=${good} sh /srv/releases/install.sh localhost && exit 0; ls -A /opt/opencvx; rm -r /tmp/r; exit 1`);
   check("a damaged download is refused", damaged[0] === 1 && /wrong checksum/.test(damaged[1]) && !damaged[1].split("\n").includes(good), damaged);
   const [code, said] = await later(`${release} OPENCVX_VERSION=${first} sh /srv/releases/install.sh localhost ada@example.com`);
@@ -57,35 +59,61 @@ try {
   const [, password, dbPort] = /opencvx:(\w+)@127\.0\.0\.1:(\d+)/.exec(sh("cat /etc/opencvx/env"));
   check("only root can read the settings", sh("stat -c %a%U /etc/opencvx/env") === "600root");
   check("systemd understands every line, and limits the memory", sh("systemd-analyze verify /etc/systemd/system/opencvx* 2>&1 | grep opencvx || true") === "" && +sh("systemctl show -P MemoryMax opencvx@1") < 0.4 * 1024 * +sh("awk '/^MemTotal/ { print $2 }' /proc/meminfo"), sh("systemd-analyze verify /etc/systemd/system/opencvx* 2>&1; systemctl show -P MemoryMax opencvx@1"));
-  await walls({ url, key: sh("opencvx deployment create one"), check, closed: [`127.0.0.1/${dbPort}`, "127.0.0.1/80", "169.254.169.254/80"], hidden: ["/etc/opencvx/env", "/etc/machine-id", "/srv/releases/install.sh"], secrets: [password, "127.0.0.1:" + dbPort], strays: () => +sh("pgrep -fc 's[l]eep 98765' || true") });
+  let got;
+  const meanwhile = async () => {
+    // Without DNS here, the last step is done by hand.
+    sh(`runuser -u postgres -- psql -qd opencvx -c "INSERT INTO domains SELECT id, 'api.friend.test', false, 0, 1 FROM deployments"`);
+    const other = (host) => sh(`curl -s -o /dev/null -w '%{http_code}' -H 'Host: ${host}' http://127.0.0.1/instance_name`);
+    check("a domain of somebody's own leads to the deployment", await until(() => other("api.friend.test") === "200", 5000, 200) && other("stranger.test") === "404", other("stranger.test"));
 
-  // Without DNS here, the last step is done by hand.
-  sh(`runuser -u postgres -- psql -qd opencvx -c "INSERT INTO domains SELECT id, 'api.friend.test', false, 0, 1 FROM deployments"`);
-  const other = (host) => sh(`curl -s -o /dev/null -w '%{http_code}' -H 'Host: ${host}' http://127.0.0.1/instance_name`);
-  check("a domain of somebody's own leads to the deployment", await until(() => other("api.friend.test") === "200", 5000, 200) && other("stranger.test") === "404", other("stranger.test"));
-
-  // Whoever gets the alerts: it writes down what arrives.
-  sh(`mkdir -p /srv/phone && cat >/srv/phone/phone.mjs <<'JS'
+    // Whoever gets the alerts: it writes down what arrives.
+    sh(`mkdir -p /srv/phone && cat >/srv/phone/phone.mjs <<'JS'
 import fs from "node:fs";
 import http from "node:http";
 http.createServer((q, r) => { let body = ""; q.on("data", (d) => (body += d)); q.on("end", () => { fs.appendFileSync("/srv/phone/got", JSON.stringify({ url: decodeURIComponent(q.url), title: q.headers["x-title"], body }) + "\\n"); r.end("{}"); }); }).listen(9999);
 JS
-    systemd-run -q --unit phone /opt/opencvx/current/bin/node /srv/phone/phone.mjs`);
-  const got = () => sh("cat /srv/phone/got 2>/dev/null || true").split("\n").filter(Boolean).map((x) => JSON.parse(x));
-  const watched = await later("sh /opt/opencvx/current/share/monitor.sh http://127.0.0.1:9999/topic http://127.0.0.1:9999/beat");
-  check("the monitoring starts, and says so", watched[0] === 0 && got().some((x) => x.title === "opencvx is being watched"), [watched, got()]);
-  check("it listens for nobody else", sh("ss -Hltn | awk '{ print $4 }' | grep -E ':(9090|9093|9100|9187)$' | sort | tr '\\n' ' '") === "127.0.0.1:9090 127.0.0.1:9093 127.0.0.1:9100 127.0.0.1:9187", sh("ss -Hltnp"));
-  const about = (x, status) => x.url.startsWith("/topic?template=yes") && x.body.includes('"NodeDown"') && x.body.includes(`"status":"${status}"`);
-  sh("systemctl start opencvx-backup opencvx-alive; systemctl stop opencvx@2");
-  check("a node that is down is told", await until(() => got().find((x) => about(x, "firing") && x.body.includes("opencvx@2")), 60000, 1000), [got(), sh("curl -s http://127.0.0.1:9090/api/v1/alerts; journalctl -u prometheus-alertmanager -o cat --no-pager | tail -5")]);
-  sh("systemctl start opencvx@2");
-  check("so is that it is over", await until(() => got().find((x) => about(x, "resolved")), 90000, 1000), got());
-  check("the outside gets its sign of life, and the message that waits is put off", got().some((x) => x.url === "/beat") && got().some((x) => x.title === "The server is silent"), got().map((x) => [x.url.slice(0, 20), x.title]));
-  const rules = JSON.parse(sh("curl -s http://127.0.0.1:9090/api/v1/targets")).data.activeTargets.filter((x) => x.health !== "up");
-  // Not how full the disk is: here it is a layer of a container, which the exporter leaves out.
-  const value = (q) => JSON.parse(sh(`curl -s --data-urlencode 'query=${q}' http://127.0.0.1:9090/api/v1/query`)).data.result.length;
-  check("everything is measured", rules.length === 0 && ["opencvx_memory_bytes / opencvx_memory_limit_bytes", "pg_stat_archiver_failed_count", "pg_up == 1", "node_memory_MemAvailable_bytes", "opencvx_backup_finished_seconds"].every((q) => value(q) > 0), [rules, ["opencvx_memory_bytes / opencvx_memory_limit_bytes", "pg_stat_archiver_failed_count", "pg_up == 1", "node_memory_MemAvailable_bytes", "opencvx_backup_finished_seconds"].map((q) => [q, value(q)])]);
+      systemd-run -q --unit phone /opt/opencvx/current/bin/node /srv/phone/phone.mjs`);
+    got = () => sh("cat /srv/phone/got 2>/dev/null || true").split("\n").filter(Boolean).map((x) => JSON.parse(x));
+    const watched = await later("sh /opt/opencvx/current/share/monitor.sh http://127.0.0.1:9999/topic http://127.0.0.1:9999/beat");
+    check("the monitoring starts, and says so", watched[0] === 0 && got().some((x) => x.title === "opencvx is being watched"), [watched, got()]);
+    check("it listens for nobody else", sh("ss -Hltn | awk '{ print $4 }' | grep -E ':(9090|9093|9100|9187)$' | sort | tr '\\n' ' '") === "127.0.0.1:9090 127.0.0.1:9093 127.0.0.1:9100 127.0.0.1:9187", sh("ss -Hltnp"));
+    // The same way for an alert, but nobody waits for intervals that are meant for people.
+    // Nor for the minute after which Prometheus repeats what it could not deliver in its first seconds.
+    sh(`cd /etc/opencvx/monitoring && sed -i 's/_interval: 5s/_interval: 1s/g' prometheus.yml && sed -i 's/group_wait: 10s/group_wait: 1s/; s/group_interval: 1m/group_interval: 2s/' alertmanager.yml && sed -i 's/--web/--rules.alert.resend-delay=2s --web/' prometheus.env
+      [ "$(cat prometheus.yml alertmanager.yml | grep -oE 'interval: 1s|group_wait: 1s|group_interval: 2s' | wc -l)" = 4 ]
+      systemctl restart prometheus-alertmanager prometheus`);
+    // A store elsewhere. What comes back from it is all that a new server would have.
+    const away = `http://${docker(["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", store])}:8333`;
+    await until(() => { try { return sh(`curl -s -m 2 -o /dev/null -w '%{http_code}' -X PUT ${away}/backups`) === "200"; } catch { return false; } }, 60000, 500);
+    sh("systemctl start opencvx-backup opencvx-alive && runuser -u postgres -- psql -qAtc 'SELECT pg_switch_wal()' && sleep 2");
+    check("the log is packed", sh("ls /var/backups/opencvx/wal | grep -vE '[.]gz$' | wc -l") === "0" && +sh("du -sm /var/backups/opencvx/wal | cut -f1") < 16 * +sh("ls /var/backups/opencvx/wal | wc -l"), sh("ls -la /var/backups/opencvx/wal; runuser -u postgres -- psql -xc 'SELECT * FROM pg_stat_archiver'"));
+    const sent = await later(`OFFSITE_KEY=any OFFSITE_SECRET=any sh /opt/opencvx/current/share/offsite.sh ${away} backups`);
+    check("the backups are copied elsewhere, and again by themselves", sent[0] === 0 && sh("systemctl is-active opencvx-offsite.timer") === "active" && sh("stat -c %a%U /etc/opencvx/offsite.env") === "600root" && /^opencvx_offsite_finished_seconds \d+$/.test(sh("cat /var/backups/opencvx/metrics/offsite.prom")), sent);
+    const fetched = await later(`rm -rf /srv/copy; OFFSITE_KEY=any OFFSITE_SECRET=any sh /opt/opencvx/current/share/offsite.sh ${away} backups get /srv/copy; diff -r -x metrics -x 'server-*' /var/backups/opencvx /srv/copy`);
+    check("and come back as they were", fetched[0] === 0, fetched);
+    const mixed = await later(`cp /etc/machine-id /srv/id; cp /etc/opencvx/offsite.env /srv/env; umount /etc/machine-id 2>/dev/null; echo 0123456789abcdef0123456789abcdef >/etc/machine-id; OFFSITE_KEY=any OFFSITE_SECRET=any sh /opt/opencvx/current/share/offsite.sh ${away} backups; code=$?; cat /srv/id >/etc/machine-id; cmp /srv/env /etc/opencvx/offsite.env; exit $code`.replace(/^/, "set +e; "));
+    check("another server may not mix its own into them", mixed[0] === 1 && /something else in it/.test(mixed[1]), mixed);
+    check("the outside gets its sign of life, and the message that waits is put off", await until(() => got().some((x) => x.url === "/beat") && got().some((x) => x.title === "The server is silent"), 15000, 500), got().map((x) => [x.url.slice(0, 20), x.title]));
+    const rules = () => JSON.parse(sh("curl -s http://127.0.0.1:9090/api/v1/targets")).data.activeTargets.filter((x) => x.health !== "up");
+    // Not how full the disk is: here it is a layer of a container, which the exporter leaves out.
+    const value = (q) => JSON.parse(sh(`curl -s --data-urlencode 'query=${q}' http://127.0.0.1:9090/api/v1/query`)).data.result.length;
+    const known = ["opencvx_memory_bytes / opencvx_memory_limit_bytes", "pg_stat_archiver_failed_count", "pg_up == 1", "node_memory_MemAvailable_bytes", "opencvx_backup_finished_seconds"];
+    check("everything is measured", await until(() => rules().length === 0 && known.every((q) => value(q) > 0), 15000, 500), [rules(), known.map((q) => [q, value(q)])]);
+  };
+  await walls({ url, key: sh("opencvx deployment create one"), check, closed: [`127.0.0.1/${dbPort}`, "127.0.0.1/80", "169.254.169.254/80"], hidden: ["/etc/opencvx/env", "/etc/machine-id", "/srv/releases/install.sh"], secrets: [password, "127.0.0.1:" + dbPort], strays: () => +sh("pgrep -fc 's[l]eep 98765' || true"), meanwhile });
 
+  // One node that hangs shows it all: it is told, it is restarted, and it is told that this is over. Nodes that have just
+  // started get a minute before anybody calls them hung.
+  await sleep(Math.max(0, 62000 - 1000 * +sh("echo $(($(awk '{ print int($1) }' /proc/uptime) - $(systemctl show -P ActiveEnterTimestampMonotonic opencvx@2) / 1000000))")));
+  const about = (x, status) => x.url.startsWith("/topic?template=yes") && x.body.includes('"NodeDown"') && x.body.includes(`"status":"${status}"`);
+  const frozen = sh("systemctl show -P MainPID opencvx@2");
+  sh(`kill -STOP ${frozen}; systemctl start opencvx-heal`);
+  check("a node that hangs is restarted", sh("systemctl show -P MainPID opencvx@2") !== frozen);
+  check("a node that is down is told", await until(() => got().find((x) => about(x, "firing") && x.body.includes("opencvx@2")), 60000, 500), [got(), sh("curl -s http://127.0.0.1:9090/api/v1/alerts; journalctl -u prometheus-alertmanager -o cat --no-pager | tail -5")]);
+  check("so is that it is over", await until(() => got().find((x) => about(x, "resolved")), 60000, 500), got());
+
+  const made = await others;
+  if (made[0] !== 0) throw new Error(made[1]);
   let on = true, asked = 0;
   const failed = [];
   const clients = Array.from({ length: 4 }, async () => { while (on) { asked++; try { await call(url, "query", "plain:two", {}, { ms: 20000 }); } catch (e) { failed.push(e.message); } await sleep(25); } });
@@ -99,18 +127,6 @@ JS
   await Promise.all(clients);
   check(`nobody noticed (${asked} queries)`, asked > 100 && failed.length === 0, [failed.length, failed.slice(0, 3)]);
 
-  // A store elsewhere. What comes back from it is all that a new server would have.
-  docker(["run", "-d", "--name", store, "chrislusf/seaweedfs:4.03", "server", "-s3", "-dir=/data"]);
-  const away = `http://${docker(["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", store])}:8333`;
-  await until(() => { try { return sh(`curl -s -m 2 -o /dev/null -w '%{http_code}' -X PUT ${away}/backups`) === "200"; } catch { return false; } }, 60000, 500);
-  sh("systemctl start opencvx-backup && runuser -u postgres -- psql -qAtc 'SELECT pg_switch_wal()' && sleep 2");
-  check("the log is packed", sh("ls /var/backups/opencvx/wal | grep -vE '[.]gz$' | wc -l") === "0" && +sh("du -sm /var/backups/opencvx/wal | cut -f1") < 16 * +sh("ls /var/backups/opencvx/wal | wc -l"), sh("ls -la /var/backups/opencvx/wal; runuser -u postgres -- psql -xc 'SELECT * FROM pg_stat_archiver'"));
-  const sent = await later(`OFFSITE_KEY=any OFFSITE_SECRET=any sh /opt/opencvx/current/share/offsite.sh ${away} backups`);
-  check("the backups are copied elsewhere, and again by themselves", sent[0] === 0 && sh("systemctl is-active opencvx-offsite.timer") === "active" && sh("stat -c %a%U /etc/opencvx/offsite.env") === "600root" && /^opencvx_offsite_finished_seconds \d+$/.test(sh("cat /var/backups/opencvx/metrics/offsite.prom")), sent);
-  const fetched = await later(`rm -rf /srv/copy; OFFSITE_KEY=any OFFSITE_SECRET=any sh /opt/opencvx/current/share/offsite.sh ${away} backups get /srv/copy; diff -r -x metrics -x 'server-*' /var/backups/opencvx /srv/copy`);
-  check("and come back as they were", fetched[0] === 0, fetched);
-  const mixed = await later(`cp /etc/machine-id /srv/id; cp /etc/opencvx/offsite.env /srv/env; umount /etc/machine-id 2>/dev/null; echo 0123456789abcdef0123456789abcdef >/etc/machine-id; OFFSITE_KEY=any OFFSITE_SECRET=any sh /opt/opencvx/current/share/offsite.sh ${away} backups; code=$?; cat /srv/id >/etc/machine-id; cmp /srv/env /etc/opencvx/offsite.env; exit $code`.replace(/^/, "set +e; "));
-  check("another server may not mix its own into them", mixed[0] === 1 && /something else in it/.test(mixed[1]), mixed);
   sh("opencvx deployment create later");
   const restored = await later(`sh /opt/opencvx/current/share/restore.sh /srv/copy`);
   check("a backup comes back", restored[0] === 0 && (await answers()) && sh("opencvx deployment list") === "one", restored);
@@ -121,11 +137,6 @@ JS
   sh("until systemctl is-active -q postgresql@18-opencvx; do sleep 0.2; done; pg_ctlcluster 18 opencvx stop && sleep 3");
   check("Postgres stopped by hand stays stopped", sh("systemctl is-active postgresql@18-opencvx || true") !== "active");
   sh("systemctl start postgresql@18-opencvx");
-  // Nodes that have just started get a minute before anybody calls them hung.
-  await sleep(Math.max(0, 62000 - 1000 * +sh("echo $(($(awk '{ print int($1) }' /proc/uptime) - $(systemctl show -P ActiveEnterTimestampMonotonic opencvx@1) / 1000000))")));
-  const frozen = sh("systemctl show -P MainPID opencvx@1");
-  sh(`kill -STOP ${frozen}; systemctl start opencvx-heal`);
-  check("a node that hangs is restarted", sh("systemctl show -P MainPID opencvx@1") !== frozen);
   docker(["restart", machine]);
   check("after a restart of the machine it is back", await answers());
   const journal = sh("journalctl -u 'opencvx@*' -u opencvx-caddy -u opencvx-heal -o cat --no-pager | grep -iE 'only a guard|turned off|no directory|panic|denied' || true");

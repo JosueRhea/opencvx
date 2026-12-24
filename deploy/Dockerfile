@@ -62,7 +62,7 @@ COPY --from=caddy /usr/bin/caddy /tree/bin/
 COPY deploy/install.sh deploy/Caddyfile deploy/pg-backup.sh deploy/pg-restore.sh deploy/monitoring/alerts.yaml deploy/native/*.sh /tree/share/
 COPY deploy/native/*.service deploy/native/*.timer /tree/share/units/
 RUN cp /usr/share/common-licenses/Apache-2.0 /tree/licenses/Caddy && version=$(/tree/bin/opencvx version) && file=opencvx-$version-linux-$(dpkg --print-architecture).tar.gz \
-  && mkdir /release && mv /tree /opencvx-$version && tar -C / --sort=name --owner=0 --group=0 --numeric-owner --mtime=2026-01-01 -c opencvx-$version | gzip -9n >/release/$file
+  && mkdir /release && mv /tree /opencvx-$version && tar -C / --sort=name --owner=0 --group=0 --numeric-owner --mtime=2026-01-01 -c opencvx-$version | gzip -6n >/release/$file
 FROM scratch AS release
 COPY --from=packed /release/ /
 

@@ -34,8 +34,9 @@ export const taint = action({ args: {}, handler: async () => { const file = crea
 export const self = action({ args: {}, handler: async () => [process.getuid!(), fs.readFileSync("/proc/self/status", "latin1").match(/^(CapEff|CapBnd|NoNewPrivs):.*$/gm), { ...process.env }] });
 `);
 
-// `closed`: addresses, `hidden`: files, `secrets`: texts, `strays`: how many processes `sleep 98765` there are.
-export const walls = async ({ url, key, check, closed, hidden = [], secrets, strays }) => {
+// `closed`: addresses, `hidden`: files, `secrets`: texts, `strays`: how many processes `sleep 98765` there are, `meanwhile`: what
+// else to check during the minute that this takes. It must leave the nodes and their actions alone, which would end the processes.
+export const walls = async ({ url, key, check, closed, hidden = [], secrets, strays, meanwhile = async () => {} }) => {
   await deploy(url, key, app);
   const works = await call(url, "action", "acts:works");
   check("an action calls back, uses a package and stores a file", JSON.stringify(works) === '[2,{"a":1,"b":2},"file"]', works);
@@ -58,7 +59,8 @@ export const walls = async ({ url, key, check, closed, hidden = [], secrets, str
   check("an action cannot change the packages of later ones", taint === "EACCES", taint);
   for (let i = 0; i < 4; i++) await call(url, "action", "acts:stray");
   // What was seen beside its parent is only stopped, and ends with the idle worker after a minute.
-  check("no process outlives its action for long", await until(() => strays() === 0, 75000, 1000), strays());
+  const [ended] = await Promise.all([until(() => strays() === 0, 75000, 1000), meanwhile()]);
+  check("no process outlives its action for long", ended, strays());
   const full = await call(url, "action", "acts:fill").catch((e) => e.message);
   check("who fills the disk is ended", /filled the disk/.test(full), full);
   check("and the next one runs", JSON.stringify(await call(url, "action", "acts:works")) === '[2,{"a":1,"b":2},"file"]');
