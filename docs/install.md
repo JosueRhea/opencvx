@@ -60,5 +60,6 @@ This leaves the data. **These lines delete it**, with the backups: `sudo pg_drop
 
 ## Making a release
 
-Set the version in `package.blood` and `src/main.blood`, commit, and push a tag `vVERSION`. `.github/workflows/release.yml` builds it for both processors, installs it on new
-machines with Debian and Ubuntu (`deploy/test-install.mjs`), and publishes it if all of that works. After this no step in `sql/schema.sql` that was released may change.
+Set the version in `package.blood`, `src/main.blood`, `cli/package.blood` and `cli/src/main.blood`, commit, and push `main`. `.github/workflows/release.yml` builds it for
+both processors and installs it on new machines with Debian and Ubuntu (`deploy/test-install.mjs`). Then push a tag `vVERSION` for the same commit, which publishes what was
+built, as soon as all of that has worked. After this no step in `sql/schema.sql` that was released may change.
