@@ -35,18 +35,18 @@ priv fn read_version(v: str) -> opencvx.Val fails { opencvx.ApiError } {
     js(v)
 }
 
-priv fn optional_module(x: opencvx.Val) -> Option<Module> fails { opencvx.ApiError } {
-    if x is .Null { .None } else { .Some(read_module(x)?) }
+priv fn optional_module(move x: opencvx.Val) -> Option<Module> fails { opencvx.ApiError } {
+    if x is .Null { .None } else { .Some(read_module(mut x)?) }
 }
 
-/// The definitions of a push, the app first. Unchanged modules come from the stored bundle.
-priv fn definitions_of(mut c: opencvx.store.Db, meta: opencvx.store.Meta, body: opencvx.Val) -> Vec<Definition> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
-    let app = at(body, ["appDefinition"])
+/// The definitions of a push, the app first. Unchanged modules come from the stored bundle, the others out of `body`.
+priv fn definitions_of(mut c: opencvx.store.Db, meta: opencvx.store.Meta, mut body: opencvx.Val) -> Vec<Definition> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    let app = take(mut body, "appDefinition")
     let modules: Vec<Module> = []
-    for x in items(app, "changedModules") { modules.push(read_module(x)?) }
+    for x in move take_items(mut app, "changedModules") { let m = x; modules.push(read_module(mut m)?) }
     let kept = items(app, "unchangedModuleHashes")
     let out: Vec<Definition> = [Definition {
-        path: "", config: optional_module(at(app, ["definition"]))?, modules: [], schema_module: optional_module(at(app, ["schema"]))?
+        path: "", config: optional_module(take(mut app, "definition"))?, modules: [], schema_module: optional_module(take(mut app, "schema"))?
         needs_first: opencvx.store.strings(app, "dependencies"), version: read_version(text(app, "udfServerVersion"))?
     }]
     if kept.len() > 0 {
@@ -59,16 +59,18 @@ priv fn definitions_of(mut c: opencvx.store.Db, meta: opencvx.store.Meta, body: 
         }
     }
     out[0].modules = modules
-    for x in items(body, "componentDefinitions") {
+    for given in move take_items(mut body, "componentDefinitions") {
+        let x = given
         let path = text(x, "definitionPath")
         if path == "" || find_definition(out, path) is .Some(_) { fail bad("InvalidConfig", "Invalid component definition path \"$path\"") }
         let own: Vec<Module> = []
-        for f in items(x, "functions") {
-            let m = read_module(f)?
+        for f in move take_items(mut x, "functions") {
+            let given = f
+            let m = read_module(mut given)?
             if m.environment == "node" { fail bad("InvalidConfig", "Node actions are not supported in components. Remove `\"use node;\" from ${m.path}") }
             own.push(m)
         }
-        out.push(Definition { path, config: optional_module(at(x, ["definition"]))?, modules: own, schema_module: optional_module(at(x, ["schema"]))?, needs_first: opencvx.store.strings(x, "dependencies"), version: read_version(text(x, "udfServerVersion"))? })
+        out.push(Definition { path, config: optional_module(take(mut x, "definition"))?, modules: own, schema_module: optional_module(take(mut x, "schema"))?, needs_first: opencvx.store.strings(x, "dependencies"), version: read_version(text(x, "udfServerVersion"))? })
     }
     check_environments(out[0].modules)?
     for d in mut out {
@@ -100,16 +102,16 @@ priv fn analyze_definitions(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db,
     let packages: Vec<u8> = []
     let env = environment(meta, "").json()
     let builtin = builtin_variables(meta).json()
-    evaluate_definitions(mut k, mut all, env)?
+    evaluate_definitions(mut k, meta.dep, mut all, env)?
     for d in mut all {
         let paths = function_modules(d.modules)
-        d.functions = if d.path == "" { analyze_modules(mut k, modules_for(d.modules, "isolate"), paths, env)? } else { analyze_modules(mut k, d.modules, paths, builtin)? }
+        d.functions = analyze_modules(mut k, meta.dep, d.modules, paths, if d.path == "" { env } else { builtin })?
         if d.path == "" && !only_evaluate {
             packages = install_packages(mut c, meta.dep, wish.dependencies)?
             if analyze_node(mut c, meta, d.modules, wish, packages)? is .Obj(found) { for m in found { d.functions.set(m.key, .Some(m.val.clone())) } }
         }
         check_crons(d.functions)?
-        if d.schema_module is .Some(m) { d.schema = evaluate_schema_module(mut k, m, false)? }
+        if d.schema_module is .Some(m) { d.schema = evaluate_schema_module(mut k, meta.dep, m, false)? }
         if d.path != "" { d.definition.set("exports", .Some(listed_exports(d.functions))) }
     }
     packages
@@ -118,9 +120,9 @@ priv fn analyze_definitions(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db,
 // ---- Starting ---------------------------------------------------------------------------------
 
 /// `POST /api/deploy2/start_push` and `evaluate_push`.
-priv fn start_push(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, home: opencvx.Val, dep: u64, body: opencvx.Val, only_evaluate: bool) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+priv fn start_push(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, home: opencvx.Val, dep: u64, mut body: opencvx.Val, only_evaluate: bool) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let (_, meta) = settled(mut k, mut c, home, dep)?
-    let all = definitions_of(mut c, meta, body)?
+    let all = definitions_of(mut c, meta, mut body)?
     start_definitions(mut k, mut c, meta, mut all, read_node_wish(body)?, opencvx.store.flag_of(body, "forCodegen"), only_evaluate || opencvx.store.flag_of(body, "dryRun"), only_evaluate)?
 }
 
@@ -143,7 +145,7 @@ priv fn start_definitions(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, m
     let external: Vec<u8> = []
     let tree = try {
         external = analyze_definitions(mut k, mut c, mut all, meta, wish, only_evaluate)?
-        for m in all[0].modules { if m.path == "auth.config.js" { auth = evaluate_auth(mut k, m, environment(meta, ""))? } }
+        for m in all[0].modules { if m.path == "auth.config.js" { auth = evaluate_auth(mut k, dep, m, environment(meta, ""))? } }
         let count = 0u64
         let prefix = at(all[0].definition, ["httpPrefix"])
         instantiate(all, "", "", opencvx.Val.empty_obj(), prefix, codegen, 0, mut count)?
@@ -449,15 +451,18 @@ priv fn finish_push(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, home: o
     let bundles = opencvx.Val.empty_obj()
     let contents = opencvx.Val.empty_obj()
     let in_node: Vec<str> = []
+    let after: Map<str, Vec<Listed>> = Map.new()
     for p in fields(start, "componentDefinitionPackages") {
         let .Bin(digest) = at(p.val, ["isolate", "sha256"]) else { fail bad("BadPush", "startPush has no package for \"${p.key}\"") }
         let bundle = "\\x${hex(digest)}"
         let paths: Vec<str> = []
-        for m in stored_modules(mut c, dep, bundle)? {
+        let listed = contents_of(mut c, dep, bundle)?
+        for m in listed {
             if p.key == "" && m.environment == "node" { in_node.push(m.path.clone()) }
             paths.push(m.path.clone())
         }
         if paths.len() == 0 && !dry { fail bad("BadPush", "The package of \"${p.key}\" is not stored") }
+        after.insert(p.key.clone(), listed)
         bundles.set(p.key, .Some(js(bundle)))
         contents.set(p.key, .Some(strs(paths)))
     }
@@ -503,7 +508,7 @@ priv fn finish_push(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, home: o
             note_trials(mut next)
             let kept = runs_in(next)
             for r in runs_in(old) { if !has_str(kept, r) { more.push(no_run(r)) } }
-            next.set("packages", .Some(kept_packages(mut c, dep, old, text(next, "bundle"))?))
+            next.set("packages", .Some(kept_packages(mut c, dep, old, text(next, "bundle"), after.get_cloned_str(n.definition) ?? [])?))
             number_push(old, mut next)
             diffs.set(n.path, .Some(component_diff(old, next, finished_diff(old, schema), n.path == "")))
             components.set(n.path, .Some(next))
@@ -605,16 +610,15 @@ priv fn run_in_node(mut app: opencvx.Val, node: opencvx.Val, paths: [str]) {
 
 /// The dashboard shows which push a module came with. A module that did not change stays with the
 /// package it had: `{path: package}` for those that are older than `bundle`.
-priv fn kept_packages(mut c: opencvx.store.Db, dep: u64, old: opencvx.Val, bundle: str) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError } {
+priv fn kept_packages(mut c: opencvx.store.Db, dep: u64, old: opencvx.Val, bundle: str, after: [Listed]) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let had = text(old, "bundle")
     let packages: opencvx.Val = if at(old, ["packages"]) is .Obj(_) { at(old, ["packages"]) } else { opencvx.Val.empty_obj() }
     if had == bundle { return packages }
     let out = opencvx.Val.empty_obj()
-    let before = stored_modules(mut c, dep, had)?
-    let after = stored_modules(mut c, dep, bundle)?
+    let before = contents_of(mut c, dep, had)?
     for m in after {
         let i = before.find_index({ x => x.path == m.path }) ?? continue
-        if before[i].source != m.source || before[i].map != m.map || before[i].environment != m.environment { continue }
+        if before[i].content != m.content || before[i].environment != m.environment { continue }
         out.set(m.path, .Some(if is_set(packages, m.path) { at(packages, [m.path.clone()]) } else { js(text(old, "bundle")) }))
     }
     out

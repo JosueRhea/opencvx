@@ -36,17 +36,20 @@ priv fn check_environments(modules: [Module]) fails { opencvx.ApiError } {
     }
 }
 
-priv fn modules_for(modules: [Module], environment: str) -> Vec<Module> {
-    let out: Vec<Module> = []
-    for m in modules { if m.environment == environment { out.push(m.clone()) } }
-    out
-}
-
-/// The modules for Node.js in a stored bundle, as the keeper wants them.
-pub fn node_modules_in(pack: [u8]) -> opencvx.Val {
-    let out: Vec<opencvx.Val> = []
-    for m in modules_for(unpack(pack), "node") { out.push(jo([("path", js(m.path)), ("source", js(m.source)), ("map", if m.map == "" { .Null } else { js(m.map) })])) }
-    .List(out)
+/// Writes the modules for Node.js in a stored bundle, as the keeper wants them.
+pub fn push_node_modules(mut out: std.bytes.Bytes, pack: [u8]) {
+    let between = "["
+    for m in unpack(pack, "node") {
+        out.push_str("$between{\"path\":")
+        std.json.push_str(mut out, m.path)
+        out.push_str(",\"source\":")
+        std.json.push_str(mut out, m.source)
+        out.push_str(",\"map\":")
+        if m.map == "" { out.push_str("null") } else { std.json.push_str(mut out, m.map) }
+        out.push_byte('}')
+        between = ","
+    }
+    out.push_str(if between == "[" { "[]" } else { "]" })
 }
 
 priv fn cannot_run(why: str) -> opencvx.ApiError { bad(if why == opencvx.node.UNFIT { "DeploymentNotConfiguredForNodeActions" } else { "NodeActionsUnavailable" }, why) }
@@ -79,20 +82,19 @@ priv fn bad_modules(why: str) -> opencvx.ApiError { bad("InvalidModules", "Loadi
 /// What the modules for Node.js export, in the form of `analyze_modules`.
 priv fn analyze_node(mut c: opencvx.store.Db, meta: opencvx.store.Meta, modules: [Module], wish: NodeWish, packages: [u8]) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let out = opencvx.Val.empty_obj()
-    let own = modules_for(modules, "node")
     let paths: Vec<str> = []
-    for m in own { if !m.path.starts_with("_deps/") { paths.push(m.path.clone()) } }
+    for m in modules { if m.environment == "node" && !m.path.starts_with("_deps/") { paths.push(m.path.clone()) } }
     if paths.len() == 0 { return out }
-    let all = pack(modules)
-    let setup = opencvx.node.Setup { dep: meta.dep, bundle: hex(std.crypto.sha256(all)), packages: hex(packages), memory: if wish.memory == 0 { 512 } else { wish.memory }, env: environment(meta, "").json() }
-    let found = match opencvx.node.analyze(mut c, setup, all, paths)? { .Ok(m) => m, .Err(why) => fail cannot_run(why) }
+    let setup = opencvx.node.Setup { dep: meta.dep, bundle: hex(std.crypto.sha256(pack(modules))), packages: hex(packages), memory: if wish.memory == 0 { 512 } else { wish.memory }, env: environment(meta, "").json() }
+    let found = match opencvx.node.analyze(mut c, setup, pack_some(modules, "node", []), paths)? { .Ok(m) => m, .Err(why) => fail cannot_run(why) }
     if is_set(found, "err") {
         let e = at(found, ["err"])
         let logs = opencvx.store.strings(e, "logs")
         let last: Vec<str> = logs[logs.len().saturating_sub(MAX_ANALYSIS_LINES)..].to_vec()
         fail bad_modules("${text(e, "text")}\n${if last.len() == 0 { "" } else { "${join(last, "\n\n")}\n" }}${text(e, "frames")}")
     }
-    for m in own {
+    for m in modules {
+        if m.environment != "node" { continue }
         let functions = items(at(found, ["modules"]), m.path)
         if !has_str(paths, m.path) { continue }
         for f in mut functions {

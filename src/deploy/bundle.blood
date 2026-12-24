@@ -13,37 +13,89 @@ priv fn push_entry(mut out: std.bytes.Bytes, path: str, content: str) {
 }
 
 /// The modules as one blob.
-priv fn pack(modules: [Module]) -> Vec<u8> {
-    let out = std.bytes.Bytes.new()
+priv fn pack(modules: [Module]) -> Vec<u8> { pack_some(modules, "", []) }
+
+/// Only those of `environment`, unless that is empty, and `more`. The code of a large app is some 80 MB, and many copies of
+/// it at once have ended nodes: whoever needs a part of the modules packs that part, and copies none first.
+priv fn pack_some(modules: [Module], environment: str, more: [Module]) -> Vec<u8> {
     let list: Vec<opencvx.Val> = []
-    for m in modules {
-        push_entry(mut out, m.path, m.source)
-        if m.map != "" { push_entry(mut out, "${m.path}.map", m.map) }
-        list.push(jo([("path", js(m.path)), ("environment", js(m.environment))]))
+    let size = 0u64
+    for some in [modules, more] {
+        for m in some {
+            if environment != "" && m.environment != environment { continue }
+            size += 2 * (8 + m.path.len()) + 4 + m.source.len() + m.map.len()
+            list.push(jo([("path", js(m.path)), ("environment", js(m.environment))]))
+        }
     }
     let manifest: opencvx.Val = .List(list)
-    push_entry(mut out, MANIFEST, manifest.json())
+    let listed = manifest.json()
+    // All room at once. To grow step by step takes three times as much.
+    let out = std.bytes.Bytes.with_capacity(size + 8 + MANIFEST.len() + listed.len())
+    for some in [modules, more] {
+        for m in some {
+            if environment != "" && m.environment != environment { continue }
+            push_entry(mut out, m.path, m.source)
+            if m.map != "" { push_entry(mut out, "${m.path}.map", m.map) }
+        }
+    }
+    push_entry(mut out, MANIFEST, listed)
     out.into_vec()
 }
 
-/// Reads a pack back.
-priv fn unpack(b: [u8]) -> Vec<Module> {
-    let texts: Map<str, str> = Map.new()
+/// Where in a pack each name has its content: from, to.
+priv fn places(b: [u8]) -> Map<str, (u64, u64)> {
+    let out: Map<str, (u64, u64)> = Map.new()
     let p = 0u64
     while p + 8 <= b.len() {
         let n = std.bytes.load_u32_le(b, p).to_u64()
         let m = std.bytes.load_u32_le(b, p + 4).to_u64()
         if p + 8 + n + m > b.len() { break }
-        texts.insert(std.text.from_utf8_lossy(b[p + 8..p + 8 + n]), std.text.from_utf8_lossy(b[p + 8 + n..p + 8 + n + m]))
+        out.insert(std.text.from_utf8_lossy(b[p + 8..p + 8 + n]), (p + 8 + n, p + 8 + n + m))
         p += 8 + n + m
     }
+    out
+}
+
+/// The path and the environment of each module in a pack.
+priv fn manifest_of(b: [u8], places: Map<str, (u64, u64)>) -> Vec<(str, str)> {
+    let (from, to) = places.get(MANIFEST) ?? return []
+    let out: Vec<(str, str)> = []
+    if (opencvx.Val.parse(std.text.from_utf8_lossy(b[from..to])) ?? .Null) is .List(xs) {
+        for x in xs { out.push((text(x, "path"), text(x, "environment"))) }
+    }
+    out
+}
+
+/// Reads a pack back: the modules of `environment`, or all if that is empty.
+priv fn unpack(b: [u8], environment: str) -> Vec<Module> {
+    let places = places(b)
     let out: Vec<Module> = []
-    let manifest = opencvx.Val.parse(texts.get_cloned_str(MANIFEST) ?? "[]") ?? .Null
-    if manifest is .List(xs) {
-        for x in xs {
-            let path = text(x, "path")
-            out.push(Module { source: texts.get_cloned_str(path) ?? "", map: texts.get_cloned_str("$path.map") ?? "", environment: text(x, "environment"), path })
-        }
+    for x in manifest_of(b, places) {
+        if environment != "" && x.1 != environment { continue }
+        let (from, to) = places.get(x.0) ?? (0, 0)
+        let (map_from, map_to) = places.get("${x.0}.map") ?? (0, 0)
+        out.push(Module { path: x.0.clone(), environment: x.1.clone(), source: std.text.from_utf8_lossy(b[from..to]), map: std.text.from_utf8_lossy(b[map_from..map_to]) })
+    }
+    out
+}
+
+/// A stored module without its code. Two that are equal have the same `content`.
+priv struct Listed {
+    path: str
+    environment: str
+    content: str
+}
+
+/// What a stored bundle consists of.
+priv fn contents_of(mut c: opencvx.store.Db, dep: u64, bundle: str) -> Vec<Listed> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    if bundle == "" { return [] }
+    let b = opencvx.store.get_bundle(mut c, dep, pg.decode_bytea_hex(bundle) ?? [])? ?? return []
+    let places = places(b)
+    let out: Vec<Listed> = []
+    for x in manifest_of(b, places) {
+        let (from, to) = places.get(x.0) ?? (0, 0)
+        let (map_from, map_to) = places.get("${x.0}.map") ?? (0, 0)
+        out.push(Listed { path: x.0.clone(), environment: x.1.clone(), content: "${hex(std.crypto.sha256(b[from..to]))}${hex(std.crypto.sha256(b[map_from..map_to]))}" })
     }
     out
 }
@@ -54,11 +106,11 @@ priv fn module_hash(m: Module) -> str { hex(std.crypto.sha256("${m.source}${m.ma
 /// The modules of a stored bundle, none for a component that has no code yet.
 priv fn stored_modules(mut c: opencvx.store.Db, dep: u64, bundle: str) -> Vec<Module> needs { opencvx.store.Io } fails { opencvx.StoreError } {
     if bundle == "" { return [] }
-    match opencvx.store.get_bundle(mut c, dep, pg.decode_bytea_hex(bundle) ?? [])? { .Some(b) => unpack(b), .None => [] }
+    match opencvx.store.get_bundle(mut c, dep, pg.decode_bytea_hex(bundle) ?? [])? { .Some(b) => unpack(b, ""), .None => [] }
 }
 
-/// A module of a request: `{path, source, sourceMap?, environment}`.
-priv fn read_module(x: opencvx.Val) -> Module fails { opencvx.ApiError } {
+/// A module of a request: `{path, source, sourceMap?, environment}`. Its code is taken out of `x`.
+priv fn read_module(mut x: opencvx.Val) -> Module fails { opencvx.ApiError } {
     let path = text(x, "path")
     for part in path.split("/") {
         for c in part.chars() {
@@ -68,5 +120,5 @@ priv fn read_module(x: opencvx.Val) -> Module fails { opencvx.ApiError } {
     }
     let environment = if is_set(x, "environment") { text(x, "environment") } else { "isolate" }
     if environment != "isolate" && environment != "node" { fail bad("InvalidConfig", "Invalid environment $environment") }
-    Module { path: if path.ends_with(".js") { path } else { "$path.js" }, source: text(x, "source"), map: text(x, "sourceMap"), environment }
+    Module { path: if path.ends_with(".js") { path } else { "$path.js" }, source: take_text(mut x, "source"), map: take_text(mut x, "sourceMap"), environment }
 }

@@ -33,7 +33,8 @@ priv fn get_config_hashes(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, d
 
 /// `POST /api/prepare_schema`
 priv fn prepare_schema(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, body: opencvx.Val) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
-    let schema = evaluate_schema_module(mut k, read_module(at(body, ["bundle"]))?, true)?
+    let bundle = at(body, ["bundle"])
+    let schema = evaluate_schema_module(mut k, dep, read_module(mut bundle)?, true)?
     let dry = !(at(body, ["dryRun"]) is .Bool(false))
     let (_, meta) = snapshot(mut k, mut c, dep)?
     let app: opencvx.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
@@ -86,7 +87,7 @@ priv fn schema_state(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u
 }
 
 /// `POST /api/push_config`: replaces the code. Without `schemaId` the deployment has no schema.
-priv fn push_config(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, home: opencvx.Val, dep: u64, body: opencvx.Val) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+priv fn push_config(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, home: opencvx.Val, dep: u64, mut body: opencvx.Val) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let (_, meta) = settled(mut k, mut c, home, dep)?
     let app: opencvx.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
     let id = text(body, "schemaId")
@@ -98,7 +99,7 @@ priv fn push_config(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, home: o
     }
     let version = try { read_version(text(body, "udfServerVersion"))? } catch { _ => fail while_pushing(bad("InvalidVersion", "The function version is invalid")) }
     let modules: Vec<Module> = []
-    for x in items(body, "modules") { modules.push(read_module(x)?) }
+    for x in move take_items(mut body, "modules") { let m = x; modules.push(read_module(mut m)?) }
     check_environments(modules)?
     modules.sort_by({ a, b => a.path.cmp(b.path) })
     let all: Vec<Definition> = [Definition { path: "", config: .None, modules, schema_module: .None, needs_first: [], version, schema }]
