@@ -5,10 +5,10 @@
 ///
 /// All of it lives in `docs`, in tablets that no metadata can hand out:
 ///   tablet 2  one row, whose body is the floor: the oldest snapshot that can still be read. The other
-///             rows are the answers of mutations that happen once (see `blod.sync.recall`)
+///             rows are the answers of mutations that happen once (see `opencvx.sync.recall`)
 ///   tablet 3  chores: `ts` is the snapshot they are about, `body` is JSON (see `Chore`)
 ///   tablet 4  one row per table, whose body is its document count and its size: `12 3456`
-namespace blod.store
+namespace opencvx.store
 
 const FLOOR_TABLET: u64 = 2
 const CHORE_TABLET: u64 = 3
@@ -44,34 +44,34 @@ priv struct Chore {
     id: Vec<u8>
     at: u64
     text: str
-    body: blod.Val
+    body: opencvx.Val
 }
 
 priv fn chore_id(kind: str, key: str) -> Vec<u8> { std.crypto.sha256("$kind:$key")[0..16].to_vec() }
 
-priv fn chore(kind: str, key: str, at: u64, body: blod.Val) -> Chore {
+priv fn chore(kind: str, key: str, at: u64, body: opencvx.Val) -> Chore {
     let full = body.clone()
     full.set("kind", .Some(.Str(kind.clone())))
     Chore { id: chore_id(kind, key), at, text: full.json(), body: full }
 }
 
-priv fn obj1(key: str, move v: blod.Val) -> blod.Val {
-    let o = blod.Val.empty_obj()
+priv fn obj1(key: str, move v: opencvx.Val) -> opencvx.Val {
+    let o = opencvx.Val.empty_obj()
     o.set(key, .Some(move v))
     o
 }
 
-priv fn int_val(n: u64) -> blod.Val { .Num(n.to_f64()) }
+priv fn int_val(n: u64) -> opencvx.Val { .Num(n.to_f64()) }
 
 // ---- What a metadata change leaves behind -----------------------------------------------------
 
 /// `def` is the definition of a text or vector index, which has no `fields`.
-priv struct IndexUse { ix: u64, tablet: u64, fields: Vec<str>, filling: bool, def: Option<blod.Val> }
+priv struct IndexUse { ix: u64, tablet: u64, fields: Vec<str>, filling: bool, def: Option<opencvx.Val> }
 
 /// The numbers and bundles that one metadata document uses.
 priv struct Uses { indexes: Vec<IndexUse>, tablets: Vec<u64>, bundles: Vec<str>, runs: Vec<str> }
 
-priv fn uses_of(raw: blod.Val) -> Uses {
+priv fn uses_of(raw: opencvx.Val) -> Uses {
     let out = Uses { indexes: [], tablets: [], bundles: [], runs: [] }
     let .Some(cs) = raw.field("components") else { return out }
     let .Obj(cs) = cs else { return out }
@@ -92,7 +92,7 @@ priv fn uses_of(raw: blod.Val) -> Uses {
             let .Some(xs) = t.val.field("indexes") else { continue }
             let .Obj(xs) = xs else { continue }
             for x in xs {
-                let def: Option<blod.Val> = if blod.search.Def.read(x.val) is .Some(_) { .Some(x.val.clone()) } else { .None }
+                let def: Option<opencvx.Val> = if opencvx.search.Def.read(x.val) is .Some(_) { .Some(x.val.clone()) } else { .None }
                 if def is .None && text_of(x.val, "type") != "database" { continue }
                 out.indexes.push(IndexUse { def, ix: num_of(x.val, "ix"), tablet, fields: strings(x.val, "fields"), filling: text_of(x.val, "state") == "backfilling" })
             }
@@ -104,7 +104,7 @@ priv fn uses_of(raw: blod.Val) -> Uses {
 /// What changes with a metadata document: chores to add, and IDs of chores that are over.
 priv struct Duties { add: Vec<Chore>, over: Vec<Vec<u8>>, bundles: Vec<str> }
 
-priv fn duties(old: blod.Val, new: blod.Val, at: u64) -> Duties {
+priv fn duties(old: opencvx.Val, new: opencvx.Val, at: u64) -> Duties {
     let was = uses_of(old)
     let is_now = uses_of(new)
     let out = Duties { add: [], over: [], bundles: [] }
@@ -116,7 +116,7 @@ priv fn duties(old: blod.Val, new: blod.Val, at: u64) -> Duties {
         let _ = filling.insert(x.ix)
         let body = obj1("ix", int_val(x.ix))
         body.set("tablet", .Some(int_val(x.tablet)))
-        let fields: Vec<blod.Val> = []
+        let fields: Vec<opencvx.Val> = []
         for f in x.fields { fields.push(.Str(f.clone())) }
         body.set("fields", .Some(.List(fields)))
         body.set("def", x.def.clone())
@@ -161,24 +161,24 @@ const FLOOR: str = "SELECT coalesce((SELECT body::bigint FROM docs WHERE dep = $
 
 /// The oldest snapshot of `dep` that can still be read. Whoever reads at a timestamp that a client
 /// chose, or for long, checks it afterwards: what was read below the floor means nothing.
-pub fn floor(mut c: Db, dep: u64) -> u64 needs { Io } fails { blod.StoreError } {
+pub fn floor(mut c: Db, dep: u64) -> u64 needs { Io } fails { opencvx.StoreError } {
     num(query(mut c, FLOOR, [int(dep), bytea([0u8; 16])])?, 0, 0)
 }
 
 /// Keeps snapshot `at` readable for `seconds`, for exports and other long readers. Call it again
 /// with the same `name` to keep it longer. False when the snapshot is gone already.
-pub fn pin(mut c: Db, dep: u64, name: str, at: u64, seconds: u64) -> bool needs { Io } fails { blod.StoreError } {
+pub fn pin(mut c: Db, dep: u64, name: str, at: u64, seconds: u64) -> bool needs { Io } fails { opencvx.StoreError } {
     let id = chore_id("pin", name)
     let r = locked(mut c, dep, "INSERT INTO docs SELECT $$1, 3, $$2::bytea, $$3::bigint, '{\"kind\":\"pin\",\"until\":' || ((extract(epoch FROM clock_timestamp()) + $$4::bigint) * 1000)::bigint || '}' WHERE coalesce((SELECT body::bigint FROM docs WHERE dep = $$1 AND tbl = 2 AND id = decode(repeat('00', 16), 'hex') AND ts = 0), 0) <= $$3::bigint ON CONFLICT (dep, tbl, id, ts) DO UPDATE SET body = excluded.body RETURNING 1", [int(dep), bytea(id), int(at), int(seconds)])?
     r.rows.len() > 0
 }
 
-pub fn unpin(mut c: Db, dep: u64, name: str) needs { Io } fails { blod.StoreError } {
+pub fn unpin(mut c: Db, dep: u64, name: str) needs { Io } fails { opencvx.StoreError } {
     let _ = query(mut c, END_CHORES, [int(dep), pg.Param.text(byteas_text([chore_id("pin", name)]))])?
 }
 
 /// Runs one repeatable statement while holding the deployment's lock.
-priv fn locked(mut c: Db, dep: u64, sql: str, params: [pg.Param]) -> pg.QueryResult needs { Io } fails { blod.StoreError } {
+priv fn locked(mut c: Db, dep: u64, sql: str, params: [pg.Param]) -> pg.QueryResult needs { Io } fails { opencvx.StoreError } {
     let give_up = std.sys.Clock.now() + READ_PATIENCE_NS
     let tries = 0u64
     loop {
@@ -190,7 +190,7 @@ priv fn locked(mut c: Db, dep: u64, sql: str, params: [pg.Param]) -> pg.QueryRes
         let r: Result<Vec<pg.QueryResult>, Trouble> = try { .Ok(before_commit(mut c, move b)?) } catch { t => .Err(t) }
         match move r {
             .Ok(all) => return all[2].clone()
-            .Err(t) => if !t.again || std.sys.Clock.now() > give_up { fail blod.StoreError { why: t.why.clone(), unknown: false } }
+            .Err(t) => if !t.again || std.sys.Clock.now() > give_up { fail opencvx.StoreError { why: t.why.clone(), unknown: false } }
         }
         pause(tries)
         tries += 1
@@ -204,7 +204,7 @@ pub struct TableSize { pub tablet: u32, pub docs: u64, pub bytes: u64 }
 
 /// Document counts and sizes of a deployment's tables, as of the last commit. A table that never
 /// had a document is missing.
-pub fn table_sizes(mut c: Db, dep: u64) -> Vec<TableSize> needs { Io } fails { blod.StoreError } {
+pub fn table_sizes(mut c: Db, dep: u64) -> Vec<TableSize> needs { Io } fails { opencvx.StoreError } {
     let r = query(mut c, "SELECT id, split_part(body, ' ', 1), split_part(body, ' ', 2) FROM docs WHERE dep = $$1 AND tbl = 4 ORDER BY id", [int(dep)])?
     let out: Vec<TableSize> = []
     for i in 0..r.rows.len() {
@@ -231,7 +231,7 @@ const BUNDLE_PART: u64 = 8_388_608
 
 /// Stores a bundle. Metadata must mention it within a day, or it is deleted. Whoever finds the first part
 /// can count on the others, so it comes last.
-pub fn put_bundle(mut c: Db, dep: u64, hash: [u8], pack: [u8]) needs { Io } fails { blod.StoreError } {
+pub fn put_bundle(mut c: Db, dep: u64, hash: [u8], pack: [u8]) needs { Io } fails { opencvx.StoreError } {
     let hex = std.enc.hex_str(hash)
     let last = if pack.len() == 0 { 0 } else { (pack.len() - 1) / BUNDLE_PART }
     for back in 0..last + 1 {
@@ -249,9 +249,9 @@ priv fn due_in(from: str) -> str { "SELECT d.id, coalesce((SELECT min(ts) FROM c
 /// Housekeeping, once a second on every node. It looks at some deployments each time and stops
 /// after a while, so it never has to finish. Those that are written to here come first: in a round among
 /// thousands their turn would come too seldom. Returns the deployments with documents to check.
-pub fn tick(mut c: Db) -> Vec<u64> needs { Io } fails { blod.StoreError } {
+pub fn tick(mut c: Db) -> Vec<u64> needs { Io } fails { opencvx.StoreError } {
     let stop = std.sys.Clock.now() + TICK_NS
-    let trouble: Option<blod.StoreError> = .None
+    let trouble: Option<opencvx.StoreError> = .None
     let mine = busy(c.node)
     if mine.len() > 0 {
         let r = query(mut c, due_in("SELECT id FROM deployments WHERE id = ANY($$3::bigint[])"), [int(NO_SNAPSHOT), int(WINDOW_NS), pg.Param.text(ints_text(mine))])?
@@ -280,12 +280,12 @@ pub fn tick(mut c: Db) -> Vec<u64> needs { Io } fails { blod.StoreError } {
 }
 
 /// Says that `run` needs no more checking.
-pub fn checked(mut c: Db, dep: u64, run: str) needs { Io } fails { blod.StoreError } {
+pub fn checked(mut c: Db, dep: u64, run: str) needs { Io } fails { opencvx.StoreError } {
     let _ = query(mut c, END_CHORES, [int(dep), pg.Param.text(byteas_text([chore_id("check", run)]))])?
 }
 
 /// The runs of `dep` that still need checking.
-pub fn unchecked(mut c: Db, dep: u64) -> Vec<str> needs { Io } fails { blod.StoreError } {
+pub fn unchecked(mut c: Db, dep: u64) -> Vec<str> needs { Io } fails { opencvx.StoreError } {
     let r = query(mut c, "SELECT body FROM docs WHERE dep = $$1 AND tbl = 3 AND ts = $$2 ORDER BY id LIMIT 100", [int(dep), int(CHECKS)])?
     let out: Vec<str> = []
     for i in 0..r.rows.len() { out.push(text_of(parse_doc(cell(r, i, 0))?, "run")) }
@@ -293,7 +293,7 @@ pub fn unchecked(mut c: Db, dep: u64) -> Vec<str> needs { Io } fails { blod.Stor
 }
 
 /// Fills indexes of `dep` until `stop`, for somebody who waits for them. True when nothing was left.
-pub fn fill_indexes(mut c: Db, dep: u64, stop: u64) -> bool needs { Io } fails { blod.StoreError } {
+pub fn fill_indexes(mut c: Db, dep: u64, stop: u64) -> bool needs { Io } fails { opencvx.StoreError } {
     let r = query(mut c, "SELECT id, ts, body FROM docs WHERE dep = $$1 AND tbl = 3 AND ts < $$2 AND body LIKE '%\"kind\":\"fill\"%' ORDER BY ts, id LIMIT 100", [int(dep), int(CHECKS)])?
     for i in 0..r.rows.len() {
         let text = cell(r, i, 2)
@@ -305,7 +305,7 @@ pub fn fill_indexes(mut c: Db, dep: u64, stop: u64) -> bool needs { Io } fails {
 }
 
 /// How many documents the indexes that are still being filled have: `(ix, documents)`.
-pub fn fillings(mut c: Db, dep: u64) -> Vec<(u64, u64)> needs { Io } fails { blod.StoreError } {
+pub fn fillings(mut c: Db, dep: u64) -> Vec<(u64, u64)> needs { Io } fails { opencvx.StoreError } {
     let r = query(mut c, "SELECT body FROM docs WHERE dep = $$1 AND tbl = 3 AND ts < $$2 AND body LIKE '%\"kind\":\"fill\"%' ORDER BY ts, id LIMIT 1000", [int(dep), int(CHECKS)])?
     let out: Vec<(u64, u64)> = []
     for i in 0..r.rows.len() {
@@ -320,10 +320,10 @@ pub fn fillings(mut c: Db, dep: u64) -> Vec<(u64, u64)> needs { Io } fails { blo
 const WORTH_DOING: str = "SELECT id, ts, body, now_ms FROM docs, (SELECT (extract(epoch FROM clock_timestamp()) * 1000)::bigint AS now_ms) t WHERE dep = $$1 AND tbl = 3 AND CASE body::json->>'kind' WHEN 'fill' THEN true WHEN 'check' THEN ts = $$3 WHEN 'once' THEN ts <= $$4::bigint + now_ms / 1000 WHEN 'pin' THEN (body::json->>'until')::numeric < now_ms WHEN 'bundle' THEN ts <= $$2 OR ts = $$4 AND (body::json->>'until')::numeric < now_ms ELSE ts <= $$2 END ORDER BY ts, id LIMIT 100"
 
 /// Everything there is to do for one deployment, until `stop`. True when nothing was left.
-pub fn housekeep(mut c: Db, dep: u64, window_ns: u64, stop: u64) -> bool needs { Io } fails { blod.StoreError } {
+pub fn housekeep(mut c: Db, dep: u64, window_ns: u64, stop: u64) -> bool needs { Io } fails { opencvx.StoreError } {
     let low = raise_floor(mut c, dep, window_ns)?
     let done = true
-    let trouble: Option<blod.StoreError> = .None
+    let trouble: Option<opencvx.StoreError> = .None
     while sweep(mut c, dep, low)? { if std.sys.Clock.now() > stop { return false } }
     let r = query(mut c, WORTH_DOING, [int(dep), int(low), int(CHECKS), int(NO_SNAPSHOT)])?
     for i in 0..r.rows.len() {
@@ -331,13 +331,13 @@ pub fn housekeep(mut c: Db, dep: u64, window_ns: u64, stop: u64) -> bool needs {
         let x = Chore { id: bytes_of(r, i, 0), at: num(r, i, 1), body: parse_doc(text)?, text }
         let now_ms = num(r, i, 3)
         loop {
-            let finished: Result<bool, blod.StoreError> = try { .Ok(do_chore(mut c, dep, mut x, low, now_ms)?) } catch { e => .Err(e) }
+            let finished: Result<bool, opencvx.StoreError> = try { .Ok(do_chore(mut c, dep, mut x, low, now_ms)?) } catch { e => .Err(e) }
             match finished {
                 .Ok(true) => break
                 .Ok(false) => done = false
                 // The other chores are still worth doing.
                 .Err(e) => {
-                    trouble = .Some(blod.StoreError { why: e.why.clone(), unknown: e.unknown })
+                    trouble = .Some(opencvx.StoreError { why: e.why.clone(), unknown: e.unknown })
                     break
                 }
             }
@@ -352,7 +352,7 @@ const NEXT: str = "SELECT least((extract(epoch FROM clock_timestamp()) * 1000000
 
 /// Moves the floor up as far as the window and the chores allow, and returns it. A chore holds the
 /// floor at its own snapshot.
-priv fn raise_floor(mut c: Db, dep: u64, window_ns: u64) -> u64 needs { Io } fails { blod.StoreError } {
+priv fn raise_floor(mut c: Db, dep: u64, window_ns: u64) -> u64 needs { Io } fails { opencvx.StoreError } {
     let zeros = bytea([0u8; 16])
     // Looked at without the lock first: most of the time there is nothing to gain.
     let now = num(query(mut c, FLOOR, [int(dep), zeros.clone()])?, 0, 0)
@@ -364,7 +364,7 @@ priv fn raise_floor(mut c: Db, dep: u64, window_ns: u64) -> u64 needs { Io } fai
 const NEWEST_KEY: str = "LATERAL (SELECT ts, id IS NULL AS gone FROM idx WHERE dep = $$1 AND ix = u.x AND key = u.k AND ts <= u.s ORDER BY ts DESC LIMIT 1) n"
 const NEWEST_DOC: str = "LATERAL (SELECT ts, body IS NULL AS gone FROM docs WHERE dep = $$1 AND tbl = u.x AND id = u.k AND ts <= u.s ORDER BY ts DESC LIMIT 1) n"
 
-/// Notes the file contents that the deleted documents `d` owned. `blod.files` deletes them, unless a
+/// Notes the file contents that the deleted documents `d` owned. `opencvx.files` deletes them, unless a
 /// newer version has them still. A content that is noted already gets another time, by which whoever
 /// has just seen the deleted documents knows that it has to look again.
 pub const LET_GO: str = "INSERT INTO loose_files SELECT DISTINCT $$1::bigint, substring(body from 11 for 32), 0 FROM d WHERE body LIKE '{\"$$file\":\"%' ON CONFLICT (dep, key) DO UPDATE SET until = loose_files.until - 1"
@@ -372,7 +372,7 @@ pub const LET_GO: str = "INSERT INTO loose_files SELECT DISTINCT $$1::bigint, su
 /// Deletes what the oldest commits below the floor made unreadable, then those commits. The log
 /// says exactly which keys can have old versions, so the cost follows the writes and not the data.
 /// False when there was nothing to do.
-priv fn sweep(mut c: Db, dep: u64, low: u64) -> bool needs { Io } fails { blod.StoreError } {
+priv fn sweep(mut c: Db, dep: u64, low: u64) -> bool needs { Io } fails { opencvx.StoreError } {
     let r = query(mut c, "SELECT ts, keys, '' FROM (SELECT ts, keys, sum(octet_length(keys)) OVER (ORDER BY ts) - octet_length(keys) AS before FROM (SELECT ts, keys FROM commits WHERE dep = $$1 AND ts <= $$2 ORDER BY ts LIMIT $$3) l) w WHERE before < 4000000 ORDER BY ts", [int(dep), int(low), int(SWEEP_COMMITS)])?
     if r.rows.len() == 0 { return false }
     let keys = Touched.new()
@@ -392,7 +392,7 @@ priv fn sweep(mut c: Db, dep: u64, low: u64) -> bool needs { Io } fails { blod.S
             if ix == IX_META { docs.add(META_TABLET, meta_id().raw[0..16].to_vec(), e.ts) }
             // `id_key`: the tablet, a tag, the ID as text, a zero.
             if ix == IX_BY_ID && n > 6 {
-                if blod.DocId.decode(std.text.from_utf8_lossy(key[5..n - 1])) is .Some(id) { docs.add(std.bytes.load_u32_be(key, 0), id.raw[0..16].to_vec(), e.ts) }
+                if opencvx.DocId.decode(std.text.from_utf8_lossy(key[5..n - 1])) is .Some(id) { docs.add(std.bytes.load_u32_be(key, 0), id.raw[0..16].to_vec(), e.ts) }
             }
             at += 8 + n
         }
@@ -439,7 +439,7 @@ priv fn Touched.params(t: Touched, dep: u64) -> Vec<pg.Param> {
 }
 
 /// One step of one chore. True when there is nothing to do for it now.
-priv fn do_chore(mut c: Db, dep: u64, mut x: Chore, low: u64, now_ms: u64) -> bool needs { Io } fails { blod.StoreError } {
+priv fn do_chore(mut c: Db, dep: u64, mut x: Chore, low: u64, now_ms: u64) -> bool needs { Io } fails { opencvx.StoreError } {
     match text_of(x.body, "kind") {
         "fill" => fill(mut c, dep, mut x)?
         "check" => {
@@ -477,11 +477,11 @@ priv fn do_chore(mut c: Db, dep: u64, mut x: Chore, low: u64, now_ms: u64) -> bo
             end_chore(mut c, dep, x)?
             true
         }
-        kind => fail blod.StoreError { why: "unknown chore $kind", unknown: false }
+        kind => fail opencvx.StoreError { why: "unknown chore $kind", unknown: false }
     }
 }
 
-priv fn drop_index(mut c: Db, dep: u64, mut x: Chore, ix: u64, lo: [u8], hi: [u8]) -> bool needs { Io } fails { blod.StoreError } {
+priv fn drop_index(mut c: Db, dep: u64, mut x: Chore, ix: u64, lo: [u8], hi: [u8]) -> bool needs { Io } fails { opencvx.StoreError } {
     let from = cursor_of(x)
     let r = query(mut c, "WITH g AS (SELECT ctid, key FROM idx WHERE dep = $$1 AND ix = $$2 AND key >= $$3 AND key < $$4 ORDER BY key, ts DESC LIMIT $$5), d AS (DELETE FROM idx WHERE ctid = ANY(ARRAY(SELECT ctid FROM g))) SELECT key FROM g ORDER BY key DESC LIMIT 1", [int(dep), int(ix), bytea(if from.len() == 0 { lo.to_vec() } else { from }), bytea(hi), int(DROP_ROWS)])?
     if r.rows.len() > 0 { move_on(mut c, dep, mut x, bytes_of(r, 0, 0))?; return false }
@@ -490,14 +490,14 @@ priv fn drop_index(mut c: Db, dep: u64, mut x: Chore, ix: u64, lo: [u8], hi: [u8
 }
 
 /// Deletes a bundle unless metadata uses it, or a push that is still going on may.
-priv fn drop_bundle(mut c: Db, dep: u64, x: Chore) needs { Io } fails { blod.StoreError } {
+priv fn drop_bundle(mut c: Db, dep: u64, x: Chore) needs { Io } fails { opencvx.StoreError } {
     let hash = text_of(x.body, "hash")
     let _ = locked(mut c, dep, "WITH e AS (DELETE FROM docs WHERE dep = $$1 AND tbl = 3 AND id = $$3 AND ts = $$4) DELETE FROM bundles WHERE dep = $$1 AND hash = $$2 AND NOT EXISTS (SELECT 1 FROM docs WHERE dep = $$1 AND tbl = 3 AND id = $$3 AND ts <> $$4) AND position($$5 IN (SELECT body FROM docs WHERE dep = $$1 AND tbl = 1 ORDER BY id, ts DESC LIMIT 1)) = 0", [int(dep), bytea(pg.decode_bytea_hex("\\x$hash") ?? []), bytea(x.id), int(x.at), pg.Param.text(hash)])?
 }
 
 /// Deletes the next few answers that nobody will ask for any more. At the end of a round it sets the
 /// time of the next one, or ends the chore when no answers are left: the next one brings it back.
-priv fn forget_once(mut c: Db, dep: u64, mut x: Chore, now_s: u64) -> bool needs { Io } fails { blod.StoreError } {
+priv fn forget_once(mut c: Db, dep: u64, mut x: Chore, now_s: u64) -> bool needs { Io } fails { opencvx.StoreError } {
     let from = cursor_of(x)
     // The floor has the first place in this tablet.
     if from.len() == 0 { from = [0u8; 16].to_vec() }
@@ -510,20 +510,20 @@ priv fn forget_once(mut c: Db, dep: u64, mut x: Chore, now_s: u64) -> bool needs
 
 priv fn cursor_of(x: Chore) -> Vec<u8> { pg.decode_bytea_hex("\\x${text_of(x.body, "cursor")}") ?? [] }
 
-priv fn at_cursor(x: Chore, cursor: [u8]) -> blod.Val {
+priv fn at_cursor(x: Chore, cursor: [u8]) -> opencvx.Val {
     let body = x.body.clone()
     body.set("cursor", .Some(.Str(std.enc.hex_str(cursor))))
     body
 }
 
 /// Remembers how far a deletion got. If another node is ahead, both still delete everything.
-priv fn move_on(mut c: Db, dep: u64, mut x: Chore, cursor: [u8]) needs { Io } fails { blod.StoreError } {
+priv fn move_on(mut c: Db, dep: u64, mut x: Chore, cursor: [u8]) needs { Io } fails { opencvx.StoreError } {
     x.body = at_cursor(x, cursor)
     x.text = x.body.json()
     let _ = query(mut c, "UPDATE docs SET body = $$4 WHERE dep = $$1 AND tbl = 3 AND id = $$2 AND ts = $$3", [int(dep), bytea(x.id), int(x.at), pg.Param.text(x.text)])?
 }
 
-priv fn end_chore(mut c: Db, dep: u64, x: Chore) needs { Io } fails { blod.StoreError } {
+priv fn end_chore(mut c: Db, dep: u64, x: Chore) needs { Io } fails { opencvx.StoreError } {
     let _ = query(mut c, "DELETE FROM docs WHERE dep = $$1 AND tbl = 3 AND id = $$2 AND ts = $$3", [int(dep), bytea(x.id), int(x.at)])?
 }
 
@@ -533,18 +533,18 @@ priv fn end_chore(mut c: Db, dep: u64, x: Chore) needs { Io } fails { blod.Store
 // as of T, and the chore holds that snapshot. An entry is written as of T: later changes of the
 // same key have later timestamps, whichever of the two is written first.
 
-priv fn fill(mut c: Db, dep: u64, mut x: Chore) -> bool needs { Io } fails { blod.StoreError } {
+priv fn fill(mut c: Db, dep: u64, mut x: Chore) -> bool needs { Io } fails { opencvx.StoreError } {
     let tablet = num_of(x.body, "tablet").to_u32()
     let ix = num_of(x.body, "ix")
     let fields = strings(x.body, "fields")
     let from = cursor_of(x)
-    let range = blod.KeyRange { ix: IX_BY_ID, lo: if from.len() == 0 { id_prefix(tablet).into_vec() } else { from }, hi: .Some(id_prefix(tablet + 1).into_vec()) }
+    let range = opencvx.KeyRange { ix: IX_BY_ID, lo: if from.len() == 0 { id_prefix(tablet).into_vec() } else { from }, hi: .Some(id_prefix(tablet + 1).into_vec()) }
     let rows = scan(mut c, dep, range, x.at, false, FILL_ROWS)?
     if rows.len() == 0 {
         finish_fill(mut c, dep, ix)?
         return true
     }
-    let def: Option<blod.search.Def> = match x.body.field("def") { .Some(d) => blod.search.Def.read(d), .None => .None }
+    let def: Option<opencvx.search.Def> = match x.body.field("def") { .Some(d) => opencvx.search.Def.read(d), .None => .None }
     let keys: Vec<Vec<u8>> = []
     let ids: Vec<Vec<u8>> = []
     for r in rows {
@@ -576,16 +576,16 @@ priv fn fill(mut c: Db, dep: u64, mut x: Chore) -> bool needs { Io } fails { blo
 }
 
 /// Lets queries use the index. The same commit ends the chore.
-priv fn finish_fill(mut c: Db, dep: u64, ix: u64) needs { Io } fails { blod.StoreError } {
+priv fn finish_fill(mut c: Db, dep: u64, ix: u64) needs { Io } fails { opencvx.StoreError } {
     loop {
         let (begin, _) = latest(mut c, dep)?
-        let old = get(mut c, dep, META_TABLET, meta_id().raw, begin)? ?? blod.Val.empty_obj()
+        let old = get(mut c, dep, META_TABLET, meta_id().raw, begin)? ?? opencvx.Val.empty_obj()
         let .Some(new) = filled(old, ix) else { return }
-        let write = blod.DocWrite { tablet: META_TABLET, id: meta_id(), old: .Some(old), new: .Some(new) }
+        let write = opencvx.DocWrite { tablet: META_TABLET, id: meta_id(), old: .Some(old), new: .Some(new) }
         let entries = entries_of(Meta.read(dep, .Null, begin), [write.clone()])
-        let txn = blod.Txn { dep, begin, reads: [meta_range()], writes: [write] }
+        let txn = opencvx.Txn { dep, begin, reads: [meta_range()], writes: [write] }
         let ok = try { let _ = commit(mut c, txn, entries, new_token()?)?; true } catch {
-            blod.Conflict { .. } => false
+            opencvx.Conflict { .. } => false
             _ => ?
         }
         if ok { return }
@@ -593,7 +593,7 @@ priv fn finish_fill(mut c: Db, dep: u64, ix: u64) needs { Io } fails { blod.Stor
 }
 
 /// `v` without the `backfilling` state of index `ix`, or `None` when it has none.
-priv fn filled(v: blod.Val, ix: u64) -> Option<blod.Val> {
+priv fn filled(v: opencvx.Val, ix: u64) -> Option<opencvx.Val> {
     let .Obj(fields) = v else { return .None }
     let out = v.clone()
     if num_of(v, "ix") == ix && text_of(v, "state") == "backfilling" {

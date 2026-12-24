@@ -59,7 +59,7 @@ export const asSets = (name, want, got) => {
 export default async (t, flag) => {
   const base = path.join(import.meta.dirname, `../.out/conformance-${process.pid}`);
   const run = (nodes, only) => new Promise((r) => {
-    const p = spawn(process.execPath, ["run.mjs", "--jobs", `${flag("jobs", 2)}`, "--out", `${base}-${nodes}`, ...(only ? ["--only", only] : [])], { cwd: ROOT, env: { ...process.env, BLOD_NODES: `${nodes}` }, stdio: ["ignore", "pipe", "inherit"] });
+    const p = spawn(process.execPath, ["run.mjs", "--jobs", `${flag("jobs", 2)}`, "--out", `${base}-${nodes}`, ...(only ? ["--only", only] : [])], { cwd: ROOT, env: { ...process.env, OPENCVX_NODES: `${nodes}` }, stdio: ["ignore", "pipe", "inherit"] });
     let said = "";
     p.stdout.on("data", (d) => (said += d));
     p.on("close", () => r(said.match(/\d+\/\d+ checks identical to the reference/)?.[0] ?? said.slice(-2000)));

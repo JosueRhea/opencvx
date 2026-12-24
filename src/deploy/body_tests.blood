@@ -1,7 +1,7 @@
-namespace blod.deploy
+namespace opencvx.deploy
 
 priv fn body_refusal(text: str, shape: str) -> str {
-    try { let _ = read_body(text, shape)?; "" } catch { blod.ApiError { message, .. } => message.replace("Failed to deserialize the JSON body into the target type: ", "") }
+    try { let _ = read_body(text, shape)?; "" } catch { opencvx.ApiError { message, .. } => message.replace("Failed to deserialize the JSON body into the target type: ", "") }
 }
 
 const CHANGES: str = "{!changes:[{name:s,value:s?}],dryRun:b?}"

@@ -1,4 +1,4 @@
-namespace blod.files
+namespace opencvx.files
 
 /// A stored entry whose header may say anything.
 priv struct Lie {
@@ -53,7 +53,7 @@ priv fn packed_up(lies: [Lie]) -> std.bytes.Bytes {
 }
 
 /// What is in a ZIP file, or what is wrong with it.
-priv fn unpacked(mut c: blod.store.Db, dep: u64, bytes: [u8]) -> str needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn unpacked(mut c: opencvx.store.Db, dep: u64, bytes: [u8]) -> str needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let content = put(mut c, dep, bytes)?
     let out = ""
     try {
@@ -64,18 +64,18 @@ priv fn unpacked(mut c: blod.store.Db, dep: u64, bytes: [u8]) -> str needs { blo
             let whole: Result<(), str> = try {
                 while u.next(mut c)? is .Some(b) { text.push_bytes(b) }
                 .Ok(())
-            } catch { NotZip {} => .Err("damaged"), blod.StoreError { why, .. } => .Err(why) }
+            } catch { NotZip {} => .Err("damaged"), opencvx.StoreError { why, .. } => .Err(why) }
             u.release()
             out.push(match whole { .Ok(_) => "${f.name}=${if text.len() > 40 { "${text.len()} bytes" } else { std.text.from_utf8_lossy(text) }};", .Err(why) => "$why;" })
         }
     } catch {
         NotZip {} => out.push("not a zip")
-        blod.StoreError { why, .. } => out.push(why)
+        opencvx.StoreError { why, .. } => out.push(why)
     }
     out
 }
 
-priv fn check_zips(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_zips(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.Env, std.test.Asserts } fails { opencvx.StoreError } {
     // What we write, we can read.
     let p = Zipper.new(Writer.open(mut c, dep)?)
     let long: Vec<u8> = Vec.filled(3_000_000, 97u8)
@@ -134,7 +134,7 @@ priv fn check_zips(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std.te
 }
 
 test "ZIP files are written, read and mistrusted" {
-    provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Zips)? }
+    provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Zips)? }
 }
 
 priv fn one_part(dep: u64, content: Content) -> Source {

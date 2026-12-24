@@ -1,7 +1,7 @@
 /// Work for the threads of a node, shared out fairly between deployments. A deployment that floods
 /// the node waits for itself: its jobs stand in a line of their own, it never holds all threads, and the
 /// next free thread goes to whoever has used the least time.
-namespace blod.cluster
+namespace opencvx.cluster
 
 /// A client that has waited this long is told to come back later, as by the reference.
 const PATIENCE_NS: u64 = 5_000_000_000
@@ -10,7 +10,7 @@ const MAX_LINE: u64 = 10_000
 /// Lines of deployments that rest are swept away when there are more than this.
 const MAX_KEPT: u64 = 1000
 
-struct Waiting { job: blod.Job, since: u64 }
+struct Waiting { job: opencvx.Job, since: u64 }
 
 struct Line {
     waiting: std.VecDeque<Waiting>
@@ -40,7 +40,7 @@ pub struct Queue {
 
 /// A job for a thread, which must call `done` afterwards.
 pub struct Taken {
-    pub job: blod.Job
+    pub job: opencvx.Job
     pub dep: u64
     /// It waited so long that its client should be told to come back later.
     pub stale: bool
@@ -53,13 +53,13 @@ pub fn Queue.new(threads: u64) -> Queue {
 }
 
 /// Queues a job that says itself which deployment it is for.
-pub fn Queue.send(q: Queue, move job: blod.Job) needs { std.sys.Clock } { let _ = q.put(job.dep(), move job) }
+pub fn Queue.send(q: Queue, move job: opencvx.Job) needs { std.sys.Clock } { let _ = q.put(job.dep(), move job) }
 
 /// Queues a job of `dep`, or gives it back when too many wait already. 0 is for those of whom nothing is known yet.
-pub fn Queue.put(q: Queue, dep: u64, move job: blod.Job) -> Option<blod.Job> needs { std.sys.Clock } {
+pub fn Queue.put(q: Queue, dep: u64, move job: opencvx.Job) -> Option<opencvx.Job> needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let limited = job is .Http(_)
-    let held: Option<blod.Job> = .Some(move job)
+    let held: Option<opencvx.Job> = .Some(move job)
     let grant = q.lines.with({ mut all => {
         let line = all.of.remove(dep) ?? Line { waiting: std.VecDeque.new(), used: all.clock }
         if line.waiting.len() == 0 && line.running == 0 { line.used = std.num.max(line.used, all.clock) }

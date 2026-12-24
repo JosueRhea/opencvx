@@ -1,7 +1,7 @@
 /// What a push leaves to be checked, and what shapes say about documents.
-namespace blod.deploy
+namespace opencvx.deploy
 
-priv fn parsed_or_null(text: str) -> blod.Val { blod.Val.parse(text) ?? .Null }
+priv fn parsed_or_null(text: str) -> opencvx.Val { opencvx.Val.parse(text) ?? .Null }
 
 const STRICT: str = "{\"type\":\"object\",\"value\":{\"a\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}"
 const WIDE: str = "{\"type\":\"object\",\"value\":{\"a\":{\"fieldType\":{\"type\":\"any\"},\"optional\":true}}}"
@@ -13,7 +13,7 @@ priv fn trials_of(component: str) -> Vec<str> {
     let comp = parsed_or_null(component)
     note_trials(mut comp)
     let out: Vec<str> = []
-    for x in items(at(comp, ["tables", "t"]), "trials") { out.push("${text(x, "run")}|${blod.store.flag_of(x, "staged")}") }
+    for x in items(at(comp, ["tables", "t"]), "trials") { out.push("${text(x, "run")}|${opencvx.store.flag_of(x, "staged")}") }
     out
 }
 
@@ -36,7 +36,7 @@ test "only tables with documents that may not fit are checked" {
     assert tables_to_check(tables, .Null, strict, []) == ["t"]
     assert tables_to_check(tables, wide, strict, ["t"]).len() == 0
     assert tables_to_check(tables, strict, wide, []).len() == 0
-    assert tables_to_check(blod.Val.empty_obj(), wide, strict, []).len() == 0
+    assert tables_to_check(opencvx.Val.empty_obj(), wide, strict, []).len() == 0
 }
 
 priv fn seen(values: [str]) -> Shape {
@@ -46,7 +46,7 @@ priv fn seen(values: [str]) -> Shape {
 }
 
 priv fn fits(values: [str], document: str) -> bool { accepts_no_more(seen(values).validator(sample_component()), parsed_or_null(document)) }
-priv fn sample_component() -> blod.store.Component { if sample().component("") is .Some(c) { c.to_owned() } else { blod.store.Component { path: "", bundle: "", tables: [] } } }
+priv fn sample_component() -> opencvx.store.Component { if sample().component("") is .Some(c) { c.to_owned() } else { opencvx.store.Component { path: "", bundle: "", tables: [] } } }
 
 test "shapes prove what a validator accepts" {
     assert fits([r#"{"a":"x"}"#, r#"{"a":"y"}"#], STRICT)

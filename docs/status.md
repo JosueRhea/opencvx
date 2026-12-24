@@ -24,14 +24,14 @@
 - **Amazon S3** itself. All checks of files pass with Cloudflare R2 (23 December 2026, over the internet), Garage 2.1 and SeaweedFS, also a file of 200 MB. With R2
   one import needed a second try: it took longer than the 15 seconds that the check waits.
 - **Encrypted connections to Postgres** use the TLS of the Blood packages, which nobody has audited. Clients' TLS ends at the load balancer.
-- **Blood itself** is young. The compiler version is fixed, and a fault in it would be a fault in blod.
+- **Blood itself** is young. The compiler version is fixed, and a fault in it would be a fault in opencvx.
 
 ## A trial with a large app
 
-On 23 December 2026 a real app with about 2.4 million documents, without its files, ran on Convex's backend and on blod next to each other, on one
+On 23 December 2026 a real app with about 2.4 million documents, without its files, ran on Convex's backend and on opencvx next to each other, on one
 rented server (16 cores of an AMD Genoa, 32 GB). Both got the same calls. While functions wrote, neither could reach the internet.
 
-| | Convex | blod |
+| | Convex | opencvx |
 |---|---|---|
 | Import of the backup | 25 min 17 s | 20 min 0 s |
 | 2,594 queries | | the same answers, but for 2 that depend on the time and 113 with a warning about their duration |

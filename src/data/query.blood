@@ -1,5 +1,5 @@
 /// Queries: what they ask for, the index range that means, and reading it row by row.
-namespace blod.data
+namespace opencvx.data
 
 const MAX_OPERATORS: u64 = 256
 const MAX_PAGE: u64 = 32000
@@ -17,7 +17,7 @@ priv enum Node { Filter(Expr), Limit(u64) }
 priv enum Side { Eq, Gt, Gte, Lt, Lte }
 
 /// `q.eq("a", 1)` and its like.
-priv struct Step { side: Side, field: str, value: Option<blod.Val> }
+priv struct Step { side: Side, field: str, value: Option<opencvx.Val> }
 
 pub struct Query {
     table: str
@@ -38,12 +38,12 @@ pub struct Query {
 
 // ---- Reading the JSON -------------------------------------------------------------------------
 
-priv fn wanted(v: blod.Val, key: str) -> view blod.Val from { v } fails { blod.BadValue } {
+priv fn wanted(v: opencvx.Val, key: str) -> view opencvx.Val from { v } fails { opencvx.BadValue } {
     let .Some(x) = v.field(key) else { fail bad_value("missing field `$key`") }
     x
 }
 
-pub fn read_query(v: blod.Val) -> Query fails { blod.BadValue } {
+pub fn read_query(v: opencvx.Val) -> Query fails { opencvx.BadValue } {
     if !(v is .Obj(_)) { fail bad_value("invalid type: ${describe(v)}, expected struct Query") }
     let source = wanted(v, "source")?
     let kind = text_or(wanted(source, "type")?)?
@@ -88,7 +88,7 @@ pub fn read_query(v: blod.Val) -> Query fails { blod.BadValue } {
 }
 
 /// The table and the index in `table.index`.
-pub fn index_name(name: str) -> (str, str) fails { blod.BadValue } {
+pub fn index_name(name: str) -> (str, str) fails { opencvx.BadValue } {
     let parts = name.split(".")
     if parts.len() < 2 { fail bad_value("Insufficient components in index name $name") }
     if parts.len() > 2 { fail bad_value("Too many components in index name $name") }
@@ -98,7 +98,7 @@ pub fn index_name(name: str) -> (str, str) fails { blod.BadValue } {
     (parts[0].clone(), parts[1].clone())
 }
 
-priv fn read_step(v: blod.Val) -> Step fails { blod.BadValue } {
+priv fn read_step(v: opencvx.Val) -> Step fails { opencvx.BadValue } {
     let kind = text_or(wanted(v, "type")?)?
     let side: Side = match kind {
         "Eq" => .Eq
@@ -113,25 +113,25 @@ priv fn read_step(v: blod.Val) -> Step fails { blod.BadValue } {
     Step { side, field, value: read_literal(wanted(v, "value")?)? }
 }
 
-priv fn read_node(v: blod.Val) -> Node fails { blod.BadValue } {
+priv fn read_node(v: opencvx.Val) -> Node fails { opencvx.BadValue } {
     let .Obj(fields) = v else { fail bad_value("invalid type: ${describe(v)}, expected string or map") }
     if fields.len() != 1 { fail bad_value("invalid value: map, expected map with a single key") }
     match fields[0].key {
         "filter" => .Filter(read_expr(fields[0].val)?)
-        "limit" => .Limit(try { json_count(fields[0].val)? } catch { Mistyped { why } => fail blod.BadValue { why } })
+        "limit" => .Limit(try { json_count(fields[0].val)? } catch { Mistyped { why } => fail opencvx.BadValue { why } })
         _ => fail bad_value("unknown variant `${fields[0].key}`, expected `filter` or `limit`")
     }
 }
 
 // ---- Index ranges -----------------------------------------------------------------------------
 
-priv fn twice(kind: str, field: str, side: str, v: Option<blod.Val>) -> blod.UdfError {
+priv fn twice(kind: str, field: str, side: str, v: Option<opencvx.Val>) -> opencvx.UdfError {
     refuse("Already defined $kind bound in index range. Can't add ${quoted(field)} $side ${show_opt(v)}.")
 }
 
 /// The keys of an index with `fields` that `steps` ask for. `prefix` starts all of them.
 /// `name` is how messages call the index. `_id` ends every index without being shown.
-priv fn compile(name: str, prefix: [u8], fields: [str], steps: [Step]) -> (Vec<u8>, Vec<u8>) fails { blod.UdfError } {
+priv fn compile(name: str, prefix: [u8], fields: [str], steps: [Step]) -> (Vec<u8>, Vec<u8>) fails { opencvx.UdfError } {
     let equal: Vec<u64> = []
     let lower: Option<u64> = .None
     let upper: Option<u64> = .None
@@ -179,8 +179,8 @@ priv fn compile(name: str, prefix: [u8], fields: [str], steps: [Step]) -> (Vec<u
     (lo, hi)
 }
 
-priv fn push_opt(mut out: std.bytes.Bytes, v: Option<blod.Val>) {
-    match v { .Some(x) => blod.push_key(mut out, .Some(x)), .None => blod.push_key(mut out, .None) }
+priv fn push_opt(mut out: std.bytes.Bytes, v: Option<opencvx.Val>) {
+    match v { .Some(x) => opencvx.push_key(mut out, .Some(x)), .None => opencvx.push_key(mut out, .None) }
 }
 
 /// Where keys with this step's value start or, with `beyond`, end.
@@ -191,7 +191,7 @@ priv fn bound_key(base: [u8], s: Step, beyond: bool) -> Vec<u8> {
     if beyond { past(out) } else { out.into_vec() }
 }
 
-priv fn not_indexed(name: str, fields: [str], field: str) -> blod.UdfError {
+priv fn not_indexed(name: str, fields: [str], field: str) -> opencvx.UdfError {
     refuse("The index range included a comparison with ${quoted(field)}, but $name with fields ${quoted_list(fields)} doesn't index this field. For more information see https://docs.convex.dev/using/indexes.")
 }
 
@@ -205,9 +205,9 @@ priv enum Position { After(Vec<u8>), End }
 priv struct Stream {
     id: u64
     /// Why it could not be opened. The first read says so.
-    broken: Option<blod.UdfError>
+    broken: Option<opencvx.UdfError>
     /// What is wrong with a search. Unlike the above, JavaScript hears of it only at the first read.
-    refused: Option<blod.UdfError>
+    refused: Option<opencvx.UdfError>
     /// The table is not there, so it is empty.
     missing: bool
     ix: u32
@@ -225,7 +225,7 @@ priv struct Stream {
     /// The range has a bound longer than a stored key, so rows have to be checked against it.
     long: bool
     /// Fetched rows, the next one last.
-    ready: Vec<blod.store.Row>
+    ready: Vec<opencvx.store.Row>
     fetched: bool
     batch: u64
     /// The last fetch brought nothing.
@@ -262,7 +262,7 @@ fn Stream.empty(id: u64) -> Stream {
 }
 
 /// Finds the index and the range that `q` reads.
-fn Tx.stream(tx: Tx, meta: blod.store.Meta, id: u64, move q: Query) -> Stream fails { blod.UdfError } {
+fn Tx.stream(tx: Tx, meta: opencvx.store.Meta, id: u64, move q: Query) -> Stream fails { opencvx.UdfError } {
     let s = Stream.empty(id)
     if q.search is .Some(steps) {
         try { tx.find_text(meta, q, steps, mut s)? } catch { e => { s.search = .None; s.refused = .Some(e) } }
@@ -289,7 +289,7 @@ fn Tx.stream(tx: Tx, meta: blod.store.Meta, id: u64, move q: Query) -> Stream fa
             let t = at_ref(tx, meta, r)
             if name == "by_id" {
                 s.fields = []
-                prefix = blod.store.id_prefix(t.tablet).into_vec()
+                prefix = opencvx.store.id_prefix(t.tablet).into_vec()
             } else {
                 let at = t.indexes.find_index({ x => x.name == name }) ?? fail no_index(tx, meta, t.name, name)
                 s.ix = t.indexes[at].ix
@@ -310,32 +310,32 @@ fn Tx.stream(tx: Tx, meta: blod.store.Meta, id: u64, move q: Query) -> Stream fa
 }
 
 /// Why a table has no usable index of that name.
-priv fn no_index(tx: Tx, meta: blod.store.Meta, table: str, name: str) -> blod.UdfError {
+priv fn no_index(tx: Tx, meta: opencvx.store.Meta, table: str, name: str) -> opencvx.UdfError {
     let full = "$table.$name"
     if meta.raw_component(tx.component) is .Some(c) && c.field("tables") is .Some(ts) && ts.field(table) is .Some(t) && t.field("indexes") is .Some(xs) && xs.field(name) is .Some(x) {
-        if blod.store.text_of(x, "type") != "database" { return refuse("Index $full is not a database index") }
-        if blod.store.text_of(x, "state") == "backfilling" { return refuse("Index $full is currently backfilling and not available to query yet.") }
-        if blod.store.flag_of(x, "staged") { return refuse("Index $full is currently staged and not available to query until it is enabled.") }
+        if opencvx.store.text_of(x, "type") != "database" { return refuse("Index $full is not a database index") }
+        if opencvx.store.text_of(x, "state") == "backfilling" { return refuse("Index $full is currently backfilling and not available to query yet.") }
+        if opencvx.store.flag_of(x, "staged") { return refuse("Index $full is currently staged and not available to query until it is enabled.") }
     }
     if in_schema(meta, tx.component, table, name) { return refuse("Index $full is not a database index") }
     refuse("Index $full not found.")
 }
 
 /// Whether the schema has a text or vector index of that name.
-priv fn in_schema(meta: blod.store.Meta, component: str, table: str, name: str) -> bool {
+priv fn in_schema(meta: opencvx.store.Meta, component: str, table: str, name: str) -> bool {
     let .Some(c) = meta.raw_component(component) else { return false }
     let .Some(schema) = c.field("schema") else { return false }
     for t in list_in(schema, "tables") {
-        if blod.store.text_of(t, "tableName") != table { continue }
-        for x in list_in(t, "searchIndexes") { if blod.store.text_of(x, "indexDescriptor") == name { return true } }
-        for x in list_in(t, "vectorIndexes") { if blod.store.text_of(x, "indexDescriptor") == name { return true } }
+        if opencvx.store.text_of(t, "tableName") != table { continue }
+        for x in list_in(t, "searchIndexes") { if opencvx.store.text_of(x, "indexDescriptor") == name { return true } }
+        for x in list_in(t, "vectorIndexes") { if opencvx.store.text_of(x, "indexDescriptor") == name { return true } }
     }
     false
 }
 
 /// The next row of the index range itself, before any filter. `hint` is how many the caller wants.
-fn Tx.pull(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, hint: u64) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError, Stop } {
-    if s.refused is .Some(e) { fail blod.UdfError { message: e.message.clone(), data: e.data.clone() } }
+fn Tx.pull(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, hint: u64) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError, Stop } {
+    if s.refused is .Some(e) { fail opencvx.UdfError { message: e.message.clone(), data: e.data.clone() } }
     if s.search is .Some(_) { return tx.pull_found(mut c, mut s, hint)? }
     // A page with a given end must reach it whatever it costs, or pages would not meet.
     let max_rows: Option<u64> = .None
@@ -382,8 +382,8 @@ priv fn note_key(mut p: Option<PageRules>, key: [u8]) {
 }
 
 /// Fetches about `want` rows and lays this transaction's own writes over them.
-fn Tx.fetch(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, want: u64) needs { blod.store.Io } fails { blod.StoreError } {
-    let rows = blod.store.scan(mut c, tx.txn.dep, blod.KeyRange { ix: s.ix, lo: s.from.clone(), hi: .Some(s.to.clone()) }, tx.txn.begin, s.desc, want)?
+fn Tx.fetch(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, want: u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let rows = opencvx.store.scan(mut c, tx.txn.dep, opencvx.KeyRange { ix: s.ix, lo: s.from.clone(), hi: .Some(s.to.clone()) }, tx.txn.begin, s.desc, want)?
     let bytes = 0u64
     for r in rows { bytes += r.doc.size() }
     s.batch = std.num.min(std.num.min(s.batch * 2, LARGEST_FETCH), std.num.max(FETCH_BYTES / (bytes / std.num.max(rows.len(), 1) + 1), 1))
@@ -395,7 +395,7 @@ fn Tx.fetch(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, want: u64) needs { 
         let last = mine[mine.len() - 1].0.clone()
         limit = match limit { .Some(l) => .Some(if comes_before(last, l, s.desc) { last } else { l }), .None => .Some(last) }
     }
-    let out: Vec<blod.store.Row> = []
+    let out: Vec<opencvx.store.Row> = []
     let i = 0u64
     for row in move rows {
         if limit is .Some(l) && comes_before(l, row.key, s.desc) { break }
@@ -417,10 +417,10 @@ fn Tx.fetch(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, want: u64) needs { 
         .Some(l) => if s.desc { s.to = l } else { s.from = after(l) }
         .None => s.fetched = true
     }
-    if !(blod.cmp_bytes(s.from, s.to) is .Less) { s.fetched = true }
+    if !(opencvx.cmp_bytes(s.from, s.to) is .Less) { s.fetched = true }
     if s.long {
-        let exact = blod.KeyRange { ix: s.ix, lo: s.lo.clone(), hi: .Some(s.hi.clone()) }
-        out.retain({ r => blod.store.within(blod.store.index_key(s.fields, r.doc), exact) })
+        let exact = opencvx.KeyRange { ix: s.ix, lo: s.lo.clone(), hi: .Some(s.hi.clone()) }
+        out.retain({ r => opencvx.store.within(opencvx.store.index_key(s.fields, r.doc), exact) })
     }
     out.reverse()
     s.dry = out.len() == 0
@@ -428,22 +428,22 @@ fn Tx.fetch(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, want: u64) needs { 
 }
 
 /// The document this transaction put at a key, or `None` if it took it away.
-fn Tx.own_row(tx: Tx, at: (Vec<u8>, Own)) -> Option<blod.store.Row> {
+fn Tx.own_row(tx: Tx, at: (Vec<u8>, Own)) -> Option<opencvx.store.Row> {
     if !at.1.present { return .None }
     let w = tx.txn.writes.get_view(at.1.slot) ?? return .None
     let .Some(d) = w.new else { return .None }
-    .Some(blod.store.Row { key: at.0.clone(), tablet: w.tablet, id: w.id, doc: d.clone() })
+    .Some(opencvx.store.Row { key: at.0.clone(), tablet: w.tablet, id: w.id, doc: d.clone() })
 }
 
 priv fn comes_before(a: [u8], b: [u8], desc: bool) -> bool {
-    if desc { blod.cmp_bytes(a, b) is .Greater } else { blod.cmp_bytes(a, b) is .Less }
+    if desc { opencvx.cmp_bytes(a, b) is .Greater } else { opencvx.cmp_bytes(a, b) is .Less }
 }
 
 /// This transaction's changes in a key range, in reading order, up to the one that makes `want`
 /// documents.
 priv fn own_range(keys: std.BTreeMap<Vec<u8>, Own>, from: [u8], to: [u8], desc: bool, want: u64) -> Vec<(Vec<u8>, Own)> {
     let out: Vec<(Vec<u8>, Own)> = []
-    if !(blod.cmp_bytes(from, to) is .Less) { return out }
+    if !(opencvx.cmp_bytes(from, to) is .Less) { return out }
     let docs = 0u64
     let lo: std.Bound<Vec<u8>> = .Included(from.to_vec())
     let hi: std.Bound<Vec<u8>> = .Excluded(to.to_vec())
@@ -468,7 +468,7 @@ priv fn own_range(keys: std.BTreeMap<Vec<u8>, Own>, from: [u8], to: [u8], desc: 
 }
 
 /// Whether `doc` passes every filter. A limit counts what the steps before it let through.
-priv fn Stream.admits(mut s: Stream, doc: blod.Val) -> bool fails { blod.UdfError } {
+priv fn Stream.admits(mut s: Stream, doc: opencvx.Val) -> bool fails { opencvx.UdfError } {
     for i in 0..s.nodes.len() {
         match s.nodes[i] {
             .Limit(_) => s.passed[i] += 1
@@ -479,7 +479,7 @@ priv fn Stream.admits(mut s: Stream, doc: blod.Val) -> bool fails { blod.UdfErro
 }
 
 /// The next document that passes every filter and limit.
-fn Tx.next(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, hint: u64) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError, Stop } {
+fn Tx.next(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, hint: u64) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError, Stop } {
     let want = hint
     let filtered = false
     for i in 0..s.nodes.len() {

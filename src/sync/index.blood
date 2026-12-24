@@ -1,17 +1,17 @@
 /// Which queries does a commit touch? Asked once per commit, for every query on the node, so the
 /// answer must not cost a look at every query.
-namespace blod.sync
+namespace opencvx.sync
 
 /// The same keys as `reads`, as disjoint ranges in order.
-pub fn merge(reads: [blod.KeyRange]) -> Vec<blod.KeyRange> {
-    let all: Vec<blod.KeyRange> = reads.to_vec()
+pub fn merge(reads: [opencvx.KeyRange]) -> Vec<opencvx.KeyRange> {
+    let all: Vec<opencvx.KeyRange> = reads.to_vec()
     std.slice.sort_unstable_by(mut all, { a, b => by_start(a.ix, a.lo, b.ix, b.lo) })
-    let out: Vec<blod.KeyRange> = []
+    let out: Vec<opencvx.KeyRange> = []
     for r in all {
         let n = out.len()
         let joined = false
         if n > 0 && out[n - 1].ix == r.ix {
-            if out[n - 1].hi is .None { joined = true } else if out[n - 1].hi is .Some(hi) && !(blod.cmp_bytes(r.lo, hi) is .Greater) {
+            if out[n - 1].hi is .None { joined = true } else if out[n - 1].hi is .Some(hi) && !(opencvx.cmp_bytes(r.lo, hi) is .Greater) {
                 joined = true
                 if ends_later(r.hi, out[n - 1].hi) { out[n - 1].hi = r.hi.clone() }
             }
@@ -24,22 +24,22 @@ pub fn merge(reads: [blod.KeyRange]) -> Vec<blod.KeyRange> {
 priv fn by_start(ix: u32, lo: [u8], other_ix: u32, other_lo: [u8]) -> std.Ordering {
     if ix < other_ix { return .Less }
     if ix > other_ix { return .Greater }
-    blod.cmp_bytes(lo, other_lo)
+    opencvx.cmp_bytes(lo, other_lo)
 }
 
 priv fn ends_later(a: Option<Vec<u8>>, b: Option<Vec<u8>>) -> bool {
     let .Some(y) = b else { return false }
     let .Some(x) = a else { return true }
-    blod.cmp_bytes(x, y) is .Greater
+    opencvx.cmp_bytes(x, y) is .Greater
 }
 
 /// Whether `key` lies in one of `merged`, which `merge` made.
-pub fn covers(merged: [blod.KeyRange], ix: u32, key: [u8]) -> bool {
+pub fn covers(merged: [opencvx.KeyRange], ix: u32, key: [u8]) -> bool {
     let after = std.slice.partition_point(merged, { r => !(by_start(r.ix, r.lo, ix, key) is .Greater) })
-    after > 0 && merged[after - 1].ix == ix && blod.store.within(key, merged[after - 1])
+    after > 0 && merged[after - 1].ix == ix && opencvx.store.within(key, merged[after - 1])
 }
 
-/// Calls `f` with every key of a commit (see `blod.store.pack_keys`). False if the bytes are broken.
+/// Calls `f` with every key of a commit (see `opencvx.store.pack_keys`). False if the bytes are broken.
 priv fn each_key(keys: [u8], f: |u32, [u8]| -> ()) -> bool {
     let at = 0u64
     while at + 8 <= keys.len() {
@@ -53,7 +53,7 @@ priv fn each_key(keys: [u8], f: |u32, [u8]| -> ()) -> bool {
 }
 
 /// Whether a commit touches any of `merged`.
-pub fn touches(merged: [blod.KeyRange], keys: [u8]) -> bool {
+pub fn touches(merged: [opencvx.KeyRange], keys: [u8]) -> bool {
     let hit = false
     let fine = each_key(keys, { ix, key => if !hit && covers(merged, ix, key) { hit = true } })
     hit || !fine
@@ -85,13 +85,13 @@ pub struct Index { shelves: Map<u32, Shelf> }
 pub fn Index.new() -> Index { Index { shelves: Map.new() } }
 
 priv fn compare(a: Item, lo: [u8], who: u64) -> std.Ordering {
-    let c = blod.cmp_bytes(a.lo, lo)
+    let c = opencvx.cmp_bytes(a.lo, lo)
     if !(c is .Equal) { return c }
     if a.who < who { .Less } else if a.who > who { .Greater } else { .Equal }
 }
 
 /// Makes `who` watch `ranges`, which `merge` made.
-pub fn Index.add(mut x: Index, who: u64, ranges: [blod.KeyRange]) {
+pub fn Index.add(mut x: Index, who: u64, ranges: [opencvx.KeyRange]) {
     for r in ranges {
         let _ = x.shelves.ensure(r.ix, Shelf { whole: Map.new(), sorted: [], last: [], dead: 0, fresh: [] })
         let _ = x.shelves.modify(r.ix, { mut s => s.add(who, r) })
@@ -99,7 +99,7 @@ pub fn Index.add(mut x: Index, who: u64, ranges: [blod.KeyRange]) {
 }
 
 /// Undoes `add` with the same arguments.
-pub fn Index.remove(mut x: Index, who: u64, ranges: [blod.KeyRange]) {
+pub fn Index.remove(mut x: Index, who: u64, ranges: [opencvx.KeyRange]) {
     for r in ranges {
         let _ = x.shelves.modify(r.ix, { mut s => s.remove(who, r) })
         let empty = match x.shelves.get_view(r.ix) { .Some(s) => s.whole.len() == 0 && s.fresh.len() == 0 && s.sorted.len() == s.dead, .None => false }
@@ -107,7 +107,7 @@ pub fn Index.remove(mut x: Index, who: u64, ranges: [blod.KeyRange]) {
     }
 }
 
-priv fn Shelf.add(mut s: Shelf, who: u64, r: blod.KeyRange) {
+priv fn Shelf.add(mut s: Shelf, who: u64, r: opencvx.KeyRange) {
     if r.lo.len() == 0 && r.hi is .None {
         s.whole.insert(who, true)
         return
@@ -116,7 +116,7 @@ priv fn Shelf.add(mut s: Shelf, who: u64, r: blod.KeyRange) {
     if s.fresh.len() > 64 + s.sorted.len() / 16 { s.rebuild() }
 }
 
-priv fn Shelf.remove(mut s: Shelf, who: u64, r: blod.KeyRange) {
+priv fn Shelf.remove(mut s: Shelf, who: u64, r: opencvx.KeyRange) {
     if r.lo.len() == 0 && r.hi is .None {
         let _ = s.whole.remove(who)
         return
@@ -127,7 +127,7 @@ priv fn Shelf.remove(mut s: Shelf, who: u64, r: blod.KeyRange) {
         return
     }
     // Dead items keep their place by `lo` alone, so this looks at the whole run of equal ones.
-    let j = std.slice.partition_point(s.sorted, { a => blod.cmp_bytes(a.lo, r.lo) is .Less })
+    let j = std.slice.partition_point(s.sorted, { a => opencvx.cmp_bytes(a.lo, r.lo) is .Less })
     while j < s.sorted.len() && s.sorted[j].lo == r.lo {
         if s.sorted[j].who == who {
             s.sorted[j].who = 0
@@ -163,7 +163,7 @@ priv fn plant(items: [Item], mut last: Vec<u64>, from: u64, to: u64) -> Option<u
 }
 
 priv fn before_end(key: [u8], hi: Option<Vec<u8>>) -> bool {
-    match hi { .None => true, .Some(h) => blod.cmp_bytes(key, h) is .Less }
+    match hi { .None => true, .Some(h) => opencvx.cmp_bytes(key, h) is .Less }
 }
 
 priv fn stab(items: [Item], last: [u64], from: u64, to: u64, key: [u8], mut out: Map<u64, bool>) {
@@ -171,7 +171,7 @@ priv fn stab(items: [Item], last: [u64], from: u64, to: u64, key: [u8], mut out:
     let mid = from + (to - from) / 2
     if !before_end(key, items[last[mid]].hi) { return }
     stab(items, last, from, mid, key, mut out)
-    if blod.cmp_bytes(items[mid].lo, key) is .Greater { return }
+    if opencvx.cmp_bytes(items[mid].lo, key) is .Greater { return }
     if items[mid].who != 0 && before_end(key, items[mid].hi) { out.insert(items[mid].who, true) }
     stab(items, last, mid + 1, to, key, mut out)
 }
@@ -180,7 +180,7 @@ priv fn Index.find(x: Index, ix: u32, key: [u8], mut out: Map<u64, bool>) {
     let .Some(s) = x.shelves.get_view(ix) else { return }
     for who in s.whole.keys_view() { out.insert(who, true) }
     stab(s.sorted, s.last, 0, s.sorted.len(), key, mut out)
-    for f in s.fresh { if !(blod.cmp_bytes(f.lo, key) is .Greater) && before_end(key, f.hi) { out.insert(f.who, true) } }
+    for f in s.fresh { if !(opencvx.cmp_bytes(f.lo, key) is .Greater) && before_end(key, f.hi) { out.insert(f.who, true) } }
 }
 
 /// Everyone whose ranges a commit touches. `None` means everyone, because the bytes are broken.

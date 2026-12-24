@@ -7,7 +7,7 @@ from=$(cd "$1" && pwd)
 [ ! -e /srv/data/data ] || { echo "there is a database in /srv/data already; move it away first" >&2; exit 1; }
 mkdir -p /srv/data /srv/backup/wal /srv/backup/base
 chown -R 999:999 /srv/data /srv/backup
-docker run --rm -i -v "$from:/from:ro" -v /srv/data:/var/lib/postgresql -e TIME="${2:-}" --entrypoint bash blod-postgres -eu <<'IN'
+docker run --rm -i -v "$from:/from:ro" -v /srv/data:/var/lib/postgresql -e TIME="${2:-}" --entrypoint bash opencvx-postgres -eu <<'IN'
   # The newest backup that had ended by then.
   limit=$([ -z "$TIME" ] && echo 9 || date -u -d "$TIME" +%Y%m%dT%H%M%SZ)
   base=$(ls -d /from/base/*Z | sort | awk -F/ -v t="$limit" '$NF <= t' | tail -1)

@@ -1,6 +1,6 @@
 /// Full-text indexes: what is stored for a document, and ranking with BM25. All arithmetic is in f32 and
 /// in the order that the reference uses, because equal scores are then ordered by age.
-namespace blod.search
+namespace opencvx.search
 
 /// Words of a query after this many are ignored.
 const MAX_WORDS: u64 = 16
@@ -18,7 +18,7 @@ pub const FOREVER: u64 = 0xffff_ffff_ffff_ffff
 const MAX_LOGGED: u64 = 4096
 
 /// `created: f64, words: u32, filters, terms: u32`, then each term as `length: u8, bytes, times: u32`.
-priv fn text_body(d: Def, doc: blod.Val) -> Vec<u8> {
+priv fn text_body(d: Def, doc: opencvx.Val) -> Vec<u8> {
     let times: Map<str, u32> = Map.new()
     let words = 0u32
     if doc.path(d.field) is .Some(v) && v is .Str(text) {

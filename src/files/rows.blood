@@ -1,6 +1,6 @@
 /// The files that imports read: CSV, lines of JSON, a list in JSON, and the same in ZIP files. They are
 /// read piece by piece, and what is wrong with them is said in the reference's words.
-namespace blod.files
+namespace opencvx.files
 
 /// An import cannot be done, and the user should know why.
 pub struct Refused { why: str }
@@ -25,7 +25,7 @@ struct Feed {
 }
 
 /// Reads on. False at the end.
-priv fn Feed.fill(mut f: Feed, mut c: blod.store.Db) -> bool needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+priv fn Feed.fill(mut f: Feed, mut c: opencvx.store.Db) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     let more: Vec<u8> = []
     if f.packed.len() > 0 {
         let next = try { f.packed[0].next(mut c)? } catch { NotZip {} => fail bad_zip(), _ => ? }
@@ -46,7 +46,7 @@ priv fn Feed.fill(mut f: Feed, mut c: blod.store.Db) -> bool needs { blod.exec.E
 }
 
 /// The next line with its end, or `None` after the last.
-priv fn Feed.line(mut f: Feed, mut c: blod.store.Db, number: u64) -> Option<Vec<u8>> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+priv fn Feed.line(mut f: Feed, mut c: opencvx.store.Db, number: u64) -> Option<Vec<u8>> needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     let seen = 0u64
     loop {
         let end = std.bytes.find_byte(f.buf, f.used + seen, f.buf.len(), '\n')
@@ -63,7 +63,7 @@ priv fn Feed.line(mut f: Feed, mut c: blod.store.Db, number: u64) -> Option<Vec<
 }
 
 /// The next byte, which stays where it is.
-priv fn Feed.peek(mut f: Feed, mut c: blod.store.Db) -> Option<u8> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+priv fn Feed.peek(mut f: Feed, mut c: opencvx.store.Db) -> Option<u8> needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     if f.used == f.buf.len() && !f.fill(mut c)? { return .None }
     f.buf.get_cloned(f.used)
 }
@@ -75,7 +75,7 @@ struct Rows {
     feed: Feed
     how: How
     /// The rows of a list in JSON, the last one first.
-    values: Vec<blod.Val>
+    values: Vec<opencvx.Val>
     /// One for CSV.
     csv: Vec<Csv>
     /// How many rows have been read.
@@ -87,10 +87,10 @@ enum How { Lines, List, Csv }
 
 priv fn rows_of_lines(move feed: Feed) -> Rows { Rows { feed, how: .Lines, values: [], csv: [], count: 0 } }
 
-fn Rows.release(mut r: Rows) needs { blod.exec.Jsx } { if r.feed.packed.len() > 0 { r.feed.packed[0].release() } }
+fn Rows.release(mut r: Rows) needs { opencvx.exec.Jsx } { if r.feed.packed.len() > 0 { r.feed.packed[0].release() } }
 
 /// The rows of a file that is not a ZIP file.
-priv fn open_rows(mut c: blod.store.Db, move src: Source, format: str) -> Rows needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+priv fn open_rows(mut c: opencvx.store.Db, move src: Source, format: str) -> Rows needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     let feed = Feed { src, at: 0, packed: [], buf: [], used: 0 }
     match format {
         "csv" => {
@@ -101,7 +101,7 @@ priv fn open_rows(mut c: blod.store.Db, move src: Source, format: str) -> Rows n
             if feed.src.size > MAX_JSON { fail faulty("Import is too large for JSON (${MAX_JSON + 1} bytes > maximum 16 MiB). Consider converting data to JSONLines") }
             let b = feed.src.exact(mut c, 0, feed.src.size)?
             if has_mark(b) { fail faulty(MARK) }
-            let all = try { blod.http.parse_json(b)? } catch { blod.BadValue { why } => fail faulty("Not valid JSON: $why") }
+            let all = try { opencvx.http.parse_json(b)? } catch { opencvx.BadValue { why } => fail faulty("Not valid JSON: $why") }
             let .List(values) = move all else { fail faulty("Not a JSON array") }
             values.reverse()
             Rows { feed, how: .List, values, csv: [], count: 0 }
@@ -114,8 +114,8 @@ const MARK: str = "UTF-8 BOM is not supported. Please save your file without BOM
 priv fn has_mark(b: [u8]) -> bool { b.len() >= 3 && b[0] == 0xef && b[1] == 0xbb && b[2] == 0xbf }
 
 /// The next row. With `skip` it is only passed over, and what is returned means nothing.
-fn Rows.next(mut r: Rows, mut c: blod.store.Db, skip: bool) -> Option<blod.Val> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
-    let row: Option<blod.Val> = match r.how {
+fn Rows.next(mut r: Rows, mut c: opencvx.store.Db, skip: bool) -> Option<opencvx.Val> needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
+    let row: Option<opencvx.Val> = match r.how {
         .List => r.values.try_pop()
         .Csv => r.csv[0].row(mut c, mut r.feed)?
         .Lines => match r.feed.line(mut c, r.count + 1)? {
@@ -126,7 +126,7 @@ fn Rows.next(mut r: Rows, mut c: blod.store.Db, skip: bool) -> Option<blod.Val> 
                     fail faulty("Import wasn't valid UTF8: ${if n == 0 { "incomplete utf-8 byte sequence from index $at" } else { "invalid utf-8 sequence of $n bytes from index $at" }}")
                 }
                 if r.count == 0 && r.feed.packed.len() == 0 && has_mark(line) { fail faulty(MARK) }
-                .Some(try { blod.http.parse_json(line)? } catch { blod.BadValue { why } => fail faulty("Row ${r.count + 1} wasn't valid JSON: $why") })
+                .Some(try { opencvx.http.parse_json(line)? } catch { opencvx.BadValue { why } => fail faulty("Row ${r.count + 1} wasn't valid JSON: $why") })
             }
         }
     }
@@ -158,25 +158,25 @@ priv fn utf8_fault(b: [u8]) -> Option<(u64, u64)> {
 /// Turns a row into a document. Exports write whole numbers for `Int`s and objects such as
 /// `{"$bytes":..}` for what JSON lacks, and say so in `generated_schema.jsonl`; elsewhere all numbers
 /// are doubles and such objects are mistakes.
-priv fn document_of(move row: blod.Val, exported: bool, number: u64) -> blod.Val fails { Refused } {
+priv fn document_of(move row: opencvx.Val, exported: bool, number: u64) -> opencvx.Val fails { Refused } {
     if !(row is .Obj(_)) { fail if exported { faulty("Row $number wasn't an object") } else { bad_row(number, "expected object, received ${raw_json(row)}") } }
     let v = row
     try {
         plain(mut v, exported)?
-        let out = blod.data.to_value(v)?
+        let out = opencvx.data.to_value(v)?
         if !(out is .Obj(_)) { fail faulty("Row $number wasn't an object") }
         out
     } catch {
-        blod.BadValue { why } => fail bad_row(number, why)
+        opencvx.BadValue { why } => fail bad_row(number, why)
         Refused { why } => fail Refused { why }
     }
 }
 
 /// JSON as it was in the file.
-priv fn raw_json(v: blod.Val) -> str {
+priv fn raw_json(v: opencvx.Val) -> str {
     match v {
         .Int(n) => "$n"
-        .Num(n) => blod.http.number_text(n)
+        .Num(n) => opencvx.http.number_text(n)
         .List(xs) => {
             let parts: Vec<str> = []
             for x in xs { parts.push(raw_json(x)) }
@@ -191,9 +191,9 @@ priv fn raw_json(v: blod.Val) -> str {
     }
 }
 
-priv fn reserved(key: str) -> blod.BadValue { blod.BadValue { why: "Field name $key starts with '$$', which is reserved." } }
+priv fn reserved(key: str) -> opencvx.BadValue { opencvx.BadValue { why: "Field name $key starts with '$$', which is reserved." } }
 
-priv fn plain(mut v: blod.Val, exported: bool) fails { blod.BadValue } {
+priv fn plain(mut v: opencvx.Val, exported: bool) fails { opencvx.BadValue } {
     let taken = std.mem.replace(mut v, .Null)
     v = match move taken {
         .Int(n) => if exported { .Int(n) } else { .Num(n.to_f64()) }
@@ -209,7 +209,7 @@ priv fn plain(mut v: blod.Val, exported: bool) fails { blod.BadValue } {
                 if f.key.starts_with("$$") && (!exported || f.key == "$$commitTs") { fail reserved(f.key) }
                 plain(mut f.val, exported)?
             }
-            .Obj(blod.http.in_order_once(fields))
+            .Obj(opencvx.http.in_order_once(fields))
         }
         other => other
     }
@@ -230,7 +230,7 @@ struct Csv {
     optional: Vec<str>
 }
 
-priv fn Csv.open(mut c: blod.store.Db, mut f: Feed) -> Csv needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+priv fn Csv.open(mut c: opencvx.store.Db, mut f: Feed) -> Csv needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     while f.buf.len() - f.used < 3 { if !f.fill(mut c)? { break } }
     let csv = Csv { names: [], columns: 0, record: 0, line: 1, byte: 0, optional: [] }
     if has_mark(f.buf[f.used..]) { f.used += 3 }
@@ -239,7 +239,7 @@ priv fn Csv.open(mut c: blod.store.Db, mut f: Feed) -> Csv needs { blod.exec.Env
     let all: Vec<(str, u64)> = []
     for i in 0..head.len() {
         let name: str = head[i].trim_matches(" ")
-        if blod.data.field_name_error(name) is .Some(why) { fail faulty("CSV header ${blod.http.debug(name)} isn't a valid field name: $why") }
+        if opencvx.data.field_name_error(name) is .Some(why) { fail faulty("CSV header ${opencvx.http.debug(name)} isn't a valid field name: $why") }
         all.push((name, i))
     }
     // The last of those with the same name counts.
@@ -249,19 +249,19 @@ priv fn Csv.open(mut c: blod.store.Db, mut f: Feed) -> Csv needs { blod.exec.Env
 }
 
 /// The next row as an object.
-priv fn Csv.row(mut csv: Csv, mut c: blod.store.Db, mut f: Feed) -> Option<blod.Val> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+priv fn Csv.row(mut csv: Csv, mut c: opencvx.store.Db, mut f: Feed) -> Option<opencvx.Val> needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     let cells = csv.fields(mut c, mut f)? ?? return .None
-    let out: Vec<blod.Field> = []
+    let out: Vec<opencvx.Field> = []
     for n in csv.names {
         let cell = cells.get_cloned(n.1) ?? ""
         if cell == "" && csv.optional.contains(n.0) { continue }
-        out.push(blod.Field { key: n.0.clone(), val: match number_in(cell) { .Some(x) => if x.is_finite() { .Num(x) } else { .Null }, .None => .Str(cell) } })
+        out.push(opencvx.Field { key: n.0.clone(), val: match number_in(cell) { .Some(x) => if x.is_finite() { .Num(x) } else { .Null }, .None => .Str(cell) } })
     }
     .Some(.Obj(out))
 }
 
 /// The fields of the next record.
-priv fn Csv.fields(mut csv: Csv, mut c: blod.store.Db, mut f: Feed) -> Option<Vec<str>> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+priv fn Csv.fields(mut csv: Csv, mut c: opencvx.store.Db, mut f: Feed) -> Option<Vec<str>> needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     let (line, byte) = (csv.line, csv.byte)
     let raw: Vec<Vec<u8>> = []
     let field = std.bytes.Bytes.new()

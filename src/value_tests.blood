@@ -1,4 +1,4 @@
-namespace blod
+namespace opencvx
 
 priv fn key_of(v: Val) -> std.bytes.Bytes {
     let out = std.bytes.Bytes.new()

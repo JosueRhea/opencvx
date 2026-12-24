@@ -1,8 +1,8 @@
 Package {
-    name: "blod"
+    name: "opencvx"
     version: "0.1.0"
     src: "src"
-    entry: "blod.main"
+    entry: "opencvx.main"
     deps: [
         Dep { name: "pg", source: .Blood, caps: [.Clock, .Fs, .Net, .Random] }
         Dep { name: "brotli", source: .Blood }

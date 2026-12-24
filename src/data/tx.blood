@@ -1,9 +1,9 @@
 /// A running transaction: reads at one snapshot, the writes made so far laid over them, and the
 /// books on what was read and written.
-namespace blod.data
+namespace opencvx.data
 
 pub struct Tx {
-    pub txn: blod.Txn
+    pub txn: opencvx.Txn
     /// The component whose tables `ctx.db` sees.
     pub component: str
     /// What this run decided about its page, to be given to the next run of the same query.
@@ -13,7 +13,7 @@ pub struct Tx {
     pub usage: Usage
     /// Goes up whenever a table appears or disappears in this transaction.
     pub tables_rev: u64
-    kind: blod.UdfKind
+    kind: opencvx.UdfKind
     /// Milliseconds. Every inserted document gets a slightly later one, so ties cannot happen.
     next_creation: f64
     streams: Vec<Stream>
@@ -33,7 +33,7 @@ pub struct Tx {
     /// What was read of each table.
     seen: Vec<Seen> = []
     /// Whose doing this is, for the audit log.
-    pub by: blod.ops.Author = .System
+    pub by: opencvx.ops.Author = .System
 }
 
 /// Documents that were read of one table. `gets` are those asked for by their ID.
@@ -79,7 +79,7 @@ priv struct Own { slot: u64, present: bool }
 priv struct OwnIndex { ix: u32, keys: std.BTreeMap<Vec<u8>, Own> }
 
 /// A table that this transaction creates.
-priv struct Created { component: str, table: blod.store.Table }
+priv struct Created { component: str, table: opencvx.store.Table }
 
 /// The disjoint key ranges read from one index, in order.
 priv struct IndexReads { ix: u32, spans: Vec<Span> }
@@ -87,12 +87,12 @@ priv struct Span { lo: Vec<u8>, hi: Vec<u8> }
 
 priv enum Undo {
     Key { at: u64, key: Vec<u8>, was: Option<Own> }
-    Doc { slot: u64, was: Option<blod.Val> }
+    Doc { slot: u64, was: Option<opencvx.Val> }
 }
 
 /// Where a nested function began.
 pub struct Mark {
-    kind: blod.UdfKind
+    kind: opencvx.UdfKind
     streams: Vec<Stream>
     journal: Option<str>
     earlier: Option<str>
@@ -112,13 +112,13 @@ priv enum TableRef { Old { component: u64, table: u64 }, New { at: u64 } }
 priv struct Stop { message: str, limit: bool }
 
 priv fn over(message: str) -> Stop { Stop { message: "$message $OVER_LIMIT", limit: true } }
-priv fn stopped(s: Stop) -> blod.UdfError { refuse(s.message) }
+priv fn stopped(s: Stop) -> opencvx.UdfError { refuse(s.message) }
 
-pub fn Tx.new(dep: u64, begin: u64, component: str, now_ms: f64, kind: blod.UdfKind, earlier: Option<str>) -> Tx {
+pub fn Tx.new(dep: u64, begin: u64, component: str, now_ms: f64, kind: opencvx.UdfKind, earlier: Option<str>) -> Tx {
     // Never before the snapshot, whatever this machine's clock says.
     let floor = std.f64.ceil(begin.to_f64() / 1_000_000.0)
     Tx {
-        txn: blod.Txn { dep, begin, reads: [], writes: [] }
+        txn: opencvx.Txn { dep, begin, reads: [], writes: [] }
         component: component.clone()
         journal: .None
         earlier: earlier.clone()
@@ -150,7 +150,7 @@ pub fn Tx.consult(mut tx: Tx, what: str) {
 // ---- Nested functions -------------------------------------------------------------------------
 
 /// Begins a nested function. End it with `keep` or `rollback`.
-pub fn Tx.mark(mut tx: Tx, kind: blod.UdfKind) -> Mark {
+pub fn Tx.mark(mut tx: Tx, kind: opencvx.UdfKind) -> Mark {
     // Counted once, however many functions are called.
     if !tx.nested { tx.usage.queries += QUERIES_TO_NEST }
     tx.nested = true
@@ -184,7 +184,7 @@ fn Tx.leave(mut tx: Tx, move m: Mark) -> Option<str> {
 }
 
 /// Ends a nested function that succeeded. What it wrote now belongs to its caller.
-pub fn Tx.keep(mut tx: Tx, move m: Mark) fails { blod.UdfError } {
+pub fn Tx.keep(mut tx: Tx, move m: Mark) fails { opencvx.UdfError } {
     let both = tx.kind is .Query && m.kind is .Query
     if tx.leave(move m) is .Some(page) && both {
         if tx.journal is .Some(_) { fail refuse(TWO_PAGES) }
@@ -247,12 +247,12 @@ priv fn indexes_of(name: str) -> Vec<(str, Vec<str>)> {
         "_snapshot_import_parts" => { out.push(("by_import#system", ["import"])); out.push(("by_slot#system", ["slot"])) }
         "_snapshot_imports" => out.push(("by_state#system", ["state.state"]))
         "_data_sync_progress" => { out.push(("by_sync_id#system", ["syncId"])); out.push(("by_last_updated#system", ["lastUpdatedMs"])) }
-        _ => out.append_move(blod.sched.indexes_of(name))
+        _ => out.append_move(opencvx.sched.indexes_of(name))
     }
     out
 }
 
-fn Tx.find(tx: Tx, meta: blod.store.Meta, is_it: blod.store.Table -> bool) -> Option<TableRef> {
+fn Tx.find(tx: Tx, meta: opencvx.store.Meta, is_it: opencvx.store.Table -> bool) -> Option<TableRef> {
     for i in 0..meta.components.len() {
         if meta.components[i].path != tx.component { continue }
         for j in 0..meta.components[i].tables.len() {
@@ -265,10 +265,10 @@ fn Tx.find(tx: Tx, meta: blod.store.Meta, is_it: blod.store.Table -> bool) -> Op
     .None
 }
 
-fn Tx.table(tx: Tx, meta: blod.store.Meta, name: str) -> Option<TableRef> { tx.find(meta, { t => t.name == name }) }
-fn Tx.table_numbered(tx: Tx, meta: blod.store.Meta, number: u32) -> Option<TableRef> { tx.find(meta, { t => t.number == number }) }
+fn Tx.table(tx: Tx, meta: opencvx.store.Meta, name: str) -> Option<TableRef> { tx.find(meta, { t => t.name == name }) }
+fn Tx.table_numbered(tx: Tx, meta: opencvx.store.Meta, number: u32) -> Option<TableRef> { tx.find(meta, { t => t.number == number }) }
 
-priv fn at_ref(tx: Tx, meta: blod.store.Meta, r: TableRef) -> blod.store.Table {
+priv fn at_ref(tx: Tx, meta: opencvx.store.Meta, r: TableRef) -> opencvx.store.Table {
     match r {
         .Old { component, table } => meta.components[component].tables[table].clone()
         .New(at) => tx.created[at].table.clone()
@@ -276,30 +276,30 @@ priv fn at_ref(tx: Tx, meta: blod.store.Meta, r: TableRef) -> blod.store.Table {
 }
 
 /// The table `name`, created now if there is none.
-fn Tx.table_for_insert(mut tx: Tx, meta: blod.store.Meta, name: str) -> TableRef fails { blod.UdfError } {
+fn Tx.table_for_insert(mut tx: Tx, meta: opencvx.store.Meta, name: str) -> TableRef fails { opencvx.UdfError } {
     if tx.table(meta, name) is .Some(r) { return r }
     if !name.starts_with("_") {
         let made = 0u64
         for t in tx.created { if !t.table.name.starts_with("_") { made += 1 } }
-        if meta.user_tables() + made >= blod.store.MAX_TABLES { fail refuse(blod.store.TOO_MANY_TABLES) }
+        if meta.user_tables() + made >= opencvx.store.MAX_TABLES { fail refuse(opencvx.store.TOO_MANY_TABLES) }
     }
     // Numbers are handed out by the metadata document. Every transaction reads it, so two that
     // take the same ones cannot both commit.
     let n = tx.created.len()
-    let next = match meta.raw.field("next") { .Some(v) => v.to_owned(), .None => blod.Val.empty_obj() }
+    let next = match meta.raw.field("next") { .Some(v) => v.to_owned(), .None => opencvx.Val.empty_obj() }
     let taken = 0u64
     for t in tx.created { taken += t.table.indexes.len() }
-    let indexes: Vec<blod.store.Index> = []
+    let indexes: Vec<opencvx.store.Index> = []
     for x in indexes_of(name) {
-        indexes.push(blod.store.Index { name: x.0.clone(), ix: (blod.store.num_of(next, "ix") + taken).to_u32(), fields: x.1.clone() })
+        indexes.push(opencvx.store.Index { name: x.0.clone(), ix: (opencvx.store.num_of(next, "ix") + taken).to_u32(), fields: x.1.clone() })
         taken += 1
     }
     tx.created.push(Created {
         component: tx.component.clone()
-        table: blod.store.Table {
+        table: opencvx.store.Table {
             name: name.clone()
-            tablet: (blod.store.num_of(next, "tablet") + n).to_u32()
-            number: number_of(name) ?? (blod.store.num_of(next, "number") + n).to_u32()
+            tablet: (opencvx.store.num_of(next, "tablet") + n).to_u32()
+            number: number_of(name) ?? (opencvx.store.num_of(next, "number") + n).to_u32()
             indexes, building: [], search: []
         }
     })
@@ -309,14 +309,14 @@ fn Tx.table_for_insert(mut tx: Tx, meta: blod.store.Meta, name: str) -> TableRef
 
 /// `{"name":number}` of the tables this transaction has created so far.
 pub fn Tx.new_tables(tx: Tx) -> str {
-    let v = blod.Val.empty_obj()
+    let v = opencvx.Val.empty_obj()
     for t in tx.created { if t.component == tx.component { v.set(t.table.name, .Some(.Num(t.table.number.to_f64()))) } }
     v.json()
 }
 
 /// `{"name":number}` of the tables of this component.
-pub fn Tx.table_numbers(tx: Tx, meta: blod.store.Meta) -> str {
-    let v = blod.Val.empty_obj()
+pub fn Tx.table_numbers(tx: Tx, meta: opencvx.store.Meta) -> str {
+    let v = opencvx.Val.empty_obj()
     if meta.component(tx.component) is .Some(c) {
         for t in c.tables { if !t.name.starts_with("_") || is_shown_system_table(t.name) { v.set(t.name, .Some(.Num(t.number.to_f64()))) } }
     }
@@ -328,7 +328,7 @@ pub fn Tx.table_numbers(tx: Tx, meta: blod.store.Meta) -> str {
 
 /// Notes that every key of `ix` from `lo` up to but not including `hi` was looked at.
 fn Tx.saw(mut tx: Tx, ix: u32, lo: [u8], hi: [u8]) fails { Stop } {
-    if !(blod.cmp_bytes(lo, hi) is .Less) { return }
+    if !(opencvx.cmp_bytes(lo, hi) is .Less) { return }
     let at = tx.reads.find_index({ r => r.ix == ix }) ?? tx.reads.len()
     if at == tx.reads.len() { tx.reads.push(IndexReads { ix, spans: [] }) }
     let before = tx.reads[at].spans.len()
@@ -338,7 +338,7 @@ fn Tx.saw(mut tx: Tx, ix: u32, lo: [u8], hi: [u8]) fails { Stop } {
 }
 
 /// Notes a read of something that is ours, so that it does not count against the function's limits.
-pub fn Tx.look(mut tx: Tx, range: blod.KeyRange) {
+pub fn Tx.look(mut tx: Tx, range: opencvx.KeyRange) {
     let at = tx.reads.find_index({ x => x.ix == range.ix }) ?? tx.reads.len()
     if at == tx.reads.len() { tx.reads.push(IndexReads { ix: range.ix, spans: [] }) }
     add_span(mut tx.reads[at].spans, range.lo, range.hi ?? [0xff])
@@ -358,26 +358,26 @@ priv fn add_span(mut spans: Vec<Span>, lo: [u8], hi: [u8]) {
     let to = spans.len()
     while from < to {
         let mid = (from + to) / 2
-        if blod.cmp_bytes(spans[mid].hi, lo) is .Less { from = mid + 1 } else { to = mid }
+        if opencvx.cmp_bytes(spans[mid].hi, lo) is .Less { from = mid + 1 } else { to = mid }
     }
-    if from == spans.len() || blod.cmp_bytes(hi, spans[from].lo) is .Less {
+    if from == spans.len() || opencvx.cmp_bytes(hi, spans[from].lo) is .Less {
         spans.insert(from, Span { lo: lo.to_vec(), hi: hi.to_vec() }) ?? ()
         return
     }
-    if blod.cmp_bytes(lo, spans[from].lo) is .Less { spans[from].lo = lo.to_vec() }
-    if !(blod.cmp_bytes(spans[from].hi, hi) is .Less) { return }
+    if opencvx.cmp_bytes(lo, spans[from].lo) is .Less { spans[from].lo = lo.to_vec() }
+    if !(opencvx.cmp_bytes(spans[from].hi, hi) is .Less) { return }
     let end = hi.to_vec()
-    while from + 1 < spans.len() && !(blod.cmp_bytes(hi, spans[from + 1].lo) is .Less) {
+    while from + 1 < spans.len() && !(opencvx.cmp_bytes(hi, spans[from + 1].lo) is .Less) {
         let next = spans.try_remove(from + 1) ?? break
-        if blod.cmp_bytes(end, next.hi) is .Less { end = next.hi }
+        if opencvx.cmp_bytes(end, next.hi) is .Less { end = next.hi }
     }
     spans[from].hi = end
 }
 
 /// Notes for the bill that a document was found through an index of the user's.
-fn Tx.charge_entry(mut tx: Tx, tablet: u32, fields: [str], doc: blod.Val) {
+fn Tx.charge_entry(mut tx: Tx, tablet: u32, fields: [str], doc: opencvx.Val) {
     if tx.aside || fields.len() == 0 || fields[0] == "_creationTime" || fields[0] == "_id" { return }
-    let size = blod.store.index_key(fields, doc).len()
+    let size = opencvx.store.index_key(fields, doc).len()
     for s in mut tx.seen { if s.tablet == tablet { s.bytes += size } }
 }
 
@@ -395,9 +395,9 @@ fn Tx.charge_read(mut tx: Tx, tablet: u32, size: u64) fails { Stop } {
 }
 
 /// Everything read so far, as ranges of index keys.
-pub fn Tx.read_set(tx: Tx) -> Vec<blod.KeyRange> {
-    let out = [blod.store.meta_range()]
-    for r in tx.reads { for s in r.spans { out.push(blod.KeyRange { ix: r.ix, lo: s.lo.clone(), hi: .Some(s.hi.clone()) }) } }
+pub fn Tx.read_set(tx: Tx) -> Vec<opencvx.KeyRange> {
+    let out = [opencvx.store.meta_range()]
+    for r in tx.reads { for s in r.spans { out.push(opencvx.KeyRange { ix: r.ix, lo: s.lo.clone(), hi: .Some(s.hi.clone()) }) } }
     out
 }
 
@@ -422,7 +422,7 @@ priv fn after(key: [u8]) -> Vec<u8> {
 }
 
 /// What users see of a document. The fields of system documents that start with `$` are ours.
-pub fn shown(move doc: blod.Val) -> blod.Val {
+pub fn shown(move doc: opencvx.Val) -> opencvx.Val {
     let ours = match doc { .Obj(fields) => fields.len() > 0 && fields[0].key.starts_with("$$"), _ => false }
     if !ours { return doc }
     let .Obj(fields) = move doc else { return .Null }
@@ -430,24 +430,24 @@ pub fn shown(move doc: blod.Val) -> blod.Val {
     .Obj(fields)
 }
 
-fn Tx.get(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, r: TableRef, id: blod.DocId) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+fn Tx.get(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, r: TableRef, id: opencvx.DocId) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     match tx.whole(meta, mut c, r, id)? { .Some(d) => .Some(shown(d)), .None => .None }
 }
 
 /// The whole document with this ID, or nothing. Absence is a read too.
-fn Tx.whole(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, r: TableRef, id: blod.DocId) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+fn Tx.whole(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, r: TableRef, id: opencvx.DocId) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let tablet = at_ref(tx, meta, r).tablet
-    let key = blod.store.id_key(tablet, id.encode())
-    let mine: Option<u64> = match tx.own_of(blod.store.IX_BY_ID) {
+    let key = opencvx.store.id_key(tablet, id.encode())
+    let mine: Option<u64> = match tx.own_of(opencvx.store.IX_BY_ID) {
         .Some(o) => match o.keys.get_cloned(key) { .Some(x) => .Some(x.slot), .None => .None }
         .None => .None
     }
     // A document inserted by this very function cannot have been anybody else's.
     let fresh = match mine { .Some(slot) => tx.txn.writes[slot].old is .None, .None => false }
-    try { if !fresh { tx.saw(blod.store.IX_BY_ID, key, past(key))? } } catch { s => fail stopped(s) }
+    try { if !fresh { tx.saw(opencvx.store.IX_BY_ID, key, past(key))? } } catch { s => fail stopped(s) }
     let doc = match mine {
         .Some(slot) => tx.txn.writes[slot].new.clone()
-        .None => blod.store.get(mut c, tx.txn.dep, tablet, id.raw, tx.txn.begin)?
+        .None => opencvx.store.get(mut c, tx.txn.dep, tablet, id.raw, tx.txn.begin)?
     }
     if doc is .Some(d) {
         try { tx.charge_read(tablet, d.size())? } catch { s => fail stopped(s) }
@@ -472,8 +472,8 @@ fn Tx.set_own(mut tx: Tx, ix: u32, move key: Vec<u8>, o: Own) {
 }
 
 /// Changes a document from `old`, which is what `get` returned, to `new`.
-fn Tx.put(mut tx: Tx, meta: blod.store.Meta, r: TableRef, id: blod.DocId, move old: Option<blod.Val>, move new: Option<blod.Val>) fails { blod.StoreError, blod.UdfError } {
-    if tx.kind is .Query { fail blod.StoreError { why: "a query tried to write", unknown: false } }
+fn Tx.put(mut tx: Tx, meta: opencvx.store.Meta, r: TableRef, id: opencvx.DocId, move old: Option<opencvx.Val>, move new: Option<opencvx.Val>) fails { opencvx.StoreError, opencvx.UdfError } {
+    if tx.kind is .Query { fail opencvx.StoreError { why: "a query tried to write", unknown: false } }
     // The write that goes over a limit is counted, but does not happen.
     tx.usage.docs_written += 1
     tx.usage.bytes_written += match new { .Some(d) => d.size(), .None => 0 }
@@ -483,26 +483,26 @@ fn Tx.put(mut tx: Tx, meta: blod.store.Meta, r: TableRef, id: blod.DocId, move o
     let here: Vec<(u32, Vec<u8>)> = []
     let t = at_ref(tx, meta, r)
     let tablet = t.tablet
-    let by_id = blod.store.id_key(tablet, id.encode())
+    let by_id = opencvx.store.id_key(tablet, id.encode())
     for x in t.indexes {
-        if old is .Some(d) { gone.push((x.ix, blod.store.stored_key(blod.store.index_key(x.fields, d)))) }
-        if new is .Some(d) { here.push((x.ix, blod.store.stored_key(blod.store.index_key(x.fields, d)))) }
+        if old is .Some(d) { gone.push((x.ix, opencvx.store.stored_key(opencvx.store.index_key(x.fields, d)))) }
+        if new is .Some(d) { here.push((x.ix, opencvx.store.stored_key(opencvx.store.index_key(x.fields, d)))) }
     }
     let present = new is .Some(_)
     let slot = tx.txn.writes.len()
-    if tx.own_of(blod.store.IX_BY_ID) is .Some(o) && o.keys.get_cloned(by_id) is .Some(x) { slot = x.slot }
-    if slot == tx.txn.writes.len() { tx.txn.writes.push(blod.DocWrite { tablet, id, old, new }) } else {
+    if tx.own_of(opencvx.store.IX_BY_ID) is .Some(o) && o.keys.get_cloned(by_id) is .Some(x) { slot = x.slot }
+    if slot == tx.txn.writes.len() { tx.txn.writes.push(opencvx.DocWrite { tablet, id, old, new }) } else {
         let was = std.mem.replace(mut tx.txn.writes[slot].new, new)
         if tx.marks > 0 { tx.undo.push(.Doc { slot, was }) }
     }
     for o in mut tx.own_text { o.todo.push(slot) }
-    tx.set_own(blod.store.IX_BY_ID, by_id, Own { slot, present })
+    tx.set_own(opencvx.store.IX_BY_ID, by_id, Own { slot, present })
     for e in move gone { let (ix, key) = e; tx.set_own(ix, key, Own { slot, present: false }) }
     for e in move here { let (ix, key) = e; tx.set_own(ix, key, Own { slot, present: true }) }
 }
 
 /// Notes which validators on trial refuse `doc`, which is about to be written.
-fn Tx.try_out(mut tx: Tx, meta: blod.store.Meta, r: TableRef, doc: blod.Val) {
+fn Tx.try_out(mut tx: Tx, meta: opencvx.store.Meta, r: TableRef, doc: opencvx.Val) {
     let t = at_ref(tx, meta, r)
     let found: Vec<Misfit> = []
     for x in t.trials {
@@ -514,25 +514,25 @@ fn Tx.try_out(mut tx: Tx, meta: blod.store.Meta, r: TableRef, doc: blod.Val) {
 
 /// Makes the trials fail that this transaction's documents did not pass. Call it before `finish`. A
 /// failure that is there already stays, as the reason is what somebody will look for.
-pub fn Tx.fail_trials(mut tx: Tx, mut c: blod.store.Db) needs { blod.store.Io } fails { blod.StoreError } {
+pub fn Tx.fail_trials(mut tx: Tx, mut c: opencvx.store.Db) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let said: Vec<str> = []
     for m in tx.misfits {
         if said.contains(m.run) { continue }
         said.push(m.run.clone())
-        let id = blod.store.run_id(m.run)
-        tx.look(blod.store.run_range(m.run))
-        let .Some(old) = blod.store.get(mut c, tx.txn.dep, blod.store.RUN_TABLET, id.raw, tx.txn.begin)? else { continue }
-        if blod.store.text_of(old, "state") == "failed" { continue }
+        let id = opencvx.store.run_id(m.run)
+        tx.look(opencvx.store.run_range(m.run))
+        let .Some(old) = opencvx.store.get(mut c, tx.txn.dep, opencvx.store.RUN_TABLET, id.raw, tx.txn.begin)? else { continue }
+        if opencvx.store.text_of(old, "state") == "failed" { continue }
         let new = old.clone()
         new.set("state", .Some(.Str("failed")))
         new.set("table", .Some(.Str(m.table.clone())))
         new.set("error", .Some(.Str("New document in table \"${m.table}\" does not match the schema: ${m.why}")))
-        tx.txn.writes.push(blod.DocWrite { tablet: blod.store.RUN_TABLET, id, old: .Some(old), new: .Some(new) })
+        tx.txn.writes.push(opencvx.DocWrite { tablet: opencvx.store.RUN_TABLET, id, old: .Some(old), new: .Some(new) })
     }
 }
 
 /// Completes `tx.txn` for the commit and returns the index entries that go with it.
-pub fn Tx.finish(mut tx: Tx, meta: blod.store.Meta) -> Vec<blod.store.Entry> {
+pub fn Tx.finish(mut tx: Tx, meta: opencvx.store.Meta) -> Vec<opencvx.store.Entry> {
     tx.txn.reads = tx.read_set()
     // A document that appeared and disappeared within the transaction never was, except that those who
     // follow the log of a user's table are told of a deletion, as in the reference.
@@ -541,44 +541,44 @@ pub fn Tx.finish(mut tx: Tx, meta: blod.store.Meta) -> Vec<blod.store.Entry> {
     for t in tx.created { if t.table.name.starts_with("_") { own.push(t.table.tablet) } }
     tx.txn.writes.retain({ w => w.old is .Some(_) || w.new is .Some(_) || !own.contains(w.tablet) })
     tx.txn.due = tx.due_now(meta)
-    if tx.created.len() == 0 { return blod.store.entries_of(meta, tx.txn.writes) }
+    if tx.created.len() == 0 { return opencvx.store.entries_of(meta, tx.txn.writes) }
     let raw = meta.raw.clone()
     for i in 0..tx.created.len() {
         let t = tx.created[i].clone()
-        let number = blod.store.take_next(mut raw, "number").to_u32()
+        let number = opencvx.store.take_next(mut raw, "number").to_u32()
         let table = new_table(mut raw, t.table.name, number)
         with_in(mut raw, ["components", t.component, "tables", t.table.name], table)
     }
-    let next = blod.store.Meta.read(meta.dep, raw, meta.ts)
-    let entries = blod.store.entries_of(next, tx.txn.writes)
-    let change = blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(raw) }
-    entries.append_move(blod.store.entries_of(next, [change.clone()]))
+    let next = opencvx.store.Meta.read(meta.dep, raw, meta.ts)
+    let entries = opencvx.store.entries_of(next, tx.txn.writes)
+    let change = opencvx.DocWrite { tablet: opencvx.store.META_TABLET, id: opencvx.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(raw) }
+    entries.append_move(opencvx.store.entries_of(next, [change.clone()]))
     tx.txn.writes.push(change)
     entries
 }
 
 /// The same for a transaction that makes `raw` the metadata.
-pub fn Tx.finish_with(mut tx: Tx, meta: blod.store.Meta, raw: blod.Val) -> Vec<blod.store.Entry> {
-    let _ = tx.finish(blod.store.Meta.read(meta.dep, raw, meta.ts))
+pub fn Tx.finish_with(mut tx: Tx, meta: opencvx.store.Meta, raw: opencvx.Val) -> Vec<opencvx.store.Entry> {
+    let _ = tx.finish(opencvx.store.Meta.read(meta.dep, raw, meta.ts))
     let last = raw.clone()
-    if (try tx.txn.writes.pop()).ok() is .Some(w) { if w.tablet == blod.store.META_TABLET { last = w.new ?? last } else { tx.txn.writes.push(w) } }
-    tx.txn.writes.push(blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(last.clone()) })
-    tx.txn.reads.push(blod.store.meta_range())
-    blod.store.entries_of(blod.store.Meta.read(meta.dep, last, meta.ts), tx.txn.writes)
+    if (try tx.txn.writes.pop()).ok() is .Some(w) { if w.tablet == opencvx.store.META_TABLET { last = w.new ?? last } else { tx.txn.writes.push(w) } }
+    tx.txn.writes.push(opencvx.DocWrite { tablet: opencvx.store.META_TABLET, id: opencvx.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(last.clone()) })
+    tx.txn.reads.push(opencvx.store.meta_range())
+    opencvx.store.entries_of(opencvx.store.Meta.read(meta.dep, last, meta.ts), tx.txn.writes)
 }
 
 /// What the logs and metrics say about this transaction, once it is finished. Tables of the server do not
 /// count. The size of an index entry is that of its values, the creation time and ID among them, and 33 bytes that say whose it is.
-pub fn Tx.bill(tx: Tx, meta: blod.store.Meta) -> (blod.ops.Cost, Vec<blod.ops.Touches>) {
-    let cost = blod.ops.Cost { file_bytes_read: tx.usage.file_bytes_read, file_bytes_written: tx.usage.file_bytes_written }
-    let touches: Vec<blod.ops.Touches> = []
+pub fn Tx.bill(tx: Tx, meta: opencvx.store.Meta) -> (opencvx.ops.Cost, Vec<opencvx.ops.Touches>) {
+    let cost = opencvx.ops.Cost { file_bytes_read: tx.usage.file_bytes_read, file_bytes_written: tx.usage.file_bytes_written }
+    let touches: Vec<opencvx.ops.Touches> = []
     for s in tx.seen {
         let .Some(t) = tx.users_table(meta, s.tablet) else { continue }
         cost.docs_read += s.docs
         cost.bytes_read += s.bytes
-        if s.gets > 0 { touches.push(blod.ops.Touches { table: t.name.clone(), gets: s.gets }) }
+        if s.gets > 0 { touches.push(opencvx.ops.Touches { table: t.name.clone(), gets: s.gets }) }
     }
-    let last: Option<blod.store.Table> = .None
+    let last: Option<opencvx.store.Table> = .None
     for w in tx.txn.writes {
         if (match last { .Some(t) => t.tablet != w.tablet, .None => true }) { last = tx.users_table(meta, w.tablet) }
         let .Some(t) = last else { continue }
@@ -586,7 +586,7 @@ pub fn Tx.bill(tx: Tx, meta: blod.store.Meta) -> (blod.ops.Cost, Vec<blod.ops.To
         cost.index_rows += 1
         if w.new is .Some(d) { cost.bytes_written += d.size() }
         for x in t.indexes {
-            let same = match (w.old, w.new) { (.Some(a), .Some(b)) => blod.store.index_key(x.fields, a) == blod.store.index_key(x.fields, b), _ => true }
+            let same = match (w.old, w.new) { (.Some(a), .Some(b)) => opencvx.store.index_key(x.fields, a) == opencvx.store.index_key(x.fields, b), _ => true }
             cost.index_rows += if same { 1 } else { 2 }
             if x.name == "by_creation_time" { continue }
             if w.new is .Some(d) {
@@ -596,26 +596,26 @@ pub fn Tx.bill(tx: Tx, meta: blod.store.Meta) -> (blod.ops.Cost, Vec<blod.ops.To
             }
         }
         let at = touches.find_index({ x => x.table == t.name }) ?? touches.len()
-        if at == touches.len() { touches.push(blod.ops.Touches { table: t.name.clone() }) }
+        if at == touches.len() { touches.push(opencvx.ops.Touches { table: t.name.clone() }) }
         touches[at].writes += 1
     }
     (cost, touches)
 }
 
 /// The table on `tablet`, unless it is one of the server's.
-priv fn Tx.users_table(tx: Tx, meta: blod.store.Meta, tablet: u32) -> Option<blod.store.Table> {
-    let out: Option<blod.store.Table> = .None
+priv fn Tx.users_table(tx: Tx, meta: opencvx.store.Meta, tablet: u32) -> Option<opencvx.store.Table> {
+    let out: Option<opencvx.store.Table> = .None
     for c in meta.components { for t in c.tables { if t.tablet == tablet { out = .Some(t.clone()) } } }
     for t in tx.created { if t.table.tablet == tablet { out = .Some(t.table.clone()) } }
     match out { .Some(t) => if t.name.starts_with("_") { .None } else { out }, .None => .None }
 }
 
 /// What the documents written say about background work.
-priv fn Tx.due_now(tx: Tx, meta: blod.store.Meta) -> Vec<blod.Due> {
+priv fn Tx.due_now(tx: Tx, meta: opencvx.store.Meta) -> Vec<opencvx.Due> {
     let timed: Vec<(u32, str)> = []
-    for c in meta.components { for t in c.tables { if blod.sched.is_timed(t.name) { timed.push((t.tablet, t.name.clone())) } } }
-    for t in tx.created { if blod.sched.is_timed(t.table.name) { timed.push((t.table.tablet, t.table.name.clone())) } }
-    let out: Vec<blod.Due> = []
+    for c in meta.components { for t in c.tables { if opencvx.sched.is_timed(t.name) { timed.push((t.tablet, t.name.clone())) } } }
+    for t in tx.created { if opencvx.sched.is_timed(t.table.name) { timed.push((t.table.tablet, t.table.name.clone())) } }
+    let out: Vec<opencvx.Due> = []
     if timed.len() == 0 { return out }
     for w in tx.txn.writes {
         for t in timed {
@@ -623,7 +623,7 @@ priv fn Tx.due_now(tx: Tx, meta: blod.store.Meta) -> Vec<blod.Due> {
             let key = std.bytes.Bytes.new()
             key.push_u32_be(w.tablet)
             key.push_bytes(w.id.raw)
-            blod.sched.note_due(mut out, t.1, key.into_vec(), w.old, w.new)
+            opencvx.sched.note_due(mut out, t.1, key.into_vec(), w.old, w.new)
         }
     }
     out
@@ -631,18 +631,18 @@ priv fn Tx.due_now(tx: Tx, meta: blod.store.Meta) -> Vec<blod.Due> {
 
 /// The metadata of a new table that has only the indexes every table has. A system table that has its
 /// own number does not get `number`.
-pub fn new_table(mut raw: blod.Val, name: str, number: u32) -> blod.Val {
-    let table = blod.Val.empty_obj()
-    table.set("tablet", .Some(.Num(blod.store.take_next(mut raw, "tablet").to_f64())))
+pub fn new_table(mut raw: opencvx.Val, name: str, number: u32) -> opencvx.Val {
+    let table = opencvx.Val.empty_obj()
+    table.set("tablet", .Some(.Num(opencvx.store.take_next(mut raw, "tablet").to_f64())))
     table.set("number", .Some(.Num((number_of(name) ?? number).to_f64())))
-    let indexes = blod.Val.empty_obj()
+    let indexes = opencvx.Val.empty_obj()
     for x in indexes_of(name) {
-        let index = blod.Val.empty_obj()
+        let index = opencvx.Val.empty_obj()
         index.set("type", .Some(.Str("database")))
-        let fields: Vec<blod.Val> = []
+        let fields: Vec<opencvx.Val> = []
         for f in x.1 { fields.push(.Str(f.clone())) }
         index.set("fields", .Some(.List(fields)))
-        index.set("ix", .Some(.Num(blod.store.take_next(mut raw, "ix").to_f64())))
+        index.set("ix", .Some(.Num(opencvx.store.take_next(mut raw, "ix").to_f64())))
         indexes.set(x.0, .Some(index))
     }
     table.set("indexes", .Some(indexes))
@@ -650,9 +650,9 @@ pub fn new_table(mut raw: blod.Val, name: str, number: u32) -> blod.Val {
 }
 
 /// Sets the value at `path` inside `v`, creating objects on the way.
-pub fn with_in(mut v: blod.Val, path: [str], move to: blod.Val) {
+pub fn with_in(mut v: opencvx.Val, path: [str], move to: opencvx.Val) {
     if path.len() == 1 { v.set(path[0], .Some(to)); return }
-    let inner = match v.field(path[0]) { .Some(x) => x.to_owned(), .None => blod.Val.empty_obj() }
+    let inner = match v.field(path[0]) { .Some(x) => x.to_owned(), .None => opencvx.Val.empty_obj() }
     with_in(mut inner, path[1..], to)
     v.set(path[0], .Some(inner))
 }

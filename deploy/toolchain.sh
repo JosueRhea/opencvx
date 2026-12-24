@@ -1,5 +1,5 @@
 #!/bin/sh
-# Installs what building blod on Linux needs beyond the distribution's packages: the Blood compiler
+# Installs what building opencvx on Linux needs beyond the distribution's packages: the Blood compiler
 # (to /opt/blood) and V8 (to /opt/v8). Both are the projects' own builds, pinned by checksum. Homebrew
 # builds V8 for Linux too, so Linux and macOS run the same version of it.
 #   needs: curl, patchelf, glibc 2.38 or newer (V8 was built with that)

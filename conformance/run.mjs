@@ -134,7 +134,7 @@ async function runAll(list, start, echo, [port, sitePort, proxyPort], log, tampe
 
 const echo = await echoServer();
 const twin = flag("self") || flag("sabotage");
-const candidate = twin ? startOracle : (await import("./lib/blod.mjs")).startBlod;
+const candidate = twin ? startOracle : (await import("./lib/opencvx.mjs")).startOpencvx;
 // Four small lies: a number, an error text, a document order and a boolean.
 const lies = (s) => s.replace(/"value":1(?=[,}])/g, '"value":2').replace(/nonexistent/g, "missing").replace(/"value":\["([^"]+)","([^"]+)"/g, '"value":["$2","$1"').replace(/"value":true/g, '"value":false');
 // Each pair of backends takes a share. Shares are balanced by how long the scenarios took when

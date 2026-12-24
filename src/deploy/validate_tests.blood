@@ -1,6 +1,6 @@
-namespace blod.deploy
+namespace opencvx.deploy
 
-priv fn v(json: str) -> blod.Val { blod.Val.parse(json) ?? .Null } 
+priv fn v(json: str) -> opencvx.Val { opencvx.Val.parse(json) ?? .Null } 
 
 test "mismatches read like the official ones" {
     let person = v("{\"type\":\"object\",\"value\":{\"kind\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false},\"r\":{\"fieldType\":{\"type\":\"number\"},\"optional\":false}}}")
@@ -23,13 +23,13 @@ test "schema text keeps the official order" {
     assert ordered(t) == "{\"type\":\"object\",\"value\":{\"id\":{\"fieldType\":{\"type\":\"id\",\"tableName\":\"t\"},\"optional\":true},\"type\":{\"fieldType\":{\"type\":\"string\"},\"optional\":false}}}"
 }
 
-priv fn holder(move of: blod.Val) -> blod.Val { jo([("type", js("object")), ("value", jo([("k", jo([("fieldType", of), ("optional", .Bool(false))]))]))]) }
+priv fn holder(move of: opencvx.Val) -> opencvx.Val { jo([("type", js("object")), ("value", jo([("k", jo([("fieldType", of), ("optional", .Bool(false))]))]))]) }
 
 test "large unions are compared without copying them" {
-    let words: Vec<blod.Val> = []
+    let words: Vec<opencvx.Val> = []
     for i in 0..8000 { words.push(jo([("type", js("literal")), ("value", js("w$i"))])) }
     let old = holder(jo([("type", js("union")), ("value", .List(words))]))
-    let many: Vec<blod.Val> = []
+    let many: Vec<opencvx.Val> = []
     for i in 0..4000 { many.push(holder(jo([("type", js("literal")), ("value", js("x$i"))]))) }
     provide { std.sys.Host } {
         // One copy for each of the 4000 comparisons would take as long as showing the union 4000 times.

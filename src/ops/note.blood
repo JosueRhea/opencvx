@@ -1,7 +1,7 @@
 /// What a node notes about every run of a function: the source of the logs, the metrics and what log
 /// streams send. A note is made on the thread that ran the function and written down later, many at once
 /// (see `flush.blood`), so losing the last moments of a node that dies is possible and accepted.
-namespace blod.ops
+namespace opencvx.ops
 
 /// What a run used, as the reference counts it: without what the server itself reads and writes.
 @derive(Copy)
@@ -22,7 +22,7 @@ pub struct Note {
     pub dep: u64
     /// The function has only said something so far.
     pub progress: bool = false
-    pub udf: blod.UdfKind
+    pub udf: opencvx.UdfKind
     pub component: str
     /// What people see, `mod:name` or `GET /path`, and what the metrics call it, `mod.js:name`.
     pub shown: str
@@ -59,7 +59,7 @@ pub struct Note {
     pub cost: Cost = Cost {}
     pub touches: Vec<Touches> = []
     /// Set for a mutation that others were faster than.
-    pub met: Option<blod.Conflict> = .None
+    pub met: Option<opencvx.Conflict> = .None
     pub again: bool = false
     pub tries: u64 = 0
     /// The scheduled function.
@@ -69,7 +69,7 @@ pub struct Note {
     /// Of a run that failed: where the call came from, whose it was, and what a ConvexError carries.
     pub ip: str = ""
     pub caller: str = ""
-    pub data: Option<blod.Val> = .None
+    pub data: Option<opencvx.Val> = .None
     /// Set if this is no run at all, but somebody who has loaded this file.
     pub file: str = ""
 }
@@ -85,7 +85,7 @@ pub fn line(level: str, parts: str, cut: bool, ms: f64) -> str {
     out.push_str("{\"messages\":")
     out.push_str(parts)
     out.push_str(",\"isTruncated\":$cut,\"timestamp\":")
-    blod.push_num(mut out, ms)
+    opencvx.push_num(mut out, ms)
     out.push_str(",\"level\":")
     std.json.push_str(mut out, level)
     out.push_str(LINE_END)
@@ -96,23 +96,23 @@ pub fn line(level: str, parts: str, cut: bool, ms: f64) -> str {
 pub fn line_of(line: str, component: str, path: str) -> str {
     // Its innermost function is the one that counts, and that one has been told already.
     if !line.ends_with(LINE_END) { return line.clone() }
-    "${line[0..line.len() - 1]},\"componentPath\":${blod.sync.quote(component)},\"udfPath\":${blod.sync.quote(path)}}"
+    "${line[0..line.len() - 1]},\"componentPath\":${opencvx.sync.quote(component)},\"udfPath\":${opencvx.sync.quote(path)}}"
 }
 
 /// A line as clients that know no other form get it: `[LOG] 'a' 'b'`.
-pub fn line_text(v: blod.Val) -> str {
+pub fn line_text(v: opencvx.Val) -> str {
     let out = std.bytes.Bytes.new()
-    out.push_str("[${blod.store.text_of(v, "level")}]")
-    for p in blod.store.strings(v, "messages") {
+    out.push_str("[${opencvx.store.text_of(v, "level")}]")
+    for p in opencvx.store.strings(v, "messages") {
         out.push_byte(' ')
         out.push_str(p)
     }
-    if blod.store.flag_of(v, "isTruncated") { out.push_str(" (truncated due to length)") }
+    if opencvx.store.flag_of(v, "isTruncated") { out.push_str(" (truncated due to length)") }
     out.into_str_lossy()
 }
 
 /// The note of a mutation whose commit met another one.
-pub fn beaten(n: Note, met: blod.Conflict, again: bool) -> Note {
+pub fn beaten(n: Note, met: opencvx.Conflict, again: bool) -> Note {
     let cost = Cost { docs_written: 0, bytes_written: 0, index_rows: 0, file_bytes_written: 0, ..n.cost }
     Note { met: .Some(met.clone()), again, cost, touches: [], ..n.clone() }
 }
@@ -122,7 +122,7 @@ pub fn metric_name(component: str, module: str, name: str) -> str { if component
 
 pub fn route_name(component: str, route: str) -> str { if component == "" { route.clone() } else { "$component/$route" } }
 
-priv fn udf_word(k: blod.UdfKind) -> str { match k { .Query => "Query", .Mutation => "Mutation", .Action => "Action", .HttpAction => "HttpAction" } }
+priv fn udf_word(k: opencvx.UdfKind) -> str { match k { .Query => "Query", .Mutation => "Mutation", .Action => "Action", .HttpAction => "HttpAction" } }
 
 priv fn push_name(mut out: std.bytes.Bytes, name: str) {
     out.push_str(if out.len() == 0 { "{\"" } else { ",\"" })
@@ -133,7 +133,7 @@ priv fn push_text(mut out: std.bytes.Bytes, name: str, s: str) { push_name(mut o
 priv fn push_texts(mut out: std.bytes.Bytes, name: str, text: Option<str>) { push_name(mut out, name); if text is .Some(s) { std.json.push_str(mut out, s) } else { out.push_str("null") } }
 priv fn push_raw(mut out: std.bytes.Bytes, name: str, json: str) { push_name(mut out, name); out.push_str(json) }
 priv fn push_count(mut out: std.bytes.Bytes, name: str, n: u64) { push_name(mut out, name); out.push_str("$n") }
-priv fn push_seconds(mut out: std.bytes.Bytes, name: str, ns: f64) { push_name(mut out, name); blod.push_num(mut out, ns / 1_000_000_000.0) }
+priv fn push_seconds(mut out: std.bytes.Bytes, name: str, ns: f64) { push_name(mut out, name); opencvx.push_num(mut out, ns / 1_000_000_000.0) }
 priv fn or_none(s: str) -> Option<str> { if s == "" { .None } else { .Some(s.clone()) } }
 
 /// When it ended, or when a running action said this.
@@ -237,7 +237,7 @@ fn Note.size(n: Note) -> u64 {
 }
 
 /// The size of `v` as JSON. What the reference has kept as a value has `7.0` where clients write `7`.
-pub fn json_size(v: blod.Val, kept: bool) -> u64 {
+pub fn json_size(v: opencvx.Val, kept: bool) -> u64 {
     match v {
         .List(items) => {
             let n = 2 + items.len().saturating_sub(1)
@@ -250,7 +250,7 @@ pub fn json_size(v: blod.Val, kept: bool) -> u64 {
             n
         }
         .Str(s) => text_size(s)
-        .Num(_) if kept => blod.exec.float_json(v).len()
+        .Num(_) if kept => opencvx.exec.float_json(v).len()
         other => other.json().len()
     }
 }

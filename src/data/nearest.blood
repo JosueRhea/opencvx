@@ -1,16 +1,16 @@
 /// `ctx.vectorSearch`, which only actions have. It belongs to no transaction and sees what is committed.
-namespace blod.data
+namespace opencvx.data
 
 /// What the reference says when a request makes no sense to it.
 const NO_ANSWER: str = "Your request couldn't be completed. Try again later."
 const NEAREST: u64 = 10
 
 /// `q.eq(field, value)`.
-priv struct Condition { field: str, value: Option<blod.Val> }
+priv struct Condition { field: str, value: Option<opencvx.Val> }
 
 /// Answers `1.0/actions/vectorSearch`, called with `args` in `component`, as of `at`.
-pub fn nearest(mut c: blod.store.Db, meta: blod.store.Meta, dep: u64, component: str, at: u64, args: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let raw = try { raw_json(args)? } catch { blod.BadValue { .. } => fail refuse(NO_ANSWER) }
+pub fn nearest(mut c: opencvx.store.Db, meta: opencvx.store.Meta, dep: u64, component: str, at: u64, args: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let raw = try { raw_json(args)? } catch { opencvx.BadValue { .. } => fail refuse(NO_ANSWER) }
     let q = match raw.field("query") { .Some(q) => q.to_owned(), .None => fail refuse(NO_ANSWER) }
     let numbers = read_numbers(q)?
     let limit: Option<u64> = match q.field("limit") {
@@ -18,9 +18,9 @@ pub fn nearest(mut c: blod.store.Db, meta: blod.store.Meta, dep: u64, component:
         .None => .None
     }
     if limit is .Some(n) && n > 0xffff_ffff { fail refuse(NO_ANSWER) }
-    let name = try { text_or(wanted(q, "indexName")?)? } catch { blod.BadValue { .. } => fail refuse(NO_ANSWER) }
+    let name = try { text_or(wanted(q, "indexName")?)? } catch { opencvx.BadValue { .. } => fail refuse(NO_ANSWER) }
     let filter: Option<Expr> = match q.field("expressions") { .Some(e) => if e is .Null { .None } else { .Some(read_filter(e)?) }, .None => .None }
-    let (table, index) = try { index_name(name)? } catch { blod.BadValue { why } => fail refuse(why) }
+    let (table, index) = try { index_name(name)? } catch { opencvx.BadValue { why } => fail refuse(why) }
     let conditions: Vec<Condition> = []
     if filter is .Some(e) { gather(e, mut conditions)? }
     // A number too large for the index becomes a null on the reference's way to it.
@@ -31,9 +31,9 @@ pub fn nearest(mut c: blod.store.Db, meta: blod.store.Meta, dep: u64, component:
         .Other => fail refuse(NO_ANSWER)
         .Ready { index: x, number, .. } => (x.ix, x.def.clone(), number)
     }
-    if numbers.len() > blod.search.MAX_SIZE { fail refuse("Expected a vector with dimensions ${blod.search.MAX_SIZE}, received ${numbers.len()}.") }
+    if numbers.len() > opencvx.search.MAX_SIZE { fail refuse("Expected a vector with dimensions ${opencvx.search.MAX_SIZE}, received ${numbers.len()}.") }
     let most = limit ?? NEAREST
-    if most > blod.search.MAX_NEAREST { fail refuse("Vector queries can fetch at most ${blod.search.MAX_NEAREST} results, requested $most.") }
+    if most > opencvx.search.MAX_NEAREST { fail refuse("Vector queries can fetch at most ${opencvx.search.MAX_NEAREST} results, requested $most.") }
     let filters: Vec<u64> = []
     let unknown: Option<str> = .None
     for x in conditions {
@@ -45,15 +45,15 @@ pub fn nearest(mut c: blod.store.Db, meta: blod.store.Meta, dep: u64, component:
         if !filters.contains(hash) { filters.push(hash) }
     }
     if unknown is .Some(f) { fail refuse("Vector query against $name contains a filter on ${quoted(f)} but that field isn't indexed for filtering in `filterFields`.") }
-    if filters.len() > blod.search.MAX_VALUES { fail refuse("Vector query against $name has too many conditions. Max: ${blod.search.MAX_VALUES} Actual: ${filters.len()}") }
+    if filters.len() > opencvx.search.MAX_VALUES { fail refuse("Vector query against $name has too many conditions. Max: ${opencvx.search.MAX_VALUES} Actual: ${filters.len()}") }
     if numbers.len() != def.size.to_u64() { fail refuse("Expected a vector with dimensions ${def.size}, received ${numbers.len()}.") }
 
-    let found = blod.store.search(mut c, blod.store.Search { dep, ix, at, what: .Vector { q: blod.search.VectorQuery { numbers, limit: most, filters } } })?
+    let found = opencvx.store.search(mut c, opencvx.store.Search { dep, ix, at, what: .Vector { q: opencvx.search.VectorQuery { numbers, limit: most, filters } } })?
     let out = "{\"results\":["
     for i in 0..found.near.len() {
         let n = found.near[i]
         if i > 0 { out.push(",") }
-        out.push("{\"_id\":\"${blod.DocId { table: number, raw: n.id.raw() }.encode()}\",\"_score\":")
+        out.push("{\"_id\":\"${opencvx.DocId { table: number, raw: n.id.raw() }.encode()}\",\"_score\":")
         if std.f32.is_finite(n.score) { out.push_f64_shortest(n.score.to_f64()) } else { out.push("null") }
         out.push("}")
     }
@@ -61,7 +61,7 @@ pub fn nearest(mut c: blod.store.Db, meta: blod.store.Meta, dep: u64, component:
     out
 }
 
-priv fn read_numbers(q: blod.Val) -> Vec<f32> fails { blod.UdfError } {
+priv fn read_numbers(q: opencvx.Val) -> Vec<f32> fails { opencvx.UdfError } {
     let out: Vec<f32> = []
     let .Some(v) = q.field("vector") else { fail refuse(NO_ANSWER) }
     let .List(items) = v else { fail refuse(NO_ANSWER) }
@@ -70,12 +70,12 @@ priv fn read_numbers(q: blod.Val) -> Vec<f32> fails { blod.UdfError } {
 }
 
 /// Reads the filter. The reference tells only of a bad field path, and only if the rest makes sense.
-priv fn read_filter(v: blod.Val) -> Expr fails { blod.UdfError } {
-    try { read_expr(v)? } catch { blod.BadValue { why } => fail refuse(if bad_field(v) is .Some(p) && p == why { why } else { NO_ANSWER }) }
+priv fn read_filter(v: opencvx.Val) -> Expr fails { opencvx.UdfError } {
+    try { read_expr(v)? } catch { opencvx.BadValue { why } => fail refuse(if bad_field(v) is .Some(p) && p == why { why } else { NO_ANSWER }) }
 }
 
 /// What is wrong with the first bad field path in a filter.
-priv fn bad_field(v: blod.Val) -> Option<str> {
+priv fn bad_field(v: opencvx.Val) -> Option<str> {
     match v {
         .List(items) => { for x in items { if bad_field(x) is .Some(why) { return .Some(why) } } }
         .Obj(fields) => { for f in fields {
@@ -89,7 +89,7 @@ priv fn bad_field(v: blod.Val) -> Option<str> {
 }
 
 /// Takes apart `q.or` and `q.eq`. A document has to meet any one of the conditions.
-priv fn gather(e: Expr, mut into: Vec<Condition>) fails { blod.UdfError } {
+priv fn gather(e: Expr, mut into: Vec<Condition>) fails { opencvx.UdfError } {
     match e {
         .Op { op, args } => match op {
             .Or => { for a in args { gather(a, mut into)? } }

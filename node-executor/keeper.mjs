@@ -1,5 +1,5 @@
-// Runs beside a node of blod and owns the processes in which actions in Node.js run. It never runs
-// code of a deployment itself. blod starts it with a socket as descriptor 3 and writes one message to a line:
+// Runs beside a node of opencvx and owns the processes in which actions in Node.js run. It never runs
+// code of a deployment itself. opencvx starts it with a socket as descriptor 3 and writes one message to a line:
 // the number of a task, a space, JSON. The answers come back the same way.
 //
 //   {op: "run", dep, bundle, packages, memory, env, timeout, request}   answers log*, done
@@ -36,7 +36,7 @@ const HUNG = "Function execution unexpectedly timed out. Check your function for
 const FIT = ["22", "24", "26"].includes(process.versions.node.split(".")[0]);
 
 process.umask(0o022);
-const blod = new net.Socket({ fd: 3, readable: true, writable: true });
+const opencvx = new net.Socket({ fd: 3, readable: true, writable: true });
 const tasks = new Map();
 const workers = new Set();
 let waiting = [];
@@ -44,7 +44,7 @@ let waiting = [];
 const answer = (task, m) => {
   if (!tasks.has(task.id)) return;
   if (m.t === "done" || m.t === "busy" || m.t === "unfit") tasks.delete(task.id);
-  blod.write(`${task.id} ${JSON.stringify(m)}\n`);
+  opencvx.write(`${task.id} ${JSON.stringify(m)}\n`);
 };
 const failed = (task, text, more = {}) => answer(task, { t: "done", err: { text, ...more } });
 
@@ -155,7 +155,7 @@ const dropUnused = (wait = UNUSED_MS) => {
 
 // ---- Walls ---------------------------------------------------------------------------------------
 // Between deployments, and around the server and its network. docs/deploy.md tells operators about them.
-// Linux, if blod is root: each deployment is a user of its own, and the kernel's firewall keeps these users
+// Linux, if opencvx is root: each deployment is a user of its own, and the kernel's firewall keeps these users
 // away from private addresses. Whoever is not root needs `bwrap`, which shows a process nothing but the system
 // and its own files; it helps root too, where it works. With neither, nothing of a deployment runs here.
 // macOS: a sandbox profile keeps a process away from the files of others, from the user's home, from
@@ -195,14 +195,14 @@ const listed = (nets) => `{ ${nets.map((n) => n.join("/")).join(", ")} }`;
 // hosts still have to be asked for.
 const firewall = () => {
   const servers = [...fs.readFileSync("/etc/resolv.conf", "latin1").matchAll(/^\s*nameserver\s+([0-9a-fA-F.:]+)/gm)].map((m) => m[1]);
-  const names = [["ip", 4], ["ip6", 6]].flatMap(([family, v]) => { const of = servers.filter((s) => net.isIP(s) === v); return of.length ? [`add rule inet blod walls ${family} daddr { ${[...new Set(of)].join(", ")} } meta l4proto { tcp, udp } th dport 53 accept`] : []; });
+  const names = [["ip", 4], ["ip6", 6]].flatMap(([family, v]) => { const of = servers.filter((s) => net.isIP(s) === v); return of.length ? [`add rule inet opencvx walls ${family} daddr { ${[...new Set(of)].join(", ")} } meta l4proto { tcp, udp } th dport 53 accept`] : []; });
   // Before the address of a server is translated (-100), as Docker does with that for names.
-  const rules = ["add table inet blod", "add set inet blod ports { type inet_service; }", `add element inet blod ports { ${port} }`, "add chain inet blod walls", "add chain inet blod out { type filter hook output priority -150; policy accept; }",
-    "flush chain inet blod walls", "flush chain inet blod out", `add rule inet blod out meta skuid ${FIRST_USER}-${FIRST_USER + USERS - 1} jump walls`,
-    "add rule inet blod walls ip daddr 127.0.0.1 tcp dport @ports accept", ...names, ...[`ip daddr ${listed(PRIVATE)}`, `ip6 daddr ${listed(PRIVATE6)}`].flatMap((to) => [`add rule inet blod walls ${to} meta l4proto tcp reject with tcp reset`, `add rule inet blod walls ${to} reject`])];
+  const rules = ["add table inet opencvx", "add set inet opencvx ports { type inet_service; }", `add element inet opencvx ports { ${port} }`, "add chain inet opencvx walls", "add chain inet opencvx out { type filter hook output priority -150; policy accept; }",
+    "flush chain inet opencvx walls", "flush chain inet opencvx out", `add rule inet opencvx out meta skuid ${FIRST_USER}-${FIRST_USER + USERS - 1} jump walls`,
+    "add rule inet opencvx walls ip daddr 127.0.0.1 tcp dport @ports accept", ...names, ...[`ip daddr ${listed(PRIVATE)}`, `ip6 daddr ${listed(PRIVATE6)}`].flatMap((to) => [`add rule inet opencvx walls ${to} meta l4proto tcp reject with tcp reset`, `add rule inet opencvx walls ${to} reject`])];
   return runs(which("nft") ?? "nft", ["-f", "-"], { input: rules.join("\n"), stdio: ["pipe", "ignore", "ignore"] });
 };
-if (linux && walled && !open && !(separate && firewall())) process.stderr.write("blod: only a guard inside their processes keeps actions in Node.js away from private networks: see docs/deploy.md\n");
+if (linux && walled && !open && !(separate && firewall())) process.stderr.write("opencvx: only a guard inside their processes keeps actions in Node.js away from private networks: see docs/deploy.md\n");
 
 // Runs first in every process and thread of Node.js there. All connections go through these functions, with an
 // address and no longer with a name.
@@ -269,7 +269,7 @@ const launch = (dep, own, readable, file, args, env, stdio) => {
   try { return spawn(first, rest, options); } finally { process.umask(mask); }
 };
 
-// Nothing of blod's own environment, which holds the way to the database.
+// Nothing of opencvx's own environment, which holds the way to the database.
 const bare = () => ({ PATH: `${path.dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`, LANG: "en_US.UTF-8", TZ: "UTC" });
 
 // ---- Processes -----------------------------------------------------------------------------------
@@ -282,7 +282,7 @@ const begin = (task) => {
   const installs = task.op === "install";
   if (installs) fs.writeFileSync(path.join(own, "package.json"), JSON.stringify({ name: "packages", version: "0.0.0", dependencies: Object.fromEntries(task.packages.map((p) => [p.name, p.version])) }), { mode: 0o644 });
   hand(own, task.dep);
-  // Descriptor 3 is the way to blod here, so there it has to be something else.
+  // Descriptor 3 is the way to opencvx here, so there it has to be something else.
   w.process = installs
     ? launch(task.dep, own, [], "/bin/sh", ["-c", INSTALL, "sh", path.join(path.dirname(process.execPath), "npm"), node, SIZE], { ...bare(), HOME: own, NODE_OPTIONS: open ? "" : `--require ${JSON.stringify(guardFile)}`, npm_config_cache: path.join(own, ".npm"), npm_config_update_notifier: "false", npm_config_fetch_retry_mintimeout: "1000" }, ["ignore", "pipe", "pipe", "ignore", "pipe"])
     : launch(task.dep, own, task.dirs, node, [`--max-old-space-size=${task.memory}`, "--disable-warning=ExperimentalWarning", ...guard, path.join(root, "worker.mjs")], bare(), ["ignore", "ignore", "ignore", "pipe", "pipe"]);
@@ -479,7 +479,7 @@ const accept = async (id, m) => {
   }
 };
 
-lines(blod, (line) => {
+lines(opencvx, (line) => {
   const at = line.indexOf(32);
   void accept(Number(line.subarray(0, at)), JSON.parse(line.subarray(at + 1)));
 });
@@ -558,20 +558,20 @@ setInterval(() => {
   dropUnused();
   if (weighing) return;
   weighing = true;
-  weigh().then(measure).catch((e) => process.stderr.write(`blod: the memory and disk of actions in Node.js cannot be watched: ${e.message}\n`)).finally(() => { weighing = false; });
+  weigh().then(measure).catch((e) => process.stderr.write(`opencvx: the memory and disk of actions in Node.js cannot be watched: ${e.message}\n`)).finally(() => { weighing = false; });
 }, 1000);
 
-// blod is gone, or wants this to end.
+// opencvx is gone, or wants this to end.
 const leave = () => {
   for (const w of workers) signal(w, "SIGKILL");
   if (separate) spawnSync("/bin/rm", ["-rf", "--", root]); else try { fs.rmSync(root, { recursive: true, force: true }); } catch {}
   process.exit(0);
 };
-// Whatever goes wrong here, no process may be left without a keeper. blod starts another one.
-process.on("uncaughtException", (e) => { process.stderr.write(`blod: ${e.stack}\n`); leave(); });
-blod.on("end", leave);
-blod.on("close", leave);
-blod.on("error", leave);
+// Whatever goes wrong here, no process may be left without a keeper. opencvx starts another one.
+process.on("uncaughtException", (e) => { process.stderr.write(`opencvx: ${e.stack}\n`); leave(); });
+opencvx.on("end", leave);
+opencvx.on("close", leave);
+opencvx.on("error", leave);
 for (const s of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(s, () => {});
 
 // Directories of nodes that were killed together with their keeper.

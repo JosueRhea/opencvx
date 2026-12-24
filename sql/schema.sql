@@ -354,7 +354,7 @@ CREATE TABLE projects (
   made    bigint NOT NULL,
   UNIQUE (team, slug)
 );
--- Which project a deployment belongs to, and as what. Deployments made with `blod deployment create` have no row.
+-- Which project a deployment belongs to, and as what. Deployments made with `opencvx deployment create` have no row.
 CREATE TABLE placed (
   dep        bigint PRIMARY KEY,
   project    bigint  NOT NULL,

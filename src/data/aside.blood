@@ -1,6 +1,6 @@
 /// Reading and writing on the server's own behalf inside somebody's transaction: every table is
 /// visible, and nothing counts against the function's limits.
-namespace blod.data
+namespace opencvx.data
 
 /// Where the function was when the server stepped in.
 pub struct Aside { usage: Usage, component: str, aside: bool }
@@ -20,24 +20,24 @@ pub fn Tx.step_back(mut tx: Tx, move a: Aside) {
 }
 
 /// The number of a table of this component, if it exists.
-pub fn Tx.number_of(tx: Tx, meta: blod.store.Meta, name: str) -> Option<u32> { .Some(at_ref(tx, meta, tx.table(meta, name)?).number) }
+pub fn Tx.number_of(tx: Tx, meta: opencvx.store.Meta, name: str) -> Option<u32> { .Some(at_ref(tx, meta, tx.table(meta, name)?).number) }
 
 /// The name of the table with this number.
-pub fn Tx.table_name(tx: Tx, meta: blod.store.Meta, number: u32) -> Option<str> { .Some(at_ref(tx, meta, tx.table_numbered(meta, number)?).name) }
+pub fn Tx.table_name(tx: Tx, meta: opencvx.store.Meta, number: u32) -> Option<str> { .Some(at_ref(tx, meta, tx.table_numbered(meta, number)?).name) }
 
 /// A condition on an index: `kind` is `Eq`, `Gt`, `Gte`, `Lt` or `Lte`.
-pub fn condition(kind: str, field: str, value: blod.Val) -> blod.Val {
+pub fn condition(kind: str, field: str, value: opencvx.Val) -> opencvx.Val {
     let raw = (try raw_json(value.json())).ok() ?? .Null
     record([("type", .Str(kind.clone())), ("fieldPath", .Str(field.clone())), ("value", raw)])
 }
 
 /// A filter: the text in `field` is `value`.
-pub fn where_equal(field: str, value: str) -> blod.Val {
+pub fn where_equal(field: str, value: str) -> opencvx.Val {
     record([("filter", record([("$$eq", .List([record([("$$field", .Str(field.clone()))]), record([("$$literal", .Str(value.clone()))])]))]))])
 }
 
 /// The first `most` documents in a range of an index.
-pub fn Tx.look_up(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str, index: str, range: [blod.Val], filters: [blod.Val], order: str, most: u64) -> Vec<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+pub fn Tx.look_up(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, table: str, index: str, range: [opencvx.Val], filters: [opencvx.Val], order: str, most: u64) -> Vec<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     if tx.table(meta, table) is .None { return [] }
     let steps = filters.to_vec()
     steps.push(record([("limit", .Num(most.to_f64()))]))
@@ -45,15 +45,15 @@ pub fn Tx.look_up(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table
 }
 
 /// A page of a range of an index, as `.paginate(paginationOpts)` returns it.
-pub fn Tx.page_up(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str, index: str, range: [blod.Val], order: str, a: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+pub fn Tx.page_up(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, table: str, index: str, range: [opencvx.Val], order: str, a: opencvx.Val) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     page_of(mut tx, meta, mut c, asked(range_scan(table, index, range, order), []), a, MAX_SHOWN_ROWS, MAX_SHOWN_BYTES)?
 }
 
 /// The same with filters.
-pub fn Tx.page_filtered(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str, index: str, range: [blod.Val], filters: [blod.Val], order: str, a: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+pub fn Tx.page_filtered(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, table: str, index: str, range: [opencvx.Val], filters: [opencvx.Val], order: str, a: opencvx.Val) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     page_of(mut tx, meta, mut c, asked(range_scan(table, index, range, order), filters), a, MAX_SHOWN_ROWS, MAX_SHOWN_BYTES)?
 }
 
-priv fn range_scan(table: str, index: str, range: [blod.Val], order: str) -> blod.Val {
+priv fn range_scan(table: str, index: str, range: [opencvx.Val], order: str) -> opencvx.Val {
     record([("type", .Str("IndexRange")), ("indexName", .Str("$table.$index")), ("range", .List(range.to_vec())), ("order", .Str(order.clone()))])
 }

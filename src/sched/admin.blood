@@ -1,18 +1,18 @@
 /// What administrators do with scheduled functions and crons: the routes of the CLI and the
 /// dashboard, and the system functions they read with.
-namespace blod.sched
+namespace opencvx.sched
 
 const INVALID_ID: str = "Invalid ID for table _scheduled_jobs"
 
-priv fn denied(status: u16, code: str, message: str) -> blod.ApiError { blod.ApiError { status, code: code.clone(), message: message.clone() } }
+priv fn denied(status: u16, code: str, message: str) -> opencvx.ApiError { opencvx.ApiError { status, code: code.clone(), message: message.clone() } }
 
 /// The component with this document ID, the app if there is none. An unknown one is an accident to the reference.
-priv fn chosen(meta: blod.store.Meta, id: str) -> str fails { blod.ApiError } {
-    if id == "" { "" } else { blod.data.component_path(meta, id) ?? fail blod.http.internal() }
+priv fn chosen(meta: opencvx.store.Meta, id: str) -> str fails { opencvx.ApiError } {
+    if id == "" { "" } else { opencvx.data.component_path(meta, id) ?? fail opencvx.http.internal() }
 }
 
 /// Runs an operation of an administrator until nothing is left to do.
-priv fn as_admin(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, op: Op) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn as_admin(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, op: Op) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     loop {
         match transact(mut k, mut c, dep, op)? {
             .Ok(left) => if left != "more" { return }
@@ -22,32 +22,32 @@ priv fn as_admin(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, op: Op
 }
 
 /// `POST /api/cancel_job`
-pub fn cancel_job(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, component_id: str, id: str) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let component = chosen(blod.exec.current_meta(mut c, dep)?, component_id)?
+pub fn cancel_job(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, component_id: str, id: str) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let component = chosen(opencvx.exec.current_meta(mut c, dep)?, component_id)?
     as_admin(mut k, mut c, dep, .CancelOne { component, id: id.clone() })?
 }
 
 /// `POST /api/cancel_all_jobs`: all jobs of a component, or those of one function `path` of the
 /// component `target`, that are due from `from` until before `to`.
-pub fn cancel_all_jobs(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, component_id: str, target: str, path: Option<str>, from: Option<u64>, to: Option<u64>) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+pub fn cancel_all_jobs(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, component_id: str, target: str, path: Option<str>, from: Option<u64>, to: Option<u64>) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let only: Option<(str, str)> = .None
     if path is .Some(p) {
-        if blod.exec.bad_path(p) is .Some(_) { fail denied(400, "InvaildUdfPath", "CancelAllJobs requires an optional canonicalized UdfPath") }
-        let (module, name) = blod.exec.split_path(p)
+        if opencvx.exec.bad_path(p) is .Some(_) { fail denied(400, "InvaildUdfPath", "CancelAllJobs requires an optional canonicalized UdfPath") }
+        let (module, name) = opencvx.exec.split_path(p)
         only = .Some((target.clone(), "$module:$name"))
     }
     let largest = std.i64.MAX.to_u64()
     if (from ?? 0) > largest { fail denied(400, "InvalidStartNextTs", "start_next_ts must be a valid timestamp") }
     if (to ?? 0) > largest { fail denied(400, "InvalidEndNextTs", "end_next_ts must be a valid timestamp") }
-    let component = chosen(blod.exec.current_meta(mut c, dep)?, component_id)?
+    let component = chosen(opencvx.exec.current_meta(mut c, dep)?, component_id)?
     as_admin(mut k, mut c, dep, .CancelMany { component, only, from: (from ?? 0).to_i64(), to: (to ?? largest).to_i64() })?
 }
 
 /// `POST /api/delete_scheduled_functions_table`: empties the table at once. The old documents are
 /// left without a table, and what is still leased finds no document.
-pub fn delete_table(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, component_id: str) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+pub fn delete_table(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, component_id: str) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     for _try in 0..MAX_TRIES {
-        let (begin, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
+        let (begin, meta) = opencvx.deploy.snapshot(mut k, mut c, dep)?
         let path = chosen(meta, component_id)?
         let raw = meta.raw.clone()
         let components = part(raw, "components")
@@ -56,13 +56,13 @@ pub fn delete_table(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, com
         for name in [JOBS, DETAILS] {
             let table = part(tables, name)
             if !(table is .Obj(_)) { continue }
-            table.set("tablet", .Some(.Num(blod.store.take_next(mut raw, "tablet").to_f64())))
+            table.set("tablet", .Some(.Num(opencvx.store.take_next(mut raw, "tablet").to_f64())))
             let indexes = part(table, "indexes")
             if indexes is .Obj(all) {
                 let all = all.clone()
                 for x in all {
                     let index = x.val.clone()
-                    index.set("ix", .Some(.Num(blod.store.take_next(mut raw, "ix").to_f64())))
+                    index.set("ix", .Some(.Num(opencvx.store.take_next(mut raw, "ix").to_f64())))
                     indexes.set(x.key, .Some(index))
                 }
             }
@@ -73,24 +73,24 @@ pub fn delete_table(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, com
         component.set("tables", .Some(tables))
         components.set(path, .Some(component))
         raw.set("components", .Some(components))
-        if blod.deploy.put_meta(mut c, meta, begin, raw, [], [], [blod.ops.Event.new(k.by, "delete_scheduled_jobs_table", blod.ops.component_of(meta, path))])? is .Some(_) { return }
+        if opencvx.deploy.put_meta(mut c, meta, begin, raw, [], [], [opencvx.ops.Event.new(k.by, "delete_scheduled_jobs_table", opencvx.ops.component_of(meta, path))])? is .Some(_) { return }
     }
-    fail blod.StoreError { why: "the deployment kept changing", unknown: false }
+    fail opencvx.StoreError { why: "the deployment kept changing", unknown: false }
 }
 
 // ---- System functions ---------------------------------------------------------------------------
 
 /// Answers a system function about jobs or crons. `None` if `name` is something else.
-pub fn view_of(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str, a: blod.Val) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+pub fn view_of(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, name: str, a: opencvx.Val) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let outside = tx.step_aside(tx.component.clone())
-    let out: Option<blod.Val> = match name {
+    let out: Option<opencvx.Val> = match name {
         "frontend/listCronJobs.js:default" => {
-            let out: Vec<blod.Val> = []
+            let out: Vec<opencvx.Val> = []
             for cron in tx.look_up(meta, mut c, CRONS, "by_creation_time", [], [], "asc", 10_000)? {
                 let doc = cron.clone()
-                let last = tx.look_up(meta, mut c, LOGS, "by_name", [blod.data.condition("Eq", "name", part(cron, "name"))], [], "desc", 1)?
+                let last = tx.look_up(meta, mut c, LOGS, "by_name", [opencvx.data.condition("Eq", "name", part(cron, "name"))], [], "desc", 1)?
                 doc.set("lastRun", .Some(if last.len() > 0 { last[0].clone() } else { .Null }))
-                let next: blod.Val = .Null
+                let next: opencvx.Val = .Null
                 if raw_of(cron) is .Some(raw) && load_timer(mut tx, meta, mut c, raw)? is .Some(t) { next = t.next.clone() }
                 doc.set("nextRun", .Some(next))
                 out.push(doc)
@@ -99,13 +99,13 @@ pub fn view_of(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db
         }
         "frontend/listCronJobRuns.js:default" => .Some(.List(tx.look_up(meta, mut c, LOGS, "by_creation_time", [], [], "asc", 50_000)?))
         "frontend/paginatedScheduledJobs.js:default" => {
-            let (index, range): (str, Vec<blod.Val>) = match a.field("udfPath") {
-                .Some(p) => ("by_path", [blod.data.condition("Eq", "path", p.to_owned()), blod.data.condition("Gt", "nextTs", .Null)])
-                .None => ("by_next", [blod.data.condition("Gt", "nextTs", .Null)])
+            let (index, range): (str, Vec<opencvx.Val>) = match a.field("udfPath") {
+                .Some(p) => ("by_path", [opencvx.data.condition("Eq", "path", p.to_owned()), opencvx.data.condition("Gt", "nextTs", .Null)])
+                .None => ("by_next", [opencvx.data.condition("Gt", "nextTs", .Null)])
             }
             if tx.number_of(meta, DETAILS) is .None { .Some(record([("page", .List([])), ("isDone", .Bool(true)), ("continueCursor", text("end"))])) } else {
             let page = tx.page_up(meta, mut c, DETAILS, index, range, "asc", a)?
-            let shown: Vec<blod.Val> = []
+            let shown: Vec<opencvx.Val> = []
             if part(page, "page") is .List(all) { for d in all {
                 if raw_of(d) is .Some(raw) && load(mut tx, meta, mut c, raw)? is .Some(j) { shown.push(inside_of(j)) }
             } }
@@ -114,9 +114,9 @@ pub fn view_of(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db
             }
         }
         "frontend/scheduler.js:getArgs" => {
-            let found: blod.Val = .Null
-            if blod.DocId.decode(blod.store.text_of(a, "argsId")) is .Some(id) && load(mut tx, meta, mut c, id.raw)? is .Some(j) {
-                let bytes = std.bytes.of_str(blod.exec.float_json(part(j.shown, "args")))
+            let found: opencvx.Val = .Null
+            if opencvx.DocId.decode(opencvx.store.text_of(a, "argsId")) is .Some(id) && load(mut tx, meta, mut c, id.raw)? is .Some(j) {
+                let bytes = std.bytes.of_str(opencvx.exec.float_json(part(j.shown, "args")))
                 found = record([("_id", part(j.details, "_id")), ("_creationTime", part(j.details, "_creationTime")), ("args", .Bin(bytes))])
             }
             .Some(found)
@@ -128,7 +128,7 @@ pub fn view_of(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db
 }
 
 /// A job as the reference stores it, which is what the dashboard shows.
-priv fn inside_of(j: Job) -> blod.Val {
+priv fn inside_of(j: Job) -> opencvx.Val {
     let state = part(j.shown, "state")
     let kind = part(state, "kind")
     state.set("kind", .None)

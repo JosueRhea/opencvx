@@ -18,7 +18,7 @@ database machine is simpler than any of this.
   (`GENERATED ALWAYS AS IDENTITY (START WITH shard INCREMENT BY 64)`). So numbers stay unique, all caches,
   queues and sessions that are keyed by `dep` stay as they are, and nobody has to look a shard up twice.
 - **The catalog is one table in the first database**: `names (name text PRIMARY KEY, dep bigint)`. Only
-  `Finder.named`, `blod deployment` and nothing else read it. `create` first inserts the deployment into its shard
+  `Finder.named`, `opencvx deployment` and nothing else read it. `create` first inserts the deployment into its shard
   under its name, then the name into the catalog; a crash in between leaves a deployment without a name, which `create`
   finds and finishes. `delete` goes the other way round. If the catalog is down, known names still work:
   `Finder` may use what it knows for longer than its usual 5 seconds.
@@ -37,7 +37,7 @@ database machine is simpler than any of this.
 | `src/store/store.blood` | `create_deployment` and `deployment` use the catalog; `prepare` runs on every database |
 | `src/http/find.blood`, `src/main.blood` | `turn_to` after a name is found and before a job runs |
 | Loops over all deployments: `tick`, `follow`, `reap`, the scheduler's `claim_jobs`, `file_jobs`, `loose_files` | Once per database. One that is down must not stop the others: a thread for each |
-| `/_blod/health` | A node is well while any database answers, or one that is down would take all tenants with it |
+| `/_opencvx/health` | A node is well while any database answers, or one that is down would take all tenants with it |
 
 The queries do not change. What makes this too much for now is the row with the loops: three of them belong to
 packages that are being written at this moment (`sched`, `files`, `search`), and connections multiply: 30 per node and

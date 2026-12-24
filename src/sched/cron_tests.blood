@@ -1,4 +1,4 @@
-namespace blod.sched
+namespace opencvx.sched
 
 /// Nanoseconds since 1970 of `2026-12-23T08:00`.
 priv fn at(text: str) -> i64 { match (try std.time.parse_rfc3339("$text:00Z")) { .Ok(t) => t.ns, .Err(_) => 0 } }
@@ -120,7 +120,7 @@ test "months end and years leap" {
 }
 
 test "every run keeps the delay that was drawn for the first" {
-    let hourly = blod.Val.parse("{\"type\":\"hourly\",\"minuteUTC\":17}") ?? blod.Val.Null
+    let hourly = opencvx.Val.parse("{\"type\":\"hourly\",\"minuteUTC\":17}") ?? opencvx.Val.Null
     let t = at("2026-12-23T08:00")
     let first = next_run(hourly, .None, t, 1234) ?? 0
     assert first == t + 17 * MINUTE + 34 * SECOND
@@ -128,11 +128,11 @@ test "every run keeps the delay that was drawn for the first" {
     // A run that ends late has missed what came in between.
     assert next_run(hourly, .Some(first), first + 2 * HOUR, 7) == .Some(first + 3 * HOUR)
     // Without a minute the delay may be the whole hour, also on the first day.
-    let daily = blod.Val.parse("{\"type\":\"daily\",\"hourUTC\":8,\"minuteUTC\":null}") ?? blod.Val.Null
+    let daily = opencvx.Val.parse("{\"type\":\"daily\",\"hourUTC\":8,\"minuteUTC\":null}") ?? opencvx.Val.Null
     assert next_run(daily, .None, t, 3599) == .Some(t + 3599 * SECOND)
     // A run on the full minute draws again, for the time after.
     assert next_run(hourly, .Some(t + 17 * MINUTE), t + 17 * MINUTE, 5) == .Some(t + 17 * MINUTE + HOUR + 5 * SECOND)
-    let often = blod.Val.parse("{\"type\":\"interval\",\"seconds\":90}") ?? blod.Val.Null
+    let often = opencvx.Val.parse("{\"type\":\"interval\",\"seconds\":90}") ?? opencvx.Val.Null
     assert next_run(often, .None, t, 5) == .Some(t)
     assert next_run(often, .Some(t), t + 1000 * SECOND, 5) == .Some(t + 90 * SECOND)
 }

@@ -1,25 +1,25 @@
 /// Arguments as clients send them. This is stricter than `Val.parse`, which also has to read what we
 /// write ourselves, and its errors are the ones clients see.
-namespace blod.http
+namespace opencvx.http
 
 const MAX_NESTED: u64 = 64
 const MAX_FIELD_NAME: u64 = 1024
 
-priv fn wrong(why: str) -> blod.BadValue { blod.BadValue { why: why.clone() } }
+priv fn wrong(why: str) -> opencvx.BadValue { opencvx.BadValue { why: why.clone() } }
 
 /// The arguments of a call as a list. One value stands for a list of one.
-pub fn read_args(json: str) -> blod.Val fails { blod.BadValue } {
+pub fn read_args(json: str) -> opencvx.Val fails { opencvx.BadValue } {
     let p = std.json.Pull.new(json)
     let list = try { p.peek_kind()? is .Array } catch { std.json.Bad { .. } => false }
     let v = try { read_value(mut p, if list { 1 } else { 2 })? } catch {
         std.json.Bad { .. } => fail wrong("malformed JSON")
-        blod.BadValue { why } => fail wrong(why)
+        opencvx.BadValue { why } => fail wrong(why)
     }
     if list { v } else { .List([v]) }
 }
 
 /// `level` is how deep a container at this place would be.
-priv fn read_value(mut p: std.json.Pull, level: u64) -> blod.Val fails { blod.BadValue, std.json.Bad } {
+priv fn read_value(mut p: std.json.Pull, level: u64) -> opencvx.Val fails { opencvx.BadValue, std.json.Bad } {
     match p.peek_kind()? {
         .Null => { p.read_null()?; .Null }
         .Bool => .Bool(p.read_bool()?)
@@ -27,20 +27,20 @@ priv fn read_value(mut p: std.json.Pull, level: u64) -> blod.Val fails { blod.Ba
         .Str => .Str(p.read_str()?)
         .Array => {
             if level > MAX_NESTED { fail too_deep() }
-            let items: Vec<blod.Val> = []
+            let items: Vec<opencvx.Val> = []
             p.enter_array()?
             while p.next_elem_kind()? is .Some(_) { items.push(read_value(mut p, level + 1)?) }
             .List(items)
         }
         .Object => {
-            let fields: Vec<blod.Field> = []
+            let fields: Vec<opencvx.Field> = []
             p.enter_object()?
             while p.next_field_key()? is .Some(raw) {
                 let key = std.json.key_str(raw)?
                 let special = key == "$$bytes" || key == "$$integer" || key == "$$float"
                 if !special { check_field_name(key)? }
                 let val = read_value(mut p, level + 1)?
-                fields.push(blod.Field { key, val })
+                fields.push(opencvx.Field { key, val })
             }
             fields = sorted(fields)
             if fields.len() == 1 && fields[0].key.starts_with("$$") { return decoded(fields[0].key, fields[0].val)? }
@@ -51,20 +51,20 @@ priv fn read_value(mut p: std.json.Pull, level: u64) -> blod.Val fails { blod.Ba
     }
 }
 
-priv fn too_deep() -> blod.BadValue { wrong("Value is too nested (nested ${MAX_NESTED + 1} levels deep > maximum nesting $MAX_NESTED)") }
+priv fn too_deep() -> opencvx.BadValue { wrong("Value is too nested (nested ${MAX_NESTED + 1} levels deep > maximum nesting $MAX_NESTED)") }
 
 /// The fields by name. Of several with one name the last counts.
-pub fn sorted(fields: Vec<blod.Field>) -> Vec<blod.Field> {
+pub fn sorted(fields: Vec<opencvx.Field>) -> Vec<opencvx.Field> {
     let xs = fields.clone()
     xs.sort_by({ a, b => a.key.cmp(b.key) })
-    let out: Vec<blod.Field> = []
+    let out: Vec<opencvx.Field> = []
     for x in xs {
         if out.len() > 0 && out[out.len() - 1].key == x.key { out[out.len() - 1] = x.clone() } else { out.push(x.clone()) }
     }
     out
 }
 
-priv fn check_field_name(key: str) fails { blod.BadValue } {
+priv fn check_field_name(key: str) fails { opencvx.BadValue } {
     if key.len() > MAX_FIELD_NAME { fail wrong("Field name is too long (${key.len()} > maximum $MAX_FIELD_NAME)") }
     if key.starts_with("$$") { fail wrong("Field name $key starts with '$$', which is reserved.") }
     for c in key.chars() {
@@ -79,7 +79,7 @@ priv fn shortest(x: f64) -> str {
 }
 
 /// `$bytes`, `$integer` and `$float` hold base64.
-priv fn decoded(key: str, v: blod.Val) -> blod.Val fails { blod.BadValue } {
+priv fn decoded(key: str, v: opencvx.Val) -> opencvx.Val fails { opencvx.BadValue } {
     let .Str(text) = v else {
         let what = match v { .Null => "null", .Bool(b) => "boolean `$b`", .Num(x) => if x == x.floor() { "integer `${shortest(x)}`" } else { "floating point `$x`" }, .List(_) => "sequence", _ => "map" }
         fail wrong("invalid type: $what, expected a string")

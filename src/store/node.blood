@@ -1,6 +1,6 @@
 /// What the threads of one node share: turns at committing, and the recent log of each deployment.
 /// Losing it costs time and nothing else.
-namespace blod.store
+namespace opencvx.store
 
 const BELLS: u64 = 512
 const LOG_ENTRIES: u64 = 8192
@@ -215,11 +215,11 @@ priv enum Verdict {
     Unsure
 }
 
-priv fn judge(n: Node, dep: u64, after: u64, upto: u64, reads: [blod.KeyRange]) -> Verdict {
+priv fn judge(n: Node, dep: u64, after: u64, upto: u64, reads: [opencvx.KeyRange]) -> Verdict {
     n.logs.with_mutex { mut all => judge_in(all, dep, after, upto, reads) }
 }
 
-priv fn judge_in(all: Logs, dep: u64, after: u64, upto: u64, reads: [blod.KeyRange]) -> Verdict {
+priv fn judge_in(all: Logs, dep: u64, after: u64, upto: u64, reads: [opencvx.KeyRange]) -> Verdict {
     if upto <= after { return .Clean }
     let .Some(l) = all.of.get_view(dep) else { return .Unsure }
     if after < l.from || upto > l.to { return .Unsure }
@@ -276,7 +276,7 @@ pub fn Node.newest(n: Node, dep: u64) -> Option<u64> {
 /// Brings the memory of these deployments' logs up to date and returns their newest timestamps.
 /// One query, and one more for all that changed: this is what a node polls with, however many
 /// sessions it has.
-pub fn follow(mut c: Db, deps: [u64]) -> Vec<(u64, u64)> needs { Io } fails { blod.StoreError } {
+pub fn follow(mut c: Db, deps: [u64]) -> Vec<(u64, u64)> needs { Io } fails { opencvx.StoreError } {
     let out: Vec<(u64, u64)> = []
     if deps.len() == 0 { return out }
     let r = query(mut c, "SELECT id, last_ts FROM deployments WHERE id = ANY($$1::bigint[])", [pg.Param.text(ints_text(deps))])?
@@ -296,10 +296,10 @@ pub fn follow(mut c: Db, deps: [u64]) -> Vec<(u64, u64)> needs { Io } fails { bl
 }
 
 /// Reads what is new in the log after `after`, and remembers it. False when it did not reach the end.
-priv fn read_log(mut c: Db, dep: u64, after: u64) -> bool needs { Io } fails { blod.StoreError } {
+priv fn read_log(mut c: Db, dep: u64, after: u64) -> bool needs { Io } fails { opencvx.StoreError } {
     let from = known_to(c.node, dep, after)
     let r = query(mut c, "SELECT c.ts, c.keys, d.last_ts, coalesce((SELECT body::bigint FROM docs WHERE dep = $$1 AND tbl = 2 AND id = '\\x00000000000000000000000000000000' AND ts = 0), 0), c.source FROM deployments d LEFT JOIN LATERAL ($LOG_AFTER) c ON true WHERE d.id = $$1 ORDER BY c.ts", [int(dep), int(from), int(MAX_LOG_ROWS)])?
-    if r.rows.len() == 0 { fail blod.StoreError { why: NO_DEPLOYMENT, unknown: false } }
+    if r.rows.len() == 0 { fail opencvx.StoreError { why: NO_DEPLOYMENT, unknown: false } }
     let last = num(r, 0, 2)
     if from < num(r, 0, 3) { return false }
     let rows = if is_null(r, 0, 0) { [] } else { log_rows(r, 4) }
@@ -310,7 +310,7 @@ priv fn read_log(mut c: Db, dep: u64, after: u64) -> bool needs { Io } fails { b
 
 /// Which of `watched` may have been touched by commits after `after` and up to `upto`. When the log
 /// does not reach back that far, all of them.
-pub fn changed(mut c: Db, dep: u64, after: u64, upto: u64, watched: [Vec<blod.KeyRange>]) -> Vec<bool> needs { Io } fails { blod.StoreError } {
+pub fn changed(mut c: Db, dep: u64, after: u64, upto: u64, watched: [Vec<opencvx.KeyRange>]) -> Vec<bool> needs { Io } fails { opencvx.StoreError } {
     let out: Vec<bool> = []
     if watched.len() == 0 { return out }
     if known_to(c.node, dep, after) < upto { let _ = read_log(mut c, dep, after)? }
@@ -321,10 +321,10 @@ pub fn changed(mut c: Db, dep: u64, after: u64, upto: u64, watched: [Vec<blod.Ke
 }
 
 /// Commits after `after`, in order.
-pub fn log_since(mut c: Db, dep: u64, after: u64) -> Vec<LogEntry> needs { Io } fails { blod.StoreError } {
+pub fn log_since(mut c: Db, dep: u64, after: u64) -> Vec<LogEntry> needs { Io } fails { opencvx.StoreError } {
     let whole = read_log(mut c, dep, after)?
     let found: Option<Vec<LogEntry>> = if whole { c.node.logs.with_mutex { mut all => entries_between(all, dep, after) } } else { .None }
-    let .Some(entries) = found else { fail blod.StoreError { why: "the log no longer reaches back to $after", unknown: false } }
+    let .Some(entries) = found else { fail opencvx.StoreError { why: "the log no longer reaches back to $after", unknown: false } }
     entries
 }
 
@@ -345,7 +345,7 @@ pub fn write_less(c: Db) -> str { "Too many writes per second. Your deployment i
 /// just been called: it brought the sum of everything ever written. As long as that has not grown by too much since
 /// some time before the last second, there is nothing more to find out.
 /// Work in the background passes a `share` above 1, to leave the rest to everybody else.
-pub fn check_pace(mut c: Db, dep: u64, share: u64) needs { Io } fails { blod.StoreError } {
+pub fn check_pace(mut c: Db, dep: u64, share: u64) needs { Io } fails { opencvx.StoreError } {
     let most = c.node.write_limit / share
     if most == 0 { return }
     let now = std.sys.Clock.now()
@@ -359,5 +359,5 @@ pub fn check_pace(mut c: Db, dep: u64, share: u64) needs { Io } fails { blod.Sto
     }
     if fine || wrote <= most { return }
     let r = query(mut c, "SELECT coalesce(sum(size), 0) FROM commits WHERE dep = $$1 AND ts > clock_ns() - 1000000000", [int(dep)])?
-    if num(r, 0, 0) > most { fail blod.StoreError { why: TOO_MANY_WRITES, unknown: false } }
+    if num(r, 0, 0) > most { fail opencvx.StoreError { why: TOO_MANY_WRITES, unknown: false } }
 }

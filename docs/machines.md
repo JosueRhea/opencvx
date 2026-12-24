@@ -4,12 +4,12 @@ A cluster that goes on when any single machine dies, as it was tested on 24 Dece
 
 | Machines | What runs there |
 |---|---|
-| 3 for nodes | blod, HAProxy as its address of the database, etcd |
+| 3 for nodes | opencvx, HAProxy as its address of the database, etcd |
 | 2 for Postgres | Postgres 18 with Patroni; one is primary, the other has every commit on its disk too |
 | 1 for clients | Caddy, Prometheus, Alertmanager. **It is a single point of failure:** use the load balancer of your provider, or two behind one address |
 
 All of it speaks over a private network without encryption. From outside only Caddy may be reached. These ports must be closed for everybody else:
-3210, 3211 (blod), 2379, 2380 (etcd), 5432, 8008 (Postgres, Patroni), 9100, 9187 (metrics).
+3210, 3211 (opencvx), 2379, 2380 (etcd), 5432, 8008 (Postgres, Patroni), 9100, 9187 (metrics).
 
 ## Setting it up
 
@@ -26,36 +26,36 @@ All of it speaks over a private network without encryption. From outside only Ca
    PATRONI_SUPERUSER_PASSWORD=…
    PATRONI_REPLICATION_USERNAME=replicator
    PATRONI_REPLICATION_PASSWORD=…
-   BLOD_PASSWORD=…
+   OPENCVX_PASSWORD=…
    ```
    ```sh
-   docker build -f deploy/machines/postgres.Dockerfile -t blod-postgres deploy/machines
+   docker build -f deploy/machines/postgres.Dockerfile -t opencvx-postgres deploy/machines
    mkdir -p /srv/data /srv/backup/wal /srv/backup/base && chown -R 999:999 /srv/data /srv/backup
    docker run -d --name postgres --restart unless-stopped --stop-timeout 60 --network host --shm-size 1g \
-     --env-file /etc/patroni.env -v /srv/data:/var/lib/postgresql -v /srv/backup:/backup blod-postgres
+     --env-file /etc/patroni.env -v /srv/data:/var/lib/postgresql -v /srv/backup:/backup opencvx-postgres
    ```
    `patroni.yml` allows logins from `10.0.0.0/8`, and gives Postgres 2 GB of `shared_buffers`: change both to fit.
-3. **HAProxy and blod** on each machine for nodes, both in one Docker network. HAProxy asks Patroni every second who is primary:
+3. **HAProxy and opencvx** on each machine for nodes, both in one Docker network. HAProxy asks Patroni every second who is primary:
    ```sh
-   docker network create blod
-   docker run -d --name postgres --network blod --restart unless-stopped -e PG1=10.0.0.21 -e PG2=10.0.0.22 \
-     -v /srv/blod/deploy/machines/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro haproxy:3.2-alpine
+   docker network create opencvx
+   docker run -d --name postgres --network opencvx --restart unless-stopped -e PG1=10.0.0.21 -e PG2=10.0.0.22 \
+     -v /srv/opencvx/deploy/machines/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro haproxy:3.2-alpine
    ```
-   blod starts as in [deploy.md](deploy.md#several-machines), with `--network blod` and `BLOD_DB=postgres://blod:…@postgres:5432/blod?sslmode=disable`.
+   opencvx starts as in [deploy.md](deploy.md#several-machines), with `--network opencvx` and `OPENCVX_DB=postgres://opencvx:…@postgres:5432/opencvx?sslmode=disable`.
 4. **Caddy** with the addresses of the nodes in `deploy/Caddyfile`.
 
 ## Metrics
 
-`GET /_blod/metrics` on port 3210 of a node answers in the format of Prometheus. It has sums of all deployments and names none. Requests that came through a load
+`GET /_opencvx/metrics` on port 3210 of a node answers in the format of Prometheus. It has sums of all deployments and names none. Requests that came through a load
 balancer (they have `X-Forwarded-For`) get a 404. What a single deployment does is in its dashboard and its log streams.
 
 | | |
 |---|---|
-| `blod_database_silent_seconds` | since when the database has not answered; from 5 on the node says 503 to the load balancer |
-| `blod_oldest_wait_seconds`, `blod_waiting`, `blod_running`, `blod_threads` | the queues for functions, actions and transfers: too few nodes or workers show here first |
-| `blod_runs_total`, `blod_run_seconds`, `blod_cached_total`, `blod_conflicts_total` | what ran, how it ended, how long it took, what came from memory, what began again |
-| `blod_memory_bytes`, `blod_memory_limit_bytes` | what its container holds, with the actions in Node.js, and may hold |
-| `blod_sessions`, `process_resident_memory_bytes`, `process_start_time_seconds`, `blod_stopping` | open WebSockets, memory of the process alone, when it began, and whether it is about to stop |
+| `opencvx_database_silent_seconds` | since when the database has not answered; from 5 on the node says 503 to the load balancer |
+| `opencvx_oldest_wait_seconds`, `opencvx_waiting`, `opencvx_running`, `opencvx_threads` | the queues for functions, actions and transfers: too few nodes or workers show here first |
+| `opencvx_runs_total`, `opencvx_run_seconds`, `opencvx_cached_total`, `opencvx_conflicts_total` | what ran, how it ended, how long it took, what came from memory, what began again |
+| `opencvx_memory_bytes`, `opencvx_memory_limit_bytes` | what its container holds, with the actions in Node.js, and may hold |
+| `opencvx_sessions`, `process_resident_memory_bytes`, `process_start_time_seconds`, `opencvx_stopping` | open WebSockets, memory of the process alone, when it began, and whether it is about to stop |
 
 `deploy/machines/prometheus.yml` also asks Patroni, [postgres_exporter](https://github.com/prometheus-community/postgres_exporter) and
 [node_exporter](https://github.com/prometheus/node_exporter), and `alerts.yaml` has rules for Patroni in addition to

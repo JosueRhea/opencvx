@@ -1,9 +1,9 @@
-/// The life of a deployment, from the command line: `blod deployment create|list|pause|resume|delete`.
+/// The life of a deployment, from the command line: `opencvx deployment create|list|pause|resume|delete`.
 ///
 /// Deleting takes the row in `deployments` away first. From then on nobody finds the deployment, and
 /// nothing can commit to it. What it owned goes in pages, by the command itself or, if that is
 /// interrupted, by any node. `doomed` remembers what is left to do.
-namespace blod.cluster
+namespace opencvx.cluster
 
 const PAGE: u64 = 500
 /// What began before a deployment was deleted ends within this time, and may still write until then.
@@ -18,40 +18,40 @@ pub fn valid_name(name: str) -> bool {
 }
 
 /// Up to a page of deployments whose names come after `after`, and whether each is paused.
-pub fn list(mut c: blod.store.Db, after: str) -> Vec<(str, bool)> needs { blod.store.Io } fails { blod.StoreError } {
-    let r = blod.store.query(mut c, "SELECT name, coalesce((SELECT body::jsonb->>'state' FROM docs WHERE dep = d.id AND tbl = 1 AND id = $$3 ORDER BY ts DESC LIMIT 1), '') FROM (SELECT id, name FROM deployments WHERE name > $$1 ORDER BY name LIMIT $$2) d ORDER BY name", [pg.Param.text(after), blod.store.int(LISTED), blod.store.bytea([0u8; 16])])?
+pub fn list(mut c: opencvx.store.Db, after: str) -> Vec<(str, bool)> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "SELECT name, coalesce((SELECT body::jsonb->>'state' FROM docs WHERE dep = d.id AND tbl = 1 AND id = $$3 ORDER BY ts DESC LIMIT 1), '') FROM (SELECT id, name FROM deployments WHERE name > $$1 ORDER BY name LIMIT $$2) d ORDER BY name", [pg.Param.text(after), opencvx.store.int(LISTED), opencvx.store.bytea([0u8; 16])])?
     let out: Vec<(str, bool)> = []
-    for i in 0..r.rows.len() { out.push((blod.store.cell(r, i, 0), blod.store.cell(r, i, 1) == "paused")) }
+    for i in 0..r.rows.len() { out.push((opencvx.store.cell(r, i, 0), opencvx.store.cell(r, i, 1) == "paused")) }
     out
 }
 
 /// Ends a deployment. False if there is none of that name.
-pub fn doom(mut c: blod.store.Db, name: str) -> bool needs { blod.store.Io } fails { blod.StoreError } {
-    blod.store.query(mut c, "WITH d AS (DELETE FROM deployments WHERE name = $$1 RETURNING id), p AS (DELETE FROM placed WHERE dep IN (SELECT id FROM d)) INSERT INTO doomed SELECT id FROM d RETURNING 1", [pg.Param.text(name)])?.rows.len() > 0
+pub fn doom(mut c: opencvx.store.Db, name: str) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    opencvx.store.query(mut c, "WITH d AS (DELETE FROM deployments WHERE name = $$1 RETURNING id), p AS (DELETE FROM placed WHERE dep IN (SELECT id FROM d)) INSERT INTO doomed SELECT id FROM d RETURNING 1", [pg.Param.text(name)])?.rows.len() > 0
 }
 
 /// Deletes what ended deployments owned, until `stop`. True when nothing is left. Several may do this at once.
-pub fn reap(mut c: blod.store.Db, stop: u64) -> bool needs { blod.store.Io } fails { blod.StoreError } {
-    let doomed = blod.store.query(mut c, "SELECT dep, since < now() - make_interval(secs => $$1::int) FROM doomed ORDER BY dep LIMIT 100", [blod.store.int(AFTERMATH_S)])?
+pub fn reap(mut c: opencvx.store.Db, stop: u64) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let doomed = opencvx.store.query(mut c, "SELECT dep, since < now() - make_interval(secs => $$1::int) FROM doomed ORDER BY dep LIMIT 100", [opencvx.store.int(AFTERMATH_S)])?
     if doomed.rows.len() == 0 { return true }
     // Every table that has the column belongs to deployments, whichever package made it.
-    let tables = blod.store.query(mut c, "SELECT quote_ident(c.relname) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE a.attname = 'dep' AND c.relkind = 'r' AND c.relnamespace = current_schema()::regnamespace AND c.relname NOT IN ('doomed', 'loose_files') ORDER BY 1", [])?
+    let tables = opencvx.store.query(mut c, "SELECT quote_ident(c.relname) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid WHERE a.attname = 'dep' AND c.relkind = 'r' AND c.relnamespace = current_schema()::regnamespace AND c.relname NOT IN ('doomed', 'loose_files') ORDER BY 1", [])?
     for i in 0..doomed.rows.len() {
-        let dep = blod.store.num(doomed, i, 0)
+        let dep = opencvx.store.num(doomed, i, 0)
         for t in 0..tables.rows.len() {
-            let table = blod.store.cell(tables, t, 0)
+            let table = opencvx.store.cell(tables, t, 0)
             loop {
                 if std.sys.Clock.now() > stop { return false }
-                // Contents may live outside of Postgres. `blod.files.sweep` deletes those that are noted here.
+                // Contents may live outside of Postgres. `opencvx.files.sweep` deletes those that are noted here.
                 let note = if table == "docs" { ", l AS (INSERT INTO loose_files SELECT DISTINCT $$1::bigint, substring(body from 11 for 32), 0 FROM g WHERE body LIKE '{\"$$file\":\"%' ON CONFLICT (dep, key) DO UPDATE SET until = least(loose_files.until, 0) - 1)" } else { "" }
-                let r = blod.store.query(mut c, "WITH g AS (DELETE FROM $table WHERE ctid = ANY(ARRAY(SELECT ctid FROM $table WHERE dep = $$1 LIMIT $$2)) RETURNING ${if table == "docs" { "body" } else { "1" }})$note SELECT count(*) FROM g", [blod.store.int(dep), blod.store.int(PAGE)])?
-                if blod.store.num(r, 0, 0) == 0 { break }
+                let r = opencvx.store.query(mut c, "WITH g AS (DELETE FROM $table WHERE ctid = ANY(ARRAY(SELECT ctid FROM $table WHERE dep = $$1 LIMIT $$2)) RETURNING ${if table == "docs" { "body" } else { "1" }})$note SELECT count(*) FROM g", [opencvx.store.int(dep), opencvx.store.int(PAGE)])?
+                if opencvx.store.num(r, 0, 0) == 0 { break }
             }
         }
-        if blod.store.cell(doomed, i, 1) != "t" { continue }
+        if opencvx.store.cell(doomed, i, 1) != "t" { continue }
         // Uploads that nobody will finish.
-        let _ = blod.store.query(mut c, "UPDATE loose_files SET until = 0 WHERE dep = $$1 AND until > 0", [blod.store.int(dep)])?
-        let _ = blod.store.query(mut c, "DELETE FROM doomed WHERE dep = $$1 AND NOT EXISTS (SELECT 1 FROM loose_files WHERE dep = $$1)", [blod.store.int(dep)])?
+        let _ = opencvx.store.query(mut c, "UPDATE loose_files SET until = 0 WHERE dep = $$1 AND until > 0", [opencvx.store.int(dep)])?
+        let _ = opencvx.store.query(mut c, "DELETE FROM doomed WHERE dep = $$1 AND NOT EXISTS (SELECT 1 FROM loose_files WHERE dep = $$1)", [opencvx.store.int(dep)])?
     }
     true
 }

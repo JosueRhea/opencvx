@@ -1,13 +1,13 @@
 /// What a deployment is and does as a whole: its addresses, whether it is paused, its indexes.
-namespace blod.deploy
+namespace opencvx.deploy
 
 /// What every function answers while the deployment is paused.
 pub const PAUSED: str = "Cannot run functions while this deployment is paused. Resume the deployment in the dashboard settings to allow functions to run."
 
-pub fn is_paused(meta: blod.store.Meta) -> bool { text(meta.raw, "state") == "paused" }
+pub fn is_paused(meta: opencvx.store.Meta) -> bool { text(meta.raw, "state") == "paused" }
 
 /// Changes the metadata with `edit` until nobody else was faster.
-priv fn edit_meta(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, key: str, value: blod.Val, event: blod.ops.Event) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn edit_meta(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, key: str, value: opencvx.Val, event: opencvx.ops.Event) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     for _attempt in 0..MAX_ATTEMPTS {
         let (begin, meta) = snapshot(mut k, mut c, dep)?
         let raw = meta.raw.clone()
@@ -18,38 +18,38 @@ priv fn edit_meta(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, key: 
 }
 
 /// `POST /api/v1/pause_deployment` and its opposite.
-pub fn set_paused(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, paused: bool) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+pub fn set_paused(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, paused: bool) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let (_, meta) = snapshot(mut k, mut c, dep)?
     if !paused && !is_paused(meta) { fail bad("UnpauseDeploymentFailed", "Deployment is not currently paused.") }
-    let event = blod.ops.Event.new(k.by, if paused { "pause_deployment" } else { "unpause_deployment" }, [])
+    let event = opencvx.ops.Event.new(k.by, if paused { "pause_deployment" } else { "unpause_deployment" }, [])
     edit_meta(mut k, mut c, dep, "state", if paused { js("paused") } else { .Null }, event)?
 }
 
-priv fn canonical_urls(meta: blod.store.Meta) -> blod.Val {
+priv fn canonical_urls(meta: opencvx.store.Meta) -> opencvx.Val {
     jo([("convexCloudUrl", js(address(meta.raw, "cloud"))), ("convexSiteUrl", js(address(meta.raw, "site")))])
 }
 
 /// `POST /api/update_canonical_url`. Without `url` the deployment goes back to its own address.
-priv fn set_canonical_url(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Val, dep: u64, body: blod.Val) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn set_canonical_url(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, home: opencvx.Val, dep: u64, body: opencvx.Val) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let which = if text(body, "requestDestination") == "convexCloud" { "cloud" } else { "site" }
     for _attempt in 0..MAX_ATTEMPTS {
         let (begin, meta) = snapshot(mut k, mut c, dep)?
         let raw = meta.raw.clone()
-        let urls: blod.Val = match raw.field("urls") { .Some(u) => u.to_owned(), .None => blod.Val.empty_obj() }
+        let urls: opencvx.Val = match raw.field("urls") { .Some(u) => u.to_owned(), .None => opencvx.Val.empty_obj() }
         urls.set(which, if is_set(body, "url") { .Some(at(body, ["url"])) } else { .None })
         raw.set("urls", .Some(urls))
         if !is_set(raw, "origin") { raw.set("origin", .Some(home.clone())) }
         if raw == meta.raw { return }
         refresh_auth(mut k, mut c, meta, mut raw)?
         let destination = ("request_destination", at(body, ["requestDestination"]))
-        let event = if is_set(body, "url") { blod.ops.Event.new(k.by, "update_canonical_url", [destination, ("url", at(body, ["url"]))]) } else { blod.ops.Event.new(k.by, "delete_canonical_url", [destination]) }
+        let event = if is_set(body, "url") { opencvx.ops.Event.new(k.by, "update_canonical_url", [destination, ("url", at(body, ["url"]))]) } else { opencvx.ops.Event.new(k.by, "delete_canonical_url", [destination]) }
         if put_meta(mut c, meta, begin, raw, [], [], [event])? is .Some(_) { return }
     }
     fail keeps_changing()
 }
 
 /// `POST /api/delete_component`: deletes an unmounted component, its tables and its children.
-priv fn delete_component(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: str) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn delete_component(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: str) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     for _attempt in 0..MAX_ATTEMPTS {
         let (begin, meta) = snapshot(mut k, mut c, dep)?
         let raw = meta.raw.clone()
@@ -60,11 +60,11 @@ priv fn delete_component(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64
             path = x.key.clone()
             state = text(x.val, "state")
         } }
-        if state == "" { fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } }
+        if state == "" { fail opencvx.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } }
         if state != "unmounted" { fail bad("ComponentMustBeUnmounted", "Component must be unmounted before deletion") }
         for x in fields(raw, "components") { if x.key == path || x.key.starts_with("$path/") { components.set(x.key, .None) } }
         raw.set("components", .Some(components))
-        if put_meta(mut c, meta, begin, raw, [], [], [blod.ops.Event.new(k.by, "delete_component", blod.ops.component_of(meta, path))])? is .Some(_) { return }
+        if put_meta(mut c, meta, begin, raw, [], [], [opencvx.ops.Event.new(k.by, "delete_component", opencvx.ops.component_of(meta, path))])? is .Some(_) { return }
     }
     fail keeps_changing()
 }
@@ -72,7 +72,7 @@ priv fn delete_component(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64
 const INTERNAL: str = "Your request couldn't be completed. Try again later."
 
 /// What an index covers, as lists of indexes show it.
-priv fn index_fields(x: Ix) -> blod.Val {
+priv fn index_fields(x: Ix) -> opencvx.Val {
     match text(x.def, "type") {
         "search" => jo([("searchField", at(x.def, ["searchField"])), ("filterFields", at(x.def, ["filterFields"]))])
         "vector" => jo([("dimensions", at(x.def, ["dimensions"])), ("vectorField", at(x.def, ["vectorField"])), ("filterFields", at(x.def, ["filterFields"]))])
@@ -81,13 +81,13 @@ priv fn index_fields(x: Ix) -> blod.Val {
 }
 
 /// An index as `GET /api/get_indexes` and `prepare_schema` show it.
-priv fn table_index(x: Ix, state: str) -> blod.Val {
+priv fn table_index(x: Ix, state: str) -> opencvx.Val {
     jo([("table", js(x.table)), ("name", js(x.name)), ("fields", index_fields(x)), ("backfill", jo([("state", js(state))])), ("staged", .Bool(x.staged))])
 }
 
 /// The indexes of one component.
-priv fn component_indexes(comp: blod.Val) -> blod.Val {
-    let out: Vec<blod.Val> = []
+priv fn component_indexes(comp: opencvx.Val) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
     for x in installed(comp) { out.push(table_index(x, if x.filling { "in_progress" } else { "done" })) }
     .List(out)
 }

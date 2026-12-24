@@ -1,6 +1,6 @@
 // Drives the control plane with the real CLI, as a person would who was given an account. Run it with
 //   node control-tests/cli.mjs
-// It needs bin/blod and the development Postgres, and cleans up after itself.
+// It needs bin/opencvx and the development Postgres, and cleans up after itself.
 import { execFile, execFileSync, spawn } from "node:child_process";
 import { createRequire } from "node:module";
 import { once } from "node:events";
@@ -14,9 +14,9 @@ const require = createRequire(path.join(repo, "conformance/package.json"));
 const pg = require("pg");
 const modules = path.join(repo, "conformance/node_modules");
 const cli = path.join(modules, "convex/bin/main.js");
-const bin = process.env.BLOD_BIN ?? path.join(repo, "bin/blod");
-const server = process.env.BLOD_PG ?? "postgres://blod@127.0.0.1:54329";
-const database = `blod_control_${process.pid}`;
+const bin = process.env.OPENCVX_BIN ?? path.join(repo, "bin/opencvx");
+const server = process.env.OPENCVX_PG ?? "postgres://opencvx@127.0.0.1:54329";
+const database = `opencvx_control_${process.pid}`;
 const db = `${server}/${database}?sslmode=disable`;
 const work = fs.mkdtempSync(path.join(os.tmpdir(), "control-"));
 

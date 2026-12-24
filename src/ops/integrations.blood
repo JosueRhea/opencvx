@@ -1,6 +1,6 @@
 /// Integrations, which used to be called log streams: where a deployment sends its logs, its audit log and
 /// its errors. Here people create and change them. `deliver.blood` does what they ask for.
-namespace blod.ops
+namespace opencvx.ops
 
 const TYPES: [str; 7] = ["datadog", "webhook", "axiom", "sentry", "postHogLogs", "postHogErrorTracking", "s3Export"]
 /// How they are called in errors.
@@ -59,16 +59,16 @@ priv fn place_of(all: [str], x: str) -> Option<u64> {
 
 // ---- Bodies --------------------------------------------------------------------------------------
 
-priv fn bad_shape(why: str) -> blod.ApiError { blod.http.bad("BadJsonBody", "Failed to deserialize the JSON body into the target type: $why") }
+priv fn bad_shape(why: str) -> opencvx.ApiError { opencvx.http.bad("BadJsonBody", "Failed to deserialize the JSON body into the target type: $why") }
 
 /// The type that a body names, and its fields by name.
-priv fn read_body_of(r: blod.net.Request) -> (str, Vec<blod.Field>) fails { blod.ApiError } {
-    let got = blod.http.read_body(r, "LogStreamArgs", [blod.http.need("logStreamType", .Choice { names: names_of(TYPES) })])?
-    (blod.http.text_at(got, 0), fields_of(r.body)?)
+priv fn read_body_of(r: opencvx.net.Request) -> (str, Vec<opencvx.Field>) fails { opencvx.ApiError } {
+    let got = opencvx.http.read_body(r, "LogStreamArgs", [opencvx.http.need("logStreamType", .Choice { names: names_of(TYPES) })])?
+    (opencvx.http.text_at(got, 0), fields_of(r.body)?)
 }
 
-priv fn fields_of(body: [u8]) -> Vec<blod.Field> fails { blod.ApiError } {
-    let v = blod.http.parse_json(body) ?? fail bad_shape("not an object")
+priv fn fields_of(body: [u8]) -> Vec<opencvx.Field> fails { opencvx.ApiError } {
+    let v = opencvx.http.parse_json(body) ?? fail bad_shape("not an object")
     let .Obj(fields) = v else { fail bad_shape("invalid type: sequence, expected a map") }
     let order: Vec<(str, u64)> = []
     for f in fields { order.push((f.key.clone(), order.len())) }
@@ -80,38 +80,38 @@ priv fn fields_of(body: [u8]) -> Vec<blod.Field> fails { blod.ApiError } {
     fields.clone()
 }
 
-priv fn kind_word(v: blod.Val) -> str {
+priv fn kind_word(v: opencvx.Val) -> str {
     match v {
         .Null => "null"
         .Bool(b) => "boolean `$b`"
         .Int(n) => "integer `$n`"
         .Num(_) => "floating point `${v.json()}`"
-        .Str(s) => "string ${blod.http.debug(s)}"
+        .Str(s) => "string ${opencvx.http.debug(s)}"
         .List(_) => "sequence"
         _ => "map"
     }
 }
 
-priv fn mistaken(v: blod.Val, want: str) -> blod.ApiError { bad_shape("invalid type: ${kind_word(v)}, expected $want") }
+priv fn mistaken(v: opencvx.Val, want: str) -> opencvx.ApiError { bad_shape("invalid type: ${kind_word(v)}, expected $want") }
 
-priv fn as_text(v: blod.Val) -> str fails { blod.ApiError } {
+priv fn as_text(v: opencvx.Val) -> str fails { opencvx.ApiError } {
     let .Str(s) = v else { fail mistaken(v, "a string") }
     s.clone()
 }
 
-priv fn as_word(v: blod.Val, names: [str]) -> str fails { blod.ApiError } {
+priv fn as_word(v: opencvx.Val, names: [str]) -> str fails { opencvx.ApiError } {
     let .Str(s) = v else { fail mistaken(v, "string or map") }
-    if place_of(names, s) is .None { fail bad_shape(blod.http.unknown_variant(s, names_of(names))) }
+    if place_of(names, s) is .None { fail bad_shape(opencvx.http.unknown_variant(s, names_of(names))) }
     s.clone()
 }
 
-priv fn as_list(v: blod.Val) -> Vec<blod.Val> fails { blod.ApiError } {
+priv fn as_list(v: opencvx.Val) -> Vec<opencvx.Val> fails { opencvx.ApiError } {
     let .List(all) = v else { fail mistaken(v, "a sequence") }
     all.clone()
 }
 
 /// Checks a value and puts it into the form in which it is kept.
-priv fn read_part(v: blod.Val, kind: Kind) -> blod.Val fails { blod.ApiError } {
+priv fn read_part(v: opencvx.Val, kind: Kind) -> opencvx.Val fails { opencvx.ApiError } {
     match kind {
         .Text => .Str(as_text(v)?)
         .Site => .Str(as_word(v, SITES)?)
@@ -125,10 +125,10 @@ priv fn read_part(v: blod.Val, kind: Kind) -> blod.Val fails { blod.ApiError } {
             v.clone()
         }
         .Attributes => {
-            let out: Vec<blod.Val> = []
+            let out: Vec<opencvx.Val> = []
             for x in as_list(v)? {
                 if !(x is .Obj(_)) { fail mistaken(x, "struct AxiomAttribute") }
-                let pair: Vec<(str, blod.Val)> = []
+                let pair: Vec<(str, opencvx.Val)> = []
                 for name in ["key", "value"] {
                     let .Some(y) = x.field(name) else { fail bad_shape("missing field `$name`") }
                     pair.push((name.clone(), .Str(as_text(y.to_owned())?)))
@@ -140,7 +140,7 @@ priv fn read_part(v: blod.Val, kind: Kind) -> blod.Val fails { blod.ApiError } {
         .Tags => {
             let .Obj(all) = v else { fail mistaken(v, "a map") }
             for f in all {
-                if blod.data.field_name_error(f.key) is .Some(why) { fail bad_shape(why) }
+                if opencvx.data.field_name_error(f.key) is .Some(why) { fail bad_shape(why) }
                 let _ = as_text(f.val)?
             }
             v.clone()
@@ -153,28 +153,28 @@ priv fn read_part(v: blod.Val, kind: Kind) -> blod.Val fails { blod.ApiError } {
 }
 
 /// Which components (at `depth` 0), tables (1) or fields (2) to export. `None` if it is no selection.
-priv fn selected(all: [blod.Field], depth: u64) -> Option<blod.Val> {
-    let out: Vec<blod.Field> = []
+priv fn selected(all: [opencvx.Field], depth: u64) -> Option<opencvx.Val> {
+    let out: Vec<opencvx.Field> = []
     let rest = false
     for f in all {
-        let v: blod.Val = match f.val {
+        let v: opencvx.Val = match f.val {
             .Str("excluded" | "excl") => .Str("excluded")
             .Str("included" | "incl") if depth == 2 || f.key == "_other" => .Str("included")
             .Obj(inner) if depth < 2 && f.key != "_other" => selected(inner, depth + 1)?
             _ => return .None
         }
         if f.key == "_other" { rest = true }
-        out.push(blod.Field { key: f.key.clone(), val: v })
+        out.push(opencvx.Field { key: f.key.clone(), val: v })
     }
-    if rest { .Some(.Obj(blod.http.in_order_once(out))) } else { .None }
+    if rest { .Some(.Obj(opencvx.http.in_order_once(out))) } else { .None }
 }
 
 /// The parts that a body holds: null for one that is to be taken away.
-priv fn read_parts(sort: str, fields: [blod.Field], changes: bool) -> blod.Val fails { blod.ApiError } {
+priv fn read_parts(sort: str, fields: [opencvx.Field], changes: bool) -> opencvx.Val fails { opencvx.ApiError } {
     let parts = parts_of(sort)
     // An export stays where it is, because what it has written there is not written again.
     if changes && sort == "s3Export" { parts.retain({ p => p.name == "roleArn" || p.name == "selection" }) }
-    let out = blod.Val.empty_obj()
+    let out = opencvx.Val.empty_obj()
     for f in fields {
         if f.key == "logStreamType" { continue }
         let .Some(i) = parts.find_index({ p => p.name == f.key }) else {
@@ -214,34 +214,34 @@ priv fn dsn_of(s: str) -> Option<Dsn> {
 }
 
 /// Only the origin of an address may be told: anything else in it may be a secret.
-priv fn origin_text(url: str) -> blod.Val {
+priv fn origin_text(url: str) -> opencvx.Val {
     let u = std.url.parse(url) ?? return .Null
     let o = u.origin()
     if o == "null" { .Null } else { .Str(o) }
 }
 
-priv fn text_or(v: blod.Val, other: str) -> str { if v is .Str(s) { s.clone() } else { other.clone() } }
+priv fn text_or(v: opencvx.Val, other: str) -> str { if v is .Str(s) { s.clone() } else { other.clone() } }
 
 /// The configuration that `given` makes of `old`, which is empty for a new integration.
-priv fn configured(sort: str, given: blod.Val, old: blod.Val) -> blod.Val fails { blod.ApiError } {
+priv fn configured(sort: str, given: opencvx.Val, old: opencvx.Val) -> opencvx.Val fails { opencvx.ApiError } {
     let out = map_of([("type", .Str(sort.clone()))])
     for p in parts_of(sort) { out.set(p.name, .Some(match given.field(p.name) { .Some(v) => v.to_owned(), .None => part(old, p.name) })) }
     match sort {
         "webhook" => {
-            if given.field("url") is .Some(_) { out.set("url", .Some(.Str((std.url.parse(blod.store.text_of(out, "url")) ?? fail blod.http.bad("InvalidWebhookUrl", "The URL passed was invalid")).href()))) }
+            if given.field("url") is .Some(_) { out.set("url", .Some(.Str((std.url.parse(opencvx.store.text_of(out, "url")) ?? fail opencvx.http.bad("InvalidWebhookUrl", "The URL passed was invalid")).href()))) }
             out.set("hmacSecret", .Some(part(old, "hmacSecret")))
         }
         "axiom" => {
-            if out.field("attributes") is .Some(.List(all)) && all.len() > MAX_ATTRIBUTES { fail blod.http.internal() }
-            if part(out, "ingestUrl") is .Str(url) && place_of(INGESTS, url) is .None { fail blod.http.bad("InvalidAxiomIngestUrl", "Invalid Axiom ingest URL: $url. Must be one of: ${std.text.join(names_of(INGESTS), ", ")}") }
+            if out.field("attributes") is .Some(.List(all)) && all.len() > MAX_ATTRIBUTES { fail opencvx.http.internal() }
+            if part(out, "ingestUrl") is .Str(url) && place_of(INGESTS, url) is .None { fail opencvx.http.bad("InvalidAxiomIngestUrl", "Invalid Axiom ingest URL: $url. Must be one of: ${std.text.join(names_of(INGESTS), ", ")}") }
         }
-        "sentry" => if given.field("dsn") is .Some(_) { out.set("dsn", .Some(.Str((dsn_of(blod.store.text_of(out, "dsn")) ?? fail blod.http.bad("InvalidSentryDsn", "The Sentry DSN passed was invalid")).url))) }
-        "postHogLogs" | "postHogErrorTracking" => if part(out, "host") is .Str(host) && (try std.url.parse(host)) is .Err(_) { fail blod.http.bad("InvalidPostHogHost", "Invalid PostHog host URL: $host") }
+        "sentry" => if given.field("dsn") is .Some(_) { out.set("dsn", .Some(.Str((dsn_of(opencvx.store.text_of(out, "dsn")) ?? fail opencvx.http.bad("InvalidSentryDsn", "The Sentry DSN passed was invalid")).url))) }
+        "postHogLogs" | "postHogErrorTracking" => if part(out, "host") is .Str(host) && (try std.url.parse(host)) is .Err(_) { fail opencvx.http.bad("InvalidPostHogHost", "Invalid PostHog host URL: $host") }
         "s3Export" => {
             check_bucket(out)?
             if part(out, "roleArn") is .Null { out.set("roleArn", .Some(.Str(""))) }
             if part(out, "selection") is .Null { out.set("selection", .Some(map_of([("_other", .Str("included"))]))) }
-            if filters_fields(part(out, "selection")) { fail blod.http.bad("FieldFiltersUnsupported", "S3 exports can't filter fields within a table yet. Select whole tables instead.") }
+            if filters_fields(part(out, "selection")) { fail opencvx.http.bad("FieldFiltersUnsupported", "S3 exports can't filter fields within a table yet. Select whole tables instead.") }
             out.set("roleExternalId", .Some(part(old, "roleExternalId")))
         }
         _ => ()
@@ -252,21 +252,21 @@ priv fn configured(sort: str, given: blod.Val, old: blod.Val) -> blod.Val fails 
 }
 
 /// The topics in their order. `None` stands for all, present and future.
-priv fn checked_topics(v: blod.Val) -> Option<blod.Val> fails { blod.ApiError } {
+priv fn checked_topics(v: opencvx.Val) -> Option<opencvx.Val> fails { opencvx.ApiError } {
     let .List(all) = v else { return .None }
-    if all.len() == 0 { fail blod.http.bad("EmptyLogTopics", "A log stream must be subscribed to at least one topic.") }
-    for t in all { if t is .Str(name) && (name == "verification" || name == "exception") { fail blod.http.bad("InvalidLogTopic", "Log stream topic `$name` cannot be subscribed to") } }
-    let out: Vec<blod.Val> = []
-    for i in 0..TOPICS.len() { if all.contains(blod.Val.Str(TOPICS[i].clone())) { out.push(.Str(TOPICS[i].clone())) } }
-    if all.contains(blod.Val.Str("custom_audit")) {
-        fail blod.ApiError { status: 403, code: "CustomAuditLogsInLogStreamsNotEnabled", message: "Subscribing a log stream to the custom_audit topic is not available on your current subscription. See https://www.convex.dev/plans to upgrade." }
+    if all.len() == 0 { fail opencvx.http.bad("EmptyLogTopics", "A log stream must be subscribed to at least one topic.") }
+    for t in all { if t is .Str(name) && (name == "verification" || name == "exception") { fail opencvx.http.bad("InvalidLogTopic", "Log stream topic `$name` cannot be subscribed to") } }
+    let out: Vec<opencvx.Val> = []
+    for i in 0..TOPICS.len() { if all.contains(opencvx.Val.Str(TOPICS[i].clone())) { out.push(.Str(TOPICS[i].clone())) } }
+    if all.contains(opencvx.Val.Str("custom_audit")) {
+        fail opencvx.ApiError { status: 403, code: "CustomAuditLogsInLogStreamsNotEnabled", message: "Subscribing a log stream to the custom_audit topic is not available on your current subscription. See https://www.convex.dev/plans to upgrade." }
     }
     .Some(.List(out))
 }
 
 /// Refuses what S3 would refuse.
-priv fn check_bucket(config: blod.Val) fails { blod.ApiError } {
-    let bucket = blod.store.text_of(config, "bucket")
+priv fn check_bucket(config: opencvx.Val) fails { opencvx.ApiError } {
+    let bucket = opencvx.store.text_of(config, "bucket")
     let ok = bucket.len() >= 3 && bucket.len() <= 63 && !bucket.contains("..")
     if ok {
         for b in std.bytes.of_str(bucket) { if !is_low(b) && b != '-' && b != '.' { ok = false } }
@@ -275,10 +275,10 @@ priv fn check_bucket(config: blod.Val) fails { blod.ApiError } {
         for p in ["-s3alias", "--ol-s3"] { if bucket.ends_with(p) { ok = false } }
         if is_address(bucket) { ok = false }
     }
-    if !ok { fail blod.http.bad("InvalidS3Bucket", "`$bucket` is not a valid S3 bucket name") }
-    let area = blod.store.text_of(config, "region")
-    if area.len() < 1 || area.len() > 63 { fail blod.http.bad("InvalidS3Region", "Region must be between 1 and 63 bytes") }
-    for b in std.bytes.of_str(blod.store.text_of(config, "prefix")) { if b == '*' || b == '?' || b == '$' { fail blod.http.bad("InvalidS3Prefix", "Prefixes may not contain `*`, `?` or `$$`") } }
+    if !ok { fail opencvx.http.bad("InvalidS3Bucket", "`$bucket` is not a valid S3 bucket name") }
+    let area = opencvx.store.text_of(config, "region")
+    if area.len() < 1 || area.len() > 63 { fail opencvx.http.bad("InvalidS3Region", "Region must be between 1 and 63 bytes") }
+    for b in std.bytes.of_str(opencvx.store.text_of(config, "prefix")) { if b == '*' || b == '?' || b == '$' { fail opencvx.http.bad("InvalidS3Prefix", "Prefixes may not contain `*`, `?` or `$$`") } }
 }
 
 priv fn is_low(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') }
@@ -295,21 +295,21 @@ priv fn is_address(s: str) -> bool {
 }
 
 /// Whether the selection leaves out a field of a table.
-priv fn filters_fields(selection: blod.Val) -> bool {
+priv fn filters_fields(selection: opencvx.Val) -> bool {
     let .Obj(components) = selection else { return false }
-    for c in components { if c.val is .Obj(tables) { for t in tables { if t.val is .Obj(fields) { for f in fields { if f.val == blod.Val.Str("excluded") { return true } } } } } }
+    for c in components { if c.val is .Obj(tables) { for t in tables { if t.val is .Obj(fields) { for f in fields { if f.val == opencvx.Val.Str("excluded") { return true } } } } } }
     false
 }
 
 /// What the audit log says about a configuration, which must hold no secrets.
-priv fn audited(config: blod.Val) -> blod.Val {
-    let sort = blod.store.text_of(config, "type")
-    let out: blod.Val = match sort {
+priv fn audited(config: opencvx.Val) -> opencvx.Val {
+    let sort = opencvx.store.text_of(config, "type")
+    let out: opencvx.Val = match sort {
         "datadog" => map_of([("site", part(config, "siteLocation")), ("service", part(config, "service")), ("tags", part(config, "ddTags")), ("format_version", part(config, "version")), ("topics", part(config, "topics"))])
-        "webhook" => map_of([("url_origin", origin_text(blod.store.text_of(config, "url"))), ("format", part(config, "format")), ("topics", part(config, "topics"))])
+        "webhook" => map_of([("url_origin", origin_text(opencvx.store.text_of(config, "url"))), ("format", part(config, "format")), ("topics", part(config, "topics"))])
         "axiom" => map_of([("dataset", part(config, "datasetName")), ("ingest_origin", origin_text(text_or(part(config, "ingestUrl"), INGESTS[0]))), ("attributes", part(config, "attributes")), ("format_version", part(config, "version")), ("topics", part(config, "topics"))])
         "sentry" => {
-            let dsn = blod.store.text_of(config, "dsn")
+            let dsn = opencvx.store.text_of(config, "dsn")
             map_of([("dsn_origin", origin_text(dsn)), ("project_id", match dsn_of(dsn) { .Some(d) => .Str(d.project), .None => .Null }), ("tags", part(config, "tags")), ("format_version", part(config, "version"))])
         }
         "postHogLogs" => map_of([("host_origin", origin_text(text_or(part(config, "host"), POSTHOG))), ("service_name", part(config, "serviceName")), ("topics", part(config, "topics"))])
@@ -321,8 +321,8 @@ priv fn audited(config: blod.Val) -> blod.Val {
 }
 
 /// Which secrets differ between two configurations.
-priv fn secrets_changed(old: blod.Val, new: blod.Val) -> blod.Val {
-    let sort = blod.store.text_of(new, "type")
+priv fn secrets_changed(old: opencvx.Val, new: opencvx.Val) -> opencvx.Val {
+    let sort = opencvx.store.text_of(new, "type")
     let names: Vec<(str, str)> = match sort {
         "datadog" => [("api_key_changed", "ddApiKey")]
         "webhook" => [("hmac_secret_changed", "hmacSecret"), ("url_changed", "url")]
@@ -337,10 +337,10 @@ priv fn secrets_changed(old: blod.Val, new: blod.Val) -> blod.Val {
 }
 
 /// An integration as clients see it.
-priv fn shown_sink(doc: blod.Val) -> str {
+priv fn shown_sink(doc: opencvx.Val) -> str {
     let config = config_of(doc)
-    let sort = blod.store.text_of(config, "type")
-    let out: Vec<str> = ["\"logStreamType\":${blod.sync.quote(sort)}", "\"id\":${blod.sync.quote(blod.store.text_of(doc, "_id"))}", "\"status\":${part(doc, "status").json()}"]
+    let sort = opencvx.store.text_of(config, "type")
+    let out: Vec<str> = ["\"logStreamType\":${opencvx.sync.quote(sort)}", "\"id\":${opencvx.sync.quote(opencvx.store.text_of(doc, "_id"))}", "\"status\":${part(doc, "status").json()}"]
     // Keys never leave the server again.
     let shown: Vec<str> = match sort {
         "datadog" => ["siteLocation", "ddTags", "service"]
@@ -353,50 +353,50 @@ priv fn shown_sink(doc: blod.Val) -> str {
     }
     for name in shown {
         let v = part(config, name)
-        if !(v is .Null) { out.push("${blod.sync.quote(name)}:${v.json()}") }
+        if !(v is .Null) { out.push("${opencvx.sync.quote(name)}:${v.json()}") }
     }
     if parts_of(sort).any({ p => p.name == "topics" }) { out.push("\"topics\":${part(config, "topics").json()}") }
     "{${std.text.join(out, ",")}}"
 }
 
-priv fn pending() -> blod.Val { map_of([("type", .Str("pending"))]) }
+priv fn pending() -> opencvx.Val { map_of([("type", .Str("pending"))]) }
 
 // ---- Requests ------------------------------------------------------------------------------------
 
 /// The integration that a request names, and its ID.
-priv fn named_sink(mut t: Turn, mut c: blod.store.Db, id: str) -> (blod.DocId, blod.Val) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
-    let unknown = blod.http.bad("InvalidLogStreamId", "The log stream id is invalid")
-    let .Some(key) = blod.DocId.decode(id) else { fail unknown }
-    if blod.data.system_table(key.table) != .Some(SINKS) { fail unknown }
+priv fn named_sink(mut t: Turn, mut c: opencvx.store.Db, id: str) -> (opencvx.DocId, opencvx.Val) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    let unknown = opencvx.http.bad("InvalidLogStreamId", "The log stream id is invalid")
+    let .Some(key) = opencvx.DocId.decode(id) else { fail unknown }
+    if opencvx.data.system_table(key.table) != .Some(SINKS) { fail unknown }
     let doc = t.read(mut c, key)?
-    (key, doc ?? fail blod.ApiError { status: 404, code: "LogStreamDoesntExist", message: "No log stream with the given id $id exists for this deployment." })
+    (key, doc ?? fail opencvx.ApiError { status: 404, code: "LogStreamDoesntExist", message: "No log stream with the given id $id exists for this deployment." })
 }
 
 /// `GET /api/v1/integrations`, in the order of the IDs.
-priv fn list_sinks(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let d = blod.http.administered(hub, mut c, mut f, r)?
+priv fn list_sinks(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
     let t = Turn.begin(mut k, mut c, d.id)?
     let out: Vec<(str, str)> = []
-    for x in all_of(mut c, t.meta, SINKS, t.tx.txn.begin)? { out.push((blod.store.text_of(x.doc, "_id"), shown_sink(x.doc))) }
+    for x in all_of(mut c, t.meta, SINKS, t.tx.txn.begin)? { out.push((opencvx.store.text_of(x.doc, "_id"), shown_sink(x.doc))) }
     out.sort()
     let texts: Vec<str> = []
     for x in out { texts.push(x.1.clone()) }
-    blod.http.json_text("[${std.text.join(texts, ",")}]")
+    opencvx.http.json_text("[${std.text.join(texts, ",")}]")
 }
 
-priv fn get_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, id: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let d = blod.http.administered(hub, mut c, mut f, r)?
+priv fn get_sink(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request, id: str) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
     let t = Turn.begin(mut k, mut c, d.id)?
-    blod.http.json_text(shown_sink(named_sink(mut t, mut c, id)?.1))
+    opencvx.http.json_text(shown_sink(named_sink(mut t, mut c, id)?.1))
 }
 
 const LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
 
 /// 32 random letters and digits.
-priv fn random_name() -> str needs { std.sys.Random } fails { blod.StoreError } {
+priv fn random_name() -> str needs { std.sys.Random } fails { opencvx.StoreError } {
     let out = ""
     while out.len() < 32 {
-        let more = std.sys.Random.bytes(48) ?? fail blod.StoreError { why: "no entropy", unknown: false }
+        let more = std.sys.Random.bytes(48) ?? fail opencvx.StoreError { why: "no entropy", unknown: false }
         for b in more {
             // Without the last few values, so that every letter is as likely.
             if b < 248 && out.len() < 32 { out.push(LETTERS[(b % 62).to_u64()..(b % 62).to_u64() + 1]) }
@@ -405,35 +405,35 @@ priv fn random_name() -> str needs { std.sys.Random } fails { blod.StoreError } 
     out
 }
 
-priv fn random_secret() -> str needs { std.sys.Random } fails { blod.StoreError } { std.enc.hex_str(std.sys.Random.bytes(16) ?? fail blod.StoreError { why: "no entropy", unknown: false }) }
+priv fn random_secret() -> str needs { std.sys.Random } fails { opencvx.StoreError } { std.enc.hex_str(std.sys.Random.bytes(16) ?? fail opencvx.StoreError { why: "no entropy", unknown: false }) }
 
-priv fn create_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn create_sink(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let (sort, fields) = read_body_of(r)?
     let given = read_parts(sort, fields, false)?
-    let d = blod.http.administered(hub, mut c, mut f, r)?
-    let first = blod.Val.empty_obj()
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
+    let first = opencvx.Val.empty_obj()
     if sort == "webhook" { first.set("hmacSecret", .Some(.Str(random_secret()?))) }
     if sort == "s3Export" { first.set("roleExternalId", .Some(.Str(random_name()?))) }
     for tries in 0..MAX_TURNS {
         let t = Turn.begin(mut k, mut c, d.id)?
         let all = t.all(mut c, SINKS)?
-        if all.any({ x => blod.store.text_of(config_of(x), "type") == sort }) { fail blod.ApiError { status: 409, code: "LogStreamAlreadyExists", message: "This deployment already has this integration. Delete the existing one first." } }
+        if all.any({ x => opencvx.store.text_of(config_of(x), "type") == sort }) { fail opencvx.ApiError { status: 409, code: "LogStreamAlreadyExists", message: "This deployment already has this integration. Delete the existing one first." } }
         let config = configured(sort, given, first)?
-        if all.len() >= MOST_SINKS { fail blod.http.bad("LogSinkQuotaExceeded", "Cannot add more integrations, the quota for this project has been reached.") }
+        if all.len() >= MOST_SINKS { fail opencvx.http.bad("LogSinkQuotaExceeded", "Cannot add more integrations, the quota for this project has been reached.") }
         let id = t.insert(SINKS, map_of([("status", pending()), ("config", config.clone())]))?
         t.tell(Event.new(k.by, "create_integration", [("id", .Str(id.clone())), ("type", .Str(sort.clone())), ("config", audited(config))]))?
         announce(mut c, d.id, id, LATER)?
         if !t.commit(mut c, tries)? { continue }
         announce(mut c, d.id, id, 0)?
         let more = ""
-        for part in ["hmacSecret", "roleExternalId"] { if config.field(part) is .Some(.Str(s)) { more = ",\"$part\":${blod.sync.quote(s)}" } }
-        return blod.http.json_text("{\"logStreamType\":${blod.sync.quote(sort)},\"id\":${blod.sync.quote(id)}$more}")
+        for part in ["hmacSecret", "roleExternalId"] { if config.field(part) is .Some(.Str(s)) { more = ",\"$part\":${opencvx.sync.quote(s)}" } }
+        return opencvx.http.json_text("{\"logStreamType\":${opencvx.sync.quote(sort)},\"id\":${opencvx.sync.quote(id)}$more}")
     }
     fail too_busy()
 }
 
 /// Puts another configuration in the place of an integration's old one.
-priv fn replace_sink(mut k: blod.exec.Caches, mut c: blod.store.Db, mut t: Turn, dep: u64, tries: u64, id: blod.DocId, old: blod.Val, config: blod.Val, again: bool) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn replace_sink(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut t: Turn, dep: u64, tries: u64, id: opencvx.DocId, old: opencvx.Val, config: opencvx.Val, again: bool) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let before = config_of(old)
     let doc = bare(old)
     doc.set("config", .Some(config.clone()))
@@ -447,57 +447,57 @@ priv fn replace_sink(mut k: blod.exec.Caches, mut c: blod.store.Db, mut t: Turn,
     true
 }
 
-priv fn update_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, name: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn update_sink(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request, name: str) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let (sort, fields) = read_body_of(r)?
     let given = read_parts(sort, fields, true)?
-    let d = blod.http.administered(hub, mut c, mut f, r)?
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
     for tries in 0..MAX_TURNS {
         let t = Turn.begin(mut k, mut c, d.id)?
         let (id, old) = named_sink(mut t, mut c, name)?
-        let is = blod.store.text_of(config_of(old), "type")
+        let is = opencvx.store.text_of(config_of(old), "type")
         if is != sort {
             let title: str = if place_of(TYPES, is) is .Some(i) { TITLES[i].clone() } else { "a" }
-            fail blod.http.bad("LogStreamTypeMismatch", if is == "s3Export" { "Cannot update $title integration with arguments for a different integration type" } else { "Cannot update $title log stream with arguments for a different log stream type" })
+            fail opencvx.http.bad("LogStreamTypeMismatch", if is == "s3Export" { "Cannot update $title integration with arguments for a different integration type" } else { "Cannot update $title log stream with arguments for a different log stream type" })
         }
         let config = configured(sort, given, config_of(old))?
-        if replace_sink(mut k, mut c, mut t, d.id, tries, id, old, config, sort != "s3Export" || given.field("roleArn") is .Some(_))? { return blod.http.empty(200) }
+        if replace_sink(mut k, mut c, mut t, d.id, tries, id, old, config, sort != "s3Export" || given.field("roleArn") is .Some(_))? { return opencvx.http.empty(200) }
     }
     fail too_busy()
 }
 
-priv fn rotate_secret(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, name: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let d = blod.http.administered(hub, mut c, mut f, r)?
+priv fn rotate_secret(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request, name: str) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
     let secret = random_secret()?
     for tries in 0..MAX_TURNS {
         let t = Turn.begin(mut k, mut c, d.id)?
         let (id, old) = named_sink(mut t, mut c, name)?
         let config = config_of(old)
-        if blod.store.text_of(config, "type") != "webhook" { fail blod.http.bad("NoSecretToRotate", "This log stream does not have a secret to rotate.") }
+        if opencvx.store.text_of(config, "type") != "webhook" { fail opencvx.http.bad("NoSecretToRotate", "This log stream does not have a secret to rotate.") }
         config.set("hmacSecret", .Some(.Str(secret.clone())))
         // Whoever sends reads the secret anew for every request, so nothing has to start again.
-        if replace_sink(mut k, mut c, mut t, d.id, tries, id, old, config, false)? { return blod.http.json_text("{\"logStreamType\":\"webhook\",\"hmacSecret\":${blod.sync.quote(secret)}}") }
+        if replace_sink(mut k, mut c, mut t, d.id, tries, id, old, config, false)? { return opencvx.http.json_text("{\"logStreamType\":\"webhook\",\"hmacSecret\":${opencvx.sync.quote(secret)}}") }
     }
     fail too_busy()
 }
 
-priv fn delete_sink(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, name: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let d = blod.http.administered(hub, mut c, mut f, r)?
+priv fn delete_sink(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request, name: str) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
     for tries in 0..MAX_TURNS {
         let t = Turn.begin(mut k, mut c, d.id)?
         let (id, old) = named_sink(mut t, mut c, name)?
         let config = config_of(old)
         t.write(mut c, id, .None)?
         t.tell(Event.new(k.by, "delete_integration", [("id", .Str(id.encode())), ("type", part(config, "type")), ("config", audited(config))]))?
-        if t.commit(mut c, tries)? { return blod.http.empty(200) }
+        if t.commit(mut c, tries)? { return opencvx.http.empty(200) }
     }
     fail too_busy()
 }
 
 /// Requests under the present and the old names.
-priv fn sinks_route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn sinks_route(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let path = r.path()
-    let id = blod.http.segment(path, 3)
-    match blod.http.stem(path) {
+    let id = opencvx.http.segment(path, 3)
+    match opencvx.http.stem(path) {
         "/api/v1/list_log_streams" => list_sinks(hub, mut k, mut c, mut f, r)?
         "/api/v1/get_log_stream" => get_sink(hub, mut k, mut c, mut f, r, id)?
         "/api/v1/create_log_stream" => create_sink(hub, mut k, mut c, mut f, r)?

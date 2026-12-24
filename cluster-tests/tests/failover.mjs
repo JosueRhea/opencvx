@@ -23,7 +23,7 @@ export default async (t, flag) => {
     fs.rmSync(path.join(standby.data, "server.log"), { force: true });
     fs.chmodSync(standby.data, 0o700);
     fs.writeFileSync(path.join(standby.data, "standby.signal"), "");
-    fs.appendFileSync(path.join(standby.data, "postgresql.auto.conf"), `primary_conninfo = 'host=127.0.0.1 port=${first.url.split(":").at(-1)} user=blod application_name=standby'\n`);
+    fs.appendFileSync(path.join(standby.data, "postgresql.auto.conf"), `primary_conninfo = 'host=127.0.0.1 port=${first.url.split(":").at(-1)} user=opencvx application_name=standby'\n`);
     first.start(options);
     standby.start(options);
     if (sync) for (const q of ["ALTER SYSTEM SET synchronous_standby_names = 'standby'", "SELECT pg_reload_conf()"]) await onServer(first.url, q);
@@ -61,7 +61,7 @@ export default async (t, flag) => {
     await sleep(3000);
     on = false;
     await Promise.all(writers);
-    const health = await Promise.all(c.nodes.map(async (n) => (await fetch(`${n.url}/_blod/health`)).status));
+    const health = await Promise.all(c.nodes.map(async (n) => (await fetch(`${n.url}/_opencvx/health`)).status));
     t.check("and all are well", health.every((s) => s === 200), health.join());
     const have = await call(c.url, "query", "work:list", { box: "f" }), is = new Set(have);
     const lost = acked.filter((n) => !is.has(n)), ghosts = [...seen].filter((n) => !is.has(n));

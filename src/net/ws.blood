@@ -1,6 +1,6 @@
 /// WebSocket: the upgrade, and a reader that takes frames in pieces of any size. Nothing here
 /// does I/O.
-namespace blod.net
+namespace opencvx.net
 
 /// The limits of the reference's library.
 const MAX_FRAME: u64 = 16_777_216

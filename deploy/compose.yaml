@@ -1,17 +1,17 @@
-# blod on one machine: Postgres, two nodes and a load balancer. Settings are in .env (see env.example).
+# opencvx on one machine: Postgres, two nodes and a load balancer. Settings are in .env (see env.example).
 #   docker compose up -d --build        docs/deploy.md has the rest, also for several machines
-name: blod
+name: opencvx
 
 x-node: &node
-  image: ${BLOD_IMAGE:-blod}
+  image: ${OPENCVX_IMAGE:-opencvx}
   build: { context: .., dockerfile: deploy/Dockerfile }
-  command: [serve, --host, 0.0.0.0, --url, "${BLOD_URL}", --site-url, "${BLOD_SITE_URL}", --workers, "${BLOD_WORKERS:-10}"]
+  command: [serve, --host, 0.0.0.0, --url, "${OPENCVX_URL}", --site-url, "${OPENCVX_SITE_URL}", --control-url, "${OPENCVX_CONTROL_URL:-}", --workers, "${OPENCVX_WORKERS:-10}"]
   environment:
-    BLOD_DB: postgres://blod:${POSTGRES_PASSWORD:?set it in .env}@postgres:5432/blod?sslmode=disable
+    OPENCVX_DB: postgres://opencvx:${POSTGRES_PASSWORD:?set it in .env}@postgres:5432/opencvx?sslmode=disable
     # Files go to Postgres unless there is a bucket.
-    BLOD_S3_BUCKET: ${BLOD_S3_BUCKET:-}
-    BLOD_S3_REGION: ${BLOD_S3_REGION:-}
-    BLOD_S3_ENDPOINT: ${BLOD_S3_ENDPOINT:-}
+    OPENCVX_S3_BUCKET: ${OPENCVX_S3_BUCKET:-}
+    OPENCVX_S3_REGION: ${OPENCVX_S3_REGION:-}
+    OPENCVX_S3_ENDPOINT: ${OPENCVX_S3_ENDPOINT:-}
     AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
     AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
   depends_on: { postgres: { condition: service_healthy } }
@@ -20,10 +20,10 @@ x-node: &node
   cap_drop: [ALL]
   # All of these are for actions in Node.js: docs/deploy.md.
   cap_add: [CHOWN, DAC_OVERRIDE, KILL, NET_ADMIN, SETGID, SETUID]
-  tmpfs: ["/var/tmp:exec,mode=755,size=${BLOD_NODE_DISK:-2g}"]
+  tmpfs: ["/var/tmp:exec,mode=755,size=${OPENCVX_NODE_DISK:-2g}"]
   security_opt: ["no-new-privileges:true"]
   # Without them one node could take the memory of Postgres and of the other. See "Memory" in docs/capacity.md.
-  mem_limit: ${BLOD_MEMORY:-4g}
+  mem_limit: ${OPENCVX_MEMORY:-4g}
   pids_limit: 8192
   # A node that is told to stop finishes what runs for up to 30 seconds.
   stop_grace_period: 40s
@@ -31,26 +31,26 @@ x-node: &node
 services:
   postgres:
     image: postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
-    environment: { POSTGRES_USER: blod, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set it in .env}", POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8 }
+    environment: { POSTGRES_USER: opencvx, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set it in .env}", POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8 }
     # docs/capacity.md says how many connections a node needs. The rest is what backups need (docs/backup.md).
     command: [postgres, -c, max_connections=320, -c, shared_buffers=512MB, -c, wal_compression=lz4, -c, archive_mode=on, -c, "archive_command=test ! -f /backup/wal/%f && cp %p /backup/wal/%f.part && sync /backup/wal/%f.part && mv /backup/wal/%f.part /backup/wal/%f", -c, archive_timeout=60]
     volumes: ["postgres:/var/lib/postgresql", "backup:/backup"]
     # The volume for backups belongs to root when it is new.
     entrypoint: [sh, -c, 'mkdir -p /backup/wal && chown postgres:postgres /backup /backup/wal && exec docker-entrypoint.sh "$$@"', sh]
-    healthcheck: { test: [CMD, pg_isready, -U, blod, -h, 127.0.0.1], interval: 2s, timeout: 5s, retries: 5, start_period: 60s }
+    healthcheck: { test: [CMD, pg_isready, -U, opencvx, -h, 127.0.0.1], interval: 2s, timeout: 5s, retries: 5, start_period: 60s }
     restart: unless-stopped
     shm_size: 256mb
     stop_grace_period: 60s
 
-  blod-1: *node
-  blod-2: *node
+  opencvx-1: *node
+  opencvx-2: *node
 
   caddy:
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     environment: { API_HOSTS: "${API_HOSTS}", SITE_HOSTS: "${SITE_HOSTS}" }
     ports: ["${HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443", "${HTTPS_PORT:-443}:443/udp"]
     volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./tls:/etc/caddy/tls:ro", "./sites:/etc/caddy/sites:ro", "caddy:/data"]
-    depends_on: [blod-1, blod-2]
+    depends_on: [opencvx-1, opencvx-2]
     restart: unless-stopped
 
   # Convex's dashboard: docker compose --profile dashboard up -d. See docs/deploy.md.
@@ -85,7 +85,7 @@ services:
   postgres-exporter:
     profiles: [monitoring]
     image: prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
-    environment: { DATA_SOURCE_URI: "postgres:5432/blod?sslmode=disable", DATA_SOURCE_USER: blod, DATA_SOURCE_PASS: "${POSTGRES_PASSWORD}" }
+    environment: { DATA_SOURCE_URI: "postgres:5432/opencvx?sslmode=disable", DATA_SOURCE_USER: opencvx, DATA_SOURCE_PASS: "${POSTGRES_PASSWORD}" }
     mem_limit: 128m
     restart: unless-stopped
 

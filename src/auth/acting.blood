@@ -1,5 +1,5 @@
 /// The identity that an administrator assumes.
-namespace blod.auth
+namespace opencvx.auth
 
 /// The fields of an identity, in the order in which functions see them.
 const FIELDS: [str; 19] = [
@@ -13,13 +13,13 @@ pub fn assumed(json: str) -> Option<str> {
     try { .Some(fields_json(assumed_fields(plain_json(std.bytes.of_str(json), [])?)?)) } catch { Unreadable {} => .None }
 }
 
-priv fn assumed_fields(v: blod.Val) -> Vec<blod.Field> fails { Unreadable } {
+priv fn assumed_fields(v: opencvx.Val) -> Vec<opencvx.Field> fails { Unreadable } {
     let .Obj(all) = v else { fail Unreadable {} }
-    let out: Vec<blod.Field> = []
+    let out: Vec<opencvx.Field> = []
     if given_text(v, "tokenIdentifier")? is .None {
         let iss = given_text(v, "issuer")? ?? fail Unreadable {}
         let sub = given_text(v, "subject")? ?? fail Unreadable {}
-        out.push(blod.Field { key: "tokenIdentifier", val: .Str("$iss|$sub") })
+        out.push(opencvx.Field { key: "tokenIdentifier", val: .Str("$iss|$sub") })
     }
     for key in FIELDS { take_field(mut out, v, key)? }
     for key in LAST_FIELDS { take_field(mut out, v, key)? }
@@ -27,15 +27,15 @@ priv fn assumed_fields(v: blod.Val) -> Vec<blod.Field> fails { Unreadable } {
     out
 }
 
-priv fn take_field(mut out: Vec<blod.Field>, v: blod.Val, key: str) fails { Unreadable } {
+priv fn take_field(mut out: Vec<opencvx.Field>, v: opencvx.Val, key: str) fails { Unreadable } {
     let .Some(x) = given(v, key) else { return }
     let good = if key.ends_with("Verified") { x is .Bool(_) } else { x is .Str(_) }
     if !good { fail Unreadable {} }
-    out.push(blod.Field { key: key.clone(), val: x.to_owned() })
+    out.push(opencvx.Field { key: key.clone(), val: x.to_owned() })
 }
 
 /// Whether `caller` is still somebody for a function that an action of the component `from` calls in the component
 /// `to`. Users are known only to the app itself; an administrator is one everywhere.
-pub fn across(caller: blod.Caller, from: str, to: str) -> blod.Caller {
+pub fn across(caller: opencvx.Caller, from: str, to: str) -> opencvx.Caller {
     if (from == "" && to == "") || caller == .Admin(.None) { caller.clone() } else { .Anonymous }
 }

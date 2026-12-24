@@ -1,8 +1,8 @@
 /// Finding out what pushed code contains. The code runs once without a database, and a small
 /// program of ours, `DRIVER`, looks at what it exports.
-namespace blod.deploy
+namespace opencvx.deploy
 
-const DRIVER_PATH: str = "__blod_driver.js"
+const DRIVER_PATH: str = "__opencvx_driver.js"
 const ANALYSIS_CPU_MS: u64 = 4000
 const SCHEMA_DOCS: str = "To learn more, see the schema documentation at https://docs.convex.dev/database/schemas."
 const AUTH_DOCS: str = "To learn more, see the auth documentation at https://docs.convex.dev/auth."
@@ -133,7 +133,7 @@ export const run = {
     if (how === "json") stage = "when evaluating auth config file";
     if (how === "json") globalThis.process.env = new Proxy(env, { get: (_, k) => { const v = env[k]; if (typeof k === "string" && v === undefined) throw new Error(`Environment variable ${k} is used in auth config file but its value was not set`); return v; } });
     if (how === "schema") globalThis.process.env = {};
-    if (how === "component") globalThis.process.env = only("blod: component variable");
+    if (how === "component") globalThis.process.env = only("opencvx: component variable");
     try { return JSON.stringify(await jobs[kind](paths, how)); } catch (e) { return JSON.stringify(e instanceof Refused ? e.answer : { error: uncaught(e) }); }
   },
 };
@@ -148,12 +148,12 @@ struct Module {
 }
 
 /// Runs the driver over `modules`.
-priv fn drive(mut k: blod.exec.Caches, modules: [Module], kind: str, paths: [str], how: str, env: str) -> blod.Val needs { blod.exec.Env } {
+priv fn drive(mut k: opencvx.exec.Caches, modules: [Module], kind: str, paths: [str], how: str, env: str) -> opencvx.Val needs { opencvx.exec.Env } {
     let all = modules.to_vec()
     all.push(Module { path: DRIVER_PATH, source: DRIVER, map: "", environment: "isolate" })
     let args = jo([("kind", js(kind)), ("paths", strs(paths)), ("how", js(how))])
-    match blod.exec.evaluate(mut k, pack(all), DRIVER_PATH, args.json(), env, ANALYSIS_CPU_MS) {
-        .Ok(s) => blod.Val.parse(s) ?? jo([("error", js("The modules gave an invalid answer\n"))])
+    match opencvx.exec.evaluate(mut k, pack(all), DRIVER_PATH, args.json(), env, ANALYSIS_CPU_MS) {
+        .Ok(s) => opencvx.Val.parse(s) ?? jo([("error", js("The modules gave an invalid answer\n"))])
         .Err(why) => jo([("error", js("$why\n")), ("code", js("died"))])
     }
 }
@@ -211,7 +211,7 @@ priv fn join_path(from: str, spec: str) -> str {
 }
 
 /// What the modules at `paths` export: `{path: {functions, httpRoutes, cronSpecs, sourceMapped}}`.
-priv fn analyze_modules(mut k: blod.exec.Caches, modules: [Module], paths: [str], env: str) -> blod.Val needs { blod.exec.Env } fails { blod.ApiError } {
+priv fn analyze_modules(mut k: opencvx.exec.Caches, modules: [Module], paths: [str], env: str) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.ApiError } {
     let found = drive(mut k, modules, "modules", paths, "", env)
     if is_set(found, "error") {
         let error = text(found, "error")
@@ -219,7 +219,7 @@ priv fn analyze_modules(mut k: blod.exec.Caches, modules: [Module], paths: [str]
         if missing_module(error, modules) is .Some(m) { error = "${m.1}: Couldn't find JavaScript module '${m.0}'. Did you forget to run `npx convex dev`?\n" }
         fail bad("InvalidModules", "Loading the pushed modules encountered the following\n    error:\n$error")
     }
-    let out = blod.Val.empty_obj()
+    let out = opencvx.Val.empty_obj()
     for m in fields(found, "modules") {
         let functions = items(m.val, "functions")
         for f in mut functions {
@@ -228,20 +228,20 @@ priv fn analyze_modules(mut k: blod.exec.Caches, modules: [Module], paths: [str]
             f.set("args", .Some(read_exported(f, "args", "${m.key}:$name.exportArgs", true)?))
             f.set("returns", .Some(read_exported(f, "returns", "${m.key}:$name.exportReturns", false)?))
         }
-        let crons: blod.Val = if is_set(m.val, "crons") { read_crons(text(m.val, "crons"))? } else { .Null }
+        let crons: opencvx.Val = if is_set(m.val, "crons") { read_crons(text(m.val, "crons"))? } else { .Null }
         let entry = jo([("functions", .List(functions)), ("httpRoutes", at(m.val, ["httpRoutes"])), ("cronSpecs", crons), ("sourceMapped", .Null)])
-        if blod.store.flag_of(m.val, "reuse") { entry.set("reuseContext", .Some(.Bool(true))) }
+        if opencvx.store.flag_of(m.val, "reuse") { entry.set("reuseContext", .Some(.Bool(true))) }
         out.set(m.key, .Some(entry))
     }
     out
 }
 
 /// Crons run mutations and actions that exist.
-priv fn check_crons(modules: blod.Val) fails { blod.ApiError } {
+priv fn check_crons(modules: opencvx.Val) fails { opencvx.ApiError } {
     let .Obj(all) = modules else { return }
     for m in all { for x in items(m.val, "cronSpecs") {
         let path = text(at(x, ["spec"]), "udfPath")
-        let (module, name) = blod.exec.split_path(path)
+        let (module, name) = opencvx.exec.split_path(path)
         let kind = ""
         for f in items(at(modules, [module]), "functions") { if text(f, "name") == name { kind = text(f, "udfType") } }
         let why = match kind {
@@ -254,7 +254,7 @@ priv fn check_crons(modules: blod.Val) fails { blod.ApiError } {
     } }
 }
 
-priv fn check_function_name(path: str, name: str) fails { blod.ApiError } {
+priv fn check_function_name(path: str, name: str) fails { opencvx.ApiError } {
     for c in name.chars() {
         if !(c == '_' || is_plain(c)) {
             fail bad("InvalidFunctionName", "Invalid function name used in `$path`: Identifier $name has invalid character '${std.text.from_scalar(c)}': Identifiers can only contain alphanumeric characters or underscores")
@@ -265,21 +265,21 @@ priv fn check_function_name(path: str, name: str) fails { blod.ApiError } {
 priv fn is_plain(c: u32) -> bool { c < 128 && (is_letter(c.to_u8()) || is_digit(c.to_u8())) }
 
 /// The text of a function's exported validator in the official order. Null stays null.
-priv fn read_exported(f: blod.Val, key: str, id: str, object_only: bool) -> blod.Val fails { blod.ApiError } {
+priv fn read_exported(f: opencvx.Val, key: str, id: str, object_only: bool) -> opencvx.Val fails { opencvx.ApiError } {
     if !is_set(f, key) { return .Null }
     let broken = bad("Error", "Invalid JSON returned from $id(): Invalid JSON\n")
-    let v = blod.Val.parse(text(f, key)) ?? fail broken
+    let v = opencvx.Val.parse(text(f, key)) ?? fail broken
     if v is .Null { return js("null") }
-    let read = try { read_validator(v)? } catch { blod.ApiError { message, .. } => fail bad("Error", "Invalid JSON returned from $id(): $message\n") }
+    let read = try { read_validator(v)? } catch { opencvx.ApiError { message, .. } => fail bad("Error", "Invalid JSON returned from $id(): $message\n") }
     if object_only && !is_type(read, "object") && !is_type(read, "any") { fail bad("Error", "Invalid JSON returned from $id(): Args validator must be an object or any\n") }
     .Str(ordered(read))
 }
 
 /// The cron jobs of `crons.export()`, as `[{identifier, spec}]`.
-priv fn read_crons(exported: str) -> blod.Val fails { blod.ApiError } {
-    let v = blod.Val.parse(exported) ?? fail bad("InvalidCron", "Invalid JSON")
+priv fn read_crons(exported: str) -> opencvx.Val fails { opencvx.ApiError } {
+    let v = opencvx.Val.parse(exported) ?? fail bad("InvalidCron", "Invalid JSON")
     let .Obj(all) = v else { fail bad("InvalidCron", "Invalid JSON") }
-    let out: Vec<blod.Val> = []
+    let out: Vec<opencvx.Val> = []
     for x in all {
         for c in x.key.chars() {
             if !(c == '_' || c == '-' || c == ' ' || c == '\'' || is_plain(c)) {
@@ -292,7 +292,7 @@ priv fn read_crons(exported: str) -> blod.Val fails { blod.ApiError } {
 }
 
 /// A whole number at `key`, `None` when there is nothing there.
-priv fn whole(v: blod.Val, key: str) -> Option<i64> fails { blod.ApiError } {
+priv fn whole(v: opencvx.Val, key: str) -> Option<i64> fails { opencvx.ApiError } {
     match at(v, [key.clone()]) {
         .Null => .None
         .Num(n) => if n == n.floor() && n.abs() < 1e15 { .Some(n.to_i64()) } else { fail bad("InvalidCron", "Invalid JSON") }
@@ -302,7 +302,7 @@ priv fn whole(v: blod.Val, key: str) -> Option<i64> fails { blod.ApiError } {
 
 const DAYS: [str; 7] = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"]
 
-priv fn read_cron(v: blod.Val) -> blod.Val fails { blod.ApiError } {
+priv fn read_cron(v: opencvx.Val) -> opencvx.Val fails { opencvx.ApiError } {
     let invalid = bad("InvalidCron", "Invalid JSON")
     let schedule = at(v, ["schedule"])
     let kind = text(schedule, "type")
@@ -347,26 +347,26 @@ priv fn read_cron(v: blod.Val) -> blod.Val fails { blod.ApiError } {
         }
         "cron" => {
             let expression = text(schedule, "cron")
-            let .Some(cron) = blod.sched.Cron.parse(expression) else { fail bad("InvalidCron", "Failed to parse cron expression") }
+            let .Some(cron) = opencvx.sched.Cron.parse(expression) else { fail bad("InvalidCron", "Failed to parse cron expression") }
             if cron.is_never() { fail bad("InvalidCron", "The cron spec \"$expression\" will never match any time") }
             out.set("cronExpr", .Some(js(expression)))
         }
         _ => fail invalid
     }
-    let (module, name) = blod.exec.split_path(text(v, "name"))
-    let bytes: Vec<blod.Val> = []
-    for b in std.bytes.of_str(blod.exec.float_json(args)) { bytes.push(jn(b.to_u64())) }
+    let (module, name) = opencvx.exec.split_path(text(v, "name"))
+    let bytes: Vec<opencvx.Val> = []
+    for b in std.bytes.of_str(opencvx.exec.float_json(args)) { bytes.push(jn(b.to_u64())) }
     jo([("udfPath", js("$module:$name")), ("udfArgs", .List(bytes)), ("cronSchedule", out)])
 }
 
 /// JSON with two spaces of indentation.
-priv fn pretty(v: blod.Val, indent: str) -> str {
+priv fn pretty(v: opencvx.Val, indent: str) -> str {
     let deeper = "$indent  "
     let parts: Vec<str> = []
     match v {
         .Obj(fs) => {
             if fs.len() == 0 { return "{}" }
-            for f in fs { parts.push("$deeper${blod.sync.quote(f.key)}: ${pretty(f.val, deeper)}") }
+            for f in fs { parts.push("$deeper${opencvx.sync.quote(f.key)}: ${pretty(f.val, deeper)}") }
             "{\n${join(parts, ",\n")}\n$indent}"
         }
         .List(xs) => {
@@ -383,7 +383,7 @@ priv fn pretty(v: blod.Val, indent: str) -> str {
 
 /// The schema that `schema.js` exports. `plain` is how schema evaluation words errors, as opposed
 /// to a push.
-priv fn evaluate_schema_module(mut k: blod.exec.Caches, m: Module, plain: bool) -> blod.Val needs { blod.exec.Env } fails { blod.ApiError } {
+priv fn evaluate_schema_module(mut k: opencvx.exec.Caches, m: Module, plain: bool) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.ApiError } {
     let prefix = "Hit an error while evaluating your schema:\n"
     let found = drive(mut k, [m.clone()], "value", [m.path.clone()], "schema", "{}")
     if is_set(found, "error") {
@@ -394,11 +394,11 @@ priv fn evaluate_schema_module(mut k: blod.exec.Caches, m: Module, plain: bool) 
     if is_set(found, "missing") { fail bad("MissingSchemaExportError", "${prefix}Schema file missing default export. $SCHEMA_DOCS") }
     let exported = at(found, ["value"])
     if !(exported is .Str(_)) { fail bad("InvalidSchemaExport", "${prefix}Default export from schema file isn't a Convex schema. $SCHEMA_DOCS") }
-    let v = blod.Val.parse(text(found, "value")) ?? fail match reserved_key(text(found, "value")) {
+    let v = opencvx.Val.parse(text(found, "value")) ?? fail match reserved_key(text(found, "value")) {
         .Some(name) => bad("InvalidSchema", "${prefix}Field name $name starts with '$$', which is reserved.")
         .None => bad("InvalidJson", "${prefix}Invalid JSON")
     }
-    try { read_schema(v)? } catch { blod.ApiError { status, code, message } => fail blod.ApiError { status, code, message: "$prefix$message" } }
+    try { read_schema(v)? } catch { opencvx.ApiError { status, code, message } => fail opencvx.ApiError { status, code, message: "$prefix$message" } }
 }
 
 /// The first key of a JSON text that is reserved and stands for no special value.
@@ -430,7 +430,7 @@ priv fn find_reserved(mut p: std.json.Pull, mut found: Option<str>, depth: u64) 
 }
 
 /// The providers that `auth.config.js` lists.
-priv fn evaluate_auth(mut k: blod.exec.Caches, m: Module, env: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.ApiError } {
+priv fn evaluate_auth(mut k: opencvx.exec.Caches, m: Module, env: opencvx.Val) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.ApiError } {
     let found = drive(mut k, [m.clone()], "value", [m.path.clone()], "json", env.json())
     let invalid = "The pushed auth config is invalid: "
     let list = "auth config file must include a list of provider credentials: "
@@ -442,7 +442,7 @@ priv fn evaluate_auth(mut k: blod.exec.Caches, m: Module, env: blod.Val) -> blod
     }
     if is_set(found, "missing") { fail bad("InvalidAuthConfig", "${invalid}auth config file is missing default export. $AUTH_DOCS") }
     if is_set(found, "unwritable") { fail bad("InvalidAuthConfig", "${invalid}auth config file can only contain strings $AUTH_DOCS") }
-    let v = blod.Val.parse(text(found, "value")) ?? fail bad("InvalidAuthConfig", "$invalid${list}expected value ")
+    let v = opencvx.Val.parse(text(found, "value")) ?? fail bad("InvalidAuthConfig", "$invalid${list}expected value ")
     // What reads the configuration takes the fields of an object from a list too.
     if v is .List(all) {
         let .Some(first) = all.get_cloned(0) else { fail bad("InvalidAuthConfig", "$invalid${list}invalid length 0, expected struct SerializedAuthConfig with 1 element ") }
@@ -452,7 +452,7 @@ priv fn evaluate_auth(mut k: blod.exec.Caches, m: Module, env: blod.Val) -> blod
     if !(v is .Obj(_)) { fail bad("InvalidAuthConfig", "$invalid${list}invalid type: ${described(v)}, expected struct SerializedAuthConfig ") }
     if v.field("providers") is .None { fail bad("InvalidAuthConfig", "$invalid${list}missing field `providers` ") }
     let .List(providers) = at(v, ["providers"]) else { fail bad("InvalidAuthConfig", "$invalid${list}invalid type: ${described(at(v, ["providers"]))}, expected a sequence ") }
-    blod.auth.read_providers(providers)?
+    opencvx.auth.read_providers(providers)?
 }
 
 priv fn missing_variable(error: str) -> Option<str> {
@@ -464,18 +464,18 @@ priv fn missing_variable(error: str) -> Option<str> {
 }
 
 /// A value the way a type error names it.
-priv fn described(v: blod.Val) -> str {
+priv fn described(v: opencvx.Val) -> str {
     match v {
         .Null => "null"
         .Bool(b) => "boolean `$b`"
         .Num(n) => if n == n.floor() { "integer `${show_whole(v)}`" } else { "floating point `$n`" }
-        .Str(s) => "string ${blod.sync.quote(s)}"
+        .Str(s) => "string ${opencvx.sync.quote(s)}"
         .List(_) => "sequence"
         _ => "map"
     }
 }
 
-priv fn show_whole(v: blod.Val) -> str {
+priv fn show_whole(v: opencvx.Val) -> str {
     if v is .Num(n) && n == n.floor() && n.abs() < 1e15 { return "${n.to_i64()}" }
     v.json()
 }

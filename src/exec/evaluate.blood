@@ -1,5 +1,5 @@
 /// Runs trusted code around pushed modules, before they are deployed and without a database.
-namespace blod.exec
+namespace opencvx.exec
 
 /// Imports `path` from a pack of modules and calls its export `run`, whose `invokeAction` gives a
 /// string. System calls are never answered, so waiting for one ends in an error like any other.

@@ -1,5 +1,5 @@
 /// Projects and their deployments.
-namespace blod.control
+namespace opencvx.control
 
 /// A preview nobody has deployed to for this long goes away.
 const PREVIEW_MS: u64 = 1_209_600_000
@@ -23,40 +23,40 @@ priv fn project_json() -> str {
     "json_build_object('id', p.id, 'name', p.name, 'slug', p.slug, 'teamId', p.team, 'teamSlug', t.slug, 'createTime', p.made, 'prodDeploymentName', ${own("prod", "x.name")}, 'devDeploymentName', ${own("dev", "x.name")}, 'prodDeploymentReference', ${own("prod", "d.ref")}, 'devDeploymentReference', ${own("dev", "d.ref")}, 'tags', '[]'::json)"
 }
 
-priv fn one_project(mut c: blod.store.Db, w: Who, p: Project) -> str needs { blod.store.Io } fails { blod.StoreError } {
-    blod.store.cell(blod.store.query(mut c, "SELECT ${project_json()} FROM access a, projects p JOIN teams t ON t.id = p.team WHERE a.id = $$1 AND p.id = $$2::bigint", [blod.store.int(w.access), blod.store.int(p.id)])?, 0, 0)
+priv fn one_project(mut c: opencvx.store.Db, w: Who, p: Project) -> str needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    opencvx.store.cell(opencvx.store.query(mut c, "SELECT ${project_json()} FROM access a, projects p JOIN teams t ON t.id = p.team WHERE a.id = $$1 AND p.id = $$2::bigint", [opencvx.store.int(w.access), opencvx.store.int(p.id)])?, 0, 0)
 }
 
-priv fn one_deployment(mut c: blod.store.Db, url: str, dep: u64) -> str needs { blod.store.Io } fails { blod.StoreError } {
-    blod.store.cell(blod.store.query(mut c, "SELECT ${deployment_json(2)} FROM placed d JOIN deployments x ON x.id = d.dep WHERE d.dep = $$1", [blod.store.int(dep), pg.Param.text(url)])?, 0, 0)
+priv fn one_deployment(mut c: opencvx.store.Db, url: str, dep: u64) -> str needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    opencvx.store.cell(opencvx.store.query(mut c, "SELECT ${deployment_json(2)} FROM placed d JOIN deployments x ON x.id = d.dep WHERE d.dep = $$1", [opencvx.store.int(dep), pg.Param.text(url)])?, 0, 0)
 }
 
 /// Makes a project under a slug that is still free in its team.
-priv fn create_project(mut c: blod.store.Db, w: Who, t: Team, name: str) -> Project needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn create_project(mut c: opencvx.store.Db, w: Who, t: Team, name: str) -> Project needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     if w.kind != "member" && w.kind != "team" { fail forbidden("create projects") }
     let title = check_title("project", name)?
     let slug = slug_of(title)
     for _attempt in 0..5 {
-        let made = blod.store.execute(mut c, "WITH p AS (INSERT INTO projects (team, name, slug, creator, made) VALUES ($$2, $$3, $$4, nullif($$5::bigint, 0), $NOW) ON CONFLICT DO NOTHING RETURNING id, team, name, slug)${logged("p", Deed { team: "p.team", action: "project:create", details: "json_build_object('projectId', p.id, 'name', p.name, 'slug', p.slug)" })} SELECT id FROM p", [blod.store.int(w.access), blod.store.int(t.id), pg.Param.text(title), pg.Param.text(slug), blod.store.int(w.member)])?
-        if made.rows.len() > 0 { return Project { id: blod.store.num(made, 0, 0), team: t.id, team_slug: t.slug.clone(), slug, level: 2 } }
+        let made = opencvx.store.execute(mut c, "WITH p AS (INSERT INTO projects (team, name, slug, creator, made) VALUES ($$2, $$3, $$4, nullif($$5::bigint, 0), $NOW) ON CONFLICT DO NOTHING RETURNING id, team, name, slug)${logged("p", Deed { team: "p.team", action: "project:create", details: "json_build_object('projectId', p.id, 'name', p.name, 'slug', p.slug)" })} SELECT id FROM p", [opencvx.store.int(w.access), opencvx.store.int(t.id), pg.Param.text(title), pg.Param.text(slug), opencvx.store.int(w.member)])?
+        if made.rows.len() > 0 { return Project { id: opencvx.store.num(made, 0, 0), team: t.id, team_slug: t.slug.clone(), slug, level: 2 } }
         slug = "${slug_of(title)}-${std.text.to_hex(secret_bytes()?)[0..5]}"
     }
-    fail blod.StoreError { why: "no free name for a project", unknown: false }
+    fail opencvx.StoreError { why: "no free name for a project", unknown: false }
 }
 
 /// Deletes a project. Its deployments follow at once, or with the next pass of `expire` on any node.
-priv fn delete_project(mut c: blod.store.Db, w: Who, p: Project) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn delete_project(mut c: opencvx.store.Db, w: Who, p: Project) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     p.for_admins("delete this project")?
-    let _ = blod.store.execute(mut c, "WITH g AS (DELETE FROM projects WHERE id = $$2 RETURNING id, team, name, slug), d AS (UPDATE placed SET expires = 0 WHERE project = $$2), k AS (DELETE FROM access WHERE project = $$2), v AS (DELETE FROM project_env WHERE project = $$2)${logged("g", Deed { team: "g.team", action: "project:delete", details: "json_build_object('projectId', g.id, 'name', g.name, 'slug', g.slug)" })} SELECT 1 FROM g", [blod.store.int(w.access), blod.store.int(p.id)])?
+    let _ = opencvx.store.execute(mut c, "WITH g AS (DELETE FROM projects WHERE id = $$2 RETURNING id, team, name, slug), d AS (UPDATE placed SET expires = 0 WHERE project = $$2), k AS (DELETE FROM access WHERE project = $$2), v AS (DELETE FROM project_env WHERE project = $$2)${logged("g", Deed { team: "g.team", action: "project:delete", details: "json_build_object('projectId', g.id, 'name', g.name, 'slug', g.slug)" })} SELECT 1 FROM g", [opencvx.store.int(w.access), opencvx.store.int(p.id)])?
     // Whatever was made while the statement above ran did not see it.
-    let _ = blod.store.query(mut c, "UPDATE placed SET expires = 0 WHERE project = $$1", [blod.store.int(p.id)])?
+    let _ = opencvx.store.query(mut c, "UPDATE placed SET expires = 0 WHERE project = $$1", [opencvx.store.int(p.id)])?
     expire(mut c)?
 }
 
 /// Ends the deployments whose time is over. Every node does this again and again.
-pub fn expire(mut c: blod.store.Db) needs { blod.store.Io } fails { blod.StoreError } {
-    let r = blod.store.query(mut c, "SELECT x.name FROM placed d JOIN deployments x ON x.id = d.dep WHERE d.expires < $NOW ORDER BY d.expires LIMIT 100", [])?
-    for i in 0..r.rows.len() { let _ = blod.cluster.doom(mut c, blod.store.cell(r, i, 0))? }
+pub fn expire(mut c: opencvx.store.Db) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "SELECT x.name FROM placed d JOIN deployments x ON x.id = d.dep WHERE d.expires < $NOW ORDER BY d.expires LIMIT 100", [])?
+    for i in 0..r.rows.len() { let _ = opencvx.cluster.doom(mut c, opencvx.store.cell(r, i, 0))? }
 }
 
 struct Plan {
@@ -69,48 +69,48 @@ struct Plan {
 }
 
 /// Makes a deployment in a project and returns its number. `None` if the reference or the place of the default is taken.
-priv fn create(mut k: blod.exec.Caches, mut c: blod.store.Db, w: Who, p: Project, plan: Plan) -> Option<u64> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn create(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, w: Who, p: Project, plan: Plan) -> Option<u64> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     if plan.kind == "prod" { p.for_admins("create production deployments in this project")? }
     let name = new_name()?
     let ref = if plan.ref != "" { plan.ref.clone() } else if plan.is_default && plan.kind == "prod" { "production" } else { "${plan.kind}/$name" }
-    let made = blod.store.execute(mut c, "WITH d AS (INSERT INTO placed (dep, project, kind, ref, is_default, creator, made, expires) SELECT nextval(pg_get_serial_sequence('deployments', 'id')), p.id, $$3, $$4, $$5::boolean, $$6, $NOW, nullif($$7::bigint, 0) FROM (SELECT id FROM projects WHERE id = $$2 FOR SHARE) p ON CONFLICT DO NOTHING RETURNING dep, project, kind, ref), x AS (INSERT INTO deployments (id, name, secret, last_ts) OVERRIDING SYSTEM VALUE SELECT dep, $$8, $$9, 1 FROM d RETURNING id, name), m AS (INSERT INTO docs SELECT id, 1, $$10::bytea, 1, $$11 FROM x)${logged("d JOIN x ON x.id = d.dep JOIN projects p ON p.id = d.project", Deed { team: "p.team", action: "deployment:create", details: "json_build_object('projectId', p.id, 'deploymentName', x.name, 'deploymentType', d.kind, 'reference', d.ref)" })} SELECT dep FROM d", [
-        blod.store.int(w.access), blod.store.int(p.id), pg.Param.text(plan.kind), pg.Param.text(ref), pg.Param.text(if plan.is_default { "t" } else { "f" }), blod.store.int(w.member), blod.store.int(plan.expires)
-        pg.Param.text(name), blod.store.bytea(secret_bytes()?), blod.store.bytea([0u8; 16]), pg.Param.text(blod.store.first_meta())
+    let made = opencvx.store.execute(mut c, "WITH d AS (INSERT INTO placed (dep, project, kind, ref, is_default, creator, made, expires) SELECT nextval(pg_get_serial_sequence('deployments', 'id')), p.id, $$3, $$4, $$5::boolean, $$6, $NOW, nullif($$7::bigint, 0) FROM (SELECT id FROM projects WHERE id = $$2 FOR SHARE) p ON CONFLICT DO NOTHING RETURNING dep, project, kind, ref), x AS (INSERT INTO deployments (id, name, secret, last_ts) OVERRIDING SYSTEM VALUE SELECT dep, $$8, $$9, 1 FROM d RETURNING id, name), m AS (INSERT INTO docs SELECT id, 1, $$10::bytea, 1, $$11 FROM x)${logged("d JOIN x ON x.id = d.dep JOIN projects p ON p.id = d.project", Deed { team: "p.team", action: "deployment:create", details: "json_build_object('projectId', p.id, 'deploymentName', x.name, 'deploymentType', d.kind, 'reference', d.ref)" })} SELECT dep FROM d", [
+        opencvx.store.int(w.access), opencvx.store.int(p.id), pg.Param.text(plan.kind), pg.Param.text(ref), pg.Param.text(if plan.is_default { "t" } else { "f" }), opencvx.store.int(w.member), opencvx.store.int(plan.expires)
+        pg.Param.text(name), opencvx.store.bytea(secret_bytes()?), opencvx.store.bytea([0u8; 16]), pg.Param.text(opencvx.store.first_meta())
     ])?
     if made.rows.len() == 0 { return .None }
-    let dep = blod.store.num(made, 0, 0)
-    let vars = blod.store.query(mut c, "SELECT name, value FROM project_env WHERE project = $$1 AND kind = $$2 ORDER BY name", [blod.store.int(p.id), pg.Param.text(plan.kind)])?
+    let dep = opencvx.store.num(made, 0, 0)
+    let vars = opencvx.store.query(mut c, "SELECT name, value FROM project_env WHERE project = $$1 AND kind = $$2 ORDER BY name", [opencvx.store.int(p.id), pg.Param.text(plan.kind)])?
     let all: Vec<(str, str)> = []
-    for i in 0..vars.rows.len() { all.push((blod.store.cell(vars, i, 0), blod.store.cell(vars, i, 1))) }
-    if all.len() > 0 { blod.deploy.set_variables(mut k, mut c, dep, all)? }
+    for i in 0..vars.rows.len() { all.push((opencvx.store.cell(vars, i, 0), opencvx.store.cell(vars, i, 1))) }
+    if all.len() > 0 { opencvx.deploy.set_variables(mut k, mut c, dep, all)? }
     .Some(dep)
 }
 
 /// The default deployment of a kind, which is made if there is none.
-priv fn default_of(mut k: blod.exec.Caches, mut c: blod.store.Db, w: Who, p: Project, kind: str) -> Placed needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn default_of(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, w: Who, p: Project, kind: str) -> Placed needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     if w.kind == "preview" { fail forbidden("use anything but previews with this key") }
     for _attempt in 0..3 {
         if default_id(mut c, w, p, kind)? is .Some(dep) { return placed_where(mut c, w, "x.id = $$2::bigint", ["$dep"])? }
         // Whoever comes second finds what the first one made.
         let _ = create(mut k, mut c, w, p, Plan { kind: kind.clone(), ref: "", is_default: true, expires: 0 })?
     }
-    fail blod.StoreError { why: "the default deployment keeps vanishing", unknown: false }
+    fail opencvx.StoreError { why: "the default deployment keeps vanishing", unknown: false }
 }
 
-priv fn default_id(mut c: blod.store.Db, w: Who, p: Project, kind: str) -> Option<u64> needs { blod.store.Io } fails { blod.StoreError } {
-    let r = blod.store.query(mut c, "SELECT dep FROM placed WHERE project = $$1 AND is_default AND kind = $$2 AND ($$2 = 'prod' OR creator = $$3)", [blod.store.int(p.id), pg.Param.text(kind), blod.store.int(w.member)])?
-    if r.rows.len() == 0 { .None } else { .Some(blod.store.num(r, 0, 0)) }
+priv fn default_id(mut c: opencvx.store.Db, w: Who, p: Project, kind: str) -> Option<u64> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "SELECT dep FROM placed WHERE project = $$1 AND is_default AND kind = $$2 AND ($$2 = 'prod' OR creator = $$3)", [opencvx.store.int(p.id), pg.Param.text(kind), opencvx.store.int(w.member)])?
+    if r.rows.len() == 0 { .None } else { .Some(opencvx.store.num(r, 0, 0)) }
 }
 
 /// The deployment for a branch. Unless it is to be reused, it begins empty each time.
-priv fn claim_preview(mut k: blod.exec.Caches, mut c: blod.store.Db, w: Who, p: Project, identifier: str, reuse: bool) -> Placed needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn claim_preview(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, w: Who, p: Project, identifier: str, reuse: bool) -> Placed needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let ref = preview_ref(identifier)?
     let keep = reuse
     for _attempt in 0..3 {
-        let old = blod.store.query(mut c, "UPDATE placed d SET expires = $NOW + $$3::bigint FROM deployments x WHERE x.id = d.dep AND d.project = $$1 AND d.ref = $$2 AND d.kind = 'preview' RETURNING d.dep, x.name", [blod.store.int(p.id), pg.Param.text(ref), blod.store.int(PREVIEW_MS)])?
+        let old = opencvx.store.query(mut c, "UPDATE placed d SET expires = $NOW + $$3::bigint FROM deployments x WHERE x.id = d.dep AND d.project = $$1 AND d.ref = $$2 AND d.kind = 'preview' RETURNING d.dep, x.name", [opencvx.store.int(p.id), pg.Param.text(ref), opencvx.store.int(PREVIEW_MS)])?
         if old.rows.len() > 0 {
-            if keep { return placed_where(mut c, w, "x.id = $$2::bigint", [blod.store.cell(old, 0, 0)])? }
-            let _ = blod.cluster.doom(mut c, blod.store.cell(old, 0, 1))?
+            if keep { return placed_where(mut c, w, "x.id = $$2::bigint", [opencvx.store.cell(old, 0, 0)])? }
+            let _ = opencvx.cluster.doom(mut c, opencvx.store.cell(old, 0, 1))?
         }
         keep = true
         let end = now_ms(mut c)? + PREVIEW_MS
@@ -119,15 +119,15 @@ priv fn claim_preview(mut k: blod.exec.Caches, mut c: blod.store.Db, w: Who, p: 
     fail refuse(400, "DeploymentReferenceTaken", "Another deployment of this project has the reference `$ref`")
 }
 
-priv fn preview_ref(identifier: str) -> str fails { blod.ApiError } {
+priv fn preview_ref(identifier: str) -> str fails { opencvx.ApiError } {
     if identifier.trim() == "" { fail refuse(400, "InvalidPreviewName", "The name of a preview cannot be empty") }
     reference_of("preview/", identifier)
 }
 
-priv fn now_ms(mut c: blod.store.Db) -> u64 needs { blod.store.Io } fails { blod.StoreError } { blod.store.num(blod.store.query(mut c, "SELECT $NOW", [])?, 0, 0) }
+priv fn now_ms(mut c: opencvx.store.Db) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError } { opencvx.store.num(opencvx.store.query(mut c, "SELECT $NOW", [])?, 0, 0) }
 
 /// A time to end, as clients give it: 0 for none.
-priv fn end_in(mut c: blod.store.Db, body: blod.Val) -> u64 needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn end_in(mut c: opencvx.store.Db, body: opencvx.Val) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     let .Some(v) = body.field("expiresAt") else { return 0 }
     match v {
         .Num(n) => {
@@ -139,11 +139,11 @@ priv fn end_in(mut c: blod.store.Db, body: blod.Val) -> u64 needs { blod.store.I
 }
 
 /// `POST /v1/projects/ID/create_deployment`
-priv fn create_deployment(mut k: blod.exec.Caches, mut c: blod.store.Db, w: Who, p: Project, url: str, text: str) -> str needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let b = blod.deploy.read_body(text, "{type:=dev|prod|preview|custom;,class:s?,region:s?,reference:s?,isDefault:b?,expiresAt:n?}")?
+priv fn create_deployment(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, w: Who, p: Project, url: str, text: str) -> str needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let b = opencvx.deploy.read_body(text, "{type:=dev|prod|preview|custom;,class:s?,region:s?,reference:s?,isDefault:b?,expiresAt:n?}")?
     if w.kind == "preview" { fail forbidden("create deployments with this key") }
-    let kind = blod.store.text_of(b, "type")
-    let ref = blod.store.text_of(b, "reference")
+    let kind = opencvx.store.text_of(b, "type")
+    let ref = opencvx.store.text_of(b, "reference")
     if ref != "" { check_reference(ref)? }
     let is_default = match b.field("isDefault") { .Some(v) => match v { .Bool(yes) => yes, _ => ref == "" && (kind == "dev" || kind == "prod") }, .None => ref == "" && (kind == "dev" || kind == "prod") }
     if is_default && kind != "dev" && kind != "prod" { fail refuse(400, "InvalidDefaultDeployment", "Only dev and prod deployments can be the default") }
@@ -156,36 +156,36 @@ priv fn create_deployment(mut k: blod.exec.Caches, mut c: blod.store.Db, w: Who,
 }
 
 /// `GET .../deployment`: by its reference, or the default one of a kind.
-priv fn find_deployment(mut c: blod.store.Db, w: Who, p: Project, url: str, query: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
-    let q = blod.http.parameters(query, ["reference", "defaultProd", "defaultDev"])?
+priv fn find_deployment(mut c: opencvx.store.Db, w: Who, p: Project, url: str, query: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    let q = opencvx.http.parameters(query, ["reference", "defaultProd", "defaultDev"])?
     let ref = q.get_cloned(0) ?? .None
     let prod = (q.get_cloned(1) ?? .None) == .Some("true")
     let dev = (q.get_cloned(2) ?? .None) == .Some("true")
     if (ref is .Some(_)) == (prod || dev) || prod && dev { fail refuse(400, "InvalidDeploymentSelector", "Give one of `reference`, `defaultProd=true` and `defaultDev=true`") }
     let found: Option<u64> = match ref {
         .Some(name) => {
-            let r = blod.store.query(mut c, "SELECT dep FROM placed WHERE project = $$1 AND ref = $$2", [blod.store.int(p.id), pg.Param.text(name)])?
-            if r.rows.len() == 0 { .None } else { .Some(blod.store.num(r, 0, 0)) }
+            let r = opencvx.store.query(mut c, "SELECT dep FROM placed WHERE project = $$1 AND ref = $$2", [opencvx.store.int(p.id), pg.Param.text(name)])?
+            if r.rows.len() == 0 { .None } else { .Some(opencvx.store.num(r, 0, 0)) }
         }
         .None => default_id(mut c, w, p, if prod { "prod" } else { "dev" })?
     }
     one_deployment(mut c, url, found ?? fail refuse(404, "DeploymentNotFound", "Deployment not found"))?
 }
 
-priv fn delete_deployment(mut c: blod.store.Db, w: Who, d: Placed) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn delete_deployment(mut c: opencvx.store.Db, w: Who, d: Placed) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     if d.project.level < 2 && (d.creator == 0 || d.creator != w.member) { fail forbidden("delete this deployment") }
-    let _ = blod.store.execute(mut c, "WITH g AS (SELECT dep, project, kind, ref FROM placed WHERE dep = $$2)${logged("g JOIN projects p ON p.id = g.project", Deed { team: "p.team", action: "deployment:delete", details: "json_build_object('projectId', p.id, 'deploymentName', $$3::text, 'deploymentType', g.kind, 'reference', g.ref)" })} SELECT 1", [blod.store.int(w.access), blod.store.int(d.d.id), pg.Param.text(d.d.name)])?
-    let _ = blod.cluster.doom(mut c, d.d.name)?
+    let _ = opencvx.store.execute(mut c, "WITH g AS (SELECT dep, project, kind, ref FROM placed WHERE dep = $$2)${logged("g JOIN projects p ON p.id = g.project", Deed { team: "p.team", action: "deployment:delete", details: "json_build_object('projectId', p.id, 'deploymentName', $$3::text, 'deploymentType', g.kind, 'reference', g.ref)" })} SELECT 1", [opencvx.store.int(w.access), opencvx.store.int(d.d.id), pg.Param.text(d.d.name)])?
+    let _ = opencvx.cluster.doom(mut c, d.d.name)?
 }
 
 /// `PATCH /v1/deployments/NAME`
-priv fn update_deployment(mut c: blod.store.Db, w: Who, d: Placed, text: str) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn update_deployment(mut c: opencvx.store.Db, w: Who, d: Placed, text: str) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     d.for_holders()?
-    let b = blod.deploy.read_body(text, "{reference:s?,dashboardEditConfirmation:b?,expiresAt:n?,sendLogsToClient:b?,class:s?,isDefault:b?,deploymentType:=dev|prod|preview|custom;?}")?
+    let b = opencvx.deploy.read_body(text, "{reference:s?,dashboardEditConfirmation:b?,expiresAt:n?,sendLogsToClient:b?,class:s?,isDefault:b?,deploymentType:=dev|prod|preview|custom;?}")?
     for no in ["dashboardEditConfirmation", "sendLogsToClient", "class"] { if b.field(no) is .Some(_) { fail refuse(400, "NotSupported", "This server cannot change `$no`") } }
-    let ref = blod.store.text_of(b, "reference")
+    let ref = opencvx.store.text_of(b, "reference")
     if ref != "" { check_reference(ref)? }
-    let kind = blod.store.text_of(b, "deploymentType")
+    let kind = opencvx.store.text_of(b, "deploymentType")
     if kind == "prod" || d.kind == "prod" { d.project.for_admins("change production deployments")? }
     let given = b.field("expiresAt") is .Some(_)
     let end = end_in(mut c, b)?
@@ -193,51 +193,51 @@ priv fn update_deployment(mut c: blod.store.Db, w: Who, d: Placed, text: str) ne
     let after = if kind == "" { d.kind.clone() } else { kind.clone() }
     if default == "t" && after != "dev" && after != "prod" { fail refuse(400, "InvalidDefaultDeployment", "Only dev and prod deployments can be the default") }
     try {
-        let _ = blod.store.execute(mut c, "UPDATE placed SET ref = CASE $$2 WHEN '' THEN ref ELSE $$2 END, kind = $$3, is_default = CASE $$4 WHEN 't' THEN true WHEN 'f' THEN false ELSE is_default AND $$3 = kind END, expires = CASE WHEN $$5 = 't' THEN nullif($$6::bigint, 0) ELSE expires END WHERE dep = $$1", [blod.store.int(d.d.id), pg.Param.text(ref), pg.Param.text(after), pg.Param.text(default), pg.Param.text(if given { "t" } else { "f" }), blod.store.int(end)])?
-    } catch { blod.StoreError { why, unknown } => {
+        let _ = opencvx.store.execute(mut c, "UPDATE placed SET ref = CASE $$2 WHEN '' THEN ref ELSE $$2 END, kind = $$3, is_default = CASE $$4 WHEN 't' THEN true WHEN 'f' THEN false ELSE is_default AND $$3 = kind END, expires = CASE WHEN $$5 = 't' THEN nullif($$6::bigint, 0) ELSE expires END WHERE dep = $$1", [opencvx.store.int(d.d.id), pg.Param.text(ref), pg.Param.text(after), pg.Param.text(default), pg.Param.text(if given { "t" } else { "f" }), opencvx.store.int(end)])?
+    } catch { opencvx.StoreError { why, unknown } => {
         if why.contains("placed_project_ref_key") { fail refuse(400, "DeploymentReferenceTaken", "Another deployment of this project has the reference `$ref`") }
         if why.contains("placed_prod") || why.contains("placed_dev") { fail refuse(400, "DefaultDeploymentExists", "This project already has a default $after deployment") }
-        fail blod.StoreError { why, unknown }
+        fail opencvx.StoreError { why, unknown }
     } }
 }
 
 /// `PATCH /v1/projects/ID`
-priv fn update_project(mut c: blod.store.Db, w: Who, p: Project, text: str) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn update_project(mut c: opencvx.store.Db, w: Who, p: Project, text: str) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     p.for_admins("change this project")?
-    let b = blod.deploy.read_body(text, "{name:s?,slug:s?,tags:[s]?}")?
+    let b = opencvx.deploy.read_body(text, "{name:s?,slug:s?,tags:[s]?}")?
     if b.field("tags") is .Some(_) { fail refuse(400, "NotSupported", "This server has no tags") }
-    let name = blod.store.text_of(b, "name")
+    let name = opencvx.store.text_of(b, "name")
     if name != "" { name = check_title("project", name)? }
-    let slug = blod.store.text_of(b, "slug")
+    let slug = opencvx.store.text_of(b, "slug")
     if slug != "" && slug_of(slug) != slug { fail refuse(400, "InvalidProjectSlug", "A project slug has up to 40 lowercase letters, digits and single hyphens, and is not a number") }
     try {
-        let _ = blod.store.execute(mut c, "WITH p AS (UPDATE projects SET name = CASE $$3 WHEN '' THEN name ELSE $$3 END, slug = CASE $$4 WHEN '' THEN slug ELSE $$4 END WHERE id = $$2 RETURNING id, team, name, slug)${logged("p", Deed { team: "p.team", action: "project:update", details: "json_build_object('projectId', p.id, 'name', p.name, 'slug', p.slug)" })} SELECT 1 FROM p", [blod.store.int(w.access), blod.store.int(p.id), pg.Param.text(name), pg.Param.text(slug)])?
-    } catch { blod.StoreError { why, unknown } => {
+        let _ = opencvx.store.execute(mut c, "WITH p AS (UPDATE projects SET name = CASE $$3 WHEN '' THEN name ELSE $$3 END, slug = CASE $$4 WHEN '' THEN slug ELSE $$4 END WHERE id = $$2 RETURNING id, team, name, slug)${logged("p", Deed { team: "p.team", action: "project:update", details: "json_build_object('projectId', p.id, 'name', p.name, 'slug', p.slug)" })} SELECT 1 FROM p", [opencvx.store.int(w.access), opencvx.store.int(p.id), pg.Param.text(name), pg.Param.text(slug)])?
+    } catch { opencvx.StoreError { why, unknown } => {
         if why.contains("projects_team_slug_key") { fail refuse(400, "ProjectSlugTaken", "Another project of this team has the slug `$slug`") }
-        fail blod.StoreError { why, unknown }
+        fail opencvx.StoreError { why, unknown }
     } }
 }
 
 // ---- The variables that new deployments begin with ------------------------------------------------------
 
 /// `POST /v1/projects/ID/update_default_environment_variables`
-priv fn update_defaults(mut c: blod.store.Db, w: Who, p: Project, text: str) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn update_defaults(mut c: opencvx.store.Db, w: Who, p: Project, text: str) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     p.for_admins("change the default environment variables of this project")?
-    let b = blod.deploy.read_body(text, "{changes:[{name:s,deploymentType:=dev|prod|preview|custom;,value:s?,applyToExistingDeployments:b?}]}")?
-    let all: Vec<blod.Val> = match b.member("changes") { .Some(x) => match x.items() { .Some(xs) => xs.to_owned(), .None => [] }, .None => [] }
+    let b = opencvx.deploy.read_body(text, "{changes:[{name:s,deploymentType:=dev|prod|preview|custom;,value:s?,applyToExistingDeployments:b?}]}")?
+    let all: Vec<opencvx.Val> = match b.member("changes") { .Some(x) => match x.items() { .Some(xs) => xs.to_owned(), .None => [] }, .None => [] }
     if all.len() > 100 { fail refuse(400, "TooManyChanges", "At most 100 changes at once") }
     for x in all {
-        if blod.store.flag_of(x, "applyToExistingDeployments") { fail refuse(400, "NotSupported", "This server cannot change the variables of deployments that exist together with the defaults. Use `npx convex env set` for those") }
-        if x.field("value") is .Some(_) { blod.deploy.check_variable(blod.store.text_of(x, "name"), blod.store.text_of(x, "value"))? }
+        if opencvx.store.flag_of(x, "applyToExistingDeployments") { fail refuse(400, "NotSupported", "This server cannot change the variables of deployments that exist together with the defaults. Use `npx convex env set` for those") }
+        if x.field("value") is .Some(_) { opencvx.deploy.check_variable(opencvx.store.text_of(x, "name"), opencvx.store.text_of(x, "value"))? }
     }
     for x in all {
-        let name = blod.store.text_of(x, "name")
-        let kind = blod.store.text_of(x, "deploymentType")
-        let params: Vec<pg.Param> = [blod.store.int(w.access), blod.store.int(p.id), pg.Param.text(name), pg.Param.text(kind)]
+        let name = opencvx.store.text_of(x, "name")
+        let kind = opencvx.store.text_of(x, "deploymentType")
+        let params: Vec<pg.Param> = [opencvx.store.int(w.access), opencvx.store.int(p.id), pg.Param.text(name), pg.Param.text(kind)]
         let details = logged("v JOIN projects p ON p.id = v.project", Deed { team: "p.team", action: if x.field("value") is .Some(_) { "defaultEnvironmentVariable:update" } else { "defaultEnvironmentVariable:delete" }, details: "json_build_object('projectId', p.id, 'name', v.name, 'deploymentType', v.kind)" })
         if x.field("value") is .Some(_) {
-            params.push(pg.Param.text(blod.store.text_of(x, "value")))
-            let _ = blod.store.execute(mut c, "WITH v AS (INSERT INTO project_env (project, name, kind, value) VALUES ($$2, $$3, $$4, $$5) ON CONFLICT (project, name, kind) DO UPDATE SET value = excluded.value RETURNING project, name, kind)$details SELECT 1 FROM v", params)?
-        } else { let _ = blod.store.execute(mut c, "WITH v AS (DELETE FROM project_env WHERE project = $$2 AND name = $$3 AND kind = $$4 RETURNING project, name, kind)$details SELECT 1 FROM v", params)? }
+            params.push(pg.Param.text(opencvx.store.text_of(x, "value")))
+            let _ = opencvx.store.execute(mut c, "WITH v AS (INSERT INTO project_env (project, name, kind, value) VALUES ($$2, $$3, $$4, $$5) ON CONFLICT (project, name, kind) DO UPDATE SET value = excluded.value RETURNING project, name, kind)$details SELECT 1 FROM v", params)?
+        } else { let _ = opencvx.store.execute(mut c, "WITH v AS (DELETE FROM project_env WHERE project = $$2 AND name = $$3 AND kind = $$4 RETURNING project, name, kind)$details SELECT 1 FROM v", params)? }
     }
 }

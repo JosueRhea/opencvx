@@ -1,6 +1,6 @@
 /// The bodies of requests. They are read piece by piece from the text, because an import can be
 /// large, and because errors name the place where something is wrong.
-namespace blod.streaming
+namespace opencvx.streaming
 
 /// Goes through JSON that is known to be correct.
 struct Reader {
@@ -47,11 +47,11 @@ fn Reader.pass(mut r: Reader) {
 }
 
 /// The next value, whole.
-fn Reader.tree(mut r: Reader) -> blod.Val fails { Wrong } {
+fn Reader.tree(mut r: Reader) -> opencvx.Val fails { Wrong } {
     let _ = r.peek()
     let from = r.at
     r.pass()
-    try { blod.http.parse_json(r.b[from..r.at])? } catch { blod.BadValue { why } => {
+    try { opencvx.http.parse_json(r.b[from..r.at])? } catch { opencvx.BadValue { why } => {
         r.at = from
         r.find_far_number()?
         fail wrong(r.at, why)
@@ -62,7 +62,7 @@ fn Reader.tree(mut r: Reader) -> blod.Val fails { Wrong } {
 /// can be wrong with a value once the body was checked. The path has a part for each level.
 fn Reader.find_far_number(mut r: Reader) fails { Wrong } {
     let x = r.peek()
-    if (x == '{' || x == '[') && r.path.len() >= blod.http.MAX_DEPTH { fail Wrong { why: "recursion limit exceeded", at: r.at + 1, syntax: true } }
+    if (x == '{' || x == '[') && r.path.len() >= opencvx.http.MAX_DEPTH { fail Wrong { why: "recursion limit exceeded", at: r.at + 1, syntax: true } }
     match x {
         '{' => {
             r.at += 1
@@ -77,7 +77,7 @@ fn Reader.find_far_number(mut r: Reader) fails { Wrong } {
         _ => {
             let from = r.at
             r.pass()
-            if (try blod.http.parse_json(r.b[from..r.at])) is .Err(_) { fail Wrong { why: "number out of range", at: r.at, syntax: true } }
+            if (try opencvx.http.parse_json(r.b[from..r.at])) is .Err(_) { fail Wrong { why: "number out of range", at: r.at, syntax: true } }
         }
     }
 }
@@ -88,14 +88,14 @@ fn Reader.unlike(mut r: Reader, expected: str) -> Wrong {
     let from = r.at
     if x == '{' { return wrong(from, "invalid type: map, expected $expected") }
     if x == '[' { return wrong(from, "invalid type: sequence, expected $expected") }
-    let v: blod.Val = r.tree() ?? .Null
+    let v: opencvx.Val = r.tree() ?? .Null
     let text = std.text.from_utf8_lossy(r.b[from..r.at])
     let what = match v {
         .Null => "null"
         .Bool(b) => "boolean `$b`"
-        .Str(s) => "string ${blod.http.debug(s)}"
+        .Str(s) => "string ${opencvx.http.debug(s)}"
         .Int(_) => "integer `$text`"
-        .Num(n) => if is_natural(text) { "integer `$text`" } else { "floating point `${blod.http.number_text(n)}`" }
+        .Num(n) => if is_natural(text) { "integer `$text`" } else { "floating point `${opencvx.http.number_text(n)}`" }
         _ => ""
     }
     wrong(r.at, "invalid type: $what, expected $expected")
@@ -135,7 +135,7 @@ fn Reader.choice(mut r: Reader, names: [str]) -> str fails { Wrong } {
     if r.peek() != '"' { fail wrong(std.num.min(r.at + 1, r.b.len()), "expected value") }
     let given = r.text()?
     if !names.any({ n => n == given }) {
-        let why = blod.http.unknown_variant(given, names)
+        let why = opencvx.http.unknown_variant(given, names)
         fail wrong(r.at, if names.len() == 2 { why.replace("one of ", "").replace("`, `${names[1]}", "` or `${names[1]}") } else { why })
     }
     given
@@ -255,7 +255,7 @@ fn Reader.texts(mut r: Reader) -> Vec<str> fails { Wrong } {
 fn Reader.need(r: Reader, o: Fields, i: u64) fails { Wrong } { if !o.seen[i] { fail wrong(r.at, "missing field `${o.names[i]}`") } }
 
 /// The answer to a request whose body is not what it should be.
-priv fn misread(r: Reader, w: Wrong) -> blod.ApiError {
+priv fn misread(r: Reader, w: Wrong) -> opencvx.ApiError {
     let place = ""
     for i in 0..r.path.len() {
         if i > 0 && !r.path[i].starts_with("[") { place.push(".") }
@@ -270,14 +270,14 @@ priv fn misread(r: Reader, w: Wrong) -> blod.ApiError {
             start = i + 1
         }
     }
-    blod.http.bad("BadJsonBody", "Failed to ${if w.syntax { "parse the request body as JSON" } else { "deserialize the JSON body into the target type" }}: $place${w.why} at line $line column ${w.at - start}")
+    opencvx.http.bad("BadJsonBody", "Failed to ${if w.syntax { "parse the request body as JSON" } else { "deserialize the JSON body into the target type" }}: $place${w.why} at line $line column ${w.at - start}")
 }
 
 /// Fails unless a request brings correct JSON.
-priv fn check_json(q: blod.net.Request) fails { blod.ApiError } {
+priv fn check_json(q: opencvx.net.Request) fails { opencvx.ApiError } {
     let r = Reader { b: q.body }
-    if r.peek() == '{' || q.fault != .None || !blod.http.is_json(q.header("content-type") ?? "") {
-        let _ = blod.http.read_body(q, "", [])?
+    if r.peek() == '{' || q.fault != .None || !opencvx.http.is_json(q.header("content-type") ?? "") {
+        let _ = opencvx.http.read_body(q, "", [])?
         return
     }
     // As the value of a field it is only passed over, not kept.
@@ -285,10 +285,10 @@ priv fn check_json(q: blod.net.Request) fails { blod.ApiError } {
     whole.push_str("{\"\":")
     whole.push_bytes(q.body)
     whole.push_byte('}')
-    let fine = try { let _ = blod.http.read_json(whole, "", [])?; true } catch { blod.ApiError { .. } => false }
+    let fine = try { let _ = opencvx.http.read_json(whole, "", [])?; true } catch { opencvx.ApiError { .. } => false }
     r.pass()
     // `1,"a":2` makes two fields of it.
     if fine && r.peek() == 0 { return }
-    let _ = try { blod.http.parse_json(q.body)? } catch { blod.BadValue { why } => fail blod.http.bad("BadJsonBody", "Failed to parse the request body as JSON: $why") }
-    fail blod.http.internal()
+    let _ = try { opencvx.http.parse_json(q.body)? } catch { opencvx.BadValue { why } => fail opencvx.http.bad("BadJsonBody", "Failed to parse the request body as JSON: $why") }
+    fail opencvx.http.internal()
 }

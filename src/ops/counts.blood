@@ -1,7 +1,7 @@
 /// What the metrics are made of: how often something happened in a minute on one node. The database has
 /// one row for each, which its node writes again while the minute lasts, so nothing is counted twice and no
 /// two nodes write the same row.
-namespace blod.ops
+namespace opencvx.ops
 
 /// In nanoseconds.
 const MINUTE: u64 = 60_000_000_000

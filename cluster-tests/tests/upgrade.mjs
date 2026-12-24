@@ -9,14 +9,14 @@ import { BIN, startCluster, deploy, call, sleep, until, load } from "../lib/clus
 
 const repo = path.resolve(import.meta.dirname, "../..");
 
-/// blod as it is here, but with more steps in its schema.
+/// opencvx as it is here, but with more steps in its schema.
 function version(dir, steps) {
   fs.mkdirSync(dir);
   for (const d of ["native", "runtime", "sql", "node-executor"]) fs.cpSync(path.join(repo, d), path.join(dir, d), { recursive: true, filter: (p) => !p.startsWith(path.join(repo, "native/build/")) });
   const schema = path.join(dir, "sql/schema.sql");
   let n = 1 + (fs.readFileSync(schema, "utf8").match(/^--@/gm)?.length ?? 0);
   for (const s of steps) fs.appendFileSync(schema, `--@ ${++n} ${s.replace("oldest=me", `oldest=${n}`)}\n`);
-  const build = path.join(dir, "native/build"), bin = path.join(dir, "blod");
+  const build = path.join(dir, "native/build"), bin = path.join(dir, "opencvx");
   execFileSync("sh", [path.join(dir, "native/build.sh")], { env: { ...process.env, JSX_INSTALL_DIR: build }, stdio: ["ignore", "ignore", "inherit"] });
   fs.copyFileSync(BIN, bin);
   if (process.platform === "darwin") {
@@ -36,7 +36,7 @@ const ADD = [
 ];
 
 export default async (t, flag) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "blod-upgrade-"));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "opencvx-upgrade-"));
   let c;
   const failed = [];
   try {
@@ -72,7 +72,7 @@ export default async (t, flag) => {
       n.bin = bin;
       await n.start(false);
     };
-    const well = (n) => until(async () => { try { return (await fetch(`${n.url}/_blod/health`)).ok; } catch { return false; } }, 60000, 50);
+    const well = (n) => until(async () => { try { return (await fetch(`${n.url}/_opencvx/health`)).ok; } catch { return false; } }, 60000, 50);
     const [a, b, old] = c.nodes;
     const was = old.bin;
 

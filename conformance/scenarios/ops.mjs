@@ -38,11 +38,11 @@ const mine = (e) => /^ops:|^(GET|POST) \/(ops|nothing-of-ops)/.test(e.identifier
 // Several nodes write down what ran at different moments, so with them something earlier may come after
 // what is last. Then we wait until everything has come, and compare it in any order (see
 // cluster-tests/tests/conformance.mjs).
-const stragglers = (ms) => (+process.env.BLOD_NODES > 1 ? sleep(ms) : null);
+const stragglers = (ms) => (+process.env.OPENCVX_NODES > 1 ? sleep(ms) : null);
 // Every entry since `cursor`, until the one that `last` accepts.
 const follow = async (t, url, cursor, last, headers = {}, whose = mine) => {
   const out = [], from = cursor;
-  let again = +process.env.BLOD_NODES > 1;
+  let again = +process.env.OPENCVX_NODES > 1;
   await until(async () => {
     if (again && out.some(last)) { again = false; await stragglers(700); out.length = 0; cursor = from; }
     const r = await admin(t)("GET", `${url}cursor=${cursor}`, undefined, headers);

@@ -6,22 +6,22 @@ tests:
   - name: nothing is wrong
     interval: 5s
     input_series:
-      - { series: 'up{job="blod",instance="a"}', values: "1x2000" }
+      - { series: 'up{job="opencvx",instance="a"}', values: "1x2000" }
       - { series: 'up{job="postgres",instance="p"}', values: "1x2000" }
-      - { series: 'blod_database_silent_seconds{instance="a"}', values: "1x2000" }
-      - { series: 'blod_oldest_wait_seconds{instance="a",line="functions"}', values: "1x2000" }
-      - { series: 'blod_runs_total{kind="Query",result="ok"}', values: "0+1000x2000" }
-      - { series: 'blod_runs_total{kind="Query",result="failed"}', values: "0+20x2000" }
-      - { series: 'blod_memory_bytes{instance="a"}', values: "7x2000" }
-      - { series: 'blod_memory_limit_bytes{instance="a"}', values: "10x2000" }
-      - { series: 'process_start_time_seconds{job="blod",instance="a"}', values: "1x1300 2x700" }
+      - { series: 'opencvx_database_silent_seconds{instance="a"}', values: "1x2000" }
+      - { series: 'opencvx_oldest_wait_seconds{instance="a",line="functions"}', values: "1x2000" }
+      - { series: 'opencvx_runs_total{kind="Query",result="ok"}', values: "0+1000x2000" }
+      - { series: 'opencvx_runs_total{kind="Query",result="failed"}', values: "0+20x2000" }
+      - { series: 'opencvx_memory_bytes{instance="a"}', values: "7x2000" }
+      - { series: 'opencvx_memory_limit_bytes{instance="a"}', values: "10x2000" }
+      - { series: 'process_start_time_seconds{job="opencvx",instance="a"}', values: "1x1300 2x700" }
       - { series: 'node_memory_MemAvailable_bytes{instance="m"}', values: "3x2000" }
       - { series: 'node_memory_MemTotal_bytes{instance="m"}', values: "10x2000" }
       - { series: 'pg_stat_archiver_failed_count{instance="p"}', values: "3x2000" }
       - { series: 'pg_up{instance="p"}', values: "1x2000" }
       - { series: 'node_filesystem_avail_bytes{instance="m",mountpoint="/"}', values: "50x2000" }
       - { series: 'node_filesystem_size_bytes{instance="m",mountpoint="/"}', values: "100x2000" }
-      - { series: 'blod_backup_finished_seconds', values: "0x2000" }
+      - { series: 'opencvx_backup_finished_seconds', values: "0x2000" }
       - { series: 'patroni_primary{name="x"}', values: "1x2000" }
       - { series: 'patroni_sync_standby{name="y"}', values: "1x2000" }
       - { series: 'up{job="patroni",instance="x"}', values: "1x2000" }
@@ -32,15 +32,15 @@ tests:
   - name: everything is wrong from the first minute on
     interval: 5s
     input_series:
-      - { series: 'up{job="blod",instance="a"}', values: "1x11 0x400" }
+      - { series: 'up{job="opencvx",instance="a"}', values: "1x11 0x400" }
       - { series: 'up{job="postgres",instance="p"}', values: "1x11 0x400" }
-      - { series: 'blod_database_silent_seconds{instance="a"}', values: "1x11 9x400" }
-      - { series: 'blod_oldest_wait_seconds{instance="a",line="functions"}', values: "0x11 3x400" }
-      - { series: 'blod_runs_total{kind="Query",result="ok"}', values: "0+100x411" }
-      - { series: 'blod_runs_total{kind="Query",result="failed"}', values: "0x11 0+20x400" }
-      - { series: 'blod_memory_bytes{instance="a"}', values: "7x11 9x400" }
-      - { series: 'blod_memory_limit_bytes{instance="a"}', values: "10x411" }
-      - { series: 'process_start_time_seconds{job="blod",instance="a"}', values: "1x11 2x11 3x400" }
+      - { series: 'opencvx_database_silent_seconds{instance="a"}', values: "1x11 9x400" }
+      - { series: 'opencvx_oldest_wait_seconds{instance="a",line="functions"}', values: "0x11 3x400" }
+      - { series: 'opencvx_runs_total{kind="Query",result="ok"}', values: "0+100x411" }
+      - { series: 'opencvx_runs_total{kind="Query",result="failed"}', values: "0x11 0+20x400" }
+      - { series: 'opencvx_memory_bytes{instance="a"}', values: "7x11 9x400" }
+      - { series: 'opencvx_memory_limit_bytes{instance="a"}', values: "10x411" }
+      - { series: 'process_start_time_seconds{job="opencvx",instance="a"}', values: "1x11 2x11 3x400" }
       - { series: 'node_memory_MemAvailable_bytes{instance="m"}', values: "3x11 0.5x400" }
       - { series: 'node_memory_MemTotal_bytes{instance="m"}', values: "10x411" }
       - { series: 'pg_stat_archiver_failed_count{instance="p"}', values: "3x11 4+1x400" }
@@ -68,8 +68,8 @@ tests:
   - name: the database is frozen
     interval: 5s
     input_series:
-      - { series: 'blod_database_silent_seconds{instance="a"}', values: "1x11 9x100" }
-      - { series: 'blod_database_silent_seconds{instance="b"}', values: "1x23 9x100" }
+      - { series: 'opencvx_database_silent_seconds{instance="a"}', values: "1x11 9x100" }
+      - { series: 'opencvx_database_silent_seconds{instance="b"}', values: "1x23 9x100" }
     promql_expr_test:
       - { expr: 'count(ALERTS{alertname="DatabaseDown",alertstate="firing"}) or vector(0)', eval_time: 110s, exp_samples: [{ value: 0, labels: "{}" }] }
       - { expr: 'count(ALERTS{alertname="DatabaseDown",alertstate="firing"})', eval_time: 130s, exp_samples: [{ value: 1, labels: "{}" }] }
@@ -77,13 +77,13 @@ tests:
   - name: backups
     interval: 1m
     input_series:
-      - { series: 'blod_backup_finished_seconds', values: "0x2000" }
+      - { series: 'opencvx_backup_finished_seconds', values: "0x2000" }
     promql_expr_test:
       - { expr: 'count(ALERTS{alertname="BackupTooOld",alertstate="firing"}) or vector(0)', eval_time: 25h, exp_samples: [{ value: 0, labels: "{}" }] }
       - { expr: 'count(ALERTS{alertname="BackupTooOld",alertstate="firing"})', eval_time: 27h, exp_samples: [{ value: 1, labels: "{}" }] }
   - name: there never was one
     interval: 1m
-    input_series: [{ series: 'up{job="blod",instance="a"}', values: "1x2000" }]
+    input_series: [{ series: 'up{job="opencvx",instance="a"}', values: "1x2000" }]
     promql_expr_test:
       - { expr: 'count(ALERTS{alertname="NoBackup",alertstate="firing"}) or vector(0)', eval_time: 25h, exp_samples: [{ value: 0, labels: "{}" }] }
       - { expr: 'count(ALERTS{alertname="NoBackup",alertstate="firing"})', eval_time: 27h, exp_samples: [{ value: 1, labels: "{}" }] }

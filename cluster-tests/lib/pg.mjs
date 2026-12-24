@@ -14,12 +14,12 @@ const run = (name, ...args) => execFileSync(bin(name), args, { stdio: "ignore" }
 export function postgres(data, port) {
   const running = () => { try { run("pg_ctl", "-D", data, "status"); return true; } catch { return false; } };
   return {
-    url: `postgres://blod@127.0.0.1:${port}`,
+    url: `postgres://opencvx@127.0.0.1:${port}`,
     data,
     start(options = "") {
       if (!fs.existsSync(path.join(data, "PG_VERSION"))) {
         fs.mkdirSync(data, { recursive: true });
-        run("initdb", "-D", data, "-U", "blod", "-A", "trust", "-E", "UTF8", "--locale=C");
+        run("initdb", "-D", data, "-U", "opencvx", "-A", "trust", "-E", "UTF8", "--locale=C");
       }
       if (running()) {
         // Its programs belong to the worktree that started it. Without them it answers, but can no longer load anything.
@@ -39,10 +39,10 @@ export function postgres(data, port) {
 }
 
 /// The one that all of these tests share. It keeps running: another test may be using it.
-export const ours = () => postgres(path.join(os.homedir(), ".cache/blod/pg-cluster"), 54331);
+export const ours = () => postgres(path.join(os.homedir(), ".cache/opencvx/pg-cluster"), 54331);
 
 /// One for a test that stops it.
 export async function own() {
   const port = await new Promise((r) => { const s = net.createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => r(port)); }); });
-  return postgres(fs.mkdtempSync(path.join(os.tmpdir(), "blod-cluster-pg-")), port);
+  return postgres(fs.mkdtempSync(path.join(os.tmpdir(), "opencvx-cluster-pg-")), port);
 }

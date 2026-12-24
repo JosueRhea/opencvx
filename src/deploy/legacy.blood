@@ -1,29 +1,29 @@
 /// The routes of a push without components, which older CLIs use: `prepare_schema`, `schema_state`,
 /// `push_config`, and `get_config` with its hashes. They are the newer push in other words.
-namespace blod.deploy
+namespace opencvx.deploy
 
 const CONFIG_SHAPE: str = "{adminKey:s,config:*,modules:[$MODULE],udfServerVersion:s?,schemaId:s?,nodeDependencies:[{@NodeDependencyJson;name:s,version:s}]?,nodeVersion:s?,nodeDefaultMemoryMb:u?}"
 const PREPARE_SHAPE: str = "{bundle:$MODULE,adminKey:s,dryRun:b?}"
 
 /// The code that is current, without the generated config of the CLI around it.
-priv fn current_config(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> (Vec<Module>, blod.Val, blod.Val) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn current_config(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64) -> (Vec<Module>, opencvx.Val, opencvx.Val) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let (_, meta) = snapshot(mut k, mut c, dep)?
-    let app: blod.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
+    let app: opencvx.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
     (stored_modules(mut c, dep, text(app, "bundle"))?, at(app, ["serverVersion"]), at(app, ["node"]))
 }
 
 /// `POST /api/get_config`
-priv fn get_config(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn get_config(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let (modules, version, _) = current_config(mut k, mut c, dep)?
-    let out: Vec<blod.Val> = []
+    let out: Vec<opencvx.Val> = []
     for m in modules { out.push(jo([("path", js(m.path)), ("source", js(m.source)), ("sourceMap", if m.map == "" { .Null } else { js(m.map) }), ("environment", js(m.environment))])) }
     jo([("config", jo([("functions", js("convex/"))])), ("modules", .List(out)), ("udfServerVersion", version)])
 }
 
 /// `POST /api/get_config_hashes`: what the CLI need not send again.
-priv fn get_config_hashes(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn get_config_hashes(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let (modules, version, node) = current_config(mut k, mut c, dep)?
-    let out: Vec<blod.Val> = []
+    let out: Vec<opencvx.Val> = []
     for m in modules { out.push(jo([("path", js(m.path)), ("hash", js(module_hash(m))), ("environment", js(m.environment))])) }
     jo([
         ("config", jo([("functions", js("convex/"))])), ("moduleHashes", .List(out)), ("udfServerVersion", version)
@@ -32,18 +32,18 @@ priv fn get_config_hashes(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u6
 }
 
 /// `POST /api/prepare_schema`
-priv fn prepare_schema(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, body: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn prepare_schema(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, body: opencvx.Val) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let schema = evaluate_schema_module(mut k, read_module(at(body, ["bundle"]))?, true)?
     let dry = !(at(body, ["dryRun"]) is .Bool(false))
     let (_, meta) = snapshot(mut k, mut c, dep)?
-    let app: blod.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
+    let app: opencvx.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
     let changes = compare(wanted(schema), installed(app))
     // A dry run submits the schema too, so that the CLI can ask whether the documents fit.
     let change = submit_schemas(mut k, mut c, dep, [Wanted { path: "", name: .None, schema: if dry { without_indexes(schema) } else { schema } }], false, true)?
     let out = jo([("schemaId", at(change, ["schemaIds", ""]))])
     let lists: [(str, Fate); 4] = [("added", .Added), ("dropped", .Dropped), ("enabled", .Enabled), ("disabled", .Disabled)]
     for list in lists {
-        let xs: Vec<blod.Val> = []
+        let xs: Vec<opencvx.Val> = []
         for ch in changes { if ch.fate == list.1 { xs.push(table_index(ch.ix, if ch.fate == Fate.Added || ch.ix.filling { "in_progress" } else { "done" })) } }
         out.set(list.0, .Some(.List(xs)))
     }
@@ -51,8 +51,8 @@ priv fn prepare_schema(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
 }
 
 /// The same tables, so that nothing gets built for a dry run.
-priv fn without_indexes(schema: blod.Val) -> blod.Val {
-    let tables: Vec<blod.Val> = []
+priv fn without_indexes(schema: opencvx.Val) -> opencvx.Val {
+    let tables: Vec<opencvx.Val> = []
     for t in items(schema, "tables") {
         let bare = t.clone()
         for list in LISTS { bare.set(list.0, .Some(.List([]))) }
@@ -64,14 +64,14 @@ priv fn without_indexes(schema: blod.Val) -> blod.Val {
 }
 
 /// `GET /api/schema_state/ID`
-priv fn schema_state(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: str) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let .Some(parsed_id) = blod.DocId.decode(id) else { fail bad("InvalidSchemaId", "Invalid schema id: $id") }
-    if parsed_id.table != SCHEMAS_NUMBER { fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } }
+priv fn schema_state(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: str) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let .Some(parsed_id) = opencvx.DocId.decode(id) else { fail bad("InvalidSchemaId", "Invalid schema id: $id") }
+    if parsed_id.table != SCHEMAS_NUMBER { fail opencvx.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } }
     // Whoever asks does a part of the work, like those who wait for a push.
     let _ = advance(mut k, mut c, dep, "")?
-    let _ = blod.store.fill_indexes(mut c, dep, std.sys.Clock.now() + 200_000_000)?
+    let _ = opencvx.store.fill_indexes(mut c, dep, std.sys.Clock.now() + 200_000_000)?
     let (begin, meta) = snapshot(mut k, mut c, dep)?
-    let app: blod.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
+    let app: opencvx.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
     let state = jo([("state", js("overwritten"))])
     if text(app, "schemaId") == id { state = jo([("state", js("active"))]) }
     else if text(at(app, ["pending"]), "id") == id {
@@ -86,11 +86,11 @@ priv fn schema_state(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id
 }
 
 /// `POST /api/push_config`: replaces the code. Without `schemaId` the deployment has no schema.
-priv fn push_config(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Val, dep: u64, body: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn push_config(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, home: opencvx.Val, dep: u64, body: opencvx.Val) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let (_, meta) = settled(mut k, mut c, home, dep)?
-    let app: blod.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
+    let app: opencvx.Val = match meta.raw_component("") { .Some(r) => r.to_owned(), .None => .Null }
     let id = text(body, "schemaId")
-    let schema: blod.Val = .Null
+    let schema: opencvx.Val = .Null
     if id != "" {
         if text(app, "schemaId") == id { schema = at(app, ["schema"]) }
         else if text(at(app, ["pending"]), "id") == id { schema = at(app, ["pending", "schema"]) }
@@ -104,8 +104,8 @@ priv fn push_config(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
     let all: Vec<Definition> = [Definition { path: "", config: .None, modules, schema_module: .None, needs_first: [], version, schema }]
     let start = start_definitions(mut k, mut c, meta, mut all, read_node_wish(body)?, false, false, false)?
     try { let _ = finish_push(mut k, mut c, home, dep, start, false, .Null)? } catch {
-        blod.ApiError { status, code, message } => fail while_pushing(blod.ApiError { status, code, message })
+        opencvx.ApiError { status, code, message } => fail while_pushing(opencvx.ApiError { status, code, message })
         _ => ?
     }
-    blod.Val.empty_obj()
+    opencvx.Val.empty_obj()
 }

@@ -1,6 +1,6 @@
 /// What the documents of a table look like, taken together: for the dashboard, which shows columns by
 /// it, and for pushes, which need not read documents again whose shape already fits a validator.
-namespace blod.deploy
+namespace opencvx.deploy
 
 /// More documents than this are not looked at. The answer for their table is "Unknown".
 const SHAPED_DOCS: u64 = 5000
@@ -37,13 +37,13 @@ struct ShapeField { name: str, seen: u64, shape: Shape }
 fn Shape.simple_type(mut s: Shape, kind: str) { if !has_str(s.simple, kind) { s.simple.push(kind.clone()) } }
 
 /// The shape in `list`, which has none before something was put there.
-priv fn put_into(mut list: Vec<Shape>, v: blod.Val) {
+priv fn put_into(mut list: Vec<Shape>, v: opencvx.Val) {
     if list.len() == 0 { list.push(Shape {}) }
     list[0].add(v)
 }
 
 /// Adds a value.
-fn Shape.add(mut s: Shape, v: blod.Val) {
+fn Shape.add(mut s: Shape, v: opencvx.Val) {
     match v {
         .Null => s.simple_type("null")
         .Bool(_) => s.simple_type("boolean")
@@ -74,13 +74,13 @@ fn Shape.add(mut s: Shape, v: blod.Val) {
 }
 
 fn Shape.add_text(mut s: Shape, text: str) {
-    let id = blod.DocId.decode(text)
+    let id = opencvx.DocId.decode(text)
     if id is .Some(id) { if !s.ids.contains(id.table) && s.ids.len() <= MAX_KINDS { s.ids.push(id.table) } }
     else if is_identifier(text) { if s.words.len() <= MAX_KINDS && !has_str(s.words, text) { s.words.push(text.clone()) } }
     else { s.prose = true }
 }
 
-fn Shape.add_entry(mut s: Shape, key: str, v: blod.Val) {
+fn Shape.add_entry(mut s: Shape, key: str, v: opencvx.Val) {
     put_into(mut s.keys, .Str(key.clone()))
     put_into(mut s.values, v)
 }
@@ -140,11 +140,11 @@ fn Shape.any_text(s: Shape) -> bool {
     s.prose || s.words.len() + s.ids.len() + others > MAX_KINDS
 }
 
-priv fn typed(kind: str) -> blod.Val { jo([("type", js(kind))]) }
+priv fn typed(kind: str) -> opencvx.Val { jo([("type", js(kind))]) }
 
 /// The shape as the dashboard reads it.
-fn Shape.show(s: Shape, component: blod.store.Component) -> blod.Val {
-    let kinds: Vec<blod.Val> = []
+fn Shape.show(s: Shape, component: opencvx.store.Component) -> opencvx.Val {
+    let kinds: Vec<opencvx.Val> = []
     let text = s.words.len() > 0 || s.any_text()
     if !s.any_text() {
         let known: Vec<u32> = []
@@ -161,7 +161,7 @@ fn Shape.show(s: Shape, component: blod.store.Component) -> blod.Val {
     if s.objects > 0 {
         let fs = s.fields.clone()
         fs.sort_by({ a, b => a.name.cmp(b.name) })
-        let out: Vec<blod.Val> = []
+        let out: Vec<opencvx.Val> = []
         for f in fs { out.push(jo([("fieldName", js(f.name)), ("optional", .Bool(f.seen < s.objects)), ("shape", f.shape.show(component))])) }
         kinds.push(jo([("type", js("Object")), ("fields", .List(out))]))
     }
@@ -173,11 +173,11 @@ fn Shape.show(s: Shape, component: blod.store.Component) -> blod.Val {
     if kinds.len() == 0 { typed("Never") } else if kinds.len() == 1 { kinds[0].clone() } else { jo([("type", js("Union")), ("shapes", .List(kinds))]) }
 }
 
-priv fn shown(list: [Shape], component: blod.store.Component) -> blod.Val { if list.len() == 0 { jo([("type", js("Never"))]) } else { list[0].show(component) } }
+priv fn shown(list: [Shape], component: opencvx.store.Component) -> opencvx.Val { if list.len() == 0 { jo([("type", js("Never"))]) } else { list[0].show(component) } }
 
 /// The narrowest validator that accepts everything seen here.
-fn Shape.validator(s: Shape, component: blod.store.Component) -> blod.Val {
-    let all: Vec<blod.Val> = []
+fn Shape.validator(s: Shape, component: opencvx.store.Component) -> opencvx.Val {
+    let all: Vec<opencvx.Val> = []
     for x in s.simple { all.push(typed(x)) }
     if s.normal_float || s.special_float { all.push(typed("number")) }
     if s.any_text() { all.push(typed("string")) } else {
@@ -185,7 +185,7 @@ fn Shape.validator(s: Shape, component: blod.store.Component) -> blod.Val {
         for t in s.ids { all.push(match component.table_of(t) { .Some(x) => jo([("type", js("id")), ("tableName", js(x.name))]), .None => typed("string") }) }
     }
     if s.objects > 0 {
-        let fs = blod.Val.empty_obj()
+        let fs = opencvx.Val.empty_obj()
         for f in s.fields { fs.set(f.name, .Some(jo([("fieldType", f.shape.validator(component)), ("optional", .Bool(f.seen < s.objects))]))) }
         all.push(jo([("type", js("object")), ("value", fs)]))
     }
@@ -194,14 +194,14 @@ fn Shape.validator(s: Shape, component: blod.store.Component) -> blod.Val {
     if all.len() == 1 { all[0].clone() } else { jo([("type", js("union")), ("value", .List(all))]) }
 }
 
-priv fn inside(list: [Shape], component: blod.store.Component) -> blod.Val { if list.len() == 0 { jo([("type", js("union")), ("value", .List([]))]) } else { list[0].validator(component) } }
+priv fn inside(list: [Shape], component: opencvx.store.Component) -> opencvx.Val { if list.len() == 0 { jo([("type", js("union")), ("value", .List([]))]) } else { list[0].validator(component) } }
 
 /// The documents of a table as of `begin`, or `None` when there are too many.
-priv fn few_documents(mut c: blod.store.Db, dep: u64, tablet: u32, begin: u64) -> Option<Vec<blod.Val>> needs { blod.store.Io } fails { blod.StoreError } {
-    let out: Vec<blod.Val> = []
+priv fn few_documents(mut c: opencvx.store.Db, dep: u64, tablet: u32, begin: u64) -> Option<Vec<opencvx.Val>> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let out: Vec<opencvx.Val> = []
     let range = table_range(tablet)
     loop {
-        let rows = blod.store.scan(mut c, dep, range, begin, false, 1000)?
+        let rows = opencvx.store.scan(mut c, dep, range, begin, false, 1000)?
         for r in rows { out.push(r.doc.clone()) }
         if rows.len() < 1000 { return .Some(out) }
         if out.len() >= SHAPED_DOCS { return .None }
@@ -211,10 +211,10 @@ priv fn few_documents(mut c: blod.store.Db, dep: u64, tablet: u32, begin: u64) -
 }
 
 /// Whether what is known about a table's documents shows that `document` accepts them all.
-priv fn shape_fits(mut c: blod.store.Db, dep: u64, component: blod.store.Component, tablet: u32, begin: u64, document: blod.Val) -> bool needs { blod.store.Io } fails { blod.StoreError } {
+priv fn shape_fits(mut c: opencvx.store.Db, dep: u64, component: opencvx.store.Component, tablet: u32, begin: u64, document: opencvx.Val) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let .Some(docs) = few_documents(mut c, dep, tablet, begin)? else { return false }
     let whole = Shape {}
-    let different: Vec<blod.Val> = []
+    let different: Vec<opencvx.Val> = []
     for d in docs {
         let own = d.clone()
         own.set("_id", .None)
@@ -233,13 +233,13 @@ priv fn shape_fits(mut c: blod.store.Db, dep: u64, component: blod.store.Compone
 }
 
 /// `GET /api/shapes2`: `{table: shape}` for the component whose public ID is `id`.
-pub fn shapes(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: str) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+pub fn shapes(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: str) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let (begin, meta) = snapshot(mut k, mut c, dep)?
-    let out = blod.Val.empty_obj()
+    let out = opencvx.Val.empty_obj()
     let path = ""
     if id != "" {
         let all = fields(meta.raw, "components")
-        let i = all.find_index({ x => text(x.val, "id") == id }) ?? fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL }
+        let i = all.find_index({ x => text(x.val, "id") == id }) ?? fail opencvx.ApiError { status: 500, code: "InternalServerError", message: INTERNAL }
         path = all[i].key.clone()
     }
     let .Some(component) = meta.component(path) else { return out }

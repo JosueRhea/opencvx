@@ -1,6 +1,6 @@
 /// The logs as clients read them: `convex logs`, `convex dev` and the dashboard ask for what comes after a
 /// cursor, and wait if there is nothing yet. Any node can answer, because all it needs is in the database.
-namespace blod.ops
+namespace opencvx.ops
 
 const PAGE_ROWS: u64 = 1000
 const PAGE_SIZE: u64 = 8_000_000
@@ -14,10 +14,10 @@ priv struct Asked {
     root: str
 }
 
-priv fn bad_query(why: str) -> blod.ApiError { blod.http.bad("BadQueryArgs", "Failed to deserialize query string: $why") }
+priv fn bad_query(why: str) -> opencvx.ApiError { opencvx.http.bad("BadQueryArgs", "Failed to deserialize query string: $why") }
 
-priv fn asked(r: blod.net.Request) -> Asked fails { blod.ApiError } {
-    let got = blod.http.parameters(r.query(), ["cursor", "sessionId", "clientRequestCounter"])?
+priv fn asked(r: opencvx.net.Request) -> Asked fails { opencvx.ApiError } {
+    let got = opencvx.http.parameters(r.query(), ["cursor", "sessionId", "clientRequestCounter"])?
     let cursor: Option<f64> = match got.get_cloned(0) ?? .None {
         .Some(s) => .Some(std.num.parse_f64(s) ?? fail bad_query(if s == "" { "cursor: cannot parse float from empty string" } else { "cursor: invalid float literal" }))
         .None => .None
@@ -26,7 +26,7 @@ priv fn asked(r: blod.net.Request) -> Asked fails { blod.ApiError } {
     let .Some(at) = cursor else { fail bad_query("missing field `cursor`") }
     let root = ""
     if (got.get_cloned(1) ?? .None) is .Some(session) {
-        if (try std.Uuid.parse(session)) is .Err(_) { fail blod.http.internal() }
+        if (try std.Uuid.parse(session)) is .Err(_) { fail opencvx.http.internal() }
         if counter is .Some(n) { root = "${session.ascii_lower_str()}:$n" }
     }
     let sane = at > 0.0 && at < 9_000_000_000_000.0
@@ -34,7 +34,7 @@ priv fn asked(r: blod.net.Request) -> Asked fails { blod.ApiError } {
 }
 
 /// A whole number among the parameters of a query.
-priv fn whole(s: Option<str>, name: str) -> Option<u64> fails { blod.ApiError } {
+priv fn whole(s: Option<str>, name: str) -> Option<u64> fails { opencvx.ApiError } {
     let .Some(text) = s else { return .None }
     if text == "" { fail bad_query("$name: cannot parse integer from empty string") }
     .Some(std.num.parse_u64(text) ?? fail bad_query("$name: invalid digit found in string"))
@@ -42,28 +42,28 @@ priv fn whole(s: Option<str>, name: str) -> Option<u64> fails { blod.ApiError } 
 
 const NEXT_ROWS: str = "SELECT seq, kind, head, lines, found FROM (SELECT *, count(*) OVER () AS found, sum(octet_length(head) + octet_length(lines)) OVER (ORDER BY seq) - octet_length(head) - octet_length(lines) AS before FROM (SELECT seq, kind, head, lines FROM fnlogs WHERE dep = $$1 AND seq > $$2 AND kind >= $$3 AND ($$4 = '' OR root = $$4) ORDER BY seq LIMIT $PAGE_ROWS) l) w WHERE before < $PAGE_SIZE ORDER BY seq"
 
-priv fn last_row(mut c: blod.store.Db, dep: u64) -> u64 needs { blod.store.Io } fails { blod.StoreError } {
-    let top = blod.store.query(mut c, "SELECT last FROM log_heads WHERE dep = $$1", [blod.store.int(dep)])?
-    if top.rows.len() == 0 { 0 } else { blod.store.num(top, 0, 0) }
+priv fn last_row(mut c: opencvx.store.Db, dep: u64) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let top = opencvx.store.query(mut c, "SELECT last FROM log_heads WHERE dep = $$1", [opencvx.store.int(dep)])?
+    if top.rows.len() == 0 { 0 } else { opencvx.store.num(top, 0, 0) }
 }
 
 /// The rows that come next, and the place up to which there are no others. `last` was the last row of the
 /// deployment before.
-priv fn next_rows(mut c: blod.store.Db, dep: u64, a: Asked, ends_only: bool, last: u64) -> (pg.QueryResult, u64) needs { blod.store.Io } fails { blod.StoreError } {
-    let rows = blod.store.query(mut c, NEXT_ROWS, [blod.store.int(dep), blod.store.int(a.after), blod.store.int(if ends_only { 1 } else { 0 }), pg.Param.text(a.root)])?
+priv fn next_rows(mut c: opencvx.store.Db, dep: u64, a: Asked, ends_only: bool, last: u64) -> (pg.QueryResult, u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let rows = opencvx.store.query(mut c, NEXT_ROWS, [opencvx.store.int(dep), opencvx.store.int(a.after), opencvx.store.int(if ends_only { 1 } else { 0 }), pg.Param.text(a.root)])?
     let n = rows.rows.len()
-    let to = if n > 0 { blod.store.num(rows, n - 1, 0) } else { a.after }
+    let to = if n > 0 { opencvx.store.num(rows, n - 1, 0) } else { a.after }
     // Of one request there may be nothing for a long time, and what is not its own need not be looked at again.
-    let whole = n == 0 || (n < PAGE_ROWS && blod.store.num(rows, 0, 4) == n)
+    let whole = n == 0 || (n < PAGE_ROWS && opencvx.store.num(rows, 0, 4) == n)
     if a.root != "" && whole { to = std.num.max(to, last) }
     (rows, to)
 }
 
 /// `GET /api/stream_function_logs`, and `/api/stream_udf_execution` when `whole`, which only tells of runs that
 /// have ended. `None` when the request waits.
-priv fn stream(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, structured: bool, ends_only: bool) -> Option<blod.http.Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn stream(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request, structured: bool, ends_only: bool) -> Option<opencvx.http.Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let a = asked(r)?
-    let d = blod.http.administered(hub, mut c, mut f, r)?
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
     if ends_only { a.root = "" }
     let last = last_row(mut c, d.id)?
     let (rows, to) = next_rows(mut c, d.id, a, ends_only, last)?
@@ -74,30 +74,30 @@ priv fn stream(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: 
     }
     let out: Vec<str> = []
     for i in 0..n {
-        let head = blod.store.cell(rows, i, 2)
+        let head = opencvx.store.cell(rows, i, 2)
         // What an action says has been told while it ran.
-        let told = !ends_only && blod.store.num(rows, i, 1) == 1 && (head.contains("\"udfType\":\"Action\",\"componentPath\"") || head.contains("\"udfType\":\"HttpAction\",\"componentPath\""))
-        out.push("$head,\"logLines\":${if told { "[]" } else { shown_lines(blod.store.cell(rows, i, 3), structured && !ends_only) }}}")
+        let told = !ends_only && opencvx.store.num(rows, i, 1) == 1 && (head.contains("\"udfType\":\"Action\",\"componentPath\"") || head.contains("\"udfType\":\"HttpAction\",\"componentPath\""))
+        out.push("$head,\"logLines\":${if told { "[]" } else { shown_lines(opencvx.store.cell(rows, i, 3), structured && !ends_only) }}}")
     }
     .Some(page(out, if to == a.after { a.cursor } else { to.to_f64() / 1000.0 }))
 }
 
-priv fn page(entries: Vec<str>, cursor: f64) -> blod.http.Answer { blod.http.json_text("{\"entries\":[${std.text.join(entries, ",")}],\"newCursor\":${if cursor.is_finite() { blod.http.number_text(cursor) } else { "null" }}}") }
+priv fn page(entries: Vec<str>, cursor: f64) -> opencvx.http.Answer { opencvx.http.json_text("{\"entries\":[${std.text.join(entries, ",")}],\"newCursor\":${if cursor.is_finite() { opencvx.http.number_text(cursor) } else { "null" }}}") }
 
 priv fn shown_lines(lines: str, structured: bool) -> str {
     if structured || lines == "[]" { return lines.clone() }
     let out: Vec<str> = []
-    let v: blod.Val = blod.Val.parse(lines) ?? .Null
+    let v: opencvx.Val = opencvx.Val.parse(lines) ?? .Null
     if v is .List(all) { for l in all { out.push(line_text(l)) } }
-    blod.sync.quote_all(out)
+    opencvx.sync.quote_all(out)
 }
 
 /// `GET /api/recent_errors`
-priv fn recent_errors(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let d = blod.http.administered(hub, mut c, mut f, r)?
-    let rows = blod.store.query(mut c, "SELECT head FROM (SELECT seq, head FROM fnerrors WHERE dep = $$1 ORDER BY seq DESC LIMIT 100) e ORDER BY seq", [blod.store.int(d.id)])?
+priv fn recent_errors(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
+    let rows = opencvx.store.query(mut c, "SELECT head FROM (SELECT seq, head FROM fnerrors WHERE dep = $$1 ORDER BY seq DESC LIMIT 100) e ORDER BY seq", [opencvx.store.int(d.id)])?
     let out: Vec<str> = []
-    for i in 0..rows.rows.len() { out.push("${blod.store.cell(rows, i, 0)},\"logLines\":[]}") }
+    for i in 0..rows.rows.len() { out.push("${opencvx.store.cell(rows, i, 0)},\"logLines\":[]}") }
     page(out, 0.0)
 }
 
@@ -113,11 +113,11 @@ priv fn is_own(path: str) -> bool {
 
 /// Whether `path` is a route of this package.
 pub fn is_mine(path: str) -> bool {
-    path.starts_with("/api/app_metrics/") || is_own(blod.http.stem(path)) || path == "/api/stream_function_logs" || path == "/api/stream_udf_execution" || path == "/api/recent_errors"
+    path.starts_with("/api/app_metrics/") || is_own(opencvx.http.stem(path)) || path == "/api/stream_function_logs" || path == "/api/stream_udf_execution" || path == "/api/recent_errors"
 }
 
 /// Answers a request for one of them. `None` when it has to wait.
-pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, cl: blod.http.Client) -> Option<blod.http.Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+pub fn route(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request, cl: opencvx.http.Client) -> Option<opencvx.http.Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let path = r.path()
     match path {
         "/api/stream_function_logs" | "/api/app_metrics/stream_function_logs" => stream(hub, mut c, mut f, r, cl.name == "npm-cli" || cl.name == "dashboard", false)?
@@ -126,8 +126,8 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f
         "/api/v1/get_current_usage" => .Some(current_usage(hub, mut c, mut f, r)?)
         "/api/v1/list_usage_limits" => .Some(list_limits(hub, mut k, mut c, mut f, r)?)
         "/api/v1/create_usage_limit" => .Some(put_limit(hub, mut k, mut c, mut f, r, .None)?)
-        _ if path.starts_with("/api/v1/update_usage_limit/") => .Some(put_limit(hub, mut k, mut c, mut f, r, .Some(blod.http.segment(path, 3)))?)
-        _ if path.starts_with("/api/v1/delete_usage_limit/") => .Some(delete_limit(hub, mut k, mut c, mut f, r, blod.http.segment(path, 3))?)
+        _ if path.starts_with("/api/v1/update_usage_limit/") => .Some(put_limit(hub, mut k, mut c, mut f, r, .Some(opencvx.http.segment(path, 3)))?)
+        _ if path.starts_with("/api/v1/delete_usage_limit/") => .Some(delete_limit(hub, mut k, mut c, mut f, r, opencvx.http.segment(path, 3))?)
         _ if path.contains("log_stream") || path.starts_with("/api/v1/integrations") || path.starts_with("/api/v1/rotate_webhook_secret/") => .Some(sinks_route(hub, mut k, mut c, mut f, r)?)
         "/api/recent_errors" => .Some(recent_errors(hub, mut c, mut f, r)?)
         _ => .Some(metrics(hub, mut c, mut f, r, path["/api/app_metrics/".len()..].clone())?)

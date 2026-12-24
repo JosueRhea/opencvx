@@ -1,6 +1,6 @@
 /// The leaderless commit. Whoever holds the deployment's row lock is the only one committing to it;
 /// everything else here is about knowing for certain how it ended.
-namespace blod.store
+namespace opencvx.store
 
 /// How long a commit keeps trying through restarts and lost connections before it gives up.
 const COMMIT_PATIENCE_NS: u64 = 20_000_000_000
@@ -15,7 +15,7 @@ const MAX_GROUP_BYTES: u64 = 4_000_000
 priv struct Request {
     dep: u64
     begin: u64
-    reads: Vec<blod.KeyRange>
+    reads: Vec<opencvx.KeyRange>
     token: [u8; 16]
     /// What the log will say was touched.
     keys: Vec<u8>
@@ -47,12 +47,12 @@ priv struct Request {
     due_ids: str
     due_ats: str
     /// The new metadata document, if this commit writes one.
-    meta: Option<blod.Val>
+    meta: Option<opencvx.Val>
     /// Set when documents contain the timestamp of this commit: what to encode again once it is known.
     draft: Option<Draft>
 }
 
-priv struct Draft { txn: blod.Txn, entries: Vec<Entry> }
+priv struct Draft { txn: opencvx.Txn, entries: Vec<Entry> }
 
 /// How one commit of a group ended.
 priv enum Fate {
@@ -66,14 +66,14 @@ priv struct Trouble { why: str, sent: bool, again: bool }
 
 priv fn array_inside(p: str) -> str { p[1..p.len() - 1].clone() }
 
-priv fn request(txn: blod.Txn, entries: [Entry], token: [u8; 16]) -> Request {
+priv fn request(txn: opencvx.Txn, entries: [Entry], token: [u8; 16]) -> Request {
     let size = 0u64
     for w in txn.writes { size += match w.new { .Some(v) => v.size(), .None => 0 } }
     for e in entries { size += e.key.len() }
     let tablets: Vec<u64> = []
     let ids: Vec<Vec<u8>> = []
     let bodies: Vec<Option<str>> = []
-    let meta: Option<blod.Val> = .None
+    let meta: Option<opencvx.Val> = .None
     let grown: Map<u32, (i64, i64)> = Map.new()
     for w in txn.writes {
         if w.tablet == META_TABLET { meta = w.new.clone() } else {
@@ -164,7 +164,7 @@ priv fn stamped(d: Draft, r: Request, ts: u64) -> Request {
     let entries = d.entries.clone()
     for e in mut entries {
         e.stamp(ts)
-        let def: Option<blod.search.Def> = match e.search { .Some(row) => row.remake.clone(), .None => .None }
+        let def: Option<opencvx.search.Def> = match e.search { .Some(row) => row.remake.clone(), .None => .None }
         let .Some(remake) = def else { continue }
         for w in txn.writes { if w.id == e.id && w.new is .Some(v) { e.search = .Some(SearchRow { body: remake.body(v), remake: .None }) } }
     }
@@ -172,20 +172,20 @@ priv fn stamped(d: Draft, r: Request, ts: u64) -> Request {
 }
 
 /// What a document adds to its table: one, and its size.
-priv fn weight(d: Option<blod.Val>) -> (i64, i64) {
+priv fn weight(d: Option<opencvx.Val>) -> (i64, i64) {
     match d { .Some(v) => (1, v.size().to_i64()), .None => (0, 0) }
 }
 
 /// Validates and writes `txn`, returning its commit timestamp. Any node may call this at any time:
 /// the deployment's row lock is what orders commits. It rides out restarts and lost connections.
 /// The caller's idea of the time counts for nothing. When it fails with `unknown`, even a long search could not find out whether it happened.
-pub fn commit(mut c: Db, txn: blod.Txn, entries: [Entry], token: [u8; 16]) -> u64 needs { Io } fails { blod.StoreError, blod.Conflict } {
+pub fn commit(mut c: Db, txn: opencvx.Txn, entries: [Entry], token: [u8; 16]) -> u64 needs { Io } fails { opencvx.StoreError, opencvx.Conflict } {
     let r = request(txn, entries, token)
     let fate = commit_grouped(mut c, move r)
     match fate {
         .Done(ts) => ts
-        .Conflict(met) => fail blod.Conflict { table: met.table.clone(), id: met.id.clone(), source: met.source.clone() }
-        .Failed { why, unknown } => fail blod.StoreError { why: why.clone(), unknown }
+        .Conflict(met) => fail opencvx.Conflict { table: met.table.clone(), id: met.id.clone(), source: met.source.clone() }
+        .Failed { why, unknown } => fail opencvx.StoreError { why: why.clone(), unknown }
     }
 }
 
@@ -304,7 +304,7 @@ priv fn attempt(mut c: Db, rs: [Request], mut fates: Vec<Fate>) needs { Io } fai
     if group.due_ids.len() > 0 { add(mut second, NOTE_JOBS, [int(dep), array(group.due_pools), array(group.due_ids), array(group.due_ats), pg.Param.text("${std.time.wall_ns()}")]) }
     for i in accepted {
         let .Some(new) = rs[i].meta else { continue }
-        let old = try { parse_doc(cell(seen[5], 0, 0))? } catch { blod.StoreError { .. } => blod.Val.empty_obj() }
+        let old = try { parse_doc(cell(seen[5], 0, 0))? } catch { opencvx.StoreError { .. } => opencvx.Val.empty_obj() }
         let d = duties(old, new, ts)
         if d.bundles.len() > 0 { add(mut second, HAVE_BUNDLES, [pg.Param.text(hashes(d.bundles)), int(dep)]) }
         if d.over.len() > 0 { add(mut second, END_CHORES, [int(dep), pg.Param.text(byteas_text(d.over))]) }

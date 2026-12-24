@@ -1,7 +1,7 @@
 /// The thread that writes down what has run here. It looks many times a second, so that logs reach whoever
 /// waits for them on any node, and it writes all that has come together with one statement, so that running a
 /// function never waits for its log.
-namespace blod.ops
+namespace opencvx.ops
 
 const PAUSE_MS: i64 = 100
 /// A thread hands in its notes a moment after it has answered, so what came later may be here before it.
@@ -16,8 +16,8 @@ const MINUTES_KEPT: u64 = 61
 const REST_US: u64 = 86_400_000_000
 
 /// Empties the book of this node until it stops.
-pub fn keep(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
-    let k = blod.exec.Caches.new()
+pub fn keep(hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.exec.Env } {
+    let k = opencvx.exec.Caches.new()
     let node = std.enc.hex_str(std.sys.Random.bytes(6) ?? [0u8])
     let (second, minute) = (std.sys.Clock.now(), 0u64)
     let last = false
@@ -29,7 +29,7 @@ pub fn keep(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
         let full = last || elapsed > SECOND
         if full { second = now }
         // What goes wrong with one of these is no reason to leave out the others. Usage limits above all must hold.
-        let results: [Result<(), blod.StoreError>; 4] = [
+        let results: [Result<(), opencvx.StoreError>; 4] = [
             try {
                 count_known(hub, mut k, mut c)?
                 write_logs(mut c, take_notes(hub, if last { std.i64.MAX } else { std.time.wall_ns() - SETTLING }))?
@@ -44,20 +44,20 @@ pub fn keep(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
         ]
         let failed = false
         for r in results { if r is .Err(e) {
-            std.sys.Stdio.eprintln("blod: logs: ${e.why}")
+            std.sys.Stdio.eprintln("opencvx: logs: ${e.why}")
             failed = true
         } }
         if failed && !last { std.sys.Clock.sleep(std.time.millis(500)) }
         if now - minute > MINUTE {
             minute = now
-            if (try forget(mut c)) is .Err(e) { std.sys.Stdio.eprintln("blod: logs: ${e.why}") }
+            if (try forget(mut c)) is .Err(e) { std.sys.Stdio.eprintln("opencvx: logs: ${e.why}") }
         }
     }
 }
 
 /// Takes the notes of what ended before `until`, in the order in which it ended. Every run of a function waits
 /// for the book, so it is only open for as long as it takes to tear the pages out and put the late notes back.
-priv fn take_notes(hub: blod.Hub, until: i64) -> Vec<Note> {
+priv fn take_notes(hub: opencvx.Hub, until: i64) -> Vec<Note> {
     let pages: Map<u64, Page> = hub.book.with({ mut b => b.tear_out() })
     let (out, late) = sorted_notes(move pages, until)
     if late.len() > 0 { hub.book.with({ mut b => for n in late { b.write(n) } }) }
@@ -98,7 +98,7 @@ fn Book.changed(mut b: Book) -> Rows {
 }
 
 /// Takes in what was answered from memory, and which subscriptions had to run again.
-priv fn count_known(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn count_known(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let all = hub.live.with({ mut l => l.tallies() })
     if all.len() == 0 { return }
     let (wall, now) = (std.time.wall_ns(), std.sys.Clock.now())
@@ -113,11 +113,11 @@ priv fn count_known(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
         }
         let spoiled: Vec<(str, u64)> = []
         if t.spoiled.len() > 0 {
-            let meta = blod.exec.current_meta(mut c, t.dep)?
+            let meta = opencvx.exec.current_meta(mut c, t.dep)?
             t.spoiled.for_each({ at, n => {
                 let cut = at.find("\n") ?? 0
                 let place: str = at[std.num.min(cut + 1, at.len())..].clone()
-                if meta.clash(blod.Conflict { table: place }) is .Some(table) { spoiled.push(("${at[0..cut]}:$table", n)) }
+                if meta.clash(opencvx.Conflict { table: place }) is .Some(table) { spoiled.push(("${at[0..cut]}:$table", n)) }
             } })
         }
         hub.book.with({ mut b => {
@@ -144,7 +144,7 @@ const PUT_LOGS: str = "SELECT put_logs($$1, $$2, $$3, $$4, $$5, $$6)"
 const PUT_ERRORS: str = "WITH put AS (INSERT INTO fnerrors SELECT d, k, clock_ns() / 1000 - age, h FROM unnest($$1::bigint[], $$2::text[], $$3::text[], $$4::bigint[]) AS u(d, k, h, age) ON CONFLICT (dep, key) DO UPDATE SET seq = excluded.seq, head = excluded.head WHERE excluded.seq >= fnerrors.seq RETURNING dep) SELECT DISTINCT dep FROM put"
 const TRIM_ERRORS: str = "DELETE FROM fnerrors WHERE dep = $$1 AND key IN (SELECT key FROM fnerrors WHERE dep = $$1 ORDER BY seq DESC OFFSET 100)"
 
-priv fn write_logs(mut c: blod.store.Db, notes: [Note]) needs { blod.store.Io } fails { blod.StoreError } {
+priv fn write_logs(mut c: opencvx.store.Db, notes: [Note]) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let at = 0u64
     let errors: Map<str, (u64, str, i64)> = Map.new()
     while at < notes.len() {
@@ -169,7 +169,7 @@ priv fn write_logs(mut c: blod.store.Db, notes: [Note]) needs { blod.store.Io } 
                 errors.insert(key, (n.dep, Note { error: .Some("${cut(message, MAX_ERROR_PART)}${cut(n.stack, MAX_ERROR_PART)}"), ..n.clone() }.head(), n.ended()))
             }
         }
-        let _ = blod.store.query(mut c, PUT_LOGS, [pg.Param.text(blod.store.ints_text(deps)), texts(kinds), texts(roots), texts(heads), texts(lines), texts(more)])?
+        let _ = opencvx.store.query(mut c, PUT_LOGS, [pg.Param.text(opencvx.store.ints_text(deps)), texts(kinds), texts(roots), texts(heads), texts(lines), texts(more)])?
     }
     if errors.len() == 0 { return }
     let (deps, ages): (Vec<u64>, Vec<u64>) = ([], [])
@@ -184,8 +184,8 @@ priv fn write_logs(mut c: blod.store.Db, notes: [Note]) needs { blod.store.Io } 
         heads.push(.Some(e.1.clone()))
         ages.push(std.num.max(now - e.2, 0).to_u64() / 1000)
     } }
-    let r = blod.store.query(mut c, PUT_ERRORS, [pg.Param.text(blod.store.ints_text(deps)), texts(keys), texts(heads), pg.Param.text(blod.store.ints_text(ages))])?
-    for i in 0..r.rows.len() { let _ = blod.store.query(mut c, TRIM_ERRORS, [blod.store.int(blod.store.num(r, i, 0))])? }
+    let r = opencvx.store.query(mut c, PUT_ERRORS, [pg.Param.text(opencvx.store.ints_text(deps)), texts(keys), texts(heads), pg.Param.text(opencvx.store.ints_text(ages))])?
+    for i in 0..r.rows.len() { let _ = opencvx.store.query(mut c, TRIM_ERRORS, [opencvx.store.int(opencvx.store.num(r, i, 0))])? }
 }
 
 priv fn texts(items: Vec<Option<str>>) -> pg.Param { pg.Param.text(pg.encode_text_array(items)) }
@@ -200,11 +200,11 @@ priv fn cut(s: str, most: u64) -> str {
 
 const PUT_STATS: str = "INSERT INTO stats SELECT d, w, n, m, $$7, c, x FROM unnest($$1::bigint[], $$2::text[], $$3::text[], $$4::bigint[], $$5::bigint[], $$6::text[]) AS u(d, w, n, m, c, x) ON CONFLICT (dep, what, name, minute, node) DO UPDATE SET n = excluded.n, more = excluded.more"
 
-priv fn write_stats(mut c: blod.store.Db, node: str, r: Rows) needs { blod.store.Io } fails { blod.StoreError } {
+priv fn write_stats(mut c: opencvx.store.Db, node: str, r: Rows) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let at = 0u64
     while at < r.deps.len() {
         let to = std.num.min(at + MAX_STATS, r.deps.len())
-        let _ = blod.store.query(mut c, PUT_STATS, [pg.Param.text(blod.store.ints_text(r.deps[at..to])), texts(r.what[at..to].to_vec()), texts(r.names[at..to].to_vec()), pg.Param.text(blod.store.ints_text(r.minutes[at..to])), pg.Param.text(blod.store.ints_text(r.n[at..to])), texts(r.more[at..to].to_vec()), pg.Param.text(node)])?
+        let _ = opencvx.store.query(mut c, PUT_STATS, [pg.Param.text(opencvx.store.ints_text(r.deps[at..to])), texts(r.what[at..to].to_vec()), texts(r.names[at..to].to_vec()), pg.Param.text(opencvx.store.ints_text(r.minutes[at..to])), pg.Param.text(opencvx.store.ints_text(r.n[at..to])), texts(r.more[at..to].to_vec()), pg.Param.text(node)])?
         at = to
     }
 }
@@ -217,13 +217,13 @@ fn Book.note_open(mut b: Book, minute: u64, open: Map<u64, u64>) {
 }
 
 /// Counts what is open and what is late, once a second.
-priv fn take_stock(hub: blod.Hub, mut c: blod.store.Db, elapsed: u64) needs { blod.store.Io } fails { blod.StoreError } {
+priv fn take_stock(hub: opencvx.Hub, mut c: opencvx.store.Db, elapsed: u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let minute = std.time.wall_ns().to_u64() / MINUTE
     let open: Map<u64, u64> = Map.new()
     hub.slots.with({ mut slots => slots.for_each({ _, s => open.insert(s.dep, (open.get_cloned(s.dep) ?? 0) + 1) }) })
     let running: Vec<(u64, u64, u64)> = hub.acts.with({ mut a => a.outstanding() })
     let waiting: Vec<(u64, str, u64)> = hub.jobs.lengths()
-    let late = blod.store.query(mut c, "SELECT dep, (clock_ns() - due) / 1000000 FROM wakes WHERE pool = 0 AND due < clock_ns() - 1000000000 ORDER BY due LIMIT 1000", [])?
+    let late = opencvx.store.query(mut c, "SELECT dep, (clock_ns() - due) / 1000000 FROM wakes WHERE pool = 0 AND due < clock_ns() - 1000000000 ORDER BY due LIMIT 1000", [])?
     hub.book.with({ mut b => {
         b.note_open(minute, open)
         for (dep, n, waiting) in running {
@@ -238,13 +238,13 @@ priv fn take_stock(hub: blod.Hub, mut c: blod.store.Db, elapsed: u64) needs { bl
             b.gauge(std.num.parse_u64(who[0..at].clone()) ?? 0, minute, "isolate:${who[at + 1..]}:running", (ns + elapsed - 1) / elapsed, false)
         }
         b.busy = Map.new()
-        for i in 0..late.rows.len() { b.gauge(blod.store.num(late, i, 0), minute, "lag", blod.store.num(late, i, 1), false) }
+        for i in 0..late.rows.len() { b.gauge(opencvx.store.num(late, i, 0), minute, "lag", opencvx.store.num(late, i, 1), false) }
         b.newest = minute
     } })
 }
 
 /// Hands requests that have waited back to the threads: something has come, or their time is over.
-priv fn wake(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+priv fn wake(hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.store.Io, std.sys.Clock } fails { opencvx.StoreError } {
     let waiting: Set<u64> = hub.book.with({ mut b => {
         let out: Set<u64> = Set.new()
         for w in b.waits { let _ = out.insert(w.dep) }
@@ -252,9 +252,9 @@ priv fn wake(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io, std.sys
     } })
     let deps = waiting.items_view().to_vec()
     if deps.len() == 0 { return }
-    let r = blod.store.query(mut c, "SELECT dep, last FROM log_heads WHERE dep = ANY($$1::bigint[])", [pg.Param.text(blod.store.ints_text(deps))])?
+    let r = opencvx.store.query(mut c, "SELECT dep, last FROM log_heads WHERE dep = ANY($$1::bigint[])", [pg.Param.text(opencvx.store.ints_text(deps))])?
     let last: Map<u64, u64> = Map.new()
-    for i in 0..r.rows.len() { last.insert(blod.store.num(r, i, 0), blod.store.num(r, i, 1)) }
+    for i in 0..r.rows.len() { last.insert(opencvx.store.num(r, i, 0), opencvx.store.num(r, i, 1)) }
     let now = std.sys.Clock.now()
     let ready: Vec<Wait> = hub.book.with({ mut b => {
         let (out, rest): (Vec<Wait>, Vec<Wait>) = ([], [])
@@ -263,16 +263,16 @@ priv fn wake(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io, std.sys
         b.waits = rest
         out
     } })
-    for w in move ready { blod.http.queue(hub, w.dep, w.request) }
+    for w in move ready { opencvx.http.queue(hub, w.dep, w.request) }
 }
 
 /// Deletes what is too old. Every node tries, so none has to be there.
-priv fn forget(mut c: blod.store.Db) needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
-    let _ = blod.store.query(mut c, "DELETE FROM usage WHERE day < clock_ns() / 86400000000000 - 32", [])?
-    let _ = blod.store.query(mut c, "DELETE FROM stats WHERE minute < $$1", [blod.store.int((std.time.wall_ns().to_u64() / MINUTE).saturating_sub(MINUTES_KEPT))])?
-    let old = blod.store.query(mut c, "SELECT dep FROM log_heads WHERE last < clock_ns() / 1000 - $$1 ORDER BY last LIMIT 100", [blod.store.int(REST_US)])?
+priv fn forget(mut c: opencvx.store.Db) needs { opencvx.store.Io, std.sys.Clock } fails { opencvx.StoreError } {
+    let _ = opencvx.store.query(mut c, "DELETE FROM usage WHERE day < clock_ns() / 86400000000000 - 32", [])?
+    let _ = opencvx.store.query(mut c, "DELETE FROM stats WHERE minute < $$1", [opencvx.store.int((std.time.wall_ns().to_u64() / MINUTE).saturating_sub(MINUTES_KEPT))])?
+    let old = opencvx.store.query(mut c, "SELECT dep FROM log_heads WHERE last < clock_ns() / 1000 - $$1 ORDER BY last LIMIT 100", [opencvx.store.int(REST_US)])?
     for i in 0..old.rows.len() {
-        let dep = blod.store.int(blod.store.num(old, i, 0))
-        let _ = blod.store.query(mut c, "WITH h AS (DELETE FROM log_heads WHERE dep = $$1 AND last < clock_ns() / 1000 - $$2 RETURNING dep), e AS (DELETE FROM fnerrors WHERE dep IN (SELECT dep FROM h)) DELETE FROM fnlogs WHERE dep IN (SELECT dep FROM h)", [dep, blod.store.int(REST_US)])?
+        let dep = opencvx.store.int(opencvx.store.num(old, i, 0))
+        let _ = opencvx.store.query(mut c, "WITH h AS (DELETE FROM log_heads WHERE dep = $$1 AND last < clock_ns() / 1000 - $$2 RETURNING dep), e AS (DELETE FROM fnerrors WHERE dep IN (SELECT dep FROM h)) DELETE FROM fnlogs WHERE dep IN (SELECT dep FROM h)", [dep, opencvx.store.int(REST_US)])?
     }
 }

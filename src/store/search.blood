@@ -1,7 +1,7 @@
 /// The text and vector indexes that a node keeps in memory. They hold nothing that is not in the table
 /// `search`: whoever needs one loads it or brings it up to its snapshot first. An index that does not fit
 /// is read from the database for each search instead, which is slow and never wrong.
-namespace blod.store
+namespace opencvx.store
 
 const SHELVES: u64 = 512
 /// Memory for all indexes of a node together, and so the most for one.
@@ -19,11 +19,11 @@ pub struct Shelves { list: std.sync.Mutex<Vec<Shelf>>, all: Vec<std.sync.Mutex<H
 priv struct Shelf { dep: u64, ix: u32, used: u64, bytes: u64, large_until: u64 }
 
 /// An index with every version that snapshots from `base` to `upto` can see.
-priv struct Held { dep: u64, ix: u32, base: u64, upto: u64, text: blod.search.TextIndex, vectors: blod.search.VectorIndex }
+priv struct Held { dep: u64, ix: u32, base: u64, upto: u64, text: opencvx.search.TextIndex, vectors: opencvx.search.VectorIndex }
 
-fn Held.new(dep: u64, ix: u32, size: u32) -> Held { Held { dep, ix, base: 0, upto: 0, text: blod.search.TextIndex.new(.None), vectors: blod.search.VectorIndex.new(size) } }
+fn Held.new(dep: u64, ix: u32, size: u32) -> Held { Held { dep, ix, base: 0, upto: 0, text: opencvx.search.TextIndex.new(.None), vectors: opencvx.search.VectorIndex.new(size) } }
 
-fn Held.add(mut h: Held, id: blod.search.Id, ts: u64, body: Option<Vec<u8>>, kind: blod.search.Kind) {
+fn Held.add(mut h: Held, id: opencvx.search.Id, ts: u64, body: Option<Vec<u8>>, kind: opencvx.search.Kind) {
     match kind { .Text => h.text.add(id, ts, body), .Vector => h.vectors.add(id, ts, body, h.base) }
 }
 
@@ -46,28 +46,28 @@ pub struct Search { pub dep: u64, pub ix: u32, pub at: u64, pub what: Sought }
 
 pub enum Sought {
     /// `own` holds the documents that the transaction itself wrote, and `changed` their IDs.
-    Text { q: blod.search.TextQuery, own: blod.search.TextIndex, changed: Vec<blod.search.Id> }
-    Vector { q: blod.search.VectorQuery }
+    Text { q: opencvx.search.TextQuery, own: opencvx.search.TextIndex, changed: Vec<opencvx.search.Id> }
+    Vector { q: opencvx.search.VectorQuery }
 }
 
-pub struct Found { pub hits: Vec<blod.search.Hit>, pub near: Vec<blod.search.Near> }
+pub struct Found { pub hits: Vec<opencvx.search.Hit>, pub near: Vec<opencvx.search.Near> }
 
-priv fn Sought.kind(w: Sought) -> blod.search.Kind { match w { .Text { .. } => .Text, .Vector { .. } => .Vector } }
+priv fn Sought.kind(w: Sought) -> opencvx.search.Kind { match w { .Text { .. } => .Text, .Vector { .. } => .Vector } }
 priv fn Sought.size(w: Sought) -> u32 { match w { .Text { .. } => 0, .Vector { q } => q.numbers.len().to_u32() } }
 
 /// Searches an index as of `s.at`.
-pub fn search(mut c: Db, s: Search) -> Found needs { Io } fails { blod.StoreError } {
+pub fn search(mut c: Db, s: Search) -> Found needs { Io } fails { opencvx.StoreError } {
     let node = c.node.share()
     let r = node.search.with({ all => search_in(mut c, all, s) })
     node.release()
     match move r { .Ok(f) => f, .Err(e) => fail e }
 }
 
-priv fn search_in(mut c: Db, all: Shelves, s: Search) -> Result<Found, blod.StoreError> needs { Io } {
+priv fn search_in(mut c: Db, all: Shelves, s: Search) -> Result<Found, opencvx.StoreError> needs { Io } {
     let now = std.sys.Clock.now()
     let (place, large) = all.list.with({ mut list => take_shelf(mut list, s, now) })
     if !large {
-        let r: Result<Asked, blod.StoreError> = try use_shelf(mut c, all.all[place], s)
+        let r: Result<Asked, opencvx.StoreError> = try use_shelf(mut c, all.all[place], s)
         let Asked { found, bytes } = match move r { .Ok(a) => a, .Err(e) => return .Err(e) }
         let crowded = all.list.with({ mut list => settle(mut list, place, s, bytes, if found is .None { now + LARGE_NS } else { 0 }) })
         for p in crowded { empty_shelf(all.all[p]) }
@@ -114,13 +114,13 @@ priv fn settle(mut list: Vec<Shelf>, place: u64, s: Search, bytes: u64, large_un
 /// The answer and the size of the index, or no answer when the index does not fit.
 priv struct Asked { found: Option<Found>, bytes: u64 }
 
-priv fn use_shelf(mut c: Db, shelf: std.sync.Mutex<Held>, s: Search) -> Asked needs { Io } fails { blod.StoreError } {
+priv fn use_shelf(mut c: Db, shelf: std.sync.Mutex<Held>, s: Search) -> Asked needs { Io } fails { opencvx.StoreError } {
     shelf.with_try({ mut h => ask_held(mut c, mut h, s)? })
 }
 
 priv fn empty_shelf(shelf: std.sync.Mutex<Held>) { shelf.with({ mut h => h = Held.new(0, 0, 0) }) }
 
-priv fn ask_held(mut c: Db, mut h: Held, s: Search) -> Asked needs { Io } fails { blod.StoreError } {
+priv fn ask_held(mut c: Db, mut h: Held, s: Search) -> Asked needs { Io } fails { opencvx.StoreError } {
     if h.dep != s.dep || h.ix != s.ix || (s.what.size() > 0 && !h.vectors.fits(s.what.size())) { h = Held.new(s.dep, s.ix, s.what.size()) }
     if h.upto < s.at && !(h.upto > 0 && catch_up(mut c, mut h, s.what.kind())?) {
         h = Held.new(s.dep, s.ix, s.what.size())
@@ -129,8 +129,8 @@ priv fn ask_held(mut c: Db, mut h: Held, s: Search) -> Asked needs { Io } fails 
             return Asked { found: .None, bytes: 0 }
         }
     }
-    if s.at < h.base { fail blod.StoreError { why: "snapshot ${s.at} is gone", unknown: false } }
-    if s.at > h.upto { fail blod.StoreError { why: "snapshot ${s.at} does not exist yet", unknown: false } }
+    if s.at < h.base { fail opencvx.StoreError { why: "snapshot ${s.at} is gone", unknown: false } }
+    if s.at > h.upto { fail opencvx.StoreError { why: "snapshot ${s.at} does not exist yet", unknown: false } }
     let found = Found { hits: [], near: [] }
     match s.what {
         .Text { q, own, changed } => found.hits = h.text.search(s.at, q, own, changed)
@@ -148,20 +148,20 @@ const BEGIN_LOOK: str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY"
 
 /// Adds what is new. False when it is too much for one look, or when it may be incomplete because the
 /// ends of old versions are deleted already.
-priv fn catch_up(mut c: Db, mut h: Held, kind: blod.search.Kind) -> bool needs { Io } fails { blod.StoreError } {
+priv fn catch_up(mut c: Db, mut h: Held, kind: opencvx.search.Kind) -> bool needs { Io } fails { opencvx.StoreError } {
     let r = query(mut c, SEARCH_AFTER, [int(h.dep), int(h.ix.to_u64()), int(h.upto), bytea([0xffu8; 17]), int(SEARCH_ROWS)])?
-    if r.rows.len() == 0 { fail blod.StoreError { why: "no such deployment", unknown: false } }
+    if r.rows.len() == 0 { fail opencvx.StoreError { why: "no such deployment", unknown: false } }
     let floor = num(r, 0, 1)
     if floor > h.upto { return false }
     let bytes = 0u64
     let n = 0u64
-    let rows: Vec<(u64, blod.search.Id, Option<Vec<u8>>)> = []
+    let rows: Vec<(u64, opencvx.search.Id, Option<Vec<u8>>)> = []
     for i in 0..r.rows.len() {
         if is_null(r, i, 2) { continue }
         let body = search_body(r, i, 4)
         if body is .Some(b) { bytes += b.len() }
         n += 1
-        rows.push((num(r, i, 2), blod.search.Id.of(bytes_of(r, i, 3)), body))
+        rows.push((num(r, i, 2), opencvx.search.Id.of(bytes_of(r, i, 3)), body))
     }
     if n >= SEARCH_ROWS || bytes >= SEARCH_PAGE_BYTES { return false }
     h.base = std.num.max(h.base, floor)
@@ -174,14 +174,14 @@ priv fn catch_up(mut c: Db, mut h: Held, kind: blod.search.Kind) -> bool needs {
 priv fn search_body(r: pg.QueryResult, i: u64, j: u64) -> Option<Vec<u8>> { if is_null(r, i, j) { .None } else { .Some(bytes_of(r, i, j)) } }
 
 /// Fills an empty index. False when it does not fit.
-priv fn load(mut c: Db, mut h: Held, kind: blod.search.Kind) -> bool needs { Io } fails { blod.StoreError } {
+priv fn load(mut c: Db, mut h: Held, kind: opencvx.search.Kind) -> bool needs { Io } fails { opencvx.StoreError } {
     let give_up = std.sys.Clock.now() + READ_PATIENCE_NS
     let tries = 0u64
     loop {
         let r: Result<bool, Trouble> = try load_once(mut c, mut h, kind)
         match move r {
             .Ok(fits) => return fits
-            .Err(t) => if !t.again || std.sys.Clock.now() > give_up { fail blod.StoreError { why: t.why.clone(), unknown: false } }
+            .Err(t) => if !t.again || std.sys.Clock.now() > give_up { fail opencvx.StoreError { why: t.why.clone(), unknown: false } }
         }
         h = Held.new(h.dep, h.ix, h.vectors.dimensions())
         pause(tries)
@@ -189,7 +189,7 @@ priv fn load(mut c: Db, mut h: Held, kind: blod.search.Kind) -> bool needs { Io 
     }
 }
 
-priv fn load_once(mut c: Db, mut h: Held, kind: blod.search.Kind) -> bool needs { Io } fails { Trouble } {
+priv fn load_once(mut c: Db, mut h: Held, kind: opencvx.search.Kind) -> bool needs { Io } fails { Trouble } {
     let ts = 0u64
     let id: Vec<u8> = []
     loop {
@@ -204,7 +204,7 @@ priv fn load_once(mut c: Db, mut h: Held, kind: blod.search.Kind) -> bool needs 
             h.upto = num(r, 0, 0)
             break
         }
-        for i in 0..r.rows.len() { h.add(blod.search.Id.of(bytes_of(r, i, 3)), num(r, i, 2), search_body(r, i, 4), kind) }
+        for i in 0..r.rows.len() { h.add(opencvx.search.Id.of(bytes_of(r, i, 3)), num(r, i, 2), search_body(r, i, 4), kind) }
         ts = num(r, r.rows.len() - 1, 2)
         id = bytes_of(r, r.rows.len() - 1, 3)
         if h.bytes() > SEARCH_BYTES { break }
@@ -214,14 +214,14 @@ priv fn load_once(mut c: Db, mut h: Held, kind: blod.search.Kind) -> bool needs 
 }
 
 /// Searches without keeping the index.
-priv fn stream(mut c: Db, s: Search) -> Found needs { Io } fails { blod.StoreError } {
+priv fn stream(mut c: Db, s: Search) -> Found needs { Io } fails { opencvx.StoreError } {
     let give_up = std.sys.Clock.now() + READ_PATIENCE_NS
     let tries = 0u64
     loop {
         let r: Result<Found, Trouble> = try stream_once(mut c, s)
         match move r {
             .Ok(f) => return f
-            .Err(t) => if !t.again || std.sys.Clock.now() > give_up { fail blod.StoreError { why: t.why.clone(), unknown: false } }
+            .Err(t) => if !t.again || std.sys.Clock.now() > give_up { fail opencvx.StoreError { why: t.why.clone(), unknown: false } }
         }
         pause(tries)
         tries += 1
@@ -231,7 +231,7 @@ priv fn stream(mut c: Db, s: Search) -> Found needs { Io } fails { blod.StoreErr
 priv fn stream_once(mut c: Db, s: Search) -> Found needs { Io } fails { Trouble } {
     let found = Found { hits: [], near: [] }
     // Of a text index only what matches is kept, of a vector index only the best so far.
-    let text = blod.search.TextIndex.new(match s.what { .Text { q, .. } => .Some(q.clone()), .Vector { .. } => .None })
+    let text = opencvx.search.TextIndex.new(match s.what { .Text { q, .. } => .Some(q.clone()), .Vector { .. } => .None })
     let ts = 0u64
     let id: Vec<u8> = []
     loop {
@@ -241,9 +241,9 @@ priv fn stream_once(mut c: Db, s: Search) -> Found needs { Io } fails { Trouble 
         let all = before_commit(mut c, move b)?
         let r = all[all.len() - 1]
         if r.rows.len() == 0 { break }
-        let page = blod.search.VectorIndex.new(s.what.size())
+        let page = opencvx.search.VectorIndex.new(s.what.size())
         for i in 0..r.rows.len() {
-            let one = blod.search.Id.of(bytes_of(r, i, 1))
+            let one = opencvx.search.Id.of(bytes_of(r, i, 1))
             let body = search_body(r, i, 2)
             match s.what {
                 .Text { changed, .. } => if !changed.contains(one) { text.add(one, num(r, i, 0), body) }

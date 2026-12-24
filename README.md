@@ -1,11 +1,11 @@
-# bloody-convex
+# opencvx
 
 > [!WARNING]
 > **This is a test project.** It is an experiment to see how far a rewrite can go, and we are not committed to it. It has never
 > run in production, nobody promises to maintain it, and anything may change or stop. Do not put data in it that you cannot lose.
 
 A rewrite of the [Convex](https://www.convex.dev) backend in [Blood](https://github.com/anomalyco/blood). Apps keep their code, the
-`convex` npm package and the CLI, and only point at another URL. It is not made by Convex or connected to it. In the code it is called `blod`.
+`convex` npm package and the CLI, and only point at another URL. It is not made by Convex or connected to it.
 
 ## Goals
 

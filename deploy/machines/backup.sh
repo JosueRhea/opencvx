@@ -19,7 +19,7 @@ IN
   rm -rf "$to/part" && rsync -a "$from:/srv/backup/base/" "$to/part/" && mv "$to"/part/*Z "$to/base/" && rmdir "$to/part"
   ls -d "$to"/base/*Z | sort -r | tail -n +$((${KEEP:-7} + 1)) | xargs -r rm -rf
   # For the node_exporter of this machine, with --collector.textfile.directory.
-  mkdir -p "$to/metrics" && echo "blod_backup_finished_seconds $(date +%s)" >"$to/metrics/part" && mv "$to/metrics/part" "$to/metrics/backup.prom"
+  mkdir -p "$to/metrics" && echo "opencvx_backup_finished_seconds $(date +%s)" >"$to/metrics/part" && mv "$to/metrics/part" "$to/metrics/backup.prom"
 fi
 failed=0
 for from; do

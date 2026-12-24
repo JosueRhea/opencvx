@@ -1,4 +1,4 @@
-namespace blod.sync
+namespace opencvx.sync
 
 priv fn why_not(text: str) -> str {
     try { let _ = parse_message(text)?; "fine" } catch { Nonsense { why } => why }

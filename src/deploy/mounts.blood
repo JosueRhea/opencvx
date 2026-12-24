@@ -1,15 +1,15 @@
 /// Which component answers an HTTP request: an app mounts the routers of its components under
 /// prefixes, and those may mount others.
-namespace blod.deploy
+namespace opencvx.deploy
 
 /// The component whose `http.js` gets a request for `path`, and the path as its router knows it.
 /// `None` when the deployment has no HTTP actions there. `method` is `GET` for a `HEAD` request.
-pub fn route_http(meta: blod.store.Meta, method: str, path: str) -> Option<(str, str)> {
+pub fn route_http(meta: opencvx.store.Meta, method: str, path: str) -> Option<(str, str)> {
     let component = ""
     let routed = path.clone()
     // Every step goes one component deeper. A push may claim anything, so also when it says otherwise.
     loop {
-        let comp: blod.Val = match meta.raw_component(component) { .Some(c) => c.to_owned(), .None => return .None }
+        let comp: opencvx.Val = match meta.raw_component(component) { .Some(c) => c.to_owned(), .None => return .None }
         let mounts = fields(comp, "mounts")
         let has_routes = at(comp, ["httpRoutes"]) is .List(_)
         if !has_routes && mounts.len() == 0 { return .None }

@@ -10,8 +10,8 @@ import { ours } from "./pg.mjs";
 import { balancer } from "./balancer.mjs";
 
 const here = path.resolve(import.meta.dirname, "..");
-export const BIN = process.env.BLOD_BIN ?? path.join(here, "../bin/blod");
-export const PG = process.env.BLOD_PG ?? ours().url;
+export const BIN = process.env.OPENCVX_BIN ?? path.join(here, "../bin/opencvx");
+export const PG = process.env.OPENCVX_PG ?? ours().url;
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export const until = async (f, ms = 10000, step = 10) => {
   for (const end = Date.now() + ms; ; await sleep(step)) {
@@ -30,12 +30,12 @@ export async function onServer(server, text) {
 let serial = 0;
 /// `deployments` are names; the first is the one that requests without a name go to.
 export async function startCluster({ nodes = 3, workers = 3, deployments = ["main"], server = PG, env = {}, args = [] } = {}) {
-  const database = `blod_cluster_${process.pid}_${serial++}`;
+  const database = `opencvx_cluster_${process.pid}_${serial++}`;
   await onServer(server, `CREATE DATABASE ${database}`);
   const db = `${server}/${database}?sslmode=disable`;
-  const blod = (...a) => execFileSync(BIN, [...a, "--db", db], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+  const opencvx = (...a) => execFileSync(BIN, [...a, "--db", db], { stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
   const keys = {};
-  for (const d of deployments) keys[d] = blod("deployment", "create", d);
+  for (const d of deployments) keys[d] = opencvx("deployment", "create", d);
   const ports = await freePorts(2 * nodes);
   const lb = await balancer(ports.slice(0, nodes)), siteLb = await balancer(ports.slice(nodes));
   const logs = path.join(here, ".out");
@@ -44,7 +44,7 @@ export async function startCluster({ nodes = 3, workers = 3, deployments = ["mai
     const node = {
       port, sitePort: ports[nodes + i], url: `http://127.0.0.1:${port}`, log: path.join(logs, `${database}_${i}.log`), up: false, bin: BIN,
       async start(wait = true) {
-        node.p = track(spawn(node.bin, ["serve", "--db", db, "--port", `${port}`, "--site-port", `${node.sitePort}`, "--url", `http://{}.localhost:${lb.port}`, "--site-url", `http://{}.localhost:${siteLb.port}`, "--deployment", deployments[0], "--workers", `${workers}`, ...args], { env: { ...process.env, BLOD_ALLOW_PRIVATE_FETCH: "1", ...env }, stdio: ["ignore", "pipe", "pipe"] }), node.log);
+        node.p = track(spawn(node.bin, ["serve", "--db", db, "--port", `${port}`, "--site-port", `${node.sitePort}`, "--url", `http://{}.localhost:${lb.port}`, "--site-url", `http://{}.localhost:${siteLb.port}`, "--deployment", deployments[0], "--workers", `${workers}`, ...args], { env: { ...process.env, OPENCVX_ALLOW_PRIVATE_FETCH: "1", ...env }, stdio: ["ignore", "pipe", "pipe"] }), node.log);
         node.up = true;
         if (wait) await waitFor(`${node.url}/version`, 20000, node.p.status);
       },
@@ -70,7 +70,7 @@ export async function startCluster({ nodes = 3, workers = 3, deployments = ["mai
   });
   await Promise.all(all.map((n) => n.start()));
   return {
-    db, database, server, nodes: all, keys, lb, siteLb, blod,
+    db, database, server, nodes: all, keys, lb, siteLb, opencvx,
     url: `http://127.0.0.1:${lb.port}`,
     siteUrl: `http://127.0.0.1:${siteLb.port}`,
     // The address of a deployment, whichever node answers.

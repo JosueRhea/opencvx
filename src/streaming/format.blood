@@ -1,5 +1,5 @@
 /// How documents are written for others.
-namespace blod.streaming
+namespace opencvx.streaming
 
 @derive(Copy, Eq)
 enum Format {
@@ -12,16 +12,16 @@ enum Format {
 }
 
 /// The format of that name, or the usual one without a name.
-priv fn format_named(name: Option<str>) -> Format fails { blod.ApiError } {
+priv fn format_named(name: Option<str>) -> Format fails { opencvx.ApiError } {
     match name ?? "json" {
         "json" | "convex_clean_json" => .Clean
         "convex_json" | "convex_encoded_json" => .Encoded
         "export_json" => .Exported
-        other => fail blod.http.bad("BadFormat", "format param must be one of [`json`]. Got $other")
+        other => fail opencvx.http.bad("BadFormat", "format param must be one of [`json`]. Got $other")
     }
 }
 
-priv fn push_value(mut out: std.bytes.Bytes, v: blod.Val, f: Format) {
+priv fn push_value(mut out: std.bytes.Bytes, v: opencvx.Val, f: Format) {
     match v {
         .List(items) => {
             out.push_byte('[')
@@ -47,7 +47,7 @@ priv fn push_value(mut out: std.bytes.Bytes, v: blod.Val, f: Format) {
         }
         .Num(n) => {
             let finite = n - n == 0.0
-            if finite && !(f == Format.Encoded && n == 0.0 && n.to_bits() != 0) { out.push_str(blod.http.number_text(n)) }
+            if finite && !(f == Format.Encoded && n == 0.0 && n.to_bits() != 0) { out.push_str(opencvx.http.number_text(n)) }
             else if f == Format.Clean { out.push_str(if n.is_nan() { "\"NaN\"" } else if n > 0.0 { "\"Infinity\"" } else { "\"-Infinity\"" }) }
             else { v.push_json(mut out) }
         }
@@ -63,7 +63,7 @@ priv fn push_name(mut out: std.bytes.Bytes, name: str) {
 }
 
 /// The wanted fields of a document, one after another. True if there were any.
-priv fn push_fields(mut out: std.bytes.Bytes, doc: blod.Val, columns: Columns, f: Format) -> bool {
+priv fn push_fields(mut out: std.bytes.Bytes, doc: opencvx.Val, columns: Columns, f: Format) -> bool {
     let .Obj(fields) = doc else { return false }
     let any = false
     for x in fields {

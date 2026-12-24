@@ -1,7 +1,7 @@
-namespace blod.streaming
+namespace opencvx.streaming
 
 priv fn named(name: str) -> str { try { table_named(name)? } catch { e => "${e.status}" } }
-priv fn renamed_text(text: str) -> str { try { renamed(plain_numbers(blod.http.parse_json(text)?))?.json() } catch { blod.ApiError { status, .. } => "$status", blod.BadValue { why } => why } }
+priv fn renamed_text(text: str) -> str { try { renamed(plain_numbers(opencvx.http.parse_json(text)?))?.json() } catch { opencvx.ApiError { status, .. } => "$status", opencvx.BadValue { why } => why } }
 
 test "names from elsewhere become ours" {
     assert named("users") == "users"
@@ -53,12 +53,12 @@ priv fn add_row(mut b: std.bytes.Bytes, mut all: Vec<Operation>, word: str, k: u
 }
 
 /// How many rows are marked as deleted, or are not.
-priv fn rows_with(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, deleted: bool) -> u64 needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn rows_with(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, deleted: bool) -> u64 needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let n = 0u64
-    let after: Option<blod.Val> = .None
+    let after: Option<opencvx.Val> = .None
     loop {
-        let s = blod.files.Step.begin(mut k, mut c, dep, "")?
-        let rows = try { s.tx.matching(s.meta, mut c, "t", "$SYNCED_INDEX$HIDDEN", [("fivetran.deleted", .Bool(deleted))], .None, after, false, 1000)? } catch { blod.UdfError { message, .. } => fail refusal(message), _ => ? }
+        let s = opencvx.files.Step.begin(mut k, mut c, dep, "")?
+        let rows = try { s.tx.matching(s.meta, mut c, "t", "$SYNCED_INDEX$HIDDEN", [("fivetran.deleted", .Bool(deleted))], .None, after, false, 1000)? } catch { opencvx.UdfError { message, .. } => fail refusal(message), _ => ? }
         // Only the second value of each row may be there.
         for x in rows { if part(x, "v") == .Num(2.0) { n += 1 } }
         after = .Some(rows.try_pop() ?? return n)
@@ -66,8 +66,8 @@ priv fn rows_with(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, delet
 }
 
 /// Rows as Fivetran sends them, more than one transaction can take.
-priv fn check_imports(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std.test.Asserts } fails { blod.StoreError, blod.ApiError } {
-    let k = blod.exec.Caches.new()
+priv fn check_imports(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.Env, std.test.Asserts } fails { opencvx.StoreError, opencvx.ApiError } {
+    let k = opencvx.exec.Caches.new()
     empty_tables(mut k, mut c, dep, ["t"])?
     add_indexes(mut k, mut c, dep, [
         Wanted { table: "t", index: FIVETRAN_INDEX, fields: ["fivetran.deleted", "k", "_creationTime"] }
@@ -93,15 +93,15 @@ priv fn check_imports(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std
 }
 
 test "imports larger than one transaction" {
-    provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Imports)? }
+    provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Imports)? }
 }
 
 /// Tables by the thousand in one request, and no more than a deployment may have.
-priv fn check_many_tables(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std.test.Asserts } fails { blod.StoreError, blod.ApiError } {
-    let k = blod.exec.Caches.new()
+priv fn check_many_tables(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.Env, std.test.Asserts } fails { opencvx.StoreError, opencvx.ApiError } {
+    let k = opencvx.exec.Caches.new()
     let names: Vec<str> = []
     let wanted: Vec<Wanted> = []
-    for i in 0..blod.store.MAX_TABLES {
+    for i in 0..opencvx.store.MAX_TABLES {
         names.push("t$i")
         wanted.push(Wanted { table: "u$i", index: AIRBYTE_INDEX, fields: ["id", "_creationTime"] })
     }
@@ -109,16 +109,16 @@ priv fn check_many_tables(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env,
     empty_tables(mut k, mut c, dep, names)?
     empty_tables(mut k, mut c, dep, names)?
     assert std.sys.Clock.now() - from < 30_000_000_000
-    let meta = blod.deploy.snapshot(mut k, mut c, dep)?.1
-    assert meta.user_tables() == blod.store.MAX_TABLES
+    let meta = opencvx.deploy.snapshot(mut k, mut c, dep)?.1
+    assert meta.user_tables() == opencvx.store.MAX_TABLES
     let refused = 0u64
-    try { empty_tables(mut k, mut c, dep, ["t1", "one"])? } catch { blod.ApiError { code, .. } => { assert code == "TooManyTables"; refused += 1 }, _ => ? }
-    try { add_indexes(mut k, mut c, dep, wanted)? } catch { blod.ApiError { code, .. } => { assert code == "TooManyTables"; refused += 1 }, _ => ? }
+    try { empty_tables(mut k, mut c, dep, ["t1", "one"])? } catch { opencvx.ApiError { code, .. } => { assert code == "TooManyTables"; refused += 1 }, _ => ? }
+    try { add_indexes(mut k, mut c, dep, wanted)? } catch { opencvx.ApiError { code, .. } => { assert code == "TooManyTables"; refused += 1 }, _ => ? }
     assert refused == 2
 }
 
 test "a request cannot make more tables than a deployment may have" {
-    provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Tables)? }
+    provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Tables)? }
 }
 
 /// The error for the body of a request to Airbyte's or Fivetran's route.

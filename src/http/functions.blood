@@ -1,5 +1,5 @@
 /// The public function API: `/api/query` and its relatives.
-namespace blod.http
+namespace opencvx.http
 
 /// One request keeps one thread, which all deployments share.
 const BATCH_NS: u64 = 30_000_000_000
@@ -18,7 +18,7 @@ enum Format {
 priv fn Format.number(f: Format) -> u64 { match f { .Clean => 0, .Encoded => 1, .Export => 2 } }
 
 /// `otherwise` is for requests that name none.
-priv fn format_of(name: Option<str>, otherwise: Format) -> Format fails { blod.ApiError } {
+priv fn format_of(name: Option<str>, otherwise: Format) -> Format fails { opencvx.ApiError } {
     let .Some(n) = name else { return otherwise }
     match n {
         "json" | "convex_clean_json" => .Clean
@@ -30,7 +30,7 @@ priv fn format_of(name: Option<str>, otherwise: Format) -> Format fails { blod.A
 
 priv fn default_format(cl: Client) -> Format { if cl.takes_plain_json() { .Clean } else { .Encoded } }
 
-priv fn push_value(mut out: std.bytes.Bytes, v: blod.Val, f: Format) {
+priv fn push_value(mut out: std.bytes.Bytes, v: opencvx.Val, f: Format) {
     match v {
         .Num(x) => {
             let finite = x - x == 0.0
@@ -71,7 +71,7 @@ priv fn push_value(mut out: std.bytes.Bytes, v: blod.Val, f: Format) {
 }
 
 /// `{status, value | errorMessage, errorData, logLines}`.
-priv fn push_outcome(mut out: std.bytes.Bytes, o: blod.Outcome, f: Format) {
+priv fn push_outcome(mut out: std.bytes.Bytes, o: opencvx.Outcome, f: Format) {
     match o.result {
         .Ok(v) => {
             out.push_str("{\"status\":\"success\",\"value\":")
@@ -88,24 +88,24 @@ priv fn push_outcome(mut out: std.bytes.Bytes, o: blod.Outcome, f: Format) {
     }
     if o.logs.len() > 0 {
         out.push_str(",\"logLines\":")
-        out.push_str(blod.sync.quote_all(o.logs))
+        out.push_str(opencvx.sync.quote_all(o.logs))
     }
     out.push_byte('}')
 }
 
-fn outcome_text(o: blod.Outcome, f: Format) -> str {
+fn outcome_text(o: opencvx.Outcome, f: Format) -> str {
     let out = std.bytes.Bytes.new()
     push_outcome(mut out, o, f)
     out.into_str_lossy()
 }
 
-priv fn outcome_answer(o: blod.Outcome, f: Format) -> Answer { json_text(outcome_text(o, f)) }
+priv fn outcome_answer(o: opencvx.Outcome, f: Format) -> Answer { json_text(outcome_text(o, f)) }
 
 priv fn new_request_id() -> str needs { std.sys.Random } { std.enc.hex_str(std.sys.Random.bytes(8) ?? [0u8, 0, 0, 0, 0, 0, 0, 0]) }
 
 /// A failure before any function ran, told as if one had failed.
-priv fn refused(request_id: str, why: str) -> blod.Outcome {
-    blod.Outcome { result: .Err(blod.UdfError { message: "[Request ID: $request_id] Server Error\n$why\n", data: .None }), logs: [], ts: 0, reads: [], journal: .None }
+priv fn refused(request_id: str, why: str) -> opencvx.Outcome {
+    opencvx.Outcome { result: .Err(opencvx.UdfError { message: "[Request ID: $request_id] Server Error\n$why\n", data: .None }), logs: [], ts: 0, reads: [], journal: .None }
 }
 
 /// What a client asked to run. `args` is still JSON.
@@ -113,40 +113,40 @@ struct Wish {
     path: str
     args: str
     component: str
-    kind: blod.UdfKind
+    kind: opencvx.UdfKind
     internal: bool
-    from: blod.Origin
+    from: opencvx.Origin
 }
 
-priv fn run(mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, caller: blod.Caller, w: Wish, at: Option<u64>) -> blod.Outcome needs { blod.exec.Env } fails { blod.StoreError } {
-    match wished(mut k, mut c, d, caller, w)? { .Ok(call) => blod.exec.run(mut k, mut c, call, at)?, .Err(o) => o }
+priv fn run(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, d: opencvx.store.Deployment, caller: opencvx.Caller, w: Wish, at: Option<u64>) -> opencvx.Outcome needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    match wished(mut k, mut c, d, caller, w)? { .Ok(call) => opencvx.exec.run(mut k, mut c, call, at)?, .Err(o) => o }
 }
 
 /// The call that `w` describes, or why there is none.
-priv fn wished(mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, caller: blod.Caller, w: Wish) -> Result<blod.Call, blod.Outcome> needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn wished(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, d: opencvx.store.Deployment, caller: opencvx.Caller, w: Wish) -> Result<opencvx.Call, opencvx.Outcome> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let request_id = new_request_id()
-    let args = try { read_args(w.args)? } catch { blod.BadValue { why } => {
+    let args = try { read_args(w.args)? } catch { opencvx.BadValue { why } => {
         // The function comes first: if there is none, its arguments do not matter.
-        let meta = blod.exec.current_meta(mut c, d.id)?
+        let meta = opencvx.exec.current_meta(mut c, d.id)?
         if kind_of(meta, w.component, w.path, w.internal) is .None { return .Err(refused(request_id, missing(w.path, w.component, w.internal))) }
-        let (module, name) = blod.exec.split_path(w.path)
+        let (module, name) = opencvx.exec.split_path(w.path)
         return .Err(refused(request_id, "Invalid arguments for $module${if name == "default" { "" } else { ":$name" }}: $why"))
     } }
-    .Ok(blod.Call { dep: d.id, component: w.component.clone(), path: w.path.clone(), kind: w.kind, args, caller: caller.clone(), request_id, allow_internal: w.internal, journal: .None, from: w.from.clone() })
+    .Ok(opencvx.Call { dep: d.id, component: w.component.clone(), path: w.path.clone(), kind: w.kind, args, caller: caller.clone(), request_id, allow_internal: w.internal, journal: .None, from: w.from.clone() })
 }
 
 priv fn wish_fields() -> Vec<Slot> { [need("path", .Text), need("args", .Any), may("format", .Text)] }
 
 /// The claim of a request, the deployment it is for, and what that deployment makes of the claim.
 /// Bodies are read in between, because the reference complains about them first.
-priv fn visitor(mut f: Finder, hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request, t: Token) -> (blod.store.Deployment, blod.Caller) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn visitor(mut f: Finder, hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, r: opencvx.net.Request, t: Token) -> (opencvx.store.Deployment, opencvx.Caller) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let d = f.find(hub, mut c, r, t.key())?
     let who = caller_of(hub, mut k, mut c, d, r, t)?
     (d, who)
 }
 
 /// `POST /api/query`, `/api/mutation`, `/api/action`, and `/api/query_at_ts` when `timed`.
-priv fn call_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, cl: Client, kind: blod.UdfKind, timed: bool, done: Option<blod.Outcome>) -> Option<Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn call_function(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: Finder, r: opencvx.net.Request, cl: Client, kind: opencvx.UdfKind, timed: bool, done: Option<opencvx.Outcome>) -> Option<Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let t = token_of(r)?
     let fields: Vec<Slot> = if timed { [need("path", .Text), need("args", .Any), need("ts", .Text), may("format", .Text)] } else { wish_fields() }
     let got = read_body(r, if timed { "UdfPostWithTsRequest" } else { "UdfPostRequest" }, fields)?
@@ -159,13 +159,13 @@ priv fn call_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
     let format = format_of(opt_text_at(got, fields.len() - 1), default_format(cl))?
     if kind is .Action && path.starts_with("_system/") {
         if internal { fail internal_error("there are no system actions, so none is called $path") }
-        fail blod.ApiError { status: 403, code: "SystemIdentityRequired", message: "You don't have permission to perform this operation." }
+        fail opencvx.ApiError { status: 403, code: "SystemIdentityRequired", message: "You don't have permission to perform this operation." }
     }
     let w = Wish { path: path.clone(), args: text_at(got, 1), component: "", kind, internal, from: origin_of(r) }
     if kind is .Action {
         match wished(mut k, mut c, d, who, w)? {
             .Ok(call) => {
-                blod.exec.act(hub, mut k, mut c, call, .Http(r.clone()))?
+                opencvx.exec.act(hub, mut k, mut c, call, .Http(r.clone()))?
                 return .None
             }
             .Err(o) => return .Some(outcome_answer(o, format))
@@ -175,11 +175,11 @@ priv fn call_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
     if kind is .Query && !timed && !path.starts_with("_system/") {
         match wished(mut k, mut c, d, who, w)? {
             .Ok(call) => {
-                match blod.sync.query(hub, mut k, mut c, call, r.at, format.number())? {
+                match opencvx.sync.query(hub, mut k, mut c, call, r.at, format.number())? {
                     .Written(text) => return .Some(json_text(text))
                     .Fresh { outcome, kept } => {
                         let text = outcome_text(outcome, format)
-                        if kept is .Some(x) { blod.sync.keep(hub, x, format.number(), text) }
+                        if kept is .Some(x) { opencvx.sync.keep(hub, x, format.number(), text) }
                         return .Some(json_text(text))
                     }
                 }
@@ -194,11 +194,11 @@ priv fn call_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
 }
 
 /// The timestamp a client chose, if it can be read at.
-priv fn readable_ts(mut c: blod.store.Db, d: blod.store.Deployment, text: str) -> u64 needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn readable_ts(mut c: opencvx.store.Db, d: opencvx.store.Deployment, text: str) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     let raw = std.enc.base64_decode_vec(text, .Standard) ?? fail internal()
     if raw.len() != 8 { fail internal() }
     let ts = std.bytes.load_u64_le(raw, 0)
-    let (last, _) = blod.store.latest(mut c, d.id)?
+    let (last, _) = opencvx.store.latest(mut c, d.id)?
     // What is newer than the newest commit may still change.
     if ts > last { fail internal() }
     still_readable(mut c, d, ts)?
@@ -206,20 +206,20 @@ priv fn readable_ts(mut c: blod.store.Db, d: blod.store.Deployment, text: str) -
 }
 
 /// Fails if `ts` is so long ago that versions of then have been deleted.
-priv fn still_readable(mut c: blod.store.Db, d: blod.store.Deployment, ts: u64) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
-    if ts == 0 || ts < blod.store.floor(mut c, d.id)? { fail blod.ApiError { status: 503, code: "InternalServerError", message: internal().message } }
+priv fn still_readable(mut c: opencvx.store.Db, d: opencvx.store.Deployment, ts: u64) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    if ts == 0 || ts < opencvx.store.floor(mut c, d.id)? { fail opencvx.ApiError { status: 503, code: "InternalServerError", message: internal().message } }
 }
 
 /// `POST /api/query_ts`: a timestamp for `/api/query_at_ts`.
-priv fn query_ts(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> Answer needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn query_ts(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: Finder, r: opencvx.net.Request) -> Answer needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     let d = f.find(hub, mut c, r, .None)?
     let raw = std.bytes.Bytes.new()
-    raw.push_u64_le(blod.store.latest(mut c, d.id)?.0)
+    raw.push_u64_le(opencvx.store.latest(mut c, d.id)?.0)
     json_text("{\"ts\":\"${std.enc.base64_str(raw, .Standard)}\"}")
 }
 
 /// `POST /api/query_batch`: several queries of one snapshot.
-priv fn query_batch(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, cl: Client) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn query_batch(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: Finder, r: opencvx.net.Request, cl: Client) -> Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let t = token_of(r)?
     let got = read_body(r, "QueryBatchArgs", [need("queries", .Each { name: "UdfPostRequest", fields: wish_fields() })])?
     let (d, who) = visitor(mut f, hub, mut k, mut c, r, t)?
@@ -230,7 +230,7 @@ priv fn query_batch(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
         paths.push(check_path(text_at(q, 0))?)
         formats.push(format_of(opt_text_at(q, 2), default_format(cl))?)
     }
-    let (at, _) = blod.store.latest(mut c, d.id)?
+    let (at, _) = opencvx.store.latest(mut c, d.id)?
     let out = std.bytes.Bytes.new()
     out.push_str("{\"results\":[")
     let give_up = std.sys.Clock.now() + BATCH_NS
@@ -253,17 +253,17 @@ priv fn missing(path: str, component: str, any: bool) -> str {
 }
 
 /// The kind of a function, for callers that do not have to know it. Private ones only for `internal`.
-priv fn kind_of(meta: blod.store.Meta, component: str, path: str, internal: bool) -> Option<blod.UdfKind> {
+priv fn kind_of(meta: opencvx.store.Meta, component: str, path: str, internal: bool) -> Option<opencvx.UdfKind> {
     let fs = (meta.raw_component(component) ?? return .None).field("functions") ?? return .None
-    let (module, name) = blod.exec.split_path(path)
+    let (module, name) = opencvx.exec.split_path(path)
     let found = fs.field("$module:$name") ?? return .None
-    if !internal && !blod.store.flag_of(found, "public") { return .None }
-    match blod.store.text_of(found, "kind") { "Query" => .Some(.Query), "Mutation" => .Some(.Mutation), "Action" => .Some(.Action), _ => .None }
+    if !internal && !opencvx.store.flag_of(found, "public") { return .None }
+    match opencvx.store.text_of(found, "kind") { "Query" => .Some(.Query), "Mutation" => .Some(.Mutation), "Action" => .Some(.Action), _ => .None }
 }
 
 /// Runs a function of any kind. `None` if it is an action, which answers `r` when it is done.
-priv fn call_any(hub: blod.Hub, r: blod.net.Request, mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, who: blod.Caller, path: str, args: str, component: str, internal: bool) -> Option<blod.Outcome> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let (_, m) = blod.store.meta_now(mut c, d.id)?
+priv fn call_any(hub: opencvx.Hub, r: opencvx.net.Request, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, d: opencvx.store.Deployment, who: opencvx.Caller, path: str, args: str, component: str, internal: bool) -> Option<opencvx.Outcome> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let (_, m) = opencvx.store.meta_now(mut c, d.id)?
     // The root exists even before the first push.
     let (exists, kind) = m.with({ meta => (component == "" || meta.raw_component(component) is .Some(_), kind_of(meta, component, path, internal)) })
     std.sync.Shared.release(move m)
@@ -273,8 +273,8 @@ priv fn call_any(hub: blod.Hub, r: blod.net.Request, mut k: blod.exec.Caches, mu
     }
     match wished(mut k, mut c, d, who, Wish { path: path.clone(), args: args.clone(), component: component.clone(), kind, internal, from: origin_of(r) })? {
         .Ok(call) => {
-            if !(kind is .Action) { return .Some(blod.exec.run(mut k, mut c, call, .None)?) }
-            blod.exec.act(hub, mut k, mut c, call, .Http(r.clone()))?
+            if !(kind is .Action) { return .Some(opencvx.exec.run(mut k, mut c, call, .None)?) }
+            opencvx.exec.act(hub, mut k, mut c, call, .Http(r.clone()))?
             .None
         }
         .Err(o) => .Some(o)
@@ -282,13 +282,13 @@ priv fn call_any(hub: blod.Hub, r: blod.net.Request, mut k: blod.exec.Caches, mu
 }
 
 /// Tells the operator what the client must not know.
-priv fn internal_error(why: str) -> blod.ApiError needs { std.sys.Stdio } {
+priv fn internal_error(why: str) -> opencvx.ApiError needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("http: $why")
     internal()
 }
 
 /// `POST /api/function`: any function, also in components, for administrators.
-priv fn call_as_admin(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, cl: Client, done: Option<blod.Outcome>) -> Option<Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn call_as_admin(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: Finder, r: opencvx.net.Request, cl: Client, done: Option<opencvx.Outcome>) -> Option<Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let t = token_of(r)?
     let got = read_body(r, "UdfPostRequestWithComponent", [may("componentPath", .Text), need("path", .Text), need("args", .Any), may("format", .Text)])?
     if done is .Some(o) { return .Some(outcome_answer(o, format_of(opt_text_at(got, 3), default_format(cl))?)) }
@@ -302,7 +302,7 @@ priv fn call_as_admin(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
 }
 
 /// `POST /api/run/MODULE/FUNCTION`
-priv fn call_by_path(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, done: Option<blod.Outcome>) -> Option<Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn call_by_path(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: Finder, r: opencvx.net.Request, done: Option<opencvx.Outcome>) -> Option<Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let raw = std.enc.percent_decode_bytes(std.bytes.of_str(r.path()["/api/run/".len()..].clone())) ?? std.bytes.of_str(r.path()["/api/run/".len()..].clone())
     let id = std.bytes.to_str(raw) ?? fail bad("BadPathArgs", "Invalid UTF-8 in `functionIdentifier`")
     let t = token_of(r)?
@@ -318,7 +318,7 @@ priv fn call_by_path(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.D
 
 /// `GET /api/query`. The reference takes no value for `args` that anybody could send, so this
 /// never runs anything there either.
-priv fn query_by_get(r: blod.net.Request) -> Answer fails { blod.ApiError } {
+priv fn query_by_get(r: opencvx.net.Request) -> Answer fails { opencvx.ApiError } {
     let _ = token_of(r)?
     let path = false
     for p in r.query().split("&") {
@@ -332,7 +332,7 @@ priv fn query_by_get(r: blod.net.Request) -> Answer fails { blod.ApiError } {
     fail unreadable_query("missing field `${if path { "args" } else { "path" }}`")
 }
 
-priv fn unreadable_query(why: str) -> blod.ApiError { bad("BadQueryArgs", "Failed to deserialize query string: $why") }
+priv fn unreadable_query(why: str) -> opencvx.ApiError { bad("BadQueryArgs", "Failed to deserialize query string: $why") }
 
 priv fn form_text(s: str) -> str {
     let out = ""
@@ -341,7 +341,7 @@ priv fn form_text(s: str) -> str {
 }
 
 /// The values of query parameters. One given twice is an error.
-pub fn parameters(query: str, names: [str]) -> Vec<Option<str>> fails { blod.ApiError } {
+pub fn parameters(query: str, names: [str]) -> Vec<Option<str>> fails { opencvx.ApiError } {
     let out: Vec<Option<str>> = []
     for _ in 0..names.len() { out.push(.None) }
     for p in query.split("&") {
@@ -358,9 +358,9 @@ pub fn parameters(query: str, names: [str]) -> Vec<Option<str>> fails { blod.Api
 }
 
 /// `GET /api/shapes2`: the tables of a component, and what their documents look like.
-priv fn shapes(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn shapes(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: Finder, r: opencvx.net.Request) -> Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let d = f.find(hub, mut c, r, token_of(r)?.key())?
     check_admin(mut c, d, r)?
     let component = (parameters(r.query(), ["component"])?.get_cloned(0) ?? .None) ?? ""
-    json(blod.deploy.shapes(mut k, mut c, d.id, component)?)
+    json(opencvx.deploy.shapes(mut k, mut c, d.id, component)?)
 }

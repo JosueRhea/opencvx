@@ -1,4 +1,4 @@
-namespace blod.files
+namespace opencvx.files
 
 /// A file that was uploaded in parts, each of which is a content. Nobody ever joins them.
 pub struct Source {
@@ -19,7 +19,7 @@ fn Source.add(mut s: Source, key: str, size: u64) {
 }
 
 /// Up to `n` bytes from `from` on, and at least one unless `from` is the end.
-fn Source.read(s: Source, mut c: blod.store.Db, from: u64, n: u64) -> Vec<u8> needs { blod.exec.Env } fails { blod.StoreError } {
+fn Source.read(s: Source, mut c: opencvx.store.Db, from: u64, n: u64) -> Vec<u8> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     if from >= s.size || n == 0 { return [] }
     // The last part that begins at or before `from`.
     let lo = 0u64
@@ -33,7 +33,7 @@ fn Source.read(s: Source, mut c: blod.store.Db, from: u64, n: u64) -> Vec<u8> ne
 }
 
 /// Exactly the bytes `from .. from + n`.
-fn Source.exact(s: Source, mut c: blod.store.Db, from: u64, n: u64) -> Vec<u8> needs { blod.exec.Env } fails { blod.StoreError } {
+fn Source.exact(s: Source, mut c: opencvx.store.Db, from: u64, n: u64) -> Vec<u8> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let out = std.bytes.Bytes.new()
     while out.len() < n {
         let some = s.read(mut c, from + out.len(), n - out.len())?

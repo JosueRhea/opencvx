@@ -62,20 +62,20 @@ if (!isMainThread) {
     parentPort.close();
   });
 } else {
-  const { startBlod } = await import("./blod.mjs");
+  const { startOpencvx } = await import("./opencvx.mjs");
   const { freePorts } = await import("./proxy.mjs");
   const { ROOT } = await import("./targets.mjs");
   const opt = (n, d) => (process.argv.includes(`--${n}`) ? process.argv[process.argv.indexOf(`--${n}`) + 1] : d);
   const sessions = +opt("sessions", 2000), rate = +opt("rate", 50), seconds = +opt("seconds", 10), writing = +opt("writers", 10);
   const [port, sitePort] = await freePorts(2);
-  const target = await startBlod({ port, sitePort, log: `sync-load-${process.pid}` });
+  const target = await startOpencvx({ port, sitePort, log: `sync-load-${process.pid}` });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sync-load-"));
   const ps = (args) => execFileSync("ps", args).toString().trim().split("\n");
   const seconds_of = (t) => t.split(/[:-]/).reduce((a, x) => a * 60 + +x, 0);
   const pid = ps(["-axo", "pid=,command="]).find((l) => l.includes(`serve --db`) && l.includes(`--port ${port} `)).trim().split(" ")[0];
   const usage = () => {
     const [rss, cpu] = ps(["-o", "rss=,cputime=", "-p", pid])[0].trim().split(/\s+/);
-    const db = ps(["-axo", "cputime=,command="]).filter((l) => l.includes(`blod_conf_${process.pid}_${port}`) && l.includes("postgres: ")).reduce((a, l) => a + seconds_of(l.trim().split(/\s+/)[0]), 0);
+    const db = ps(["-axo", "cputime=,command="]).filter((l) => l.includes(`opencvx_conf_${process.pid}_${port}`) && l.includes("postgres: ")).reduce((a, l) => a + seconds_of(l.trim().split(/\s+/)[0]), 0);
     return { mb: Math.round(rss / 1024), cpu: seconds_of(cpu), db };
   };
   try {
@@ -118,7 +118,7 @@ if (!isMainThread) {
       const own = Float64Array.from(commits.map((c) => c[2])).sort();
       const sum = (k) => parts.reduce((a, p) => a + p[k], 0);
       console.log(`${kind === "one" ? "one document   " : "own documents  "} joined in ${(joined / 1000).toFixed(1)} s; commit to client p50 ${at(late, 0.5)} ms, p99 ${at(late, 0.99)} ms, max ${at(late, 1)} ms; mutation round trip p50 ${at(own, 0.5)} ms, p99 ${at(own, 0.99)} ms`);
-      console.log(`                 ${Math.round(sum("messages") / took)} transitions/s; blod ${(((after.cpu - before.cpu) / took) * 100).toFixed(0)}% CPU, ${after.mb} MB; Postgres ${(((after.db - before.db) / took) * 100).toFixed(0)}% CPU; ${commits.length} commits, ${failed} failed, ${sum("missed")} never seen, ${sum("closed")} connections lost`);
+      console.log(`                 ${Math.round(sum("messages") / took)} transitions/s; opencvx ${(((after.cpu - before.cpu) / took) * 100).toFixed(0)}% CPU, ${after.mb} MB; Postgres ${(((after.db - before.db) / took) * 100).toFixed(0)}% CPU; ${commits.length} commits, ${failed} failed, ${sum("missed")} never seen, ${sum("closed")} connections lost`);
       await sleep(500);
     }
   } finally {

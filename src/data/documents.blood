@@ -1,5 +1,5 @@
 /// `ctx.db`: the calls a query or mutation makes about documents.
-namespace blod.data
+namespace opencvx.data
 
 const MAX_DOC_NESTING: u64 = 16
 const MAX_DOC_BYTES: u64 = 1_048_576
@@ -8,7 +8,7 @@ const ONLY_SYSTEM: str = "System tables can only be accessed with db.system."
 
 /// Answers one `Convex.asyncSyscall` with JSON, or `None` if `op` is not ours. `args` is the text
 /// that JavaScript gave.
-pub fn call(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, op: str, args: str) -> Option<str> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+pub fn call(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, op: str, args: str) -> Option<str> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     match op {
         "1.0/get" => .Some(get(mut tx, meta, mut c, args)?)
         "1.0/insert" => .Some(insert(mut tx, meta, args)?)
@@ -24,10 +24,10 @@ pub fn call(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, op: str, ar
 }
 
 /// The document that an ID argument names, and its table if that is still there.
-priv fn locate(tx: Tx, meta: blod.store.Meta, a: Args, system: bool) -> (blod.DocId, Option<TableRef>) fails { blod.UdfError } {
+priv fn locate(tx: Tx, meta: opencvx.store.Meta, a: Args, system: bool) -> (opencvx.DocId, Option<TableRef>) fails { opencvx.UdfError } {
     let text = a.text("id")?
     let table = a.opt_text("table")?
-    let id = try { decode_id(text)? } catch { blod.BadValue { why } => fail a.bad("id", why) }
+    let id = try { decode_id(text)? } catch { opencvx.BadValue { why } => fail a.bad("id", why) }
     let .Some(r) = tx.table_numbered(meta, id.table) else { return (id, .None) }
     let name = at_ref(tx, meta, r).name
     if table is .Some(t) && t != name { fail a.bad("id", "expected to be an Id<\"$t\">, got Id<\"$name\"> instead.") }
@@ -38,9 +38,9 @@ priv fn locate(tx: Tx, meta: blod.store.Meta, a: Args, system: bool) -> (blod.Do
     (id, .Some(r))
 }
 
-priv fn get(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, args: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn get(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, args: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let a = Args.new("db.get", args)?
-    let system = blod.store.flag_of(a.raw, "isSystem")
+    let system = opencvx.store.flag_of(a.raw, "isSystem")
     if system { a.name = "db.system.get" }
     let (id, table) = locate(tx, meta, a, system)?
     a.check_version()?
@@ -48,7 +48,7 @@ priv fn get(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, args: str) 
     match tx.get(meta, mut c, r, id)? { .Some(d) => d.json(), .None => "null" }
 }
 
-priv fn insert(mut tx: Tx, meta: blod.store.Meta, args: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn insert(mut tx: Tx, meta: opencvx.store.Meta, args: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let a = Args.new("db.insert", args)?
     let name = a.text("table")?
     let (doc, _) = a.object("value", false)?
@@ -57,7 +57,7 @@ priv fn insert(mut tx: Tx, meta: blod.store.Meta, args: str) -> str needs { blod
 }
 
 /// Inserts a document as `db.insert` does. The table is created when it is not there.
-pub fn Tx.insert(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: blod.Val) -> blod.DocId needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+pub fn Tx.insert(mut tx: Tx, meta: opencvx.store.Meta, name: str, move doc: opencvx.Val) -> opencvx.DocId needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     if identifier_error(name) is .Some(why) { fail refuse("Invalid argument `table` for `db.insert`: $why") }
     if name.starts_with("_") { fail refuse(ONLY_SYSTEM) }
     let r = tx.table_for_insert(meta, name)?
@@ -73,14 +73,14 @@ pub fn Tx.insert(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: blod.Va
 
 /// Inserts a document into a system table, which has no schema and no limits on who sees it. The
 /// packages that own `_storage`, `_scheduled_functions` and their private tables use it.
-pub fn Tx.insert_system(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: blod.Val) -> blod.DocId needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+pub fn Tx.insert_system(mut tx: Tx, meta: opencvx.store.Meta, name: str, move doc: opencvx.Val) -> opencvx.DocId needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     tx.insert_beside(meta, name, new_id(0)?.raw, doc)?
 }
 
 /// The same with the ID's random part given, so that documents of two tables can belong together.
-pub fn Tx.insert_beside(mut tx: Tx, meta: blod.store.Meta, name: str, raw: [u8; 16], move doc: blod.Val) -> blod.DocId needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+pub fn Tx.insert_beside(mut tx: Tx, meta: opencvx.store.Meta, name: str, raw: [u8; 16], move doc: opencvx.Val) -> opencvx.DocId needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let r = tx.table_for_insert(meta, name)?
-    let id = blod.DocId { table: at_ref(tx, meta, r).number, raw }
+    let id = opencvx.DocId { table: at_ref(tx, meta, r).number, raw }
     let time = tx.next_creation
     tx.next_creation = std.f64.from_bits(time.to_bits() + 1)
     tx.put(meta, r, id, .None, .Some(labelled(doc, id, time)))?
@@ -88,7 +88,7 @@ pub fn Tx.insert_beside(mut tx: Tx, meta: blod.store.Meta, name: str, raw: [u8; 
 }
 
 /// A document of the server's own with its system fields.
-priv fn labelled(move doc: blod.Val, id: blod.DocId, time: f64) -> blod.Val {
+priv fn labelled(move doc: opencvx.Val, id: opencvx.DocId, time: f64) -> opencvx.Val {
     let out = doc
     out.set("_id", .Some(.Str(id.encode())))
     out.set("_creationTime", .Some(.Num(time)))
@@ -97,12 +97,12 @@ priv fn labelled(move doc: blod.Val, id: blod.DocId, time: f64) -> blod.Val {
 
 /// Inserts a document that an import brought, with its own ID and creation time if it has them. The
 /// caller knows that no document has this ID yet.
-pub fn Tx.import(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: blod.Val) -> blod.DocId needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let r = tx.table(meta, name) ?? fail blod.StoreError { why: "a table that is being imported is gone", unknown: false }
+pub fn Tx.import(mut tx: Tx, meta: opencvx.store.Meta, name: str, move doc: opencvx.Val) -> opencvx.DocId needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let r = tx.table(meta, name) ?? fail opencvx.StoreError { why: "a table that is being imported is gone", unknown: false }
     let number = at_ref(tx, meta, r).number
     let id = match doc.field("_id") {
         .Some(.Str(text)) => {
-            let id = blod.DocId.decode(text) ?? fail refuse("invalid _id '$text'")
+            let id = opencvx.DocId.decode(text) ?? fail refuse("invalid _id '$text'")
             let shown = if name == "_storage" { "_file_storage" } else { name.clone() }
             if id.table != number { fail refuse("_id $text cannot be imported into '$shown' because it came from a different deployment and conflict with preexisting tables in this deployment. Try deleting preexisting tables or importing into an empty\n                         deployment.") }
             id
@@ -111,7 +111,7 @@ pub fn Tx.import(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: blod.Va
     }
     let time = match doc.field("_creationTime") {
         .Some(.Num(t)) => {
-            if !(t >= 0.0 && t.is_finite()) || t.to_bits() >> 63 == 1 { fail blod.StoreError { why: "an import has an impossible creation time", unknown: false } }
+            if !(t >= 0.0 && t.is_finite()) || t.to_bits() >> 63 == 1 { fail opencvx.StoreError { why: "an import has an impossible creation time", unknown: false } }
             t
         }
         _ => {
@@ -127,15 +127,15 @@ pub fn Tx.import(mut tx: Tx, meta: blod.store.Meta, name: str, move doc: blod.Va
 }
 
 /// The document `id`, whatever table it is in.
-pub fn Tx.read(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: blod.DocId) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+pub fn Tx.read(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, id: opencvx.DocId) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let .Some(r) = tx.table_numbered(meta, id.table) else { return .None }
     tx.whole(meta, mut c, r, id)?
 }
 
 /// Up to `most` documents of a system table, whole, in the order of `index`. Only those that have
 /// `value` in the index's first field, if one is given.
-pub fn Tx.select(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str, index: str, value: Option<blod.Val>, desc: bool, most: u64) -> Vec<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let out: Vec<blod.Val> = []
+pub fn Tx.select(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, table: str, index: str, value: Option<opencvx.Val>, desc: bool, most: u64) -> Vec<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let out: Vec<opencvx.Val> = []
     if tx.table(meta, table) is .None { return out }
     let steps: Vec<Step> = []
     if value is .Some(v) {
@@ -153,26 +153,26 @@ pub fn Tx.select(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table:
 
 /// Replaces or, with `None`, deletes the document `id` without looking at any schema. False when
 /// there is no such document.
-pub fn Tx.write(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: blod.DocId, move new: Option<blod.Val>) -> bool needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+pub fn Tx.write(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, id: opencvx.DocId, move new: Option<opencvx.Val>) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let .Some(r) = tx.table_numbered(meta, id.table) else { return false }
     let .Some(old) = tx.whole(meta, mut c, r, id)? else { return false }
     let own = at_ref(tx, meta, r).name.starts_with("_")
-    let next: Option<blod.Val> = match move new { .Some(d) => .Some(if own { labelled(d, id, creation_of(old)) } else { finished(d, id, creation_of(old))? }), .None => .None }
+    let next: Option<opencvx.Val> = match move new { .Some(d) => .Some(if own { labelled(d, id, creation_of(old)) } else { finished(d, id, creation_of(old))? }), .None => .None }
     tx.put(meta, r, id, .Some(old), next)?
     true
 }
 
-priv fn new_id(number: u32) -> blod.DocId needs { blod.store.Io } fails { blod.StoreError } {
-    let id = blod.DocId { table: number, raw: [0u8; 16] }
-    let random = std.sys.Random.bytes(16) ?? fail blod.StoreError { why: "no entropy", unknown: false }
+priv fn new_id(number: u32) -> opencvx.DocId needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let id = opencvx.DocId { table: number, raw: [0u8; 16] }
+    let random = std.sys.Random.bytes(16) ?? fail opencvx.StoreError { why: "no entropy", unknown: false }
     for i in 0..16 { id.raw[i] = random.get(i) ?? 0 }
     id
 }
 
-priv fn creation_of(doc: blod.Val) -> f64 { match doc.field("_creationTime") { .Some(v) => if v is .Num(t) { t } else { 0.0 }, .None => 0.0 } }
+priv fn creation_of(doc: opencvx.Val) -> f64 { match doc.field("_creationTime") { .Some(v) => if v is .Num(t) { t } else { 0.0 }, .None => 0.0 } }
 
 /// `doc` with its system fields, if it may be stored at all.
-priv fn finished(move doc: blod.Val, id: blod.DocId, time: f64) -> blod.Val fails { blod.UdfError } {
+priv fn finished(move doc: opencvx.Val, id: opencvx.DocId, time: f64) -> opencvx.Val fails { opencvx.UdfError } {
     let out = doc
     let text = id.encode()
     if out.field("_id") is .Some(given) {
@@ -196,7 +196,7 @@ priv fn finished(move doc: blod.Val, id: blod.DocId, time: f64) -> blod.Val fail
 }
 
 /// `db.patch` and `db.replace`.
-priv fn update(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str, args: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn update(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, name: str, args: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let patch = name == "db.patch"
     let a = Args.new(name, args)?
     let (id, table) = locate(tx, meta, a, false)?
@@ -206,7 +206,7 @@ priv fn update(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: st
 }
 
 /// Changes the fields of `value` and removes those named in `gone`, or replaces all when that is `None`.
-fn Tx.update(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: blod.DocId, table: Option<TableRef>, move value: blod.Val, gone: Option<Vec<str>>) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+fn Tx.update(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, id: opencvx.DocId, table: Option<TableRef>, move value: opencvx.Val, gone: Option<Vec<str>>) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let word = if gone is .Some(_) { "Update" } else { "Replace" }
     let .Some(r) = table else { fail refuse("$word on nonexistent document ID ${id.encode()}") }
     let .Some(old) = tx.get(meta, mut c, r, id)? else { fail refuse("$word on nonexistent document ID ${id.encode()}") }
@@ -224,20 +224,20 @@ fn Tx.update(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: blod.D
     tx.put(meta, r, id, .Some(old), .Some(new))?
 }
 
-priv fn remove(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, args: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn remove(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, args: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let a = Args.new("db.delete", args)?
     let (id, table) = locate(tx, meta, a, false)?
     tx.remove(meta, mut c, id, table)?.json()
 }
 
-fn Tx.remove(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: blod.DocId, table: Option<TableRef>) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+fn Tx.remove(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, id: opencvx.DocId, table: Option<TableRef>) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let .Some(r) = table else { fail refuse("Delete on nonexistent document ID ${id.encode()}") }
     let .Some(old) = tx.get(meta, mut c, r, id)? else { fail refuse("Delete on nonexistent document ID ${id.encode()}") }
     tx.put(meta, r, id, .Some(old.clone()), .None)?
     old
 }
 
-priv fn count(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, args: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn count(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, args: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let a = Args.new("db.count", args)?
     let name = a.text("table")?
     if identifier_error(name) is .Some(why) { fail a.bad("table", why) }
@@ -245,14 +245,14 @@ priv fn count(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, args: str
 }
 
 /// How many documents a table has.
-fn Tx.count(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str) -> u64 needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+fn Tx.count(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, name: str) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     if name.starts_with("_") && !is_shown_system_table(name) { return 0 }
     let .Some(r) = tx.table(meta, name) else { return 0 }
     let tablet = at_ref(tx, meta, r).tablet
-    let lo = blod.store.id_prefix(tablet).into_vec()
+    let lo = opencvx.store.id_prefix(tablet).into_vec()
     let hi = past(lo)
-    try { tx.saw(blod.store.IX_BY_ID, lo, hi)? } catch { s => fail stopped(s) }
-    let n = if r is .New(_) { 0 } else { blod.store.count(mut c, tx.txn.dep, blod.KeyRange { ix: blod.store.IX_BY_ID, lo, hi: .Some(hi) }, tx.txn.begin)? }
+    try { tx.saw(opencvx.store.IX_BY_ID, lo, hi)? } catch { s => fail stopped(s) }
+    let n = if r is .New(_) { 0 } else { opencvx.store.count(mut c, tx.txn.dep, opencvx.KeyRange { ix: opencvx.store.IX_BY_ID, lo, hi: .Some(hi) }, tx.txn.begin)? }
     let more = 0u64
     let fewer = 0u64
     for w in tx.txn.writes {
@@ -267,7 +267,7 @@ fn Tx.count(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str) 
 
 /// Opens a query. The rows are read as they are asked for, and what is wrong with it is said then,
 /// because JavaScript cannot wait for an answer when it opens one.
-pub fn open(mut tx: Tx, meta: blod.store.Meta, id: u64, args: str) {
+pub fn open(mut tx: Tx, meta: opencvx.store.Meta, id: u64, args: str) {
     let s = try { opened(tx, meta, id, args)? } catch { e => {
         let bad = Stream.empty(id)
         bad.broken = .Some(e)
@@ -276,11 +276,11 @@ pub fn open(mut tx: Tx, meta: blod.store.Meta, id: u64, args: str) {
     tx.streams.push(s)
 }
 
-priv fn opened(tx: Tx, meta: blod.store.Meta, id: u64, args: str) -> Stream fails { blod.UdfError } {
+priv fn opened(tx: Tx, meta: opencvx.store.Meta, id: u64, args: str) -> Stream fails { opencvx.UdfError } {
     let a = Args.new("queryStream", args)?
     let raw = a.need("query")?
     a.check_version()?
-    let q = try { read_query(raw)? } catch { blod.BadValue { why } => fail a.bad("query", why) }
+    let q = try { read_query(raw)? } catch { opencvx.BadValue { why } => fail a.bad("query", why) }
     q.prefixes = a.prefixes()?
     tx.stream(meta, id, q)?
 }
@@ -289,12 +289,12 @@ priv fn opened(tx: Tx, meta: blod.store.Meta, id: u64, args: str) -> Stream fail
 pub fn close(mut tx: Tx, id: u64) { tx.streams.retain({ s => s.id != id }) }
 
 /// The next document of a stream as `{"value","done"}`.
-priv fn stream_next(mut tx: Tx, mut c: blod.store.Db, args: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn stream_next(mut tx: Tx, mut c: opencvx.store.Db, args: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let a = Args.new("queryStreamNext", args)?
     let id = a.count("queryId")?
     let at = tx.streams.find_index({ s => s.id == id }) ?? fail refuse("in-progress query not found")
     let s = tx.streams.swap_remove(at) ?? fail refuse("in-progress query not found")
-    if s.broken is .Some(e) { fail blod.UdfError { message: e.message.clone(), data: e.data.clone() } }
+    if s.broken is .Some(e) { fail opencvx.UdfError { message: e.message.clone(), data: e.data.clone() } }
     let doc = try { tx.next(mut c, mut s, LARGEST_FETCH)? } catch {
         Stop { message, .. } => fail refuse(message)
         _ => ?

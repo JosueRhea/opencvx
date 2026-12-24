@@ -1,20 +1,20 @@
 /// `ctx.storage`. A file is a document of `_storage`, which users see without its first two fields:
 /// `$file` names its content and `$uuid` is the name that its URL has.
-namespace blod.files
+namespace opencvx.files
 
 const MAX_FILES: u64 = 10
 const MAX_FILE_BYTES: u64 = 16_777_216
 /// What JavaScript can hold. A larger file cannot be read into it.
 const MAX_IN_JS: u64 = 67_108_864
 
-priv fn refuse(message: str) -> blod.UdfError { blod.UdfError { message: message.clone(), data: .None } }
-priv fn wrong_field(name: str, field: str, why: str) -> blod.UdfError { refuse("Invalid argument `$field` for `$name`: $why") }
+priv fn refuse(message: str) -> opencvx.UdfError { opencvx.UdfError { message: message.clone(), data: .None } }
+priv fn wrong_field(name: str, field: str, why: str) -> opencvx.UdfError { refuse("Invalid argument `$field` for `$name`: $why") }
 
 /// How code names a file.
-priv enum Name { Id { id: blod.DocId }, Uuid { text: str } }
+priv enum Name { Id { id: opencvx.DocId }, Uuid { text: str } }
 
-priv fn name_of(text: str, call: str) -> Name fails { blod.UdfError } {
-    if blod.DocId.decode(text) is .Some(id) {
+priv fn name_of(text: str, call: str) -> Name fails { opencvx.UdfError } {
+    if opencvx.DocId.decode(text) is .Some(id) {
         if id.table != FILE_NUMBER { fail refuse("Invalid storage ID. Storage ID cannot be an ID on any table other than '_storage'.") }
         return .Id(id)
     }
@@ -26,7 +26,7 @@ priv fn name_of(text: str, call: str) -> Name fails { blod.UdfError } {
 pub const FILE_NUMBER: u32 = 540
 
 /// The document of a file, whole.
-priv fn find(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: Name) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn find(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, name: Name) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     match name {
         .Id(id) => tx.read(meta, mut c, id)?
         .Uuid(text) => {
@@ -37,7 +37,7 @@ priv fn find(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, 
 }
 
 /// Answers a system call of a query or mutation about files. `None` if `op` is not one.
-pub fn call(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, op: str, args: str) -> Option<str> needs { blod.exec.Env } fails { blod.StoreError, blod.UdfError } {
+pub fn call(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, op: str, args: str) -> Option<str> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.UdfError } {
     let writes = match op {
         "1.0/storageGetUrl" | "1.0/storageGetMetadata" => false
         "1.0/storageGenerateUploadUrl" | "1.0/storageDelete" | "1.0/storageStore" | "1.0/storageGet" => true
@@ -56,7 +56,7 @@ pub fn call(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, o
         }
         "1.0/storageGenerateUploadUrl" => text_json(upload_url(meta, mut c, tx.component)?)
         "1.0/storageDelete" => {
-            let text = blod.data.Args.new("storage.delete", args)?.text("storageId")?
+            let text = opencvx.data.Args.new("storage.delete", args)?.text("storageId")?
             delete(mut tx, meta, mut c, text)?
             "null"
         }
@@ -69,73 +69,73 @@ pub fn call(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, o
 }
 
 priv fn text_json(s: str) -> str {
-    let v: blod.Val = .Str(s.clone())
+    let v: opencvx.Val = .Str(s.clone())
     v.json()
 }
 
-priv fn name_in(args: str, call: str) -> Name fails { blod.UdfError } { name_of(blod.data.Args.new(call, args)?.text("storageId")?, call)? }
+priv fn name_in(args: str, call: str) -> Name fails { opencvx.UdfError } { name_of(opencvx.data.Args.new(call, args)?.text("storageId")?, call)? }
 
 /// What `getMetadata` tells about a file.
-priv fn about(d: blod.Val) -> blod.Val {
-    let sum = base64(blod.store.text_of(d, "sha256")) ?? []
-    fields_of([("storageId", .Str(blod.store.text_of(d, "$$uuid"))), ("sha256", .Str(std.enc.hex_str(sum))), ("size", field(d, "size")), ("contentType", field(d, "contentType"))])
+priv fn about(d: opencvx.Val) -> opencvx.Val {
+    let sum = base64(opencvx.store.text_of(d, "sha256")) ?? []
+    fields_of([("storageId", .Str(opencvx.store.text_of(d, "$$uuid"))), ("sha256", .Str(std.enc.hex_str(sum))), ("size", field(d, "size")), ("contentType", field(d, "contentType"))])
 }
 
-priv fn fields_of(fields: [(str, blod.Val)]) -> blod.Val {
-    let out = blod.Val.empty_obj()
+priv fn fields_of(fields: [(str, opencvx.Val)]) -> opencvx.Val {
+    let out = opencvx.Val.empty_obj()
     for f in fields { out.set(f.0, .Some(f.1.clone())) }
     out
 }
 
-priv fn field(v: blod.Val, key: str) -> blod.Val { match v.field(key) { .Some(x) => x.to_owned(), .None => .Null } }
+priv fn field(v: opencvx.Val, key: str) -> opencvx.Val { match v.field(key) { .Some(x) => x.to_owned(), .None => .Null } }
 
 /// The address of the deployment.
-priv fn cloud(meta: blod.store.Meta) -> str { blod.store.text_of(blod.deploy.environment(meta, ""), "CONVEX_CLOUD_URL") }
+priv fn cloud(meta: opencvx.store.Meta) -> str { opencvx.store.text_of(opencvx.deploy.environment(meta, ""), "CONVEX_CLOUD_URL") }
 
 /// Where a file can be downloaded.
-priv fn url_of(meta: blod.store.Meta, component: str, d: blod.Val) -> blod.Val {
-    let url = "${cloud(meta)}/api/storage/${blod.store.text_of(d, "$$uuid")}"
+priv fn url_of(meta: opencvx.store.Meta, component: str, d: opencvx.Val) -> opencvx.Val {
+    let url = "${cloud(meta)}/api/storage/${opencvx.store.text_of(d, "$$uuid")}"
     let id = component_id(meta, component)
     if id != "" { url.push("?component=$id") }
     .Str(url)
 }
 
 /// The ID of a component as URLs have it. The app itself has none there.
-priv fn component_id(meta: blod.store.Meta, path: str) -> str {
+priv fn component_id(meta: opencvx.store.Meta, path: str) -> str {
     if path == "" { return "" }
-    match meta.raw_component(path) { .Some(c) => blod.store.text_of(c, "id"), .None => "" }
+    match meta.raw_component(path) { .Some(c) => opencvx.store.text_of(c, "id"), .None => "" }
 }
 
 /// The path of the component with this ID.
-priv fn component_at(meta: blod.store.Meta, id: str) -> Option<str> {
+priv fn component_at(meta: opencvx.store.Meta, id: str) -> Option<str> {
     for x in meta.components { if x.path != "" && component_id(meta, x.path) == id { return .Some(x.path.clone()) } }
     .None
 }
 
 /// Deletes a file. Its content goes once no snapshot can need it.
-priv fn delete(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, text: str) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn delete(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, text: str) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let name = name_of(text, "storage.delete")?
     let doc = find(mut tx, meta, mut c, name)?
-    let id: Option<blod.DocId> = match doc { .Some(d) => blod.DocId.decode(blod.store.text_of(d, "_id")), .None => .None }
+    let id: Option<opencvx.DocId> = match doc { .Some(d) => opencvx.DocId.decode(opencvx.store.text_of(d, "_id")), .None => .None }
     let gone = if id is .Some(id) { tx.write(meta, mut c, id, .None)? } else { false }
     if !gone { fail refuse("storage id $text not found") }
 }
 
-priv fn get_in_tx(mut tx: blod.data.Tx, mut c: blod.store.Db, d: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.UdfError } {
-    let size = blod.store.num_of(d, "size")
+priv fn get_in_tx(mut tx: opencvx.data.Tx, mut c: opencvx.store.Db, d: opencvx.Val) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.UdfError } {
+    let size = opencvx.store.num_of(d, "size")
     tx.usage.files_read += 1
     tx.usage.file_bytes_read += size
     if tx.usage.files_read > MAX_FILES { fail refuse("Too many files read by this mutation (limit: $MAX_FILES)") }
     if tx.usage.file_bytes_read > MAX_FILE_BYTES { fail refuse("Too large total size of the files read by this mutation (limit: $MAX_FILE_BYTES bytes)") }
-    let bytes = read_exact(mut c, tx.txn.dep, blod.store.text_of(d, "$$file"), 0, size)?
+    let bytes = read_exact(mut c, tx.txn.dep, opencvx.store.text_of(d, "$$file"), 0, size)?
     fields_of([("blob", .Str(b64(bytes))), ("contentType", field(d, "contentType"))])
 }
 
 /// `ctx.storage.store` in a mutation. The content is written at once, and has no owner if the
 /// mutation does not commit.
-priv fn store_in_tx(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, args: str) -> str needs { blod.exec.Env } fails { blod.StoreError, blod.UdfError } {
+priv fn store_in_tx(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, args: str) -> str needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.UdfError } {
     let call = "storage.store"
-    let a = blod.data.Args.new(call, args)?
+    let a = opencvx.data.Args.new(call, args)?
     let text = a.text("blob")?
     let given_type = a.opt_text("contentType")?
     let given_sum = a.opt_text("sha256")?
@@ -165,67 +165,67 @@ priv fn mismatch(want: [u8; 32], have: [u8; 32]) -> Option<str> {
 }
 
 /// The document of a new file.
-priv fn file_doc(content: Content, mime: Option<str>) -> blod.Val needs { std.sys.Random } fails { blod.StoreError } {
+priv fn file_doc(content: Content, mime: Option<str>) -> opencvx.Val needs { std.sys.Random } fails { opencvx.StoreError } {
     let uuid = std.Uuid.v4() ?? fail trouble("no entropy")
     named_file(content, std.Uuid.text(uuid), b64(content.sha256), match mime { .Some(m) => .Str(m.clone()), .None => .Null })
 }
 
-priv fn named_file(content: Content, uuid: str, sum: str, mime: blod.Val) -> blod.Val {
+priv fn named_file(content: Content, uuid: str, sum: str, mime: opencvx.Val) -> opencvx.Val {
     fields_of([("$$file", .Str(content.key.clone())), ("$$uuid", .Str(uuid.clone())), ("sha256", .Str(sum.clone())), ("size", .Num(content.size.to_f64())), ("contentType", mime.clone())])
 }
 
 /// Makes a file of a content that was just written, and returns its ID.
-priv fn add_file(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, component: str, content: Content, mime: Option<str>) -> str needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn add_file(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, component: str, content: Content, mime: Option<str>) -> str needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let doc = file_doc(content, mime)?
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, dep, component)?
-        let id = try { s.tx.insert_system(s.meta, "_storage", doc.clone())? } catch { blod.UdfError { message, .. } => fail trouble(message), _ => ? }
+        let id = try { s.tx.insert_system(s.meta, "_storage", doc.clone())? } catch { opencvx.UdfError { message, .. } => fail trouble(message), _ => ? }
         if s.commit(mut c, tries)? { return id.encode() }
     }
     fail too_busy()
 }
 
 const TRIES: u64 = 100
-priv fn too_busy() -> blod.StoreError { trouble("a change of files met with other changes too often") }
+priv fn too_busy() -> opencvx.StoreError { trouble("a change of files met with other changes too often") }
 
 /// What a mutation's log says when it stored almost as much as it may.
-pub fn nearly_full(u: blod.data.Usage) -> Vec<str> {
+pub fn nearly_full(u: opencvx.data.Usage) -> Vec<str> {
     let out: Vec<str> = []
-    if blod.data.nearly("Many files stored by this mutation", u.files_written, MAX_FILES, "", "") is .Some(line) { out.push(line) }
-    if blod.data.nearly("Large total size of the files stored by this mutation", u.file_bytes_written, MAX_FILE_BYTES, " bytes", "") is .Some(line) { out.push(line) }
+    if opencvx.data.nearly("Many files stored by this mutation", u.files_written, MAX_FILES, "", "") is .Some(line) { out.push(line) }
+    if opencvx.data.nearly("Large total size of the files stored by this mutation", u.file_bytes_written, MAX_FILE_BYTES, " bytes", "") is .Some(line) { out.push(line) }
     out
 }
 
 /// A transaction of the server's own.
 struct Step {
-    tx: blod.data.Tx
-    meta: blod.store.Meta
+    tx: opencvx.data.Tx
+    meta: opencvx.store.Meta
 }
 
-fn Step.begin(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, component: str) -> Step needs { blod.exec.Env } fails { blod.StoreError } {
-    let meta = blod.exec.current_meta(mut c, dep)?
+fn Step.begin(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, component: str) -> Step needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let meta = opencvx.exec.current_meta(mut c, dep)?
     // The snapshot is not older than the metadata.
-    let (begin, _) = blod.store.latest(mut c, dep)?
-    Step { tx: blod.data.Tx.new(dep, begin, component, now_ms().to_f64(), .Mutation, .None), meta }
+    let (begin, _) = opencvx.store.latest(mut c, dep)?
+    Step { tx: opencvx.data.Tx.new(dep, begin, component, now_ms().to_f64(), .Mutation, .None), meta }
 }
 
 /// Commits, or waits a little and says that everything must be done again.
-fn Step.commit(mut s: Step, mut c: blod.store.Db, tries: u64) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+fn Step.commit(mut s: Step, mut c: opencvx.store.Db, tries: u64) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let entries = s.tx.finish(s.meta)
     if s.tx.txn.writes.len() == 0 { return true }
     s.send_off(mut c, tries, entries)?
 }
 
 /// Adds to the audit log what this transaction does.
-fn Step.tell(mut s: Step, by: blod.ops.Author, action: str, more: [(str, blod.Val)]) needs { blod.exec.Env } fails { blod.StoreError } { blod.ops.record(mut s.tx, s.meta, blod.ops.Event.new(by, action, more))? }
+fn Step.tell(mut s: Step, by: opencvx.ops.Author, action: str, more: [(str, opencvx.Val)]) needs { opencvx.exec.Env } fails { opencvx.StoreError } { opencvx.ops.record(mut s.tx, s.meta, opencvx.ops.Event.new(by, action, more))? }
 
 /// The same for a transaction that is complete.
-fn Step.send_off(s: Step, mut c: blod.store.Db, tries: u64, entries: [blod.store.Entry]) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+fn Step.send_off(s: Step, mut c: opencvx.store.Db, tries: u64, entries: [opencvx.store.Entry]) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     try {
-        let _ = blod.store.commit(mut c, s.tx.txn, entries, blod.store.new_token()?)?
+        let _ = opencvx.store.commit(mut c, s.tx.txn, entries, opencvx.store.new_token()?)?
         true
     } catch {
-        blod.Conflict { .. } => {
+        opencvx.Conflict { .. } => {
             std.sys.Clock.sleep(std.time.millis(std.num.min(tries * 2, 50).to_i64()))
             false
         }
@@ -241,26 +241,26 @@ priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1_000_00
 pub fn in_action(op: str) -> bool { op == "1.0/storageGetUrl" || op == "1.0/storageGetMetadata" || op == "1.0/storageGenerateUploadUrl" || op == "1.0/storageDelete" }
 
 /// `ctx.storage.store` and `get` in an action, whose files do not go through JSON.
-pub fn js_call(mut k: blod.exec.Caches, mut c: blod.store.Db, call: blod.Call, op: str, args: str, bytes: [u8]) -> (str, Vec<u8>) needs { blod.exec.Env } fails { blod.StoreError, blod.UdfError } {
-    let a = blod.Val.parse(args) ?? .Null
+pub fn js_call(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, call: opencvx.Call, op: str, args: str, bytes: [u8]) -> (str, Vec<u8>) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.UdfError } {
+    let a = opencvx.Val.parse(args) ?? .Null
     if op == "storage/storeBlob" {
-        let given = blod.store.text_of(a, "type")
+        let given = opencvx.store.text_of(a, "type")
         let mime: Option<str> = if given == "" { .None } else { try { .Some(normal_mime(given)?) } catch { e => fail refuse(e.why) } }
         if a.field("sha256") is .Some(s) {
             let want = digest_of("sha-256=${s.as_str() ?? ""}") ?? fail refuse("invalid HTTP header")
             if mismatch(want, std.crypto.sha256(bytes)) is .Some(why) { fail refuse(why) }
         }
         let content = put(mut c, call.dep, bytes)?
-        k.used = .Some((call.dep, blod.ops.Used { calls: 1 }))
+        k.used = .Some((call.dep, opencvx.ops.Used { calls: 1 }))
         return (text_json(add_file(mut k, mut c, call.dep, call.component, content, mime)?), [])
     }
-    let name = name_of(blod.store.text_of(a, "id"), "storage.getMetadata")?
+    let name = name_of(opencvx.store.text_of(a, "id"), "storage.getMetadata")?
     let s = Step.begin(mut k, mut c, call.dep, call.component)?
     let .Some(d) = find(mut s.tx, s.meta, mut c, name)? else { return ("null", []) }
-    let size = blod.store.num_of(d, "size")
+    let size = opencvx.store.num_of(d, "size")
     if size > MAX_IN_JS { fail refuse("Array buffer allocation failed") }
-    k.used = .Some((call.dep, blod.ops.Used { calls: 1, egress: size }))
-    (fields_of([("type", field(d, "contentType"))]).json(), read_exact(mut c, call.dep, blod.store.text_of(d, "$$file"), 0, size)?)
+    k.used = .Some((call.dep, opencvx.ops.Used { calls: 1, egress: size }))
+    (fields_of([("type", field(d, "contentType"))]).json(), read_exact(mut c, call.dep, opencvx.store.text_of(d, "$$file"), 0, size)?)
 }
 
 // ---- Upload URLs ------------------------------------------------------------------------------
@@ -285,7 +285,7 @@ priv fn unsealed(secret: [u8], purpose: str, token: str) -> Option<Vec<u8>> {
 }
 
 /// A token that holds the time, some noise and `what`.
-priv fn token(secret: [u8], purpose: str, what: str) -> str needs { std.sys.Random, std.sys.Clock } fails { blod.StoreError } {
+priv fn token(secret: [u8], purpose: str, what: str) -> str needs { std.sys.Random, std.sys.Clock } fails { opencvx.StoreError } {
     let out = std.bytes.Bytes.new()
     out.push_u64_be(now_ms())
     out.push_bytes(std.sys.Random.bytes(8) ?? fail trouble("no entropy"))
@@ -302,8 +302,8 @@ priv fn open_token(secret: [u8], purpose: str, token: str) -> Option<(u64, str)>
 
 const UPLOAD: str = "upload a file"
 
-priv fn upload_url(meta: blod.store.Meta, mut c: blod.store.Db, component: str) -> str needs { blod.store.Io } fails { blod.StoreError } {
-    let secret = blod.store.secret(mut c, meta.dep)?
+priv fn upload_url(meta: opencvx.store.Meta, mut c: opencvx.store.Db, component: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let secret = opencvx.store.secret(mut c, meta.dep)?
     "${cloud(meta)}/api/storage/upload?token=${token(secret, UPLOAD, component_id(meta, component))?}"
 }
 
@@ -317,44 +317,44 @@ priv fn id_type(table: str) -> str { "{\"type\":\"id\",\"tableName\":\"$table\"}
 
 /// The kind of the system function `name` and the validator of its arguments, if it is about files,
 /// exports or imports.
-pub fn described(name: str) -> Option<(blod.UdfKind, str)> {
-    let page = blod.data.object_type([("numItems", NUMBER), ("cursor", STRING_OR_NULL), ("endCursor?", STRING_OR_NULL), ("id?", NUMBER), ("maximumRowsRead?", NUMBER), ("maximumBytesRead?", NUMBER)])
+pub fn described(name: str) -> Option<(opencvx.UdfKind, str)> {
+    let page = opencvx.data.object_type([("numItems", NUMBER), ("cursor", STRING_OR_NULL), ("endCursor?", STRING_OR_NULL), ("id?", NUMBER), ("maximumRowsRead?", NUMBER), ("maximumBytesRead?", NUMBER)])
     let within = ("componentId?", STRING_OR_NULL)
     let file = id_type("_storage")
     match name {
-        "frontend/fileStorageV2.js:numFiles" => .Some((.Query, blod.data.object_type([within])))
+        "frontend/fileStorageV2.js:numFiles" => .Some((.Query, opencvx.data.object_type([within])))
         "frontend/fileStorageV2.js:fileMetadata" => {
-            let filters = blod.data.object_type([("minCreationTime?", NUMBER), ("maxCreationTime?", NUMBER), ("order?", ORDER)])
-            .Some((.Query, blod.data.object_type([("paginationOpts", page), ("filters?", filters), within])))
+            let filters = opencvx.data.object_type([("minCreationTime?", NUMBER), ("maxCreationTime?", NUMBER), ("order?", ORDER)])
+            .Some((.Query, opencvx.data.object_type([("paginationOpts", page), ("filters?", filters), within])))
         }
-        "frontend/fileStorageV2.js:getFile" => .Some((.Query, blod.data.object_type([("storageId", STRING), within])))
-        "frontend/fileStorageV2.js:deleteFile" => .Some((.Mutation, blod.data.object_type([("storageId", file), within])))
-        "frontend/fileStorageV2.js:deleteFiles" => .Some((.Mutation, blod.data.object_type([("storageIds", blod.data.list_type(file)), within])))
-        "frontend/fileStorageV2.js:generateUploadUrl" => .Some((.Mutation, blod.data.object_type([within])))
-        "frontend/latestExport.js:default" | "frontend/latestExport.js:latestCloudExport" | "frontend/latestExport.js:canExportFileStorage" | "cli/exports.js:getLatest" | "cli/queryImport.js:list" | "frontend/snapshotImport.js:list" => .Some((.Query, blod.data.object_type([])))
-        "frontend/latestExport.js:listCloudBackups" => .Some((.Query, blod.data.object_type([("paginationOpts", page)])))
-        "cli/queryImport.js:default" => .Some((.Query, blod.data.object_type([("importId", id_type("_snapshot_imports"))])))
+        "frontend/fileStorageV2.js:getFile" => .Some((.Query, opencvx.data.object_type([("storageId", STRING), within])))
+        "frontend/fileStorageV2.js:deleteFile" => .Some((.Mutation, opencvx.data.object_type([("storageId", file), within])))
+        "frontend/fileStorageV2.js:deleteFiles" => .Some((.Mutation, opencvx.data.object_type([("storageIds", opencvx.data.list_type(file)), within])))
+        "frontend/fileStorageV2.js:generateUploadUrl" => .Some((.Mutation, opencvx.data.object_type([within])))
+        "frontend/latestExport.js:default" | "frontend/latestExport.js:latestCloudExport" | "frontend/latestExport.js:canExportFileStorage" | "cli/exports.js:getLatest" | "cli/queryImport.js:list" | "frontend/snapshotImport.js:list" => .Some((.Query, opencvx.data.object_type([])))
+        "frontend/latestExport.js:listCloudBackups" => .Some((.Query, opencvx.data.object_type([("paginationOpts", page)])))
+        "cli/queryImport.js:default" => .Some((.Query, opencvx.data.object_type([("importId", id_type("_snapshot_imports"))])))
         _ => .None
     }
 }
 
 /// Runs a system function that `described` knows.
-pub fn answer(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str, a: blod.Val) -> Option<str> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+pub fn answer(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, name: str, a: opencvx.Val) -> Option<str> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     .Some(match name {
-        "frontend/fileStorageV2.js:numFiles" => blod.data.call(mut tx, meta, mut c, "1.0/count", fields_of([("table", .Str("_storage"))]).json())? ?? "0"
+        "frontend/fileStorageV2.js:numFiles" => opencvx.data.call(mut tx, meta, mut c, "1.0/count", fields_of([("table", .Str("_storage"))]).json())? ?? "0"
         "frontend/fileStorageV2.js:fileMetadata" => list_files(mut tx, meta, mut c, a)?.json()
         "frontend/fileStorageV2.js:getFile" => {
-            let id = blod.DocId.decode(blod.store.text_of(a, "storageId")) ?? return .Some("null")
+            let id = opencvx.DocId.decode(opencvx.store.text_of(a, "storageId")) ?? return .Some("null")
             if id.table != FILE_NUMBER { return .Some("null") }
             match tx.read(meta, mut c, id)? { .Some(d) => dashboard_file(meta, tx.component, d).json(), .None => "null" }
         }
         "frontend/fileStorageV2.js:deleteFile" => {
-            delete(mut tx, meta, mut c, blod.store.text_of(a, "storageId"))?
+            delete(mut tx, meta, mut c, opencvx.store.text_of(a, "storageId"))?
             tx.tell(meta, "delete_files", [("storage_ids", .List([field(a, "storageId")]))])?
             "null"
         }
         "frontend/fileStorageV2.js:deleteFiles" => {
-            for id in blod.store.strings(a, "storageIds") { delete(mut tx, meta, mut c, id)? }
+            for id in opencvx.store.strings(a, "storageIds") { delete(mut tx, meta, mut c, id)? }
             tx.tell(meta, "delete_files", [("storage_ids", field(a, "storageIds"))])?
             "null"
         }
@@ -364,58 +364,58 @@ pub fn answer(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
         }
         "frontend/latestExport.js:default" | "cli/exports.js:getLatest" => {
             let all = tx.select(meta, mut c, "_exports", "by_creation_time", .None, true, 1)?
-            if all.len() == 0 { "null" } else { blod.data.shown(all[0].clone()).json() }
+            if all.len() == 0 { "null" } else { opencvx.data.shown(all[0].clone()).json() }
         }
         // Backups in the cloud are a service of Convex, so there are none.
         "frontend/latestExport.js:latestCloudExport" => "null"
-        "frontend/latestExport.js:listCloudBackups" => blod.data.call(mut tx, meta, mut c, "1.0/queryPage", no_backups(a).json())? ?? "null"
+        "frontend/latestExport.js:listCloudBackups" => opencvx.data.call(mut tx, meta, mut c, "1.0/queryPage", no_backups(a).json())? ?? "null"
         // Files can be exported because `_storage` has the same number everywhere.
         "frontend/latestExport.js:canExportFileStorage" => "true"
         "cli/queryImport.js:list" | "frontend/snapshotImport.js:list" => {
-            let out: Vec<blod.Val> = []
-            for d in tx.select(meta, mut c, "_snapshot_imports", "by_creation_time", .None, true, 20)? { out.push(blod.data.shown(d.clone())) }
-            let v: blod.Val = .List(out)
+            let out: Vec<opencvx.Val> = []
+            for d in tx.select(meta, mut c, "_snapshot_imports", "by_creation_time", .None, true, 20)? { out.push(opencvx.data.shown(d.clone())) }
+            let v: opencvx.Val = .List(out)
             v.json()
         }
         "cli/queryImport.js:default" => {
-            let id = blod.DocId.decode(blod.store.text_of(a, "importId")) ?? return .Some("null")
-            match tx.read(meta, mut c, id)? { .Some(d) => blod.data.shown(d).json(), .None => "null" }
+            let id = opencvx.DocId.decode(opencvx.store.text_of(a, "importId")) ?? return .Some("null")
+            match tx.read(meta, mut c, id)? { .Some(d) => opencvx.data.shown(d).json(), .None => "null" }
         }
         _ => return .None
     })
 }
 
-priv fn dashboard_file(meta: blod.store.Meta, component: str, d: blod.Val) -> blod.Val {
-    let out = blod.data.shown(d.clone())
+priv fn dashboard_file(meta: opencvx.store.Meta, component: str, d: opencvx.Val) -> opencvx.Val {
+    let out = opencvx.data.shown(d.clone())
     out.set("url", .Some(url_of(meta, component, d)))
     out
 }
 
 /// The arguments of `queryPage` for `query` and the options in `a`.
-priv fn page_args(query: blod.Val, a: blod.Val) -> blod.Val {
+priv fn page_args(query: opencvx.Val, a: opencvx.Val) -> opencvx.Val {
     let o = field(a, "paginationOpts")
     fields_of([("query", query.clone()), ("cursor", field(o, "cursor")), ("endCursor", field(o, "endCursor")), ("pageSize", field(o, "numItems")), ("maximumRowsRead", field(o, "maximumRowsRead")), ("maximumBytesRead", field(o, "maximumBytesRead"))])
 }
 
-priv fn no_backups(a: blod.Val) -> blod.Val {
+priv fn no_backups(a: opencvx.Val) -> opencvx.Val {
     let none = fields_of([("type", .Str("FullTableScan")), ("tableName", .Str("no_backups")), ("order", .Str("desc"))])
     page_args(fields_of([("source", none), ("operators", .List([]))]), a)
 }
 
-priv fn list_files(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, a: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn list_files(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, a: opencvx.Val) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let filters = field(a, "filters")
-    let order = if blod.store.text_of(filters, "order") == "asc" { "asc" } else { "desc" }
-    let range: Vec<blod.Val> = []
+    let order = if opencvx.store.text_of(filters, "order") == "asc" { "asc" } else { "desc" }
+    let range: Vec<opencvx.Val> = []
     let (from, to) = (field(filters, "minCreationTime"), field(filters, "maxCreationTime"))
     if from is .Num(_) { range.push(fields_of([("type", .Str("Gte")), ("fieldPath", .Str("_creationTime")), ("value", from)])) }
     if to is .Num(_) { range.push(fields_of([("type", .Str("Lte")), ("fieldPath", .Str("_creationTime")), ("value", to)])) }
     let source = fields_of([("type", .Str("IndexRange")), ("indexName", .Str("_storage.by_creation_time")), ("range", .List(range)), ("order", .Str(order))])
-    let out = blod.data.call(mut tx, meta, mut c, "1.0/queryPage", page_args(fields_of([("source", source), ("operators", .List([]))]), a).json())? ?? "null"
-    let v = blod.Val.parse(out) ?? .Null
-    let shown: Vec<blod.Val> = []
+    let out = opencvx.data.call(mut tx, meta, mut c, "1.0/queryPage", page_args(fields_of([("source", source), ("operators", .List([]))]), a).json())? ?? "null"
+    let v = opencvx.Val.parse(out) ?? .Null
+    let shown: Vec<opencvx.Val> = []
     if v.field("page") is .Some(.List(page)) {
         for d in page {
-            let url: blod.Val = match blod.DocId.decode(blod.store.text_of(d, "_id")) {
+            let url: opencvx.Val = match opencvx.DocId.decode(opencvx.store.text_of(d, "_id")) {
                 .Some(id) => match tx.read(meta, mut c, id)? { .Some(whole) => url_of(meta, tx.component, whole), .None => .Null }
                 .None => .Null
             }

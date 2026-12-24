@@ -1,6 +1,6 @@
-namespace blod.cluster
+namespace opencvx.cluster
 
-priv fn job(conn: u64, dep: u64) -> blod.Job { .Session { conn, dep } }
+priv fn job(conn: u64, dep: u64) -> opencvx.Job { .Session { conn, dep } }
 
 priv fn next(q: Queue) -> (u64, u64) needs { std.sys.Clock } {
     let .Some(t) = q.take() else { return (0, 0) }

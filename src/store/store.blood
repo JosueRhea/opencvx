@@ -1,5 +1,5 @@
 /// The versioned store on Postgres: snapshots, index scans and the leaderless commit.
-namespace blod.store
+namespace opencvx.store
 
 /// Why nothing can be done for a deployment that was deleted.
 pub const NO_DEPLOYMENT: str = "no such deployment"
@@ -18,8 +18,8 @@ pub struct Deployment {
 pub struct Row {
     pub key: Vec<u8>
     pub tablet: u32
-    pub id: blod.DocId
-    pub doc: blod.Val
+    pub id: opencvx.DocId
+    pub doc: opencvx.Val
 }
 
 /// One index entry to write. `present` is false when the key leaves the index.
@@ -27,7 +27,7 @@ pub struct Entry {
     pub ix: u32
     pub key: Vec<u8>
     pub tablet: u32
-    pub id: blod.DocId
+    pub id: opencvx.DocId
     pub present: bool
     /// The key was there before and only its document changed. The log mentions it, the index does not.
     pub same: bool = false
@@ -39,7 +39,7 @@ pub struct Entry {
 
 /// What a text or vector index is to know about a document from now on. `remake` is set when that depends on
 /// the timestamp of the commit.
-pub struct SearchRow { pub body: Option<Vec<u8>>, pub remake: Option<blod.search.Def> }
+pub struct SearchRow { pub body: Option<Vec<u8>>, pub remake: Option<opencvx.search.Def> }
 
 /// In the log, this is added to the number of a text index. Its keys are words (see src/search/text.blood),
 /// and unlike other keys they are not in `idx`.
@@ -49,7 +49,7 @@ pub const WORDS: u32 = 0x8000_0000
 pub fn Entry.stamp(mut e: Entry, ts: u64) {
     if e.stamps.len() == 0 { return }
     let field = std.bytes.Bytes.new()
-    blod.push_key(mut field, .Some(blod.Val.Int(ts.to_i64())))
+    opencvx.push_key(mut field, .Some(opencvx.Val.Int(ts.to_i64())))
     let bytes = field.into_vec()
     for at in e.stamps { for i in 0..8u64 { e.key[at + i] = bytes[1 + i] } }
 }
@@ -63,48 +63,48 @@ pub fn stored_key(key: [u8]) -> Vec<u8> {
 }
 
 /// Creates a deployment with its first metadata document, or returns the one of that name.
-pub fn create_deployment(mut c: Db, name: str, secret: [u8], meta: str) -> Deployment needs { Io } fails { blod.StoreError } {
+pub fn create_deployment(mut c: Db, name: str, secret: [u8], meta: str) -> Deployment needs { Io } fails { opencvx.StoreError } {
     let _ = query(mut c, "WITH d AS (INSERT INTO deployments (name, secret, last_ts) VALUES ($$1, $$2, 1) ON CONFLICT (name) DO NOTHING RETURNING id) INSERT INTO docs SELECT id, 1, $$3::bytea, 1, $$4 FROM d", [pg.Param.text(name), bytea(secret), bytea([0u8; 16]), pg.Param.text(meta)])?
-    let .Some(d) = deployment(mut c, name)? else { fail blod.StoreError { why: "deployment vanished", unknown: false } }
+    let .Some(d) = deployment(mut c, name)? else { fail opencvx.StoreError { why: "deployment vanished", unknown: false } }
     d
 }
 
-pub fn deployment(mut c: Db, name: str) -> Option<Deployment> needs { Io } fails { blod.StoreError } {
+pub fn deployment(mut c: Db, name: str) -> Option<Deployment> needs { Io } fails { opencvx.StoreError } {
     let r = query(mut c, "SELECT id, name, secret FROM deployments WHERE name = $$1", [pg.Param.text(name)])?
     if r.rows.len() == 0 { return .None }
     .Some(Deployment { id: num(r, 0, 0), name: cell(r, 0, 1), secret: bytes_of(r, 0, 2) })
 }
 
 /// A deployment as it is now, by its number.
-pub fn deployment_at(mut c: Db, dep: u64) -> Deployment needs { Io } fails { blod.StoreError } {
+pub fn deployment_at(mut c: Db, dep: u64) -> Deployment needs { Io } fails { opencvx.StoreError } {
     let r = query(mut c, "SELECT id, name, secret FROM deployments WHERE id = $$1", [int(dep)])?
-    if r.rows.len() == 0 { fail blod.StoreError { why: "no such deployment", unknown: false } }
+    if r.rows.len() == 0 { fail opencvx.StoreError { why: "no such deployment", unknown: false } }
     Deployment { id: num(r, 0, 0), name: cell(r, 0, 1), secret: bytes_of(r, 0, 2) }
 }
 
 /// Gives a deployment another secret. False if there is no such deployment.
-pub fn set_secret(mut c: Db, name: str, secret: [u8]) -> bool needs { Io } fails { blod.StoreError } {
+pub fn set_secret(mut c: Db, name: str, secret: [u8]) -> bool needs { Io } fails { opencvx.StoreError } {
     query(mut c, "UPDATE deployments SET secret = $$2 WHERE name = $$1 RETURNING id", [pg.Param.text(name), bytea(secret)])?.rows.len() > 0
 }
 
 /// The newest commit timestamp, and the timestamp of the newest metadata document.
-pub fn latest(mut c: Db, dep: u64) -> (u64, u64) needs { Io } fails { blod.StoreError } {
+pub fn latest(mut c: Db, dep: u64) -> (u64, u64) needs { Io } fails { opencvx.StoreError } {
     let r = query(mut c, "SELECT last_ts, (SELECT max(ts) FROM docs WHERE dep = $$1 AND tbl = 1 AND id = $$2), wrote FROM deployments WHERE id = $$1", [int(dep), bytea([0u8; 16])])?
-    if r.rows.len() == 0 { fail blod.StoreError { why: NO_DEPLOYMENT, unknown: false } }
+    if r.rows.len() == 0 { fail opencvx.StoreError { why: NO_DEPLOYMENT, unknown: false } }
     c.wrote = num(r, 0, 2)
     (num(r, 0, 0), num(r, 0, 1))
 }
 
 /// The document as of `at`.
-pub fn get(mut c: Db, dep: u64, tablet: u32, id: [u8], at: u64) -> Option<blod.Val> needs { Io } fails { blod.StoreError } {
+pub fn get(mut c: Db, dep: u64, tablet: u32, id: [u8], at: u64) -> Option<opencvx.Val> needs { Io } fails { opencvx.StoreError } {
     let r = query(mut c, "SELECT body FROM docs WHERE dep = $$1 AND tbl = $$2 AND id = $$3 AND ts <= $$4 ORDER BY ts DESC LIMIT 1", [int(dep), int(tablet.to_u64()), bytea(id), int(at)])?
     if r.rows.len() == 0 || r.rows[0][0] is .None { return .None }
     .Some(parse_doc(cell(r, 0, 0))?)
 }
 
 /// Many documents as of `at`, in the order asked for, with one query. `wanted` holds tablets and IDs.
-pub fn get_many(mut c: Db, dep: u64, wanted: [(u32, blod.DocId)], at: u64) -> Vec<Option<blod.Val>> needs { Io } fails { blod.StoreError } {
-    let out: Vec<Option<blod.Val>> = []
+pub fn get_many(mut c: Db, dep: u64, wanted: [(u32, opencvx.DocId)], at: u64) -> Vec<Option<opencvx.Val>> needs { Io } fails { opencvx.StoreError } {
+    let out: Vec<Option<opencvx.Val>> = []
     if wanted.len() == 0 { return out }
     let tablets: Vec<u64> = []
     let ids: Vec<Vec<u8>> = []
@@ -123,7 +123,7 @@ pub fn get_many(mut c: Db, dep: u64, wanted: [(u32, blod.DocId)], at: u64) -> Ve
 }
 
 /// Which of these was deleted before `at`, so far as it is still known, by its place in `wanted`.
-pub fn first_deleted(mut c: Db, dep: u64, wanted: [(u32, blod.DocId)], at: u64) -> Option<u64> needs { Io } fails { blod.StoreError } {
+pub fn first_deleted(mut c: Db, dep: u64, wanted: [(u32, opencvx.DocId)], at: u64) -> Option<u64> needs { Io } fails { opencvx.StoreError } {
     if wanted.len() == 0 { return .None }
     let tablets: Vec<u64> = []
     let ids: Vec<Vec<u8>> = []
@@ -138,14 +138,14 @@ pub fn first_deleted(mut c: Db, dep: u64, wanted: [(u32, blod.DocId)], at: u64) 
 const GET_MANY: str = "SELECT u.n, d.body FROM unnest($$2::int[], $$3::bytea[]) WITH ORDINALITY AS u(t, i, n), LATERAL (SELECT body FROM docs WHERE dep = $$1 AND tbl = u.t AND id = u.i AND ts <= $$4 ORDER BY ts DESC LIMIT 1) d"
 
 /// Like `get`, with the commit that wrote the document.
-pub fn get_version(mut c: Db, dep: u64, tablet: u32, id: [u8], at: u64) -> Option<(u64, blod.Val)> needs { Io } fails { blod.StoreError } {
+pub fn get_version(mut c: Db, dep: u64, tablet: u32, id: [u8], at: u64) -> Option<(u64, opencvx.Val)> needs { Io } fails { opencvx.StoreError } {
     let r = query(mut c, "SELECT ts, body FROM docs WHERE dep = $$1 AND tbl = $$2 AND id = $$3 AND ts <= $$4 ORDER BY ts DESC LIMIT 1", [int(dep), int(tablet.to_u64()), bytea(id), int(at)])?
     if r.rows.len() == 0 || r.rows[0][1] is .None { return .None }
     .Some((num(r, 0, 0), parse_doc(cell(r, 0, 1))?))
 }
 
-priv fn parse_doc(text: str) -> blod.Val fails { blod.StoreError } {
-    try { blod.Val.parse(text)? } catch { blod.BadValue { why } => fail blod.StoreError { why: "corrupt document: $why", unknown: false } }
+priv fn parse_doc(text: str) -> opencvx.Val fails { opencvx.StoreError } {
+    try { opencvx.Val.parse(text)? } catch { opencvx.BadValue { why } => fail opencvx.StoreError { why: "corrupt document: $why", unknown: false } }
 }
 
 // An index entry stays as it is while its document changes in other fields, so the document is looked
@@ -155,7 +155,7 @@ const SCAN_DESC: str = "SELECT s.key, s.tbl, s.id, d.body FROM (SELECT * FROM (S
 
 /// Up to `limit` documents whose index key lies in `range`, in key order, as of `at`. The bounds are
 /// compared with stored keys as they are: who has longer ones widens the range and looks again.
-pub fn scan(mut c: Db, dep: u64, range: blod.KeyRange, at: u64, desc: bool, limit: u64) -> Vec<Row> needs { Io } fails { blod.StoreError } {
+pub fn scan(mut c: Db, dep: u64, range: opencvx.KeyRange, at: u64, desc: bool, limit: u64) -> Vec<Row> needs { Io } fails { opencvx.StoreError } {
     // Every tag is below 0xff, so a lone 0xff is above every key.
     let hi: Vec<u8> = match range.hi { .Some(h) => stored_key(h), .None => [0xff] }
     let r = query(mut c, if desc { SCAN_DESC } else { SCAN_ASC }, [int(dep), int(range.ix.to_u64()), bytea(stored_key(range.lo)), bytea(hi), int(at), int(limit)])?
@@ -163,7 +163,7 @@ pub fn scan(mut c: Db, dep: u64, range: blod.KeyRange, at: u64, desc: bool, limi
     for i in 0..r.rows.len() {
         let doc = parse_doc(cell(r, i, 3))?
         let text = match doc.field("_id") { .Some(v) => match v.as_str() { .Some(s) => s.to_owned(), .None => "" }, .None => "" }
-        let .Some(id) = blod.DocId.decode(text) else { fail blod.StoreError { why: "corrupt document ID", unknown: false } }
+        let .Some(id) = opencvx.DocId.decode(text) else { fail opencvx.StoreError { why: "corrupt document ID", unknown: false } }
         out.push(Row { key: bytes_of(r, i, 0), tablet: num(r, i, 1).to_u32(), id, doc })
     }
     out
@@ -182,17 +182,17 @@ pub fn pack_keys(entries: [Entry]) -> Vec<u8> {
 }
 
 /// Whether a commit's `keys` touch any of `reads`.
-pub fn touches(keys: [u8], reads: [blod.KeyRange]) -> bool { touched_range(keys, reads) is .Some(_) }
+pub fn touches(keys: [u8], reads: [opencvx.KeyRange]) -> bool { touched_range(keys, reads) is .Some(_) }
 
 /// Where a commit with these keys met one that had read `reads`, in the form that `Meta.clash` reads.
-pub fn meeting(keys: [u8], reads: [blod.KeyRange]) -> Option<str> { match touched_range(keys, reads) { .Some(t) => .Some(t.table), .None => .None } }
+pub fn meeting(keys: [u8], reads: [opencvx.KeyRange]) -> Option<str> { match touched_range(keys, reads) { .Some(t) => .Some(t.table), .None => .None } }
 
 /// Where two transactions met: the index, and for `by_id` also its tablet, as `ix` or `0:tablet`.
 /// `Meta.clash` turns it into the table's name.
 priv struct Touch { table: str, id: str = "", source: str = "" }
 
 /// What of a commit lies in one of `reads`.
-priv fn touched_by(e: LogEntry, reads: [blod.KeyRange]) -> Option<Touch> {
+priv fn touched_by(e: LogEntry, reads: [opencvx.KeyRange]) -> Option<Touch> {
     let .Some(t) = touched_range(e.keys, reads) else { return .None }
     .Some(Touch { source: e.source.clone(), ..t })
 }
@@ -204,11 +204,11 @@ priv fn id_in(key: [u8]) -> str {
     let i = n - 1
     while i > 0 && key[i - 1] > 7 { i -= 1 }
     let id = std.text.from_utf8_lossy(key[i..n - 1])
-    if blod.DocId.decode(id) is .Some(_) { id } else { "" }
+    if opencvx.DocId.decode(id) is .Some(_) { id } else { "" }
 }
 
 /// The first of `keys` that lies in one of `reads`.
-priv fn touched_range(keys: [u8], reads: [blod.KeyRange]) -> Option<Touch> {
+priv fn touched_range(keys: [u8], reads: [opencvx.KeyRange]) -> Option<Touch> {
     let at = 0u64
     while at + 8 <= keys.len() {
         let ix = std.bytes.load_u32_le(keys, at)
@@ -232,12 +232,12 @@ priv fn log_rows(r: pg.QueryResult, source: u64) -> Vec<LogEntry> {
     out
 }
 
-pub fn committed(mut c: Db, dep: u64, token: [u8; 16]) -> Option<u64> needs { Io } fails { blod.StoreError } {
+pub fn committed(mut c: Db, dep: u64, token: [u8; 16]) -> Option<u64> needs { Io } fails { opencvx.StoreError } {
     let r = query(mut c, "SELECT ts FROM commits WHERE dep = $$1 AND token = $$2", [int(dep), pg.Uuid.from_bytes(token).to_param()])?
     if r.rows.len() == 0 { .None } else { .Some(num(r, 0, 0)) }
 }
 
-pub fn get_bundle(mut c: Db, dep: u64, hash: [u8]) -> Option<Vec<u8>> needs { Io } fails { blod.StoreError } {
+pub fn get_bundle(mut c: Db, dep: u64, hash: [u8]) -> Option<Vec<u8>> needs { Io } fails { opencvx.StoreError } {
     let out: Vec<u8> = []
     let part = 0u64
     loop {
@@ -249,29 +249,29 @@ pub fn get_bundle(mut c: Db, dep: u64, hash: [u8]) -> Option<Vec<u8>> needs { Io
     }
 }
 
-pub fn within(key: [u8], r: blod.KeyRange) -> bool {
-    if blod.cmp_bytes(key, r.lo) is .Less { return false }
-    match r.hi { .None => true, .Some(hi) => blod.cmp_bytes(key, hi) is .Less }
+pub fn within(key: [u8], r: opencvx.KeyRange) -> bool {
+    if opencvx.cmp_bytes(key, r.lo) is .Less { return false }
+    match r.hi { .None => true, .Some(hi) => opencvx.cmp_bytes(key, hi) is .Less }
 }
 
 /// Names one commit attempt, so that its outcome can be looked up later.
-pub fn new_token() -> [u8; 16] needs { Io } fails { blod.StoreError } {
-    let random = std.sys.Random.bytes(16) ?? fail blod.StoreError { why: "no entropy", unknown: false }
+pub fn new_token() -> [u8; 16] needs { Io } fails { opencvx.StoreError } {
+    let random = std.sys.Random.bytes(16) ?? fail opencvx.StoreError { why: "no entropy", unknown: false }
     let out = [0u8; 16]
     for i in 0..16 { out[i] = random[i] }
     out
 }
 
 /// How many documents have their index key in `range`, as of `at`.
-pub fn count(mut c: Db, dep: u64, range: blod.KeyRange, at: u64) -> u64 needs { Io } fails { blod.StoreError } {
+pub fn count(mut c: Db, dep: u64, range: opencvx.KeyRange, at: u64) -> u64 needs { Io } fails { opencvx.StoreError } {
     let hi: Vec<u8> = match range.hi { .Some(h) => h.clone(), .None => [0xff] }
     let r = query(mut c, "SELECT count(id) FROM (SELECT DISTINCT ON (key) id FROM idx WHERE dep = $$1 AND ix = $$2 AND key >= $$3 AND key < $$4 AND ts <= $$5 ORDER BY key ASC, ts DESC) v", [int(dep), int(range.ix.to_u64()), bytea(range.lo), bytea(hi), int(at)])?
     num(r, 0, 0)
 }
 
 /// The secret of a deployment, from which keys for one purpose each are derived.
-pub fn secret(mut c: Db, dep: u64) -> Vec<u8> needs { Io } fails { blod.StoreError } {
+pub fn secret(mut c: Db, dep: u64) -> Vec<u8> needs { Io } fails { opencvx.StoreError } {
     let r = query(mut c, "SELECT secret FROM deployments WHERE id = $$1", [int(dep)])?
-    if r.rows.len() == 0 { fail blod.StoreError { why: NO_DEPLOYMENT, unknown: false } }
+    if r.rows.len() == 0 { fail opencvx.StoreError { why: NO_DEPLOYMENT, unknown: false } }
     bytes_of(r, 0, 0)
 }

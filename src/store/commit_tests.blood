@@ -1,4 +1,4 @@
-namespace blod.store
+namespace opencvx.store
 
 /// One transaction as its author saw it.
 priv struct Seen {
@@ -28,14 +28,14 @@ priv fn Dice.below(mut d: Dice, n: u64) -> u64 {
 
 priv fn show_row(k: u64, g: u64, n: u64) -> str { "$k:$g:$n " }
 
-priv fn field_num(d: blod.Val, name: str) -> u64 { num_of(d, name) }
+priv fn field_num(d: opencvx.Val, name: str) -> u64 { num_of(d, name) }
 
 /// Reads some documents and a range, then usually changes some documents. Every value written is unique.
-priv fn one_txn(mut c: Db, meta: Meta, mut dice: Dice, unique: u64) -> Option<Seen> needs { Io } fails { blod.StoreError } {
+priv fn one_txn(mut c: Db, meta: Meta, mut dice: Dice, unique: u64) -> Option<Seen> needs { Io } fails { opencvx.StoreError } {
     let begin = latest(mut c, meta.dep)?.0
-    let reads: Vec<blod.KeyRange> = [meta_range()]
+    let reads: Vec<opencvx.KeyRange> = [meta_range()]
     let points: Vec<(u64, u64, u64)> = []
-    let writes: Vec<blod.DocWrite> = []
+    let writes: Vec<opencvx.DocWrite> = []
     let wrote: Vec<(u64, u64, u64)> = []
     let start = dice.below(KEYS)
     let only_reads = dice.below(4) == 0
@@ -65,7 +65,7 @@ priv fn one_txn(mut c: Db, meta: Meta, mut dice: Dice, unique: u64) -> Option<Se
     if writes.len() == 0 && begin < floor(mut c, meta.dep)? { return .None }
     let ts: Option<u64> = if writes.len() == 0 { .None } else {
         try { .Some(put_all(mut c, meta, begin, reads, writes)?) } catch {
-            blod.Conflict { .. } => return .None
+            opencvx.Conflict { .. } => return .None
             _ => ?
         }
     }
@@ -75,7 +75,7 @@ priv fn one_txn(mut c: Db, meta: Meta, mut dice: Dice, unique: u64) -> Option<Se
 /// Runs `n` transactions that did not conflict.
 priv fn client(url: str, node: Node, meta: Meta, seed: u64, n: u64) -> Vec<Seen> needs { Io } {
     let out: Vec<Seen> = []
-    let opened: Option<Db> = try { .Some(node.connect(url)?) } catch { blod.StoreError { .. } => .None }
+    let opened: Option<Db> = try { .Some(node.connect(url)?) } catch { opencvx.StoreError { .. } => .None }
     let .Some(c) = move opened else { return out }
     let dice = Dice { x: seed * 7919 + 13 }
     let tries = 0u64
@@ -120,7 +120,7 @@ priv fn check_history(mut history: Vec<Seen>) -> Vec<(u64, u64, u64)> needs { st
 }
 
 /// The database holds what the history says, and its log every commit once.
-priv fn check_end(mut c: Db, dep: u64, history: [Seen], state: [(u64, u64, u64)], cleaned: bool) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_end(mut c: Db, dep: u64, history: [Seen], state: [(u64, u64, u64)], cleaned: bool) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     let last = latest(mut c, dep)?.0
     let want = ""
     for g in 1..7 { for s in state { if s.1 == g { want.push(show_row(s.0, s.1, s.2)) } } }
@@ -140,12 +140,12 @@ priv fn check_end(mut c: Db, dep: u64, history: [Seen], state: [(u64, u64, u64)]
 /// Cuts random connections of the database for a while.
 priv fn saboteur(url: str, stop: std.sync.WaitFlag) -> u64 needs { Io } {
     let cut = 0u64
-    let opened: Option<Db> = try { .Some(connect("${SERVER}postgres")?) } catch { blod.StoreError { .. } => .None }
+    let opened: Option<Db> = try { .Some(connect("${SERVER}postgres")?) } catch { opencvx.StoreError { .. } => .None }
     let .Some(c) = move opened else { return 0 }
     // Ever slower: at a constant pace that is faster than a commit on a busy machine, nothing would
     // ever get done.
     while !stop.wait_timeout(4_000_000 + 50_000 * cut) {
-        let r = try { query(mut c, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $$1 ORDER BY (state = 'active') DESC, random() LIMIT 1", [pg.Param.text(url[SERVER.len()..])])?.rows.len() } catch { blod.StoreError { .. } => 0 }
+        let r = try { query(mut c, "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $$1 ORDER BY (state = 'active') DESC, random() LIMIT 1", [pg.Param.text(url[SERVER.len()..])])?.rows.len() } catch { opencvx.StoreError { .. } => 0 }
         cut += r
     }
     c.close()
@@ -154,7 +154,7 @@ priv fn saboteur(url: str, stop: std.sync.WaitFlag) -> u64 needs { Io } {
 
 /// Forgets everything older than a few milliseconds, all the time.
 priv fn janitor(url: str, dep: u64, window: u64, stop: std.sync.WaitFlag) -> bool needs { Io } {
-    let opened: Option<Db> = try { .Some(connect(url)?) } catch { blod.StoreError { .. } => .None }
+    let opened: Option<Db> = try { .Some(connect(url)?) } catch { opencvx.StoreError { .. } => .None }
     let .Some(c) = move opened else { return false }
     let fine = true
     while fine && !stop.wait_timeout(1_000_000) {
@@ -169,7 +169,7 @@ priv fn janitor(url: str, dep: u64, window: u64, stop: std.sync.WaitFlag) -> boo
 }
 
 /// After a last cleaning, nothing is stored but what can be read.
-priv fn check_clean(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_clean(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
     let extra = query(mut c, "SELECT (SELECT count(*) FROM docs WHERE body IS NULL) + (SELECT count(*) - count(DISTINCT (tbl, id)) FROM docs WHERE tbl >= 16) + (SELECT count(*) FROM idx WHERE id IS NULL) + (SELECT count(*) - count(DISTINCT (ix, key)) FROM idx) + (SELECT count(*) FROM commits)", [])?
     assert num(extra, 0, 0) == 0
@@ -178,7 +178,7 @@ priv fn check_clean(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { 
     assert num(counts, 0, 1) == 2 * num(counts, 0, 0)
 }
 
-priv fn serial_run(url: str, clients: u64, each: u64, sabotage: bool, window: u64) -> u64 needs { Io, std.tasks.Tasks, std.test.Asserts } fails { blod.StoreError } {
+priv fn serial_run(url: str, clients: u64, each: u64, sabotage: bool, window: u64) -> u64 needs { Io, std.tasks.Tasks, std.test.Asserts } fails { opencvx.StoreError } {
     let c = connect(url)?
     let ran = try {
         let d = create_deployment(mut c, "d", [1], first_meta())?
@@ -212,10 +212,10 @@ priv fn serial_run(url: str, clients: u64, each: u64, sabotage: bool, window: u6
         let state = check_history(mut history)
         check_end(mut c, d.id, history, state, window > 0)?
         if window > 0 { check_clean(mut c, d.id)? }
-        Result<u64, blod.StoreError>.Ok(cut)
+        Result<u64, opencvx.StoreError>.Ok(cut)
     } catch {
-        blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown })
-        blod.BadValue { why } => .Err(blod.StoreError { why, unknown: false })
+        opencvx.StoreError { why, unknown } => .Err(opencvx.StoreError { why, unknown })
+        opencvx.BadValue { why } => .Err(opencvx.StoreError { why, unknown: false })
     }
     c.close()
     ran?
@@ -256,17 +256,17 @@ test "forgetting old versions while connections are cut changes nothing that can
     }
 }
 
-priv fn stamped_run(mut c: Db) needs { Io } fails { blod.StoreError, blod.Conflict, blod.BadValue } {
+priv fn stamped_run(mut c: Db) needs { Io } fails { opencvx.StoreError, opencvx.Conflict, opencvx.BadValue } {
     let d = create_deployment(mut c, "a", [1u8; 32], "{}")?
     let doc = a_doc(1, 0, 1)
-    doc.set("g", .Some(blod.Val.Obj([blod.Field { key: "$$commitTs", val: .Null }])))
+    doc.set("g", .Some(opencvx.Val.Obj([opencvx.Field { key: "$$commitTs", val: .Null }])))
     let ts = put_all(mut c, rig_meta(d.id)?, 1, [], [put_doc(1, .None, .Some(doc.clone()))])?
     let wanted = doc.with_commit_ts(ts.to_i64())
     let seen = log_since(mut c, d.id, 1)?
     let key = index_key(["g"], wanted)
     let end = key.clone()
     end.push(0xff)
-    let range = blod.KeyRange { ix: BY_G, lo: key, hi: .Some(end) }
+    let range = opencvx.KeyRange { ix: BY_G, lo: key, hi: .Some(end) }
     let found = scan(mut c, d.id, range, ts, false, 10)?
     assert found.len() == 1 && found[0].doc == wanted
     assert touched_range(seen[0].keys, [range]) is .Some(_)
@@ -277,9 +277,9 @@ test "a document that holds its commit's timestamp is stored and found with it" 
         let url = rig()?
         let c = connect(url)?
         let failed: Option<str> = try { stamped_run(mut c)?; .None } catch {
-            blod.StoreError { why, .. } => .Some(why.clone())
-            blod.Conflict { table, .. } => .Some("conflict on $table")
-            blod.BadValue { .. } => .Some("bad value")
+            opencvx.StoreError { why, .. } => .Some(why.clone())
+            opencvx.Conflict { table, .. } => .Some("conflict on $table")
+            opencvx.BadValue { .. } => .Some("bad value")
         }
         c.close()
         drop_rig(url)?

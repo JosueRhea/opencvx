@@ -1,54 +1,54 @@
 /// Small tools for building and reading JSON documents.
-namespace blod.deploy
+namespace opencvx.deploy
 
-pub fn bad(code: str, message: str) -> blod.ApiError { blod.ApiError { status: 400, code: code.clone(), message: message.clone() } }
+pub fn bad(code: str, message: str) -> opencvx.ApiError { opencvx.ApiError { status: 400, code: code.clone(), message: message.clone() } }
 
 /// An object out of `(key, value)` pairs.
-priv fn jo(pairs: [(str, blod.Val)]) -> blod.Val {
-    let out = blod.Val.empty_obj()
+priv fn jo(pairs: [(str, opencvx.Val)]) -> opencvx.Val {
+    let out = opencvx.Val.empty_obj()
     for p in pairs { out.set(p.0, .Some(p.1.clone())) }
     out
 }
 
-priv fn js(text: str) -> blod.Val { .Str(text.clone()) }
-priv fn jn(n: u64) -> blod.Val { .Num(n.to_f64()) }
+priv fn js(text: str) -> opencvx.Val { .Str(text.clone()) }
+priv fn jn(n: u64) -> opencvx.Val { .Num(n.to_f64()) }
 
-priv fn strs(xs: [str]) -> blod.Val {
-    let out: Vec<blod.Val> = []
+priv fn strs(xs: [str]) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
     for x in xs { out.push(.Str(x.clone())) }
     .List(out)
 }
 
 /// The value under `keys` inside `v`, or null.
-priv fn at(v: blod.Val, keys: [str]) -> blod.Val { at_from(v, keys, 0) }
+priv fn at(v: opencvx.Val, keys: [str]) -> opencvx.Val { at_from(v, keys, 0) }
 
 /// Copies only what it finds: `v` may be all metadata of a deployment.
-priv fn at_from(v: blod.Val, keys: [str], from: u64) -> blod.Val {
+priv fn at_from(v: opencvx.Val, keys: [str], from: u64) -> opencvx.Val {
     if from >= keys.len() { return v.clone() }
     match v.field(keys[from]) { .Some(x) => at_from(x, keys, from + 1), .None => .Null }
 }
 
-priv fn text(v: blod.Val, key: str) -> str { blod.store.text_of(v, key) }
+priv fn text(v: opencvx.Val, key: str) -> str { opencvx.store.text_of(v, key) }
 
-priv fn items(v: blod.Val, key: str) -> Vec<blod.Val> {
+priv fn items(v: opencvx.Val, key: str) -> Vec<opencvx.Val> {
     match v.field(key) { .Some(xs) => match xs { .List(list) => list.clone(), _ => [] }, .None => [] }
 }
 
 /// The fields of the object at `key`.
-priv fn fields(v: blod.Val, key: str) -> Vec<blod.Field> {
+priv fn fields(v: opencvx.Val, key: str) -> Vec<opencvx.Field> {
     match v.field(key) { .Some(xs) => match xs { .Obj(list) => list.clone(), _ => [] }, .None => [] }
 }
 
-priv fn is_set(v: blod.Val, key: str) -> bool {
+priv fn is_set(v: opencvx.Val, key: str) -> bool {
     match v.field(key) { .Some(x) => !(x is .Null), .None => false }
 }
 
 /// JSON that arrived inside a string.
-priv fn parsed(v: blod.Val) -> blod.Val {
-    match v { .Str(t) => blod.Val.parse(t) ?? .Null, other => other.clone() }
+priv fn parsed(v: opencvx.Val) -> opencvx.Val {
+    match v { .Str(t) => opencvx.Val.parse(t) ?? .Null, other => other.clone() }
 }
 
-priv fn by_text(key: str, a: blod.Val, b: blod.Val) -> std.Ordering { text(a, key).cmp(text(b, key)) }
+priv fn by_text(key: str, a: opencvx.Val, b: opencvx.Val) -> std.Ordering { text(a, key).cmp(text(b, key)) }
 
 priv fn has_str(xs: [str], x: str) -> bool {
     for y in xs { if y == x { return true } }
@@ -80,14 +80,14 @@ priv fn rank(key: str) -> u64 {
 }
 
 /// The text of a schema or validator.
-priv fn ordered(v: blod.Val) -> str {
+priv fn ordered(v: opencvx.Val) -> str {
     let out = ""
     push_ordered(mut out, v, false)
     out
 }
 
 /// `named` means that the keys are names a developer chose, which stay sorted.
-priv fn push_ordered(mut out: str, v: blod.Val, named: bool) {
+priv fn push_ordered(mut out: str, v: opencvx.Val, named: bool) {
     match v {
         .Obj(fields) => {
             let sorted = fields.clone()
@@ -97,7 +97,7 @@ priv fn push_ordered(mut out: str, v: blod.Val, named: bool) {
             out.push("{")
             for i in 0..sorted.len() {
                 if i > 0 { out.push(",") }
-                out.push(blod.sync.quote(sorted[i].key))
+                out.push(opencvx.sync.quote(sorted[i].key))
                 out.push(":")
                 // The number in a literal is a float, and is written like one.
                 if literal && sorted[i].val is .Num(n) && n == n.floor() && n.abs() < 1e15 {

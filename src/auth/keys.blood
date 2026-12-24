@@ -4,7 +4,7 @@
 /// All of it is a cache, and all of it is bounded: a stranger decides what a token says, so tokens
 /// must not make a node send many requests or remember much, and one deployment with a slow or
 /// broken provider must not be felt by the others.
-namespace blod.auth
+namespace opencvx.auth
 
 /// Keys are good for as long as their provider says, but not for longer than this.
 const MAX_AGE: u64 = 600_000_000_000
@@ -55,7 +55,7 @@ enum Page {
 
 /// Who goes on when a fetch has ended.
 pub enum Waiter {
-    Http { request: blod.net.Request }
+    Http { request: opencvx.net.Request }
     Session { conn: u64 }
 }
 
@@ -343,7 +343,7 @@ fn Keys.conclude(mut k: Keys, name: str, move end: Ended, now: u64) -> Vec<Waite
 }
 
 /// Fetches what is wanted until the node stops. One thread does nothing else.
-pub fn keep(hub: blod.Hub) needs { blod.exec.Jsx, std.sys.Clock } {
+pub fn keep(hub: opencvx.Hub) needs { opencvx.exec.Jsx, std.sys.Clock } {
     let going: Vec<Fetching> = []
     while !hub.jobs.is_closed() {
         loop {
@@ -364,17 +364,17 @@ pub fn keep(hub: blod.Hub) needs { blod.exec.Jsx, std.sys.Clock } {
         }
         std.sys.Clock.sleep(std.time.millis(if going.len() > 0 { 1 } else { 5 }))
     }
-    for f in going { blod.exec.Jsx.get_close(f.id) }
+    for f in going { opencvx.exec.Jsx.get_close(f.id) }
 }
 
-priv fn conclude(hub: blod.Hub, f: Fetching, move end: Ended) needs { std.sys.Clock } {
+priv fn conclude(hub: opencvx.Hub, f: Fetching, move end: Ended) needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let given: Option<Ended> = .Some(end)
     let waiters = hub.keys.with({ mut k => match std.mem.replace(mut given, .None) { .Some(e) => k.conclude(f.name, e, now), .None => [] } })
     for w in move waiters {
         match move w {
             .Session(conn) => hub.deliver(conn, .Vouched)
-            .Http(request) => blod.http.queue(hub, blod.http.line_of(hub, request), request)
+            .Http(request) => opencvx.http.queue(hub, opencvx.http.line_of(hub, request), request)
         }
     }
 }
@@ -390,22 +390,22 @@ priv fn unavailable(f: Fetching, why: str) -> Ended {
 priv fn failed(status: u16, why: str) -> Ended { Ended { page: .Failed { status, why: why.clone() }, age: FAILURE, size: why.len() } }
 
 /// Sends the request, or says why there is nothing to send.
-fn Fetching.open(mut f: Fetching) -> Option<Ended> needs { blod.exec.Jsx } {
+fn Fetching.open(mut f: Fetching) -> Option<Ended> needs { opencvx.exec.Jsx } {
     let u = std.url.parse(f.at) ?? return .Some(unreachable(f, "builder error"))
     f.at = u.href()
     if (u.scheme != "http" && u.scheme != "https") || u.host == "" { return .Some(unreachable(f, "Cache error: builder error for url (${f.at})")) }
-    f.id = blod.exec.Jsx.get_open(f.at, MAX_BODY)
+    f.id = opencvx.exec.Jsx.get_open(f.at, MAX_BODY)
     .None
 }
 
 /// What became of the request, once there is something to say.
-fn Fetching.look(mut f: Fetching) -> Option<Ended> needs { blod.exec.Jsx, std.sys.Clock } {
-    let state = blod.exec.Jsx.get_poll(f.id)
+fn Fetching.look(mut f: Fetching) -> Option<Ended> needs { opencvx.exec.Jsx, std.sys.Clock } {
+    let state = opencvx.exec.Jsx.get_poll(f.id)
     let late = std.sys.Clock.now() > f.end
     if state == 0 && !late { return .None }
     let head = if state == 1 { std.text.from_utf8_lossy(taken(f.id, 0)) } else { "" }
     let body = if state == 1 { taken(f.id, 1) } else { [] }
-    blod.exec.Jsx.get_close(f.id)
+    opencvx.exec.Jsx.get_close(f.id)
     if state == 3 { return .Some(unreachable(f, "Cache error: error decoding response body for url (${f.at})")) }
     if state != 1 { return .Some(unreachable(f, "Cache error: error sending request for url (${f.at})")) }
     let lines = head.split("\n")
@@ -421,9 +421,9 @@ fn Fetching.look(mut f: Fetching) -> Option<Ended> needs { blod.exec.Jsx, std.sy
     .Some(read_page(f, status, lines, body))
 }
 
-priv fn taken(id: i64, what: i32) -> Vec<u8> needs { blod.exec.Jsx } {
-    let v: Vec<u8> = Vec.filled(blod.exec.Jsx.get_len(id, what), 0u8)
-    blod.exec.Jsx.get_copy(id, what, mut v)
+priv fn taken(id: i64, what: i32) -> Vec<u8> needs { opencvx.exec.Jsx } {
+    let v: Vec<u8> = Vec.filled(opencvx.exec.Jsx.get_len(id, what), 0u8)
+    opencvx.exec.Jsx.get_copy(id, what, mut v)
     v
 }
 

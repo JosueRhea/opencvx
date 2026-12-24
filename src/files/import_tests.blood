@@ -1,6 +1,6 @@
-namespace blod.files
+namespace opencvx.files
 
-priv fn cell(s: str) -> str { match number_in(s) { .Some(x) => blod.http.number_text(x), .None => "text" } }
+priv fn cell(s: str) -> str { match number_in(s) { .Some(x) => opencvx.http.number_text(x), .None => "text" } }
 
 test "numbers in CSV" {
     assert cell("1.5") == "1.5"
@@ -68,14 +68,14 @@ test "what an import asks for" {
 }
 
 /// Imports a content and returns how it ended.
-priv fn run_import(mut c: blod.store.Db, dep: u64, want: Options, bytes: [u8]) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError } {
-    let k = blod.exec.Caches.new()
+priv fn run_import(mut c: opencvx.store.Db, dep: u64, want: Options, bytes: [u8]) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let k = opencvx.exec.Caches.new()
     let content = put(mut c, dep, bytes)?
     let id = add_import(mut k, mut c, dep, want, [Piece { number: 1, key: content.key, size: content.size }], true)?
     for _ in 0..20 {
         let doc = look_at(mut k, mut c, dep, id)? ?? return .Null
         match stage_of(doc) {
-            "waiting_for_confirmation" => try { move_on(mut k, mut c, dep, id, true)? } catch { blod.ApiError { message, .. } => fail trouble(message), _ => ? }
+            "waiting_for_confirmation" => try { move_on(mut k, mut c, dep, id, true)? } catch { opencvx.ApiError { message, .. } => fail trouble(message), _ => ? }
             "completed" | "failed" => return doc
             _ => ()
         }
@@ -84,11 +84,11 @@ priv fn run_import(mut c: blod.store.Db, dep: u64, want: Options, bytes: [u8]) -
     .Null
 }
 
-priv fn check_imports(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_imports(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.Env, std.test.Asserts } fails { opencvx.StoreError } {
     let everything = Options { format: "zip", mode: "ReplaceAll", table: "", component: "" }
     // A component that has no files yet gets the usual number for them, even if the file brings none.
     // Otherwise they would take the number of the next table.
-    let id = blod.DocId { table: 10001, raw: [7u8; 16] }
+    let id = opencvx.DocId { table: 10001, raw: [7u8; 16] }
     let file = packed_up([
         honest("_components/new/_storage/documents.jsonl", ""), honest("_components/new/notes/documents.jsonl", "{\"_id\":\"${id.encode()}\",\"n\":1}\n")
         honest("_components/new/notes/generated_schema.jsonl", "\"uniform\"\n")
@@ -96,7 +96,7 @@ priv fn check_imports(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std
     let done = run_import(mut c, dep, everything, file)?
     assert field(done, "state").field("error_message") == .None
     assert stage_of(done) == "completed"
-    let k = blod.exec.Caches.new()
+    let k = opencvx.exec.Caches.new()
     let meta = Step.begin(mut k, mut c, dep, "")?.meta
     let tables: Vec<str> = []
     for x in meta.components { if x.path == "new" { for t in x.tables { tables.push("${t.name} ${t.number}") } } }
@@ -116,18 +116,18 @@ priv fn check_imports(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std
 }
 
 test "imports are whole or nothing" {
-    provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Imports)? }
+    provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Imports)? }
 }
 
 /// Two nodes work on one import, because the first was so slow that the second took it over.
-priv fn check_takeover(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, std.test.Asserts } fails { blod.StoreError } {
-    let k = blod.exec.Caches.new()
+priv fn check_takeover(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.Env, std.test.Asserts } fails { opencvx.StoreError } {
+    let k = opencvx.exec.Caches.new()
     let text = std.bytes.Bytes.new()
     for n in 0..1700 { text.push_str("{\"n\":$n}\n") }
     let content = put(mut c, dep, text)?
     let id = add_import(mut k, mut c, dep, Options { format: "jsonl", mode: "Append", table: "notes", component: "" }, [Piece { number: 1, key: content.key, size: content.size }], true)?
     let _ = work_once(mut k, mut c)?
-    try { move_on(mut k, mut c, dep, id, true)? } catch { blod.ApiError { message, .. } => fail trouble(message), _ => ? }
+    try { move_on(mut k, mut c, dep, id, true)? } catch { opencvx.ApiError { message, .. } => fail trouble(message), _ => ? }
     let j = take(mut c, [])? ?? fail trouble("no job")
     let over = 0u64
     try {
@@ -136,12 +136,12 @@ priv fn check_takeover(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, st
         assert first.plan(mut k, mut c)?
         doc = look_at(mut k, mut c, dep, id)? ?? .Null
         let second = begin_import_run(mut k, mut c, dep, id, doc)?
-        let batch: Vec<blod.Val> = []
+        let batch: Vec<opencvx.Val> = []
         for n in 0..1700u64 { batch.push(fields_of([("n", .Num(n.to_f64()))])) }
         // The second is ahead, and the first goes on with what it has read already.
         second.write_batch(mut k, mut c, mut j, 0, batch[0..600], 0)?
         try { first.write_batch(mut k, mut c, mut j, 0, batch[0..500], 0)? } catch { Over {} => over += 1, _ => ? }
-        assert blod.store.num_of(field(look_at(mut k, mut c, dep, id)? ?? .Null, "$$at"), "row") == 600
+        assert opencvx.store.num_of(field(look_at(mut k, mut c, dep, id)? ?? .Null, "$$at"), "row") == 600
     } catch { Refused { why } => fail trouble(why), Over {} => fail trouble("over"), _ => ? }
     assert over == 1
     // Whoever takes it next finishes it.
@@ -151,11 +151,11 @@ priv fn check_takeover(mut c: blod.store.Db, dep: u64) needs { blod.exec.Env, st
     let after = Step.begin(mut k, mut c, dep, "")?
     let seen: Set<u64> = Set.new()
     let all = after.list(mut c, "notes", "by_creation_time", .None, 3000)?
-    for d in all { let _ = seen.insert(blod.store.num_of(d, "n")) }
+    for d in all { let _ = seen.insert(opencvx.store.num_of(d, "n")) }
     assert all.len() == 1700
     assert seen.len() == 1700
 }
 
 test "an import that two nodes work on has every row once" {
-    provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Takeover)? }
+    provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Takeover)? }
 }

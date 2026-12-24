@@ -1,6 +1,6 @@
 /// The functions under `_system/` about documents and tables, which the dashboard and the CLI call.
 /// They are written against the same operations that `ctx.db` uses, so they fail with its words.
-namespace blod.data
+namespace opencvx.data
 
 const MAX_SHOWN_ROWS: f64 = 10000.0
 const MAX_SHOWN_BYTES: f64 = 5_000_000.0
@@ -29,7 +29,7 @@ pub fn object_type(fields: [(str, str)]) -> str {
 }
 
 /// The kind of function `name` is, and the validator of its arguments. `None` if it is not ours.
-priv fn described(name: str) -> Option<(blod.UdfKind, str)> {
+priv fn described(name: str) -> Option<(opencvx.UdfKind, str)> {
     let page = object_type([("numItems", NUMBER), ("cursor", STRING_OR_NULL), ("endCursor?", STRING_OR_NULL), ("id?", NUMBER), ("maximumRowsRead?", NUMBER), ("maximumBytesRead?", NUMBER)])
     let pairs = list_type(object_type([("id", STRING), ("tableName", STRING)]))
     let within = ("componentId?", STRING_OR_NULL)
@@ -52,39 +52,39 @@ priv fn described(name: str) -> Option<(blod.UdfKind, str)> {
         "frontend/paginatedScheduledJobs.js:default" => .Some((.Query, object_type([within, ("paginationOpts", page), ("udfPath?", STRING)])))
         "frontend/scheduler.js:getArgs" => .Some((.Query, object_type([("argsId", "{\"type\":\"id\",\"tableName\":\"_scheduled_job_args\"}"), within])))
         "frontend/replaceDocument.js:default" => .Some((.Mutation, object_type([("id", STRING), ("document", ANY), within])))
-        _ => match blod.ops.described(name) { .Some(d) => .Some(d), .None => blod.files.described(name) }
+        _ => match opencvx.ops.described(name) { .Some(d) => .Some(d), .None => opencvx.files.described(name) }
     }
 }
 
 /// Runs the system function `name`, `dir/module.js:function` without the leading `_system/`, and
 /// returns JSON. `None` means that the name is not one of this package's.
-pub fn system(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str, args: blod.Val) -> Option<str> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+pub fn system(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, name: str, args: opencvx.Val) -> Option<str> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let .Some(d) = described(name) else { return .None }
     if d.0 is .Query && !(tx.kind is .Query) || d.0 is .Mutation && !(tx.kind is .Mutation) {
         fail refuse("Function _system/$name is registered as a ${kind_word(d.0)} but is being run as a ${kind_word(tx.kind)}.")
     }
     try { .Some(checked(mut tx, meta, mut c, name, d.1, args)?) } catch {
-        blod.UdfError { message, data } => fail blod.UdfError { message: "Uncaught ${if data is .Some(_) { "ConvexError" } else { "Error" }}: $message", data }
+        opencvx.UdfError { message, data } => fail opencvx.UdfError { message: "Uncaught ${if data is .Some(_) { "ConvexError" } else { "Error" }}: $message", data }
         _ => ?
     }
 }
 
 const NOT_A_COMPONENT: str = "Invalid arguments for `runUdf`: "
 
-priv fn kind_word(k: blod.UdfKind) -> str { match k { .Query => "query", .Mutation => "mutation", .Action => "action", .HttpAction => "httpAction" } }
+priv fn kind_word(k: opencvx.UdfKind) -> str { match k { .Query => "query", .Mutation => "mutation", .Action => "action", .HttpAction => "httpAction" } }
 
-priv fn checked(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str, takes: str, args: blod.Val) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let a = blod.Val.empty_obj()
+priv fn checked(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, name: str, takes: str, args: opencvx.Val) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let a = opencvx.Val.empty_obj()
     if args is .List(xs) && xs.get_view(0) is .Some(x) { a = x.to_owned() }
     let is = raw_json(takes) ?? .Null
     // IDs in the arguments are those of the component.
-    let id = blod.store.text_of(a, "componentId")
+    let id = opencvx.store.text_of(a, "componentId")
     let path = component_path(meta, id)
     let outside = tx.component.clone()
     if path is .Some(p) { tx.component = p.clone() }
     try { fit(tx, meta, is, a, false, true)? } catch { u => fail refuse("${u.text()}\n") }
     if id != "" && path is .None {
-        let _ = try { decode_id(id)? } catch { blod.BadValue { why } => fail refuse("$NOT_A_COMPONENT$why") }
+        let _ = try { decode_id(id)? } catch { opencvx.BadValue { why } => fail refuse("$NOT_A_COMPONENT$why") }
         fail refuse("Component $id not found")
     }
     let out = answer(mut tx, meta, mut c, name, a)?
@@ -93,33 +93,33 @@ priv fn checked(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: s
 }
 
 /// The path of the component whose document ID is `id`.
-pub fn component_path(meta: blod.store.Meta, id: str) -> Option<str> {
+pub fn component_path(meta: opencvx.store.Meta, id: str) -> Option<str> {
     let .Some(all) = meta.raw.field("components") else { return .None }
     let .Some(all) = all.entries() else { return .None }
-    for i in 0..all.len() { if blod.store.text_of(all[i].val, "id") == id { return .Some(all[i].key.clone()) } }
+    for i in 0..all.len() { if opencvx.store.text_of(all[i].val, "id") == id { return .Some(all[i].key.clone()) } }
     .None
 }
 
-priv fn answer(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str, a: blod.Val) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn answer(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, name: str, a: opencvx.Val) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     match name {
         "cli/tables.js:default" => {
-            let out: Vec<blod.Val> = []
+            let out: Vec<opencvx.Val> = []
             for t in tx.numbered(meta) { if !t.1.starts_with("_") { out.push(record([("name", .Str(t.1.clone()))])) } }
             record([("page", .List(out)), ("isDone", .Bool(true)), ("continueCursor", .Str("end"))]).json()
         }
         "cli/tableData.js:default" => {
-            let table = blod.store.text_of(a, "table")
-            page_of(mut tx, meta, mut c, asked(scan_of(table, blod.store.text_of(a, "order")), []), a, MAX_SHOWN_ROWS, MAX_SHOWN_BYTES)?.json()
+            let table = opencvx.store.text_of(a, "table")
+            page_of(mut tx, meta, mut c, asked(scan_of(table, opencvx.store.text_of(a, "order")), []), a, MAX_SHOWN_ROWS, MAX_SHOWN_BYTES)?.json()
         }
-        "cli/tableSize.js:default" => rows_in(mut tx, meta, mut c, blod.store.text_of(a, "tableName"))?.json()
+        "cli/tableSize.js:default" => rows_in(mut tx, meta, mut c, opencvx.store.text_of(a, "tableName"))?.json()
         "cli/queryTable.js:default" => {
             // The answer only has to differ whenever the table does.
-            let _ = rows_in(mut tx, meta, mut c, blod.store.text_of(a, "tableName"))?
-            let random: blod.Val = .Num((tx.txn.begin % 1_000_000_007).to_f64() / 1_000_000_007.0)
+            let _ = rows_in(mut tx, meta, mut c, opencvx.store.text_of(a, "tableName"))?
+            let random: opencvx.Val = .Num((tx.txn.begin % 1_000_000_007).to_f64() / 1_000_000_007.0)
             random.json()
         }
         "frontend/tableSize.js:default" => {
-            let table = blod.store.text_of(a, "tableName")
+            let table = opencvx.store.text_of(a, "tableName")
             if table == "" { "0" } else { rows_in(mut tx, meta, mut c, table)?.json() }
         }
         "frontend/tableSize.js:sizeOfAllTables" => {
@@ -128,124 +128,124 @@ priv fn answer(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: st
                 if t.1.starts_with("_") { continue }
                 if rows_in(mut tx, meta, mut c, t.1)? is .Num(x) { n += x }
             }
-            let all: blod.Val = .Num(n)
+            let all: opencvx.Val = .Num(n)
             all.json()
         }
         "frontend/getTableMapping.js:default" => mapping(tx, meta).json()
         "frontend/getById.js:default" => {
-            let .Some(id) = blod.DocId.decode(blod.store.text_of(a, "id")) else { return "null" }
+            let .Some(id) = opencvx.DocId.decode(opencvx.store.text_of(a, "id")) else { return "null" }
             by_id(mut tx, meta, mut c, id)?.json()
         }
         "frontend/listById.js:default" => list_by_id(mut tx, meta, mut c, a)?.json()
         "frontend/listTableScan.js:default" => {
-            let table = blod.store.text_of(a, "table")
+            let table = opencvx.store.text_of(a, "table")
             if table == "" { return "[]" }
             not_system(table)?
             let limit = part(a, "limit")
-            let docs: blod.Val = .List(read_all(mut tx, meta, mut c, asked(scan_of(table, "desc"), [record([("limit", limit)])]))?)
+            let docs: opencvx.Val = .List(read_all(mut tx, meta, mut c, asked(scan_of(table, "desc"), [record([("limit", limit)])]))?)
             docs.json()
         }
         "frontend/paginatedTableDocuments.js:default" => filtered_page(mut tx, meta, mut c, a)?.json()
         "frontend/addDocument.js:default" => add_documents(mut tx, meta, mut c, a)?.json()
-        "frontend/clearTablePage.js:default" => clear_page(mut tx, meta, mut c, blod.store.text_of(a, "tableName"), a)?.json()
+        "frontend/clearTablePage.js:default" => clear_page(mut tx, meta, mut c, opencvx.store.text_of(a, "tableName"), a)?.json()
         "frontend/createTable.js:default" => {
-            let table = blod.store.text_of(a, "table")
+            let table = opencvx.store.text_of(a, "table")
             not_read_only(table)?
-            let made = op(mut tx, meta, mut c, "insert", [("table", .Str(table.clone())), ("value", blod.Val.empty_obj())])?
-            let _ = op(mut tx, meta, mut c, "remove", [("id", .Str(blod.store.text_of(made, "_id")))])?
+            let made = op(mut tx, meta, mut c, "insert", [("table", .Str(table.clone())), ("value", opencvx.Val.empty_obj())])?
+            let _ = op(mut tx, meta, mut c, "remove", [("id", .Str(opencvx.store.text_of(made, "_id")))])?
             tx.tell(meta, "create_table", [("table", .Str(table))])?
             "null"
         }
         "frontend/deleteDocuments.js:default" => {
             let all = list_in(a, "toDelete")
             if all.len() > MAX_CHANGED_AT_ONCE { return unsuccessful("You can't delete more than $MAX_CHANGED_AT_ONCE. Try selecting fewer documents instead..").json() }
-            for x in all { let _ = op(mut tx, meta, mut c, "remove", [("id", .Str(blod.store.text_of(x, "id")))])? }
+            for x in all { let _ = op(mut tx, meta, mut c, "remove", [("id", .Str(opencvx.store.text_of(x, "id")))])? }
             let tables: Vec<str> = []
-            for x in all { if !tables.contains(blod.store.text_of(x, "tableName")) { tables.push(blod.store.text_of(x, "tableName")) } }
+            for x in all { if !tables.contains(opencvx.store.text_of(x, "tableName")) { tables.push(opencvx.store.text_of(x, "tableName")) } }
             for table in tables {
-                let ids: Vec<blod.Val> = []
-                for x in all { if blod.store.text_of(x, "tableName") == table { ids.push(part(x, "id")) } }
+                let ids: Vec<opencvx.Val> = []
+                for x in all { if opencvx.store.text_of(x, "tableName") == table { ids.push(part(x, "id")) } }
                 tx.tell(meta, "delete_documents", [("table", .Str(table.clone())), ("document_ids", .List(ids))])?
             }
             successful().json()
         }
         "frontend/patchDocumentsFields.js:default" => patch_documents(mut tx, meta, mut c, a)?.json()
         "frontend/replaceDocument.js:default" => {
-            let id: blod.Val = .Str(blod.store.text_of(a, "id"))
+            let id: opencvx.Val = .Str(opencvx.store.text_of(a, "id"))
             let value = part(a, "document")
             if op(mut tx, meta, mut c, "get", [("id", id.clone())])? is .Null { return unsuccessful("Document does not exist.").json() }
-            let _ = try { op(mut tx, meta, mut c, "replace", [("id", id), ("value", value)])? } catch { blod.UdfError { message, .. } => fail told(message), _ => ? }
-            let table: blod.Val = match blod.DocId.decode(blod.store.text_of(a, "id")) { .Some(id) => match tx.table_name(meta, id.table) { .Some(t) => .Str(t), .None => .Null }, .None => .Null }
+            let _ = try { op(mut tx, meta, mut c, "replace", [("id", id), ("value", value)])? } catch { opencvx.UdfError { message, .. } => fail told(message), _ => ? }
+            let table: opencvx.Val = match opencvx.DocId.decode(opencvx.store.text_of(a, "id")) { .Some(id) => match tx.table_name(meta, id.table) { .Some(t) => .Str(t), .None => .Null }, .None => .Null }
             tx.tell(meta, "update_documents", [("table", table), ("document_ids", .List([part(a, "id")]))])?
             successful().json()
         }
         _ => {
-            if blod.files.answer(mut tx, meta, mut c, name, a)? is .Some(text) { return text }
-            if blod.ops.answer(mut tx, meta, mut c, name, a)? is .Some(text) { return text }
-            match blod.sched.view_of(mut tx, meta, mut c, name, a)? { .Some(v) => v.json(), .None => fail refuse("$name is described but not written") }
+            if opencvx.files.answer(mut tx, meta, mut c, name, a)? is .Some(text) { return text }
+            if opencvx.ops.answer(mut tx, meta, mut c, name, a)? is .Some(text) { return text }
+            match opencvx.sched.view_of(mut tx, meta, mut c, name, a)? { .Some(v) => v.json(), .None => fail refuse("$name is described but not written") }
         }
     }
 }
 
 // ---- Small things -----------------------------------------------------------------------------
 
-priv fn record(fields: [(str, blod.Val)]) -> blod.Val {
-    let out = blod.Val.empty_obj()
+priv fn record(fields: [(str, opencvx.Val)]) -> opencvx.Val {
+    let out = opencvx.Val.empty_obj()
     for f in fields { out.set(f.0, .Some(f.1.clone())) }
     out
 }
 
-priv fn ids_of(docs: [blod.Val]) -> Vec<blod.Val> {
-    let out: Vec<blod.Val> = []
+priv fn ids_of(docs: [opencvx.Val]) -> Vec<opencvx.Val> {
+    let out: Vec<opencvx.Val> = []
     for d in docs { out.push(part(d, "_id")) }
     out
 }
 
 /// Adds to the audit log what somebody has done to this component.
-pub fn Tx.tell(mut tx: Tx, meta: blod.store.Meta, action: str, more: [(str, blod.Val)]) needs { blod.store.Io } fails { blod.StoreError } {
-    let all: Vec<(str, blod.Val)> = blod.ops.component_of(meta, tx.component).to_vec()
+pub fn Tx.tell(mut tx: Tx, meta: opencvx.store.Meta, action: str, more: [(str, opencvx.Val)]) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let all: Vec<(str, opencvx.Val)> = opencvx.ops.component_of(meta, tx.component).to_vec()
     for m in more { all.push(m.clone()) }
     let by = tx.by.clone()
-    blod.ops.record(mut tx, meta, blod.ops.Event.new(by, action, all))?
+    opencvx.ops.record(mut tx, meta, opencvx.ops.Event.new(by, action, all))?
 }
 
-priv fn list_in(v: blod.Val, key: str) -> Vec<blod.Val> {
+priv fn list_in(v: opencvx.Val, key: str) -> Vec<opencvx.Val> {
     if v.field(key) is .Some(x) && x is .List(xs) { xs.clone() } else { [] }
 }
 
-priv fn successful() -> blod.Val { record([("success", .Bool(true))]) }
-priv fn unsuccessful(why: str) -> blod.Val { record([("success", .Bool(false)), ("error", .Str(why.clone()))]) }
+priv fn successful() -> opencvx.Val { record([("success", .Bool(true))]) }
+priv fn unsuccessful(why: str) -> opencvx.Val { record([("success", .Bool(false)), ("error", .Str(why.clone()))]) }
 
 /// An error whose text the dashboard shows: a `ConvexError` that carries it.
-priv fn told(message: str) -> blod.UdfError { blod.UdfError { message: message.clone(), data: .Some(.Str(message.clone())) } }
+priv fn told(message: str) -> opencvx.UdfError { opencvx.UdfError { message: message.clone(), data: .Some(.Str(message.clone())) } }
 
 /// These two are what the `convex` package says before it asks the server.
-priv fn not_system(table: str) fails { blod.UdfError } {
+priv fn not_system(table: str) fails { opencvx.UdfError } {
     if table.starts_with("_") { fail refuse("System tables can only be accessed from db.system.query().") }
 }
-priv fn not_read_only(table: str) fails { blod.UdfError } {
+priv fn not_read_only(table: str) fails { opencvx.UdfError } {
     if table.starts_with("_") { fail refuse("System tables (prefixed with `_`) are read-only.") }
 }
 
 /// One of the operations of `ctx.db`.
-priv fn op(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str, args: [(str, blod.Val)]) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn op(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, name: str, args: [(str, opencvx.Val)]) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let out = call(mut tx, meta, mut c, "1.0/$name", record(args).json())? ?? "null"
-    blod.Val.parse(out) ?? .Null
+    opencvx.Val.parse(out) ?? .Null
 }
 
-priv fn rows_in(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn rows_in(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, table: str) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     not_system(table)?
     op(mut tx, meta, mut c, "count", [("table", .Str(table.clone()))])?
 }
 
-priv fn scan_of(table: str, order: str) -> blod.Val { record([("type", .Str("FullTableScan")), ("tableName", .Str(table.clone())), ("order", .Str(order.clone()))]) }
-priv fn asked(source: blod.Val, operators: [blod.Val]) -> blod.Val { record([("source", source.clone()), ("operators", .List(operators.to_vec()))]) }
+priv fn scan_of(table: str, order: str) -> opencvx.Val { record([("type", .Str("FullTableScan")), ("tableName", .Str(table.clone())), ("order", .Str(order.clone()))]) }
+priv fn asked(source: opencvx.Val, operators: [opencvx.Val]) -> opencvx.Val { record([("source", source.clone()), ("operators", .List(operators.to_vec()))]) }
 
 /// Everything a query finds, until a limit of the transaction stops it.
-priv fn read_all(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, query: blod.Val) -> Vec<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let q = try { read_query(query)? } catch { blod.BadValue { why } => fail refuse("Invalid argument `query` for `queryStream`: $why") }
+priv fn read_all(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, query: opencvx.Val) -> Vec<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let q = try { read_query(query)? } catch { opencvx.BadValue { why } => fail refuse("Invalid argument `query` for `queryStream`: $why") }
     let s = tx.stream(meta, 0, q)?
-    let out: Vec<blod.Val> = []
+    let out: Vec<opencvx.Val> = []
     loop {
         let doc = try { tx.next(mut c, mut s, LARGEST_FETCH)? } catch {
             Stop { message, .. } => fail refuse(message)
@@ -256,18 +256,18 @@ priv fn read_all(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, query:
     }
 }
 
-priv fn part(v: blod.Val, key: str) -> blod.Val { match v.field(key) { .Some(x) => x.to_owned(), .None => .Null } }
+priv fn part(v: opencvx.Val, key: str) -> opencvx.Val { match v.field(key) { .Some(x) => x.to_owned(), .None => .Null } }
 
 /// A page of `query` as `.paginate(paginationOpts)` returns it.
-priv fn page_of(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, query: blod.Val, a: blod.Val, rows: f64, bytes: f64) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let opts = match a.field("paginationOpts") { .Some(o) => o.to_owned(), .None => blod.Val.empty_obj() }
+priv fn page_of(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, query: opencvx.Val, a: opencvx.Val, rows: f64, bytes: f64) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let opts = match a.field("paginationOpts") { .Some(o) => o.to_owned(), .None => opencvx.Val.empty_obj() }
     op(mut tx, meta, mut c, "queryPage", [("query", query.clone()), ("cursor", part(opts, "cursor")), ("endCursor", part(opts, "endCursor")), ("pageSize", part(opts, "numItems")), ("maximumRowsRead", .Num(rows)), ("maximumBytesRead", .Num(bytes))])?
 }
 
 // ---- Tables -----------------------------------------------------------------------------------
 
 /// The tables of this component by number, without those that an import is filling.
-fn Tx.numbered(tx: Tx, meta: blod.store.Meta) -> Vec<(u32, str)> {
+fn Tx.numbered(tx: Tx, meta: opencvx.store.Meta) -> Vec<(u32, str)> {
     let out: Vec<(u32, str)> = []
     if meta.component(tx.component) is .Some(c) { for t in c.tables { if t.number != 0 { out.push((t.number, t.name.clone())) } } }
     for t in tx.created { if t.component == tx.component { out.push((t.table.number, t.table.name.clone())) } }
@@ -277,8 +277,8 @@ fn Tx.numbered(tx: Tx, meta: blod.store.Meta) -> Vec<(u32, str)> {
 
 /// Table numbers to names. The dashboard knows the two system tables by older names, and expects
 /// them even while they do not exist: then they get numbers that no document has.
-priv fn mapping(tx: Tx, meta: blod.store.Meta) -> blod.Val {
-    let out = blod.Val.empty_obj()
+priv fn mapping(tx: Tx, meta: opencvx.store.Meta) -> opencvx.Val {
+    let out = opencvx.Val.empty_obj()
     let files = 1u32
     let jobs = 2u32
     let shown = 2u64
@@ -295,20 +295,20 @@ priv fn mapping(tx: Tx, meta: blod.store.Meta) -> blod.Val {
 }
 
 /// A document of a table that users can see, or null.
-priv fn by_id(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, id: blod.DocId) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn by_id(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, id: opencvx.DocId) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let .Some(r) = tx.table_numbered(meta, id.table) else { return .Null }
     let name = at_ref(tx, meta, r).name
     if name.starts_with("_") && !is_shown_system_table(name) { return .Null }
     tx.get(meta, mut c, r, id)? ?? .Null
 }
 
-priv fn list_by_id(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, a: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let out: Vec<blod.Val> = []
+priv fn list_by_id(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, a: opencvx.Val) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let out: Vec<opencvx.Val> = []
     for x in list_in(a, "ids") {
-        let table: str = match blod.store.text_of(x, "tableName") { "_file_storage" => "_storage", "_scheduled_jobs" => "_scheduled_functions", t => t.clone() }
+        let table: str = match opencvx.store.text_of(x, "tableName") { "_file_storage" => "_storage", "_scheduled_jobs" => "_scheduled_functions", t => t.clone() }
         if identifier_error(table) is .Some(why) { fail refuse("Invalid argument `table` for `db.normalizeId`: $why") }
-        let doc: blod.Val = .Null
-        if blod.DocId.decode(blod.store.text_of(x, "id")) is .Some(id) && tx.table_numbered(meta, id.table) is .Some(r) {
+        let doc: opencvx.Val = .Null
+        if opencvx.DocId.decode(opencvx.store.text_of(x, "id")) is .Some(id) && tx.table_numbered(meta, id.table) is .Some(r) {
             if at_ref(tx, meta, r).name == table { doc = by_id(mut tx, meta, mut c, id)? }
         }
         out.push(doc)
@@ -318,87 +318,87 @@ priv fn list_by_id(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, a: b
 
 // ---- Changing documents ------------------------------------------------------------------------
 
-priv fn add_documents(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, a: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let table = blod.store.text_of(a, "table")
+priv fn add_documents(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, a: opencvx.Val) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let table = opencvx.store.text_of(a, "table")
     let docs = list_in(a, "documents")
     if docs.len() > MAX_CHANGED_AT_ONCE { return unsuccessful("Can’t import more than $MAX_CHANGED_AT_ONCE documents at once.") }
-    let ids: Vec<blod.Val> = []
+    let ids: Vec<opencvx.Val> = []
     try {
         for d in docs {
             not_read_only(table)?
             ids.push(part(op(mut tx, meta, mut c, "insert", [("table", .Str(table.clone())), ("value", d.clone())])?, "_id"))
         }
-    } catch { blod.UdfError { message, .. } => fail told(message), _ => ? }
+    } catch { opencvx.UdfError { message, .. } => fail told(message), _ => ? }
     tx.tell(meta, "add_documents", [("table", .Str(table)), ("document_ids", .List(ids))])?
     successful()
 }
 
-priv fn patch_documents(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, a: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let docs: Vec<blod.Val> = []
+priv fn patch_documents(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, a: opencvx.Val) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let docs: Vec<opencvx.Val> = []
     if a.field("ids") is .Some(_) {
         let ids = list_in(a, "ids")
         for i in 0..ids.len() {
             docs.push(try { op(mut tx, meta, mut c, "get", [("id", ids[i].clone())])? } catch {
                 // The official function is JavaScript that waits for all of them at once, which shows.
-                blod.UdfError { message, .. } => fail refuse("$message\n    at async Promise.all (index $i)")
+                opencvx.UdfError { message, .. } => fail refuse("$message\n    at async Promise.all (index $i)")
                 _ => ?
             })
         }
     } else {
-        let table = blod.store.text_of(a, "table")
+        let table = opencvx.store.text_of(a, "table")
         not_system(table)?
         docs = read_all(mut tx, meta, mut c, asked(scan_of(table, "asc"), []))?
     }
-    let fields = blod.Val.empty_obj()
+    let fields = opencvx.Val.empty_obj()
     if a.field("fields") is .Some(given) && given is .Obj(given) {
         for f in given { fields.set(f.key, .Some(if f.val is .Str(s) && s == UNSET { record([("$$undefined", .Null)]) } else { f.val.clone() })) }
     }
     try {
         for d in docs {
             if d is .Null { fail refuse("Cannot read properties of null (reading '_id')") }
-            let _ = op(mut tx, meta, mut c, "shallowMerge", [("id", .Str(blod.store.text_of(d, "_id"))), ("value", fields.clone())])?
+            let _ = op(mut tx, meta, mut c, "shallowMerge", [("id", .Str(opencvx.store.text_of(d, "_id"))), ("value", fields.clone())])?
         }
-    } catch { blod.UdfError { message, .. } => fail told(message), _ => ? }
+    } catch { opencvx.UdfError { message, .. } => fail told(message), _ => ? }
     tx.tell(meta, "update_documents", [("table", part(a, "table")), ("document_ids", .List(ids_of(docs)))])?
     successful()
 }
 
 /// Deletes the oldest documents of a table, as many as one transaction can.
-priv fn clear_page(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str, a: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn clear_page(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, table: str, a: opencvx.Val) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     not_system(table)?
     let opts = record([("numItems", .Num(CLEARED_ROWS)), ("cursor", match a.field("cursor") { .Some(x) => x.to_owned(), .None => .Null })])
     let page = page_of(mut tx, meta, mut c, asked(scan_of(table, "asc"), []), record([("paginationOpts", opts)]), CLEARED_ROWS, CLEARED_BYTES)?
     let docs = list_in(page, "page")
-    for d in docs { let _ = op(mut tx, meta, mut c, "remove", [("id", .Str(blod.store.text_of(d, "_id")))])? }
+    for d in docs { let _ = op(mut tx, meta, mut c, "remove", [("id", .Str(opencvx.store.text_of(d, "_id")))])? }
     if docs.len() > 0 { tx.tell(meta, "delete_documents", [("table", .Str(table.clone())), ("document_ids", .List(ids_of(docs)))])? }
-    record([("deleted", .Num(docs.len().to_f64())), ("continueCursor", .Str(blod.store.text_of(page, "continueCursor"))), ("hasMore", .Bool(!blod.store.flag_of(page, "isDone")))])
+    record([("deleted", .Num(docs.len().to_f64())), ("continueCursor", .Str(opencvx.store.text_of(page, "continueCursor"))), ("hasMore", .Bool(!opencvx.store.flag_of(page, "isDone")))])
 }
 
 // ---- The data page ----------------------------------------------------------------------------
 
 /// A page without a cursor, with documents or with what is wrong with the filters.
-priv fn only(page: [blod.Val]) -> blod.Val { record([("page", .List(page.to_vec())), ("isDone", .Bool(true)), ("continueCursor", .Str(""))]) }
-priv fn wrong_filter(at: f64, why: str) -> blod.Val { record([("filter", .Num(at)), ("error", .Str(why.clone()))]) }
+priv fn only(page: [opencvx.Val]) -> opencvx.Val { record([("page", .List(page.to_vec())), ("isDone", .Bool(true)), ("continueCursor", .Str(""))]) }
+priv fn wrong_filter(at: f64, why: str) -> opencvx.Val { record([("filter", .Num(at)), ("error", .Str(why.clone()))]) }
 
 /// Filters are JSON inside base64, because values like `{"$$integer":..}` have to stay as they are.
-priv fn filtered_page(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, a: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let table = blod.store.text_of(a, "table")
-    let encoded = blod.store.text_of(a, "filters")
-    let given = blod.Val.empty_obj()
+priv fn filtered_page(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, a: opencvx.Val) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let table = opencvx.store.text_of(a, "table")
+    let encoded = opencvx.store.text_of(a, "filters")
+    let given = opencvx.Val.empty_obj()
     if encoded != "" { given = read_filters(encoded)? }
     let clauses = list_in(given, "clauses")
-    let errors: Vec<blod.Val> = []
+    let errors: Vec<opencvx.Val> = []
     for i in 0..clauses.len() {
         if clauses[i].field("value") is .Some(v) && (try to_value(v.to_owned())) is .Err(_) { errors.push(wrong_filter(i.to_f64(), "Invalid value: ${v.json()}.")) }
     }
     if errors.len() > 0 { return only(errors) }
     not_system(table)?
-    let order = if blod.store.text_of(given, "order") == "asc" { "asc" } else { "desc" }
+    let order = if opencvx.store.text_of(given, "order") == "asc" { "asc" } else { "desc" }
     let source = scan_of(table, order)
     let by_index = false
     if given.field("index") is .Some(ix) && ix is .Obj(_) {
         let steps = list_in(ix, "clauses")
-        let name = blod.store.text_of(ix, "name")
+        let name = opencvx.store.text_of(ix, "name")
         let fields = tx.index_fields(meta, table, name)
         let text = tx.text_index(meta, table, name)
         if ix.field("search") is .Some(words) {
@@ -412,24 +412,24 @@ priv fn filtered_page(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, a
         } else {
             if text is .Some(_) { return only([wrong_filter(-1.0, "Index $name is a search index, but the query is trying to use it as a database index.")]) }
             if index_trouble(name, steps, fields) is .Some(why) { return only([wrong_filter(-1.0, why)]) }
-            for s in steps { if blod.store.flag_of(s, "enabled") { by_index = true } }
+            for s in steps { if opencvx.store.flag_of(s, "enabled") { by_index = true } }
             source = record([("type", .Str("IndexRange")), ("indexName", .Str("$table.$name")), ("range", .List(range_of(steps, fields ?? []))), ("order", .Str(order))])
         }
     }
-    let tests: Vec<blod.Val> = []
-    let types: Vec<blod.Val> = []
+    let tests: Vec<opencvx.Val> = []
+    let types: Vec<opencvx.Val> = []
     let filters = 0u64
     for f in clauses {
         if f.field("enabled") is .Some(e) && e is .Bool(false) { continue }
-        let what = blod.store.text_of(f, "op")
+        let what = opencvx.store.text_of(f, "op")
         if what == "type" || what == "notype" { types.push(f.clone()); continue }
         filters += 1
         if f.field("field") is .None { continue }
-        let field = blod.store.text_of(f, "field")
+        let field = opencvx.store.text_of(f, "field")
         let value = placed(f.field("value"))
         // One ID is looked up instead of searched for.
         if clauses.len() == 1 && !by_index && field == "_id" && what == "eq" {
-            let .Some(id) = blod.DocId.decode(blod.store.text_of(f, "value")) else { return only([]) }
+            let .Some(id) = opencvx.DocId.decode(opencvx.store.text_of(f, "value")) else { return only([]) }
             let .Some(r) = tx.table_numbered(meta, id.table) else { return only([]) }
             if at_ref(tx, meta, r).name != table { return only([]) }
             let doc = tx.get(meta, mut c, r, id)?
@@ -438,12 +438,12 @@ priv fn filtered_page(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, a
         let left = record([("$$field", .Str(field))])
         if what == "anyOf" || what == "noneOf" {
             let any = what == "anyOf"
-            let each: Vec<blod.Val> = []
+            let each: Vec<opencvx.Val> = []
             for v in list_in(f, "value") { each.push(record([(if any { "$$eq" } else { "$$neq" }, .List([left.clone(), placed(.Some(v))]))])) }
             if each.len() > 0 { tests.push(record([(if any { "$$or" } else { "$$and" }, .List(each))])) }
         } else { tests.push(record([("$$$what", .List([left, value]))])) }
     }
-    let operators: Vec<blod.Val> = []
+    let operators: Vec<opencvx.Val> = []
     if filters > 0 { operators.push(record([("filter", record([("$$and", .List(tests))]))])) }
     let page = page_of(mut tx, meta, mut c, asked(source, operators), a, MAX_SHOWN_ROWS, MAX_SHOWN_BYTES)?
     let shown = list_in(page, "page")
@@ -452,13 +452,13 @@ priv fn filtered_page(mut tx: Tx, meta: blod.store.Meta, mut c: blod.store.Db, a
     page
 }
 
-priv fn read_filters(encoded: str) -> blod.Val fails { blod.UdfError } {
+priv fn read_filters(encoded: str) -> opencvx.Val fails { opencvx.UdfError } {
     let bytes = base64(encoded) ?? fail refuse("The filters are not base64")
     let text = std.bytes.to_str(bytes) ?? fail refuse("The filters are not UTF-8")
-    let v = try { raw_json(text)? } catch { blod.BadValue { why } => fail refuse("The filters are not JSON: $why") }
+    let v = try { raw_json(text)? } catch { opencvx.BadValue { why } => fail refuse("The filters are not JSON: $why") }
     if !(v.field("clauses") is .Some(xs) && xs is .List(_)) { fail refuse("The filters have no list of clauses") }
     for f in list_in(v, "clauses") {
-        match blod.store.text_of(f, "op") {
+        match opencvx.store.text_of(f, "op") {
             "eq" | "neq" | "gt" | "gte" | "lt" | "lte" | "anyOf" | "noneOf" | "type" | "notype" => ()
             other => fail refuse("Unknown filter operator ${quoted(other)}")
         }
@@ -467,14 +467,14 @@ priv fn read_filters(encoded: str) -> blod.Val fails { blod.UdfError } {
 }
 
 /// A filter's value as an expression.
-priv fn placed(v: Option<view blod.Val>) -> blod.Val {
-    let value = match v { .Some(x) => x.to_owned(), .None => blod.Val.Null }
+priv fn placed(v: Option<view opencvx.Val>) -> opencvx.Val {
+    let value = match v { .Some(x) => x.to_owned(), .None => opencvx.Val.Null }
     if v is .None || value is .Str(s) && s == UNSET { value = record([("$$undefined", .Null)]) }
     record([("$$literal", value)])
 }
 
 /// The fields of a database index as the schema has them, or `None` if there is no such index.
-fn Tx.index_fields(tx: Tx, meta: blod.store.Meta, table: str, name: str) -> Option<Vec<str>> {
+fn Tx.index_fields(tx: Tx, meta: opencvx.store.Meta, table: str, name: str) -> Option<Vec<str>> {
     if name == "by_id" { return .Some(["_id"]) }
     if name == "by_creation_time" { return .Some(["_creationTime"]) }
     let .Some(r) = tx.table(meta, table) else { return .None }
@@ -483,64 +483,64 @@ fn Tx.index_fields(tx: Tx, meta: blod.store.Meta, table: str, name: str) -> Opti
 }
 
 /// What the text index of that name covers, or `None` if there is no such index.
-priv fn Tx.text_index(tx: Tx, meta: blod.store.Meta, table: str, name: str) -> Option<blod.search.Def> {
+priv fn Tx.text_index(tx: Tx, meta: opencvx.store.Meta, table: str, name: str) -> Option<opencvx.search.Def> {
     let c = meta.component(tx.component) ?? return .None
     let t = c.table(table) ?? return .None
-    for x in t.search { if x.name == name && x.def.kind == blod.search.Kind.Text { return .Some(x.def.clone()) } }
+    for x in t.search { if x.name == name && x.def.kind == opencvx.search.Kind.Text { return .Some(x.def.clone()) } }
     .None
 }
 
 /// Why the clauses are no filters of the text index, and which of them.
-priv fn search_trouble(name: str, steps: [blod.Val], def: blod.search.Def) -> Option<(f64, str)> {
+priv fn search_trouble(name: str, steps: [opencvx.Val], def: opencvx.search.Def) -> Option<(f64, str)> {
     for i in 0..steps.len() {
-        if !blod.store.flag_of(steps[i], "enabled") { continue }
-        let field = blod.store.text_of(steps[i], "field")
+        if !opencvx.store.flag_of(steps[i], "enabled") { continue }
+        let field = opencvx.store.text_of(steps[i], "field")
         if !def.filters.contains(field) { return .Some((i.to_f64(), "Invalid index filter selection: found a filter for field `$field` which is not part of the filter fields of the search index `$name`.")) }
         for j in 0..steps.len() {
-            if j != i && blod.store.flag_of(steps[j], "enabled") && blod.store.text_of(steps[j], "field") == field { return .Some((i.to_f64(), "Invalid filter: there are multiple filters for field `$field`.")) }
+            if j != i && opencvx.store.flag_of(steps[j], "enabled") && opencvx.store.text_of(steps[j], "field") == field { return .Some((i.to_f64(), "Invalid filter: there are multiple filters for field `$field`.")) }
         }
     }
     .None
 }
 
-priv fn search_of(steps: [blod.Val], field: str, words: blod.Val) -> Vec<blod.Val> {
-    let out: Vec<blod.Val> = [record([("type", .Str("Search")), ("fieldPath", .Str(field.clone())), ("value", words.clone())])]
-    for s in steps { if blod.store.flag_of(s, "enabled") { out.push(step_of(s, blod.store.text_of(s, "field"), "Eq", "value")) } }
+priv fn search_of(steps: [opencvx.Val], field: str, words: opencvx.Val) -> Vec<opencvx.Val> {
+    let out: Vec<opencvx.Val> = [record([("type", .Str("Search")), ("fieldPath", .Str(field.clone())), ("value", words.clone())])]
+    for s in steps { if opencvx.store.flag_of(s, "enabled") { out.push(step_of(s, opencvx.store.text_of(s, "field"), "Eq", "value")) } }
     out
 }
 
 /// Why the clauses do not make a range of the index.
-priv fn index_trouble(name: str, steps: [blod.Val], of: Option<Vec<str>>) -> Option<str> {
+priv fn index_trouble(name: str, steps: [opencvx.Val], of: Option<Vec<str>>) -> Option<str> {
     let .Some(fields) = of else { return .Some("Index $name does not exist.") }
     if steps.len() > fields.len() { return .Some("Index $name has ${fields.len()} fields, but the query has ${steps.len()} clauses.") }
     let on = 0u64
-    while on < steps.len() && blod.store.flag_of(steps[on], "enabled") { on += 1 }
-    for i in on..steps.len() { if blod.store.flag_of(steps[i], "enabled") { return .Some("Invalid index filter selection: found an enabled clause after an disabled clause.") } }
-    for i in 0..on { if i + 1 < on && blod.store.text_of(steps[i], "type") == "indexRange" { return .Some("Invalid index filter selection: found a range filter after a non-range filter.") } }
+    while on < steps.len() && opencvx.store.flag_of(steps[on], "enabled") { on += 1 }
+    for i in on..steps.len() { if opencvx.store.flag_of(steps[i], "enabled") { return .Some("Invalid index filter selection: found an enabled clause after an disabled clause.") } }
+    for i in 0..on { if i + 1 < on && opencvx.store.text_of(steps[i], "type") == "indexRange" { return .Some("Invalid index filter selection: found a range filter after a non-range filter.") } }
     .None
 }
 
-priv fn step_of(s: blod.Val, field: str, kind: str, value: str) -> blod.Val {
+priv fn step_of(s: opencvx.Val, field: str, kind: str, value: str) -> opencvx.Val {
     record([("type", .Str(kind.clone())), ("fieldPath", .Str(field.clone())), ("value", part(placed(s.field(value)), "$$literal"))])
 }
 
-priv fn range_of(steps: [blod.Val], fields: [str]) -> Vec<blod.Val> {
-    let out: Vec<blod.Val> = []
+priv fn range_of(steps: [opencvx.Val], fields: [str]) -> Vec<opencvx.Val> {
+    let out: Vec<opencvx.Val> = []
     for i in 0..steps.len() {
         let s = steps[i]
-        if !blod.store.flag_of(s, "enabled") || i >= fields.len() { continue }
-        if blod.store.text_of(s, "type") == "indexEq" { out.push(step_of(s, fields[i], "Eq", "value")); continue }
-        match blod.store.text_of(s, "lowerOp") { "gt" => out.push(step_of(s, fields[i], "Gt", "lowerValue")), "gte" => out.push(step_of(s, fields[i], "Gte", "lowerValue")), _ => () }
-        match blod.store.text_of(s, "upperOp") { "lt" => out.push(step_of(s, fields[i], "Lt", "upperValue")), "lte" => out.push(step_of(s, fields[i], "Lte", "upperValue")), _ => () }
+        if !opencvx.store.flag_of(s, "enabled") || i >= fields.len() { continue }
+        if opencvx.store.text_of(s, "type") == "indexEq" { out.push(step_of(s, fields[i], "Eq", "value")); continue }
+        match opencvx.store.text_of(s, "lowerOp") { "gt" => out.push(step_of(s, fields[i], "Gt", "lowerValue")), "gte" => out.push(step_of(s, fields[i], "Gte", "lowerValue")), _ => () }
+        match opencvx.store.text_of(s, "upperOp") { "lt" => out.push(step_of(s, fields[i], "Lt", "upperValue")), "lte" => out.push(step_of(s, fields[i], "Lte", "upperValue")), _ => () }
     }
     out
 }
 
-priv fn has_types(doc: blod.Val, filters: [blod.Val]) -> bool {
+priv fn has_types(doc: opencvx.Val, filters: [opencvx.Val]) -> bool {
     for f in filters {
         if f.field("field") is .None { continue }
-        let v = doc.field(blod.store.text_of(f, "field"))
-        let want = blod.store.text_of(f, "value")
+        let v = doc.field(opencvx.store.text_of(f, "field"))
+        let want = opencvx.store.text_of(f, "value")
         let is = match v {
             .None => want == "unset"
             .Some(v) => match v {
@@ -548,13 +548,13 @@ priv fn has_types(doc: blod.Val, filters: [blod.Val]) -> bool {
                 .Bool(_) => want == "boolean"
                 .Int(_) => want == "bigint"
                 .Num(_) => want == "number"
-                .Str(s) => want == "string" || want == "id" && blod.DocId.decode(s) is .Some(_)
+                .Str(s) => want == "string" || want == "id" && opencvx.DocId.decode(s) is .Some(_)
                 .Bin(_) => want == "bytes"
                 .List(_) => want == "array"
                 .Obj(_) => want == "object"
             }
         }
-        if is != (blod.store.text_of(f, "op") == "type") { return false }
+        if is != (opencvx.store.text_of(f, "op") == "type") { return false }
     }
     true
 }
@@ -563,25 +563,25 @@ priv fn has_types(doc: blod.Val, filters: [blod.Val]) -> bool {
 
 /// `POST /api/delete_tables`: takes tables out of the metadata. The store removes what was in them.
 /// `body` is the text of `{tableNames, componentId?}`.
-pub fn delete_tables(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, body: str) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let v = blod.Val.parse(body) ?? .Null
+pub fn delete_tables(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, body: str) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let v = opencvx.Val.parse(body) ?? .Null
     if !(v.field("tableNames") is .Some(xs) && xs is .List(_)) {
-        fail blod.ApiError { status: 400, code: "BadJsonBody", message: "Failed to deserialize the JSON body into the target type: missing field `tableNames` at line 1 column ${body.len()}" }
+        fail opencvx.ApiError { status: 400, code: "BadJsonBody", message: "Failed to deserialize the JSON body into the target type: missing field `tableNames` at line 1 column ${body.len()}" }
     }
-    let names = blod.store.strings(v, "tableNames")
+    let names = opencvx.store.strings(v, "tableNames")
     for _attempt in 0..20 {
-        let (begin, _) = blod.store.latest(mut c, dep)?
-        let meta = blod.exec.current_meta(mut c, dep)?
+        let (begin, _) = opencvx.store.latest(mut c, dep)?
+        let meta = opencvx.exec.current_meta(mut c, dep)?
         if meta.ts > begin { continue }
-        let id = blod.store.text_of(v, "componentId")
-        let path = if id == "" { "" } else { component_path(meta, id) ?? fail blod.ApiError { status: 404, code: "ComponentNotFound", message: "Component $id not found" } }
+        let id = opencvx.store.text_of(v, "componentId")
+        let path = if id == "" { "" } else { component_path(meta, id) ?? fail opencvx.ApiError { status: 404, code: "ComponentNotFound", message: "Component $id not found" } }
         let .Some(component) = meta.raw_component(path) else { return }
         let left = component.to_owned()
         let tables = match left.field("tables") { .Some(t) => t.to_owned(), .None => return }
-        let gone: Vec<blod.Val> = []
+        let gone: Vec<opencvx.Val> = []
         for name in names {
             if name.starts_with("_") || tables.field(name) is .None { continue }
-            if kept_by_schema(component, name) is .Some(why) { fail blod.ApiError { status: 400, code: "SchemaEnforcementError", message: "Failed to delete table \"$name\" because $why" } }
+            if kept_by_schema(component, name) is .Some(why) { fail opencvx.ApiError { status: 400, code: "SchemaEnforcementError", message: "Failed to delete table \"$name\" because $why" } }
             tables.set(name, .None)
             gone.push(.Str(name.clone()))
         }
@@ -590,60 +590,60 @@ pub fn delete_tables(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, bo
         let raw = meta.raw.clone()
         let broken = broken_trials(mut c, dep, begin, left, names)?
         with_in(mut raw, ["components", path.clone()], left)
-        let reads: Vec<blod.KeyRange> = []
-        let writes: Vec<blod.DocWrite> = []
+        let reads: Vec<opencvx.KeyRange> = []
+        let writes: Vec<opencvx.DocWrite> = []
         for b in broken {
             reads.push(b.0.clone())
             writes.push(b.1.clone())
         }
-        let about: Vec<(str, blod.Val)> = blod.ops.component_of(meta, path).to_vec()
+        let about: Vec<(str, opencvx.Val)> = opencvx.ops.component_of(meta, path).to_vec()
         about.push(("table_names", .List(gone)))
-        if blod.deploy.put_meta(mut c, meta, begin, raw, reads, writes, [blod.ops.Event.new(k.by, "delete_tables", about)])? is .Some(_) { return }
+        if opencvx.deploy.put_meta(mut c, meta, begin, raw, reads, writes, [opencvx.ops.Event.new(k.by, "delete_tables", about)])? is .Some(_) { return }
     }
-    fail blod.ApiError { status: 503, code: "Conflict", message: "The deployment kept changing" }
+    fail opencvx.ApiError { status: 503, code: "Conflict", message: "The deployment kept changing" }
 }
 
 /// Staged validators do not keep the tables they name. They stop being true instead: what to read and
 /// what to write for each run that ends this way.
-priv fn broken_trials(mut c: blod.store.Db, dep: u64, begin: u64, component: blod.Val, gone: [str]) -> Vec<(blod.KeyRange, blod.DocWrite)> needs { blod.store.Io } fails { blod.StoreError } {
-    let out: Vec<(blod.KeyRange, blod.DocWrite)> = []
+priv fn broken_trials(mut c: opencvx.store.Db, dep: u64, begin: u64, component: opencvx.Val, gone: [str]) -> Vec<(opencvx.KeyRange, opencvx.DocWrite)> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let out: Vec<(opencvx.KeyRange, opencvx.DocWrite)> = []
     let .Some(tables) = component.field("tables") else { return out }
     let .Obj(tables) = tables else { return out }
     for t in tables {
         for x in list_in(t.val, "trials") {
-            let doc: blod.Val = match x.field("doc") { .Some(d) => d.to_owned(), .None => .Null }
+            let doc: opencvx.Val = match x.field("doc") { .Some(d) => d.to_owned(), .None => .Null }
             let name = gone[gone.find_index({ n => mentions(doc, n) }) ?? continue].clone()
-            if !blod.store.flag_of(x, "staged") { continue }
-            let run = blod.store.text_of(x, "run")
-            let id = blod.store.run_id(run)
-            let new = blod.store.get(mut c, dep, blod.store.RUN_TABLET, id.raw, begin)? ?? continue
-            if blod.store.text_of(new, "state") == "failed" { continue }
+            if !opencvx.store.flag_of(x, "staged") { continue }
+            let run = opencvx.store.text_of(x, "run")
+            let id = opencvx.store.run_id(run)
+            let new = opencvx.store.get(mut c, dep, opencvx.store.RUN_TABLET, id.raw, begin)? ?? continue
+            if opencvx.store.text_of(new, "state") == "failed" { continue }
             new.set("state", .Some(.Str("failed")))
             new.set("table", .Some(.Str(t.key.clone())))
             new.set("error", .Some(.Str("Table $name is referenced by the staged validator for ${t.key} but was deleted or replaced; redeploy to revalidate ${t.key}.")))
-            out.push((blod.store.run_range(run), blod.DocWrite { tablet: blod.store.RUN_TABLET, id, old: .None, new: .Some(new) }))
+            out.push((opencvx.store.run_range(run), opencvx.DocWrite { tablet: opencvx.store.RUN_TABLET, id, old: .None, new: .Some(new) }))
         }
     }
     out
 }
 
 /// Why the schema needs the table `name`.
-priv fn kept_by_schema(component: blod.Val, name: str) -> Option<str> {
+priv fn kept_by_schema(component: opencvx.Val, name: str) -> Option<str> {
     let .Some(schema) = component.field("schema") else { return .None }
     let tables = list_in(schema, "tables")
-    for t in tables { if blod.store.text_of(t, "tableName") == name { return .Some("it appears in the schema") } }
+    for t in tables { if opencvx.store.text_of(t, "tableName") == name { return .Some("it appears in the schema") } }
     for t in tables {
-        if t.field("documentType") is .Some(is) && mentions(is, name) { return .Some("`v.id(\"$name\")` appears in the schema of table \"${blod.store.text_of(t, "tableName")}\"") }
+        if t.field("documentType") is .Some(is) && mentions(is, name) { return .Some("`v.id(\"$name\")` appears in the schema of table \"${opencvx.store.text_of(t, "tableName")}\"") }
     }
     .None
 }
 
 /// Whether a validator has `v.id(name)` anywhere inside.
-pub fn mentions(is: blod.Val, name: str) -> bool {
+pub fn mentions(is: opencvx.Val, name: str) -> bool {
     match is {
         .List(xs) => for x in xs { if mentions(x, name) { return true } }
         .Obj(fields) => {
-            if blod.store.text_of(is, "type") == "id" && blod.store.text_of(is, "tableName") == name { return true }
+            if opencvx.store.text_of(is, "type") == "id" && opencvx.store.text_of(is, "tableName") == name { return true }
             for f in fields { if mentions(f.val, name) { return true } }
         }
         _ => ()

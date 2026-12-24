@@ -75,7 +75,7 @@ export default async (t) => {
     // Health is answered without a worker.
     const t0 = performance.now();
     let worst = 0;
-    while (performance.now() - t0 < 1500) { const a = performance.now(); await (await fetch(`${node.url}/_blod/health`)).text(); worst = Math.max(worst, performance.now() - a); }
+    while (performance.now() - t0 < 1500) { const a = performance.now(); await (await fetch(`${node.url}/_opencvx/health`)).text(); worst = Math.max(worst, performance.now() - a); }
     t.check("messages are unpacked away from the sockets", worst < 100, `the slowest answer took ${worst.toFixed(0)} ms; ${(node.usage().cpu - spent).toFixed(1)} s of work`);
     t.check("and are understood", bombs.every((s) => s.heard.includes("Invalid JSON")), bombs.map((s) => s.heard.slice(-80)).join("\n").slice(0, 400));
     for (const s of bombs) s.destroy();

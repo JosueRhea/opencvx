@@ -2,7 +2,7 @@
 /// index of its table: what the index needs to know about the document, or nothing when it left the
 /// index. Nodes keep whole indexes in memory and bring them up to date from those rows, so a search
 /// sees exactly its snapshot. docs/search.md explains the choices and what decides the results.
-namespace blod.search
+namespace opencvx.search
 
 /// Memory that a document or a term takes besides its content, roughly.
 const SLOT_BYTES: u64 = 120
@@ -20,18 +20,18 @@ pub struct Def {
 }
 
 /// The definition in the metadata of an index, or `None` for other indexes.
-pub fn Def.read(v: blod.Val) -> Option<Def> {
-    let filters = blod.store.strings(v, "filterFields")
-    match blod.store.text_of(v, "type") {
-        "search" => .Some(Def { kind: .Text, field: blod.store.text_of(v, "searchField"), filters })
-        "vector" => .Some(Def { kind: .Vector, field: blod.store.text_of(v, "vectorField"), filters, size: blod.store.num_of(v, "dimensions").to_u32() })
+pub fn Def.read(v: opencvx.Val) -> Option<Def> {
+    let filters = opencvx.store.strings(v, "filterFields")
+    match opencvx.store.text_of(v, "type") {
+        "search" => .Some(Def { kind: .Text, field: opencvx.store.text_of(v, "searchField"), filters })
+        "vector" => .Some(Def { kind: .Vector, field: opencvx.store.text_of(v, "vectorField"), filters, size: opencvx.store.num_of(v, "dimensions").to_u32() })
         _ => .None
     }
 }
 
 /// What the index keeps of a document. A text index counts all documents, a vector index has only those
 /// with a vector of the right size.
-pub fn Def.body(d: Def, doc: blod.Val) -> Option<Vec<u8>> {
+pub fn Def.body(d: Def, doc: opencvx.Val) -> Option<Vec<u8>> {
     match d.kind {
         .Text => .Some(text_body(d, doc))
         .Vector => vector_body(d, doc)
@@ -39,15 +39,15 @@ pub fn Def.body(d: Def, doc: blod.Val) -> Option<Vec<u8>> {
 }
 
 /// Stands for one value of one filter field. `None` is a missing field.
-pub fn filter_hash(field: u64, v: Option<view blod.Val>) -> u64 {
+pub fn filter_hash(field: u64, v: Option<view opencvx.Val>) -> u64 {
     let key = std.bytes.Bytes.new()
     key.push_u32_le(field.to_u32())
-    blod.push_key(mut key, v)
+    opencvx.push_key(mut key, v)
     std.bytes.load_u64_le(std.crypto.sha256(key), 0)
 }
 
 /// The filter hashes of `doc`, with their number before them.
-priv fn push_filters(mut out: std.bytes.Bytes, d: Def, doc: blod.Val) {
+priv fn push_filters(mut out: std.bytes.Bytes, d: Def, doc: opencvx.Val) {
     out.push_byte(std.num.min(d.filters.len(), 255).to_u8())
     for i in 0..std.num.min(d.filters.len(), 255) { out.push_u64_le(filter_hash(i, doc.path(d.filters[i]))) }
 }

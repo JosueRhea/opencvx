@@ -1,4 +1,4 @@
-namespace blod.deploy
+namespace opencvx.deploy
 
 test "the import that leads nowhere is found" {
     let m = Module { path: "dir/a.js", source: "import x from \"../b\";\n  import y from './c.js';", map: "", environment: "isolate" }

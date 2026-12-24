@@ -1,4 +1,4 @@
-namespace blod.files
+namespace opencvx.files
 
 test "sealed text opens with the same secret and purpose only" {
     let secret = [7u8; 32]

@@ -1,5 +1,5 @@
 /// Connections: they come back by themselves, and say honestly what they do not know.
-namespace blod.store
+namespace opencvx.store
 
 /// Everything a Postgres connection needs from the system.
 pub bundle Io = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
@@ -21,7 +21,7 @@ const PLANS: str = "SET enable_seqscan = off; SET enable_bitmapscan = off; SET e
 /// loses its lock on the deployment within seconds.
 const SESSION: str = "SET statement_timeout = 10000; SET lock_timeout = 5000; SET idle_in_transaction_session_timeout = 5000; SET tcp_keepalives_idle = 10; SET tcp_keepalives_interval = 5; SET tcp_keepalives_count = 3; $PLANS"
 
-pub fn unavailable(e: pg.Error) -> blod.StoreError { blod.StoreError { why: "$e", unknown: false } }
+pub fn unavailable(e: pg.Error) -> opencvx.StoreError { opencvx.StoreError { why: "$e", unknown: false } }
 
 /// A connection that comes back by itself. Each worker thread owns one.
 pub linear struct Db {
@@ -81,14 +81,14 @@ priv fn await_reply(fd: std.os.BorrowedFd, reply_ns: u64) needs { std.sys.Poll }
 }
 
 /// A connection that shares nothing with others. `Node.connect` is for threads of a node.
-pub fn connect(url: str) -> Db needs { Io } fails { blod.StoreError } {
+pub fn connect(url: str) -> Db needs { Io } fails { opencvx.StoreError } {
     let conn = try { dial(url)? } catch { e => fail unavailable(e) }
     Db { conn, url: url.clone(), broken: false, node: Node.new(), bell: .None, round: 0, checks: [], reply_ns: REPLY_NS }
 }
 
 /// A connection for one thread of this node. Its commits are grouped with those of the others, and
 /// they share what they know of the log.
-pub fn Node.connect(n: Node, url: str) -> Db needs { Io } fails { blod.StoreError } {
+pub fn Node.connect(n: Node, url: str) -> Db needs { Io } fails { opencvx.StoreError } {
     let conn = try { dial(url)? } catch { e => fail unavailable(e) }
     let node = n.share()
     let bell = take_bell(node)
@@ -203,7 +203,7 @@ priv fn send(mut c: Db, move b: Batch) -> Vec<pg.QueryResult> needs { Io } fails
 }
 
 /// Runs one statement that may safely run twice, and waits out a restart of the database.
-pub fn query(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs { Io } fails { blod.StoreError } {
+pub fn query(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs { Io } fails { opencvx.StoreError } {
     let give_up = std.sys.Clock.now() + READ_PATIENCE_NS
     let tries = 0u64
     loop {
@@ -218,9 +218,9 @@ pub fn query(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs { 
 }
 
 /// Runs one statement that must not run twice. When the connection breaks it fails with `unknown`.
-pub fn execute(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs { Io } fails { blod.StoreError } {
+pub fn execute(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs { Io } fails { opencvx.StoreError } {
     try { revive(mut c)? } catch { e => fail unavailable(e) }
-    try { once(mut c, sql, params)? } catch { e => fail blod.StoreError { why: "$e", unknown: lost(e) } }
+    try { once(mut c, sql, params)? } catch { e => fail opencvx.StoreError { why: "$e", unknown: lost(e) } }
 }
 
 priv fn once(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs { Io } fails { pg.Error } {

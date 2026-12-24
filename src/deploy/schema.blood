@@ -1,6 +1,6 @@
 /// Schemas: accepting what `defineSchema(..).export()` gives, and comparing its indexes with those
 /// that the deployment has.
-namespace blod.deploy
+namespace opencvx.deploy
 
 const MAX_INDEXES: u64 = 64
 const MAX_INDEX_FIELDS: u64 = 16
@@ -10,16 +10,16 @@ const DOCS: str = "To learn more, see the schema documentation at https://docs.c
 priv fn is_name(name: str) -> bool { is_identifier(name) && name.len() <= 64 && (is_letter(name.byte(0)) || name.starts_with("_")) }
 
 /// Checks a schema and brings it into the form the server stores and answers with.
-priv fn read_schema(v: blod.Val) -> blod.Val fails { blod.ApiError } {
+priv fn read_schema(v: opencvx.Val) -> opencvx.Val fails { opencvx.ApiError } {
     if !(at(v, ["tables"]) is .List(_)) { fail bad_json() }
-    let all: Vec<blod.Val> = []
+    let all: Vec<opencvx.Val> = []
     for t in items(v, "tables") { all.push(read_table(t)?) }
     // Of two definitions of one table, the last one counts.
     let known: Set<str> = Set.new()
-    let tables: Vec<blod.Val> = []
+    let tables: Vec<opencvx.Val> = []
     while all.try_pop() is .Some(t) { if known.insert(text(t, "tableName")) { tables.push(t) } }
     tables.sort_by({ a, b => by_text("tableName", a, b) })
-    let enforced = blod.store.flag_of(v, "schemaValidation")
+    let enforced = opencvx.store.flag_of(v, "schemaValidation")
     if enforced { for t in tables { check_references(t)? } }
     jo([("tables", .List(tables)), ("schemaValidation", .Bool(enforced))])
 }
@@ -30,7 +30,7 @@ const LISTS: [(str, str, bool); 6] = [
     ("stagedSearchIndexes", "search", true), ("vectorIndexes", "vector", false), ("stagedVectorIndexes", "vector", true)
 ]
 
-pub fn read_table(t: blod.Val) -> blod.Val fails { blod.ApiError } {
+pub fn read_table(t: opencvx.Val) -> opencvx.Val fails { opencvx.ApiError } {
     let name = text(t, "tableName")
     let document = read_document_type(at(t, ["documentType"]))?
     let staged_document = read_document_type(at(t, ["stagedDocumentType"]))?
@@ -40,9 +40,9 @@ pub fn read_table(t: blod.Val) -> blod.Val fails { blod.ApiError } {
     for list in LISTS { count += items(t, list.0).len() }
     if count > MAX_INDEXES { fail bad("TooManyIndexes", "Table \"$name\" cannot have more than $MAX_INDEXES indexes.") }
     let out = jo([("tableName", js(name)), ("documentType", document), ("stagedDocumentType", staged_document)])
-    let known: Vec<blod.Val> = []
+    let known: Vec<opencvx.Val> = []
     for list in LISTS {
-        let read: Vec<blod.Val> = []
+        let read: Vec<opencvx.Val> = []
         for x in items(t, list.0) { read.push(read_index(name, x, list.1, list.2)?) }
         for x in read {
             let index = text(x, "indexDescriptor")
@@ -75,7 +75,7 @@ pub fn read_table(t: blod.Val) -> blod.Val fails { blod.ApiError } {
 }
 
 /// Whether two indexes of one table with different names do the same.
-priv fn same_target(a: blod.Val, b: blod.Val) -> bool {
+priv fn same_target(a: opencvx.Val, b: opencvx.Val) -> bool {
     if text(a, "indexDescriptor") == text(b, "indexDescriptor") { return false }
     if a.field("fields") is .Some(x) { return b.field("fields") is .Some(y) && x == y }
     if a.field("searchField") is .Some(x) { return b.field("searchField") is .Some(y) && x == y && at(a, ["filterFields"]) == at(b, ["filterFields"]) }
@@ -83,7 +83,7 @@ priv fn same_target(a: blod.Val, b: blod.Val) -> bool {
     false
 }
 
-priv fn not_unique(table: str, kind: str, a: blod.Val, b: blod.Val) -> blod.ApiError {
+priv fn not_unique(table: str, kind: str, a: opencvx.Val, b: opencvx.Val) -> opencvx.ApiError {
     let one = text(a, "indexDescriptor")
     let two = text(b, "indexDescriptor")
     if one.cmp(two) is .Less {
@@ -95,11 +95,11 @@ priv fn not_unique(table: str, kind: str, a: blod.Val, b: blod.Val) -> blod.ApiE
     bad("${title}IndexFieldNotUnique", "In table \"$table\" $kind index \"$one\" and $kind index \"$two\" have the same `${kind}Field`. $title index fields must be unique within a table. You should combine the\n             indexes with the same `${kind}Field` into one index containing all `filterField`s and then use different subsets of the `filterField`s at query time.")
 }
 
-priv fn read_document_type(v: blod.Val) -> blod.Val fails { blod.ApiError } {
+priv fn read_document_type(v: opencvx.Val) -> opencvx.Val fails { opencvx.ApiError } {
     if v is .Null { return .Null }
     let read = read_validator(v)?
     if is_type(read, "any") { return read }
-    let objects: Vec<blod.Val> = []
+    let objects: Vec<opencvx.Val> = []
     for x in cases(read) {
         if !is_type(x, "object") { fail bad("InvalidTopLevelTypeInSchemaError", "The document validator in a schema must be an object, a union of objects, or `v.any()`. Found ${show_validator(x)}. $DOCS") }
         // Every document has system fields, so naming them changes nothing.
@@ -111,13 +111,13 @@ priv fn read_document_type(v: blod.Val) -> blod.Val fails { blod.ApiError } {
     if objects.len() == 1 { objects[0].clone() } else { jo([("type", js("union")), ("value", .List(objects))]) }
 }
 
-priv fn read_index(table: str, x: blod.Val, kind: str, staged: bool) -> blod.Val fails { blod.ApiError } {
+priv fn read_index(table: str, x: opencvx.Val, kind: str, staged: bool) -> opencvx.Val fails { opencvx.ApiError } {
     let name = text(x, "indexDescriptor")
     let inside = "In table \"$table\": "
     if !is_name(name) { fail bad("InvalidIndexName", "${inside}Invalid index name: \"$name\". Identifiers must be 64 characters or less, start with a letter, and only contain letters, digits, underscores.") }
     let out = jo([("indexDescriptor", js(name))])
     if kind == "database" {
-        let fs = blod.store.strings(x, "fields")
+        let fs = opencvx.store.strings(x, "fields")
         for i in 0..fs.len() {
             check_field_path(inside, name, fs[i])?
             if fs[i] == "_id" { fail bad("IndexFieldsContainId", "${inside}In index \"$name\": `_id` is not a valid index field. To load documents by ID, use `db.get(id)`.") }
@@ -130,7 +130,7 @@ priv fn read_index(table: str, x: blod.Val, kind: str, staged: bool) -> blod.Val
     }
     let field = text(x, "${kind}Field")
     check_field_path(inside, name, field)?
-    let filters = blod.store.strings(x, "filterFields")
+    let filters = opencvx.store.strings(x, "filterFields")
     filters.sort()
     filters.dedup()
     for f in filters { check_field_path(inside, name, f)? }
@@ -146,21 +146,21 @@ priv fn read_index(table: str, x: blod.Val, kind: str, staged: bool) -> blod.Val
     out
 }
 
-priv fn check_field_path(inside: str, index: str, path: str) fails { blod.ApiError } {
+priv fn check_field_path(inside: str, index: str, path: str) fails { opencvx.ApiError } {
     for part in path.split(".") {
         if !is_identifier(part) { fail bad("InvalidIndexField", "${inside}In index \"$index\": Invalid index field: \"$path\"") }
     }
 }
 
 /// In an enforced schema, an index over a field that no document can have is a mistake.
-priv fn check_references(t: blod.Val) fails { blod.ApiError } {
+priv fn check_references(t: opencvx.Val) fails { opencvx.ApiError } {
     let document = at(t, ["documentType"])
     if document is .Null { return }
     let table = text(t, "tableName")
     for list in LISTS {
         for x in items(t, list.0) {
             let index = text(x, "indexDescriptor")
-            let used = blod.store.strings(x, if list.1 == "database" { "fields" } else { "filterFields" })
+            let used = opencvx.store.strings(x, if list.1 == "database" { "fields" } else { "filterFields" })
             if list.1 == "search" { used.push(text(x, "searchField")) }
             for f in used {
                 if f.starts_with("_") || can_hold(document, f.split(".")) { continue }
@@ -181,7 +181,7 @@ priv struct Ix {
     table: str
     name: str
     /// Its type and what it covers.
-    def: blod.Val
+    def: opencvx.Val
     staged: bool
     /// Its key in the metadata: the name, with a mark while queries must not use it.
     key: str = ""
@@ -196,7 +196,7 @@ const PENDING: str = "#pending"
 const STAGED: str = "#staged"
 
 /// The indexes a schema asks for.
-priv fn wanted(schema: blod.Val) -> Vec<Ix> {
+priv fn wanted(schema: opencvx.Val) -> Vec<Ix> {
     let out: Vec<Ix> = []
     for t in items(schema, "tables") {
         for list in LISTS {
@@ -215,7 +215,7 @@ priv fn wanted(schema: blod.Val) -> Vec<Ix> {
 }
 
 /// The indexes of a component as its metadata has them, without the ones every table has.
-priv fn installed(component: blod.Val) -> Vec<Ix> {
+priv fn installed(component: opencvx.Val) -> Vec<Ix> {
     let out: Vec<Ix> = []
     for t in fields(component, "tables") {
         // The server's own tables are in no schema.
@@ -225,13 +225,13 @@ priv fn installed(component: blod.Val) -> Vec<Ix> {
             let def = x.val.clone()
             for extra in ["ix", "fresh", "state", "staged"] { def.set(extra, .None) }
             let mark = x.key.find("#") ?? x.key.len()
-            out.push(Ix { table: t.key.clone(), name: x.key[0..mark].clone(), def, staged: is_staged(x.key, x.val), key: x.key.clone(), fresh: blod.store.flag_of(x.val, "fresh"), filling: text(x.val, "state") == "backfilling", ix: blod.store.num_of(x.val, "ix") })
+            out.push(Ix { table: t.key.clone(), name: x.key[0..mark].clone(), def, staged: is_staged(x.key, x.val), key: x.key.clone(), fresh: opencvx.store.flag_of(x.val, "fresh"), filling: text(x.val, "state") == "backfilling", ix: opencvx.store.num_of(x.val, "ix") })
         }
     }
     out
 }
 
-priv fn is_staged(key: str, x: blod.Val) -> bool { key.ends_with(STAGED) || blod.store.flag_of(x, "staged") }
+priv fn is_staged(key: str, x: opencvx.Val) -> bool { key.ends_with(STAGED) || opencvx.store.flag_of(x, "staged") }
 
 /// What a push does to one index.
 @derive(Eq, Copy)
@@ -284,7 +284,7 @@ priv fn compare(want: [Ix], have: [Ix]) -> Vec<Change> {
 }
 
 /// An index as `indexDiffs` and evaluations list it.
-priv fn listed_index(x: Ix) -> blod.Val {
+priv fn listed_index(x: Ix) -> opencvx.Val {
     let out = x.def.clone()
     out.set("name", .Some(js("${x.table}.${x.name}")))
     out.set("staged", .Some(.Bool(x.staged)))
@@ -292,8 +292,8 @@ priv fn listed_index(x: Ix) -> blod.Val {
 }
 
 /// The indexes of these fates, as a list in an index diff.
-priv fn of_fate(changes: [Change], fate: Fate) -> blod.Val {
-    let out: Vec<blod.Val> = []
+priv fn of_fate(changes: [Change], fate: Fate) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
     for c in changes { if c.fate == fate {
         let x = listed_index(c.ix)
         // It is listed as it was.
@@ -303,6 +303,6 @@ priv fn of_fate(changes: [Change], fate: Fate) -> blod.Val {
     .List(out)
 }
 
-priv fn diff_of(changes: [Change]) -> blod.Val {
+priv fn diff_of(changes: [Change]) -> opencvx.Val {
     jo([("added_indexes", of_fate(changes, .Added)), ("removed_indexes", of_fate(changes, .Dropped)), ("enabled_indexes", of_fate(changes, .Enabled)), ("disabled_indexes", of_fate(changes, .Disabled))])
 }

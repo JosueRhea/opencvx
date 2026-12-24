@@ -1,13 +1,13 @@
 /// What the scenarios cannot show: limits, numbers, and what happens when nodes die or come late.
-namespace blod.ops
+namespace opencvx.ops
 
-const SERVER: str = "postgres://blod@127.0.0.1:54329/"
+const SERVER: str = "postgres://opencvx@127.0.0.1:54329/"
 
 priv fn a_note(dep: u64, began: i64, shown: str) -> Note {
     Note { dep, udf: .Query, component: "", shown: shown.clone(), name: shown.clone(), by: "HttpApi", request: "r", execution: "e", began }
 }
 
-priv fn json(text: str) -> blod.Val { blod.Val.parse(text) ?? .Null }
+priv fn json(text: str) -> opencvx.Val { opencvx.Val.parse(text) ?? .Null }
 
 test "a line is told again by whoever called, but keeps its innermost function" {
     let l = line("LOG", "[\"'a'\"]", false, 5.0)
@@ -74,13 +74,13 @@ test "a failure is one exception, for those who want exceptions" {
     assert c.message == "Uncaught Error: no" && c.frames.len() == 1 && c.user == "me" && c.ip == "1.2.3.4"
     assert c.data == .Some("{\"k\":1}")
     let others = events_of(row, Wish { errors: false, topics: .None })
-    assert others.len() == 1 && others[0].topic == "function_execution" && blod.store.text_of(json("${others[0].body}}"), "status") == "failure"
+    assert others.len() == 1 && others[0].topic == "function_execution" && opencvx.store.text_of(json("${others[0].body}}"), "status") == "failure"
     assert events_of(row, Wish { errors: false, topics: .Some(["console"]) }).len() == 0
 }
 
 test "every service gets JSON, whatever people have written" {
     let nasty = "a\"b\\c\nd"
-    let n = Note { lines: [line("LOG", blod.sync.quote_all([nasty.clone()]), false, 1.0)], error: .Some("$nasty\n"), ..a_note(1, 5_000_000_000, nasty) }
+    let n = Note { lines: [line("LOG", opencvx.sync.quote_all([nasty.clone()]), false, 1.0)], error: .Some("$nasty\n"), ..a_note(1, 5_000_000_000, nasty) }
     let row = LogRow { kind: "1", head: n.head(), lines: n.said(), more: n.more() }
     let from = Sender { name: "dep", version: "1.0.0" }
     for c in [
@@ -97,7 +97,7 @@ test "every service gets JSON, whatever people have written" {
     let post = post_of(config, from, events_of(row, wish_of(config)), 1000)
     assert post.url == "http://h:1/base/api/7/envelope/"
     let lines = post.body.split("\n")
-    assert part(json(lines[1]), "length") == blod.Val.Num(lines[2].len().to_f64())
+    assert part(json(lines[1]), "length") == opencvx.Val.Num(lines[2].len().to_f64())
     assert !(json(lines[2]) is .Null)
 }
 
@@ -130,13 +130,13 @@ test "pauses grow, but not for ever" {
 @derive(Copy)
 priv enum Case { Kept, Leases, Entries, Errors, Names, Told, Crowd, Top, Roots, Shares }
 
-priv fn in_rig(what: Case) needs { blod.store.Io, std.sys.Fs, std.sys.Stdio, std.test.Asserts } fails { blod.StoreError } {
-    let name = "blod_ops_test_${std.bytes.load_u32_le(blod.store.new_token()?, 0)}"
+priv fn in_rig(what: Case) needs { opencvx.store.Io, std.sys.Fs, std.sys.Stdio, std.test.Asserts } fails { opencvx.StoreError } {
+    let name = "opencvx_ops_test_${std.bytes.load_u32_le(opencvx.store.new_token()?, 0)}"
     ask("postgres", "CREATE DATABASE $name")?
-    let c = blod.store.connect("$SERVER$name")?
-    let r: Option<blod.StoreError> = try {
-        blod.store.prepare(mut c, std.sys.Fs.read_text("sql/schema.sql") ?? "")?
-        let d = blod.store.create_deployment(mut c, "d", [1], blod.store.first_meta())?
+    let c = opencvx.store.connect("$SERVER$name")?
+    let r: Option<opencvx.StoreError> = try {
+        opencvx.store.prepare(mut c, std.sys.Fs.read_text("sql/schema.sql") ?? "")?
+        let d = opencvx.store.create_deployment(mut c, "d", [1], opencvx.store.first_meta())?
         match what { .Kept => logs_are_kept(mut c, d.id)?, .Leases => leases(mut c, d.id)?, .Entries => entries(mut c, d.id)?, .Errors => errors_in_order(mut c, d.id)?, .Names => long_names(mut c, d.id)?, .Told => announced_meanwhile(mut c, d.id)?, .Crowd => crowd(mut c)?, .Top => many_names(mut c, d.id)?, .Roots => own_lines(mut c, d.id)?, .Shares => shares(mut c, d.id)? }
         .None
     } catch { e => .Some(e) }
@@ -145,20 +145,20 @@ priv fn in_rig(what: Case) needs { blod.store.Io, std.sys.Fs, std.sys.Stdio, std
     if r is .Some(e) { std.sys.Stdio.eprintln(e.why); fail e }
 }
 
-priv fn ask(name: str, sql: str) needs { blod.store.Io } fails { blod.StoreError } {
-    let c = blod.store.connect("$SERVER$name")?
-    let r: Option<blod.StoreError> = try { let _ = blod.store.execute(mut c, sql, [])?; .None } catch { e => .Some(e) }
+priv fn ask(name: str, sql: str) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let c = opencvx.store.connect("$SERVER$name")?
+    let r: Option<opencvx.StoreError> = try { let _ = opencvx.store.execute(mut c, sql, [])?; .None } catch { e => .Some(e) }
     c.close()
     if r is .Some(e) { fail e }
 }
 
-priv fn count_rows(mut c: blod.store.Db, dep: u64) -> (u64, u64) needs { blod.store.Io } fails { blod.StoreError } {
-    let r = blod.store.query(mut c, "SELECT count(*), coalesce(min(seq), 0) FROM fnlogs WHERE dep = $$1", [blod.store.int(dep)])?
-    (blod.store.num(r, 0, 0), blod.store.num(r, 0, 1))
+priv fn count_rows(mut c: opencvx.store.Db, dep: u64) -> (u64, u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "SELECT count(*), coalesce(min(seq), 0) FROM fnlogs WHERE dep = $$1", [opencvx.store.int(dep)])?
+    (opencvx.store.num(r, 0, 0), opencvx.store.num(r, 0, 1))
 }
 
 /// The log is trimmed, a stream that is behind gets time, and one that stays behind does not fill the disk.
-priv fn logs_are_kept(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn logs_are_kept(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError } {
     let some: Vec<Note> = []
     for i in 0..500i64 { some.push(a_note(dep, i, "m:f")) }
     for _i in 0..8 { write_logs(mut c, some)? }
@@ -168,7 +168,7 @@ priv fn logs_are_kept(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std
     write_logs(mut c, [Note { file: "f", ..a_note(dep, 1, "") }])?
     assert count_rows(mut c, dep)?.0 == n
     let (_, first) = count_rows(mut c, dep)?
-    let _ = blod.store.query(mut c, "INSERT INTO sinks (dep, id, due, seq) VALUES ($$1, 'a', 0, $$2)", [blod.store.int(dep), blod.store.int(first)])?
+    let _ = opencvx.store.query(mut c, "INSERT INTO sinks (dep, id, due, seq) VALUES ($$1, 'a', 0, $$2)", [opencvx.store.int(dep), opencvx.store.int(first)])?
     for _i in 0..8 { write_logs(mut c, some)? }
     assert count_rows(mut c, dep)?.1 == first + 1
     for _i in 0..20 { write_logs(mut c, some)? }
@@ -178,13 +178,13 @@ test "logs are trimmed, but not at once if a stream is behind" { provide { std.s
 
 /// One node sends at a time. When it says nothing any more another goes on from the same place, and the
 /// first one can change nothing when it comes back.
-priv fn leases(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn leases(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError } {
     announce(mut c, dep, "a", 0)?
     let one = claim(mut c, "one", 10)?
     assert one.len() == 1
     assert claim(mut c, "two", 10)?.len() == 0
     // Its lease has run out.
-    let _ = blod.store.query(mut c, "UPDATE sinks SET lease_until = lease_until - $$2, due = due - $$2 WHERE dep = $$1", [blod.store.int(dep), blod.store.int(LEASE_NS)])?
+    let _ = opencvx.store.query(mut c, "UPDATE sinks SET lease_until = lease_until - $$2, due = due - $$2 WHERE dep = $$1", [opencvx.store.int(dep), opencvx.store.int(LEASE_NS)])?
     let two = claim(mut c, "two", 10)?
     assert two.len() == 1 && two[0].place.seq == one[0].place.seq
     let late = one[0].clone()
@@ -203,7 +203,7 @@ priv fn leases(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.A
     three[0].drop_it(mut c, "one")?
     assert claim(mut c, "one", 10)?.len() == 0
 }
-priv fn shares(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn shares(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError } {
     for id in ["a", "b", "c", "d", "e"] { announce(mut c, dep, id, 0)? }
     announce(mut c, dep + 1, "z", 0)?
     let first = claim(mut c, "one", 64)?
@@ -217,17 +217,17 @@ test "a deployment with many streams leaves room for others" { provide { std.sys
 test "one node sends a stream, and another when it is gone" { provide { std.sys.Host } { in_rig(.Leases)? } }
 
 /// Entries come in the order of their commits, each once, however few go into a request.
-priv fn entries(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn entries(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError } {
     // Two entries of one commit, and one that was created earlier but committed later.
-    let meta = blod.store.Meta.read(dep, json("{\"next\":{\"ix\":18,\"tablet\":17,\"number\":10002},\"env\":{},\"components\":{\"\":{\"bundle\":\"\",\"tables\":{\"_deployment_audit_log\":{\"tablet\":16,\"number\":13,\"indexes\":{\"by_creation_time\":{\"type\":\"database\",\"fields\":[\"_creationTime\"],\"ix\":17}}}}}}}"), 1)
+    let meta = opencvx.store.Meta.read(dep, json("{\"next\":{\"ix\":18,\"tablet\":17,\"number\":10002},\"env\":{},\"components\":{\"\":{\"bundle\":\"\",\"tables\":{\"_deployment_audit_log\":{\"tablet\":16,\"number\":13,\"indexes\":{\"by_creation_time\":{\"type\":\"database\",\"fields\":[\"_creationTime\"],\"ix\":17}}}}}}}"), 1)
     let ms = 1_798_000_000_000.0
     let ns = 1_798_000_000_000_000_000u64
     let made: Vec<(u64, f64, u64)> = [(1, ms + 5.0, ns + 10_000_000), (2, ms + 6.0, ns + 10_000_000), (3, ms + 1.0, ns + 20_000_000)]
     for x in made {
         let doc = map_of([("_id", .Str("${x.0}")), ("_creationTime", .Num(x.1)), ("action", .Str("a${x.0}")), ("metadata", .Null)])
         let id: Vec<u8> = Vec.filled(16, x.0.to_u8())
-        let _ = blod.store.query(mut c, "INSERT INTO docs VALUES ($$1, 16, $$2, $$3, $$4)", [blod.store.int(dep), blod.store.bytea(id), blod.store.int(x.2), pg.Param.text(doc.json())])?
-        let _ = blod.store.query(mut c, "INSERT INTO idx VALUES ($$1, 17, $$2, $$3, 16, $$4)", [blod.store.int(dep), blod.store.bytea(blod.store.index_key(["_creationTime"], doc)), blod.store.int(x.2), blod.store.bytea(id)])?
+        let _ = opencvx.store.query(mut c, "INSERT INTO docs VALUES ($$1, 16, $$2, $$3, $$4)", [opencvx.store.int(dep), opencvx.store.bytea(id), opencvx.store.int(x.2), pg.Param.text(doc.json())])?
+        let _ = opencvx.store.query(mut c, "INSERT INTO idx VALUES ($$1, 17, $$2, $$3, 16, $$4)", [opencvx.store.int(dep), opencvx.store.bytea(opencvx.store.index_key(["_creationTime"], doc)), opencvx.store.int(x.2), opencvx.store.bytea(id)])?
     }
     let place = Place { seq: 0, skip: 0, ts: ns, key: [] }
     let seen: Vec<str> = []
@@ -236,7 +236,7 @@ priv fn entries(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.
         let b = Batch { events: [], next: place.clone(), more: false, told_at: 0, told: "" }
         let size = 0u64
         collect_audit(mut c, meta, mut b, Manner { most: 1, size: 1000, pause: 0, checks: 1 }, mut size, 0, ns + 30_000_000)?
-        for e in b.events { seen.push(blod.store.text_of(json("${e.body}}"), "audit_log_action")) }
+        for e in b.events { seen.push(opencvx.store.text_of(json("${e.body}}"), "audit_log_action")) }
         place = b.next.clone()
     }
     assert seen == ["a1", "a2", "a3"]
@@ -244,14 +244,14 @@ priv fn entries(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.
 test "no entry of the audit log is passed over" { provide { std.sys.Host } { in_rig(.Entries)? } }
 
 /// Of two equal errors the later one is shown, also if its node wrote it first.
-priv fn errors_in_order(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn errors_in_order(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError } {
     let now = std.time.wall_ns()
     for x in [("second", 1_000_000i64), ("first", 900_000_000), ("other", 500_000_000)] {
         write_logs(mut c, [Note { began: now - x.1, ran: true, error: .Some("Error: ${x.0}\n    at ${if x.0 == "other" { "g" } else { "f" }}"), stack: "    at ${if x.0 == "other" { "g" } else { "f" }}", ..a_note(dep, 0, "m:f") }])?
     }
-    let r = blod.store.query(mut c, "SELECT head FROM fnerrors WHERE dep = $$1 ORDER BY seq", [blod.store.int(dep)])?
+    let r = opencvx.store.query(mut c, "SELECT head FROM fnerrors WHERE dep = $$1 ORDER BY seq", [opencvx.store.int(dep)])?
     assert r.rows.len() == 2
-    assert blod.store.cell(r, 0, 0).contains("other") && blod.store.cell(r, 1, 0).contains("second")
+    assert opencvx.store.cell(r, 0, 0).contains("other") && opencvx.store.cell(r, 1, 0).contains("second")
 }
 test "errors are in the order in which they happened" { provide { std.sys.Host } { in_rig(.Errors)? } }
 
@@ -260,7 +260,7 @@ priv fn noise(bytes: u64) -> str needs { std.sys.Random } { std.enc.hex_str(std.
 
 /// Anybody can ask for a function whose name is a megabyte long. That must not keep the counts of others
 /// from being written, and it takes the memory it takes.
-priv fn long_names(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.sys.Random, std.test.Asserts } fails { blod.StoreError } {
+priv fn long_names(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.sys.Random, std.test.Asserts } fails { opencvx.StoreError } {
     let long = "a/${noise(20_000)}"
     let b = Book.new()
     for n in [Note { error: .Some("no"), ..a_note(dep, 0, long) }, a_note(dep + 1, 0, "m:f")] {
@@ -269,15 +269,15 @@ priv fn long_names(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.sy
         b.counts.insert(n.dep, counts)
     }
     write_stats(mut c, "node", b.changed())?
-    let r = blod.store.query(mut c, "SELECT count(*) FROM stats WHERE dep = $$1", [blod.store.int(dep + 1)])?
-    assert blod.store.num(r, 0, 0) == 3
+    let r = opencvx.store.query(mut c, "SELECT count(*) FROM stats WHERE dep = $$1", [opencvx.store.int(dep + 1)])?
+    assert opencvx.store.num(r, 0, 0) == 3
     assert a_note(dep, 0, long).size() > 20_000
 }
 test "a long name does no harm to others" { provide { std.sys.Host } { in_rig(.Names)? } }
 
 /// Whoever changes a stream while a node is busy with it is heard: the node neither forgets the stream nor
 /// lets it wait.
-priv fn announced_meanwhile(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn announced_meanwhile(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError } {
     announce(mut c, dep, "a", 0)?
     let one = claim(mut c, "one", 10)?
     announce(mut c, dep, "a", 0)?
@@ -296,7 +296,7 @@ priv fn announced_meanwhile(mut c: blod.store.Db, dep: u64) needs { blod.store.I
 test "a change that comes while a node is busy is heard" { provide { std.sys.Host } { in_rig(.Told)? } }
 
 /// The best of three times, in microseconds, for 4000 rows of so many deployments.
-priv fn time_to_write(mut c: blod.store.Db, first: u64, many: u64) -> u64 needs { blod.store.Io } fails { blod.StoreError } {
+priv fn time_to_write(mut c: opencvx.store.Db, first: u64, many: u64) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let some: Vec<Note> = []
     for i in 0..4000u64 { some.push(a_note(first + i % many, i.to_i64(), "m:f")) }
     let best = std.i64.MAX.to_u64()
@@ -309,20 +309,20 @@ priv fn time_to_write(mut c: blod.store.Db, first: u64, many: u64) -> u64 needs 
 }
 
 /// A statement with the logs of many deployments takes about as long as one with those of few.
-priv fn crowd(mut c: blod.store.Db) needs { blod.store.Io, std.sys.Stdio, std.test.Asserts } fails { blod.StoreError } {
+priv fn crowd(mut c: opencvx.store.Db) needs { opencvx.store.Io, std.sys.Stdio, std.test.Asserts } fails { opencvx.StoreError } {
     let few = time_to_write(mut c, 10_000, 20)?
     let many = time_to_write(mut c, 100, 1000)?
     std.sys.Stdio.eprintln("4000 rows: of 20 deployments $few us, of 1000 $many us")
-    let r = blod.store.query(mut c, "SELECT count(*), count(DISTINCT dep), (SELECT count(*) FROM log_heads h WHERE last = (SELECT max(seq) FROM fnlogs f WHERE f.dep = h.dep) AND rows = 12) FROM fnlogs WHERE dep < 10000", [])?
-    assert blod.store.num(r, 0, 0) == 12_000 && blod.store.num(r, 0, 1) == 1000 && blod.store.num(r, 0, 2) == 1000
+    let r = opencvx.store.query(mut c, "SELECT count(*), count(DISTINCT dep), (SELECT count(*) FROM log_heads h WHERE last = (SELECT max(seq) FROM fnlogs f WHERE f.dep = h.dep) AND rows = 12) FROM fnlogs WHERE dep < 10000", [])?
+    assert opencvx.store.num(r, 0, 0) == 12_000 && opencvx.store.num(r, 0, 1) == 1000 && opencvx.store.num(r, 0, 2) == 1000
     assert many < few * 5
 }
 test "the logs of many deployments are written at once" { provide { std.sys.Host } { in_rig(.Crowd)? } }
 
 /// A ranking of very many names over very many buckets takes little memory: only the first few get a series.
-priv fn many_names(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn many_names(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError } {
     let minute = std.time.wall_ns().to_u64() / MINUTE
-    let _ = blod.store.query(mut c, "INSERT INTO stats SELECT $$1, w, 'm:f' || i, $$2, 'node', CASE WHEN w = 'calls' THEN 10 ELSE 1 + i / 1000 END, '' FROM generate_series(1, 3000) i, unnest(ARRAY['calls', 'errors']) w", [blod.store.int(dep), blod.store.int(minute)])?
+    let _ = opencvx.store.query(mut c, "INSERT INTO stats SELECT $$1, w, 'm:f' || i, $$2, 'node', CASE WHEN w = 'calls' THEN 10 ELSE 1 + i / 1000 END, '' FROM generate_series(1, 3000) i, unnest(ARRAY['calls', 'errors']) w", [opencvx.store.int(dep), opencvx.store.int(minute)])?
     let start = (minute * 60).to_f64() - 600.0
     let w = Window { start, end: start + 1200.0, n: MAX_BUCKETS }
     let before = std.perf.heap_bytes()
@@ -345,7 +345,7 @@ priv fn many_names(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.te
 test "the first few of many names are found in little memory" { provide { std.sys.Host } { in_rig(.Top)? } }
 
 /// A client that asks for the lines of its own request gets each once, however long they are.
-priv fn own_lines(mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn own_lines(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError } {
     let root = "s:1"
     let long: Vec<Note> = []
     for i in 0..12i64 { long.push(Note { progress: true, root: root.clone(), lines: [line("LOG", "[\"${"x".repeat(900_000)}\"]", false, 1.0)], ..a_note(dep, i, "m:$i") }) }
@@ -381,7 +381,7 @@ test "a body with many fields is read quickly" {
         for i in 0..60_000u64 { body.push_str(",\"f$i\":1") }
         body.push_str("}")
         let began = std.sys.Clock.now()
-        let fields: Vec<blod.Field> = (try fields_of(body)).ok() ?? []
+        let fields: Vec<opencvx.Field> = (try fields_of(body)).ok() ?? []
         assert fields.len() == 60_002
         assert (try read_part(fields[1].val, .Selection)) is .Ok(_)
         assert std.sys.Clock.now() - began < 1_500_000_000
@@ -399,7 +399,7 @@ test "a request holds what fits, however long the configuration is" {
             let b = Batch { events: [], next: Place { seq: 0, skip: 0, ts: 0, key: [] }, more: false, told_at: 0, told: "" }
             let size = 0u64
             let row = LogRow { kind: "1", head: a_note(1, 0, "m:f").head(), lines: "[]", more: "{}" }
-            for _i in 0..100 { for e in events_of(row, wish_of(config)) { let _ = b.take_in(e, manner_of(blod.store.text_of(config, "type")), own, mut size) } }
+            for _i in 0..100 { for e in events_of(row, wish_of(config)) { let _ = b.take_in(e, manner_of(opencvx.store.text_of(config, "type")), own, mut size) } }
             assert b.events.len() >= 7
             assert post_of(config, Sender { name: "d", version: "1" }, b.events, 0).body.len() < 2 * MAX_BATCH
         }

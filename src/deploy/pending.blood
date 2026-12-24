@@ -4,16 +4,16 @@
 /// A push leaves `pending: {id, schema}` in the metadata of each component whose schema changes. A
 /// validator that existing documents may not fit gets a run, and is noted with its table as a trial.
 /// From that metadata change on, every write is held against it and fails the run when it does not
-/// fit (`blod.data.Tx.try_out`). So a run only has to look once at each document, at any later
+/// fit (`opencvx.data.Tx.try_out`). So a run only has to look once at each document, at any later
 /// snapshot. How far it has come is a document of its own, because every metadata change restarts all
 /// running functions. The background does the work, and so does whoever waits; two at once are harmless.
-namespace blod.deploy
+namespace opencvx.deploy
 
 const PAGE_ROWS: u64 = 500
 
 /// The newest metadata together with a snapshot that contains it.
-pub fn snapshot(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> (u64, blod.store.Meta) needs { blod.exec.Env } fails { blod.StoreError } {
-    let (begin, m) = blod.store.meta_now(mut c, dep)?
+pub fn snapshot(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64) -> (u64, opencvx.store.Meta) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let (begin, m) = opencvx.store.meta_now(mut c, dep)?
     let meta = m.with({ meta => meta.clone() })
     std.sync.Shared.release(move m)
     (begin, meta)
@@ -21,30 +21,30 @@ pub fn snapshot(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> (u64
 
 /// Replaces the metadata, and writes `more` and what the audit log says about it. `None` when somebody else
 /// was faster.
-pub fn put_meta(mut c: blod.store.Db, meta: blod.store.Meta, begin: u64, raw: blod.Val, reads: [blod.KeyRange], more: [blod.DocWrite], events: [blod.ops.Event]) -> Option<u64> needs { blod.store.Io } fails { blod.StoreError } {
-    let tx = blod.data.Tx.new(meta.dep, begin, "", (std.time.wall_ns() / 1_000_000).to_f64(), .Mutation, .None)
-    let next = blod.store.Meta.read(meta.dep, raw, meta.ts)
-    for e in events { blod.ops.record(mut tx, next, e)? }
+pub fn put_meta(mut c: opencvx.store.Db, meta: opencvx.store.Meta, begin: u64, raw: opencvx.Val, reads: [opencvx.KeyRange], more: [opencvx.DocWrite], events: [opencvx.ops.Event]) -> Option<u64> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let tx = opencvx.data.Tx.new(meta.dep, begin, "", (std.time.wall_ns() / 1_000_000).to_f64(), .Mutation, .None)
+    let next = opencvx.store.Meta.read(meta.dep, raw, meta.ts)
+    for e in events { opencvx.ops.record(mut tx, next, e)? }
     let entries = tx.finish_with(meta, raw)
     let txn = tx.txn.clone()
-    entries.append_move(blod.store.entries_of(next, more))
+    entries.append_move(opencvx.store.entries_of(next, more))
     for w in more { txn.writes.push(w.clone()) }
     for r in reads { txn.reads.push(r.clone()) }
-    try { .Some(blod.store.commit(mut c, txn, entries, blod.store.new_token()?)?) } catch {
-        blod.Conflict { .. } => .None
+    try { .Some(opencvx.store.commit(mut c, txn, entries, opencvx.store.new_token()?)?) } catch {
+        opencvx.Conflict { .. } => .None
         _ => ?
     }
 }
 
-priv fn put(mut c: blod.store.Db, meta: blod.store.Meta, txn: blod.Txn) -> Option<u64> needs { blod.store.Io } fails { blod.StoreError } {
-    let entries = blod.store.entries_of(meta, txn.writes)
-    try { .Some(blod.store.commit(mut c, txn, entries, blod.store.new_token()?)?) } catch {
-        blod.Conflict { .. } => .None
+priv fn put(mut c: opencvx.store.Db, meta: opencvx.store.Meta, txn: opencvx.Txn) -> Option<u64> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let entries = opencvx.store.entries_of(meta, txn.writes)
+    try { .Some(opencvx.store.commit(mut c, txn, entries, opencvx.store.new_token()?)?) } catch {
+        opencvx.Conflict { .. } => .None
         _ => ?
     }
 }
 
-priv fn keeps_changing() -> blod.ApiError { blod.ApiError { status: 503, code: "PushConflict", message: "The deployment kept changing during this request" } }
+priv fn keeps_changing() -> opencvx.ApiError { opencvx.ApiError { status: 503, code: "PushConflict", message: "The deployment kept changing during this request" } }
 
 // ---- Runs -------------------------------------------------------------------------------------
 
@@ -61,38 +61,38 @@ priv struct Run {
     error: str
     table: str
     /// How many documents of each table were checked, and how many there were when it began.
-    checked: blod.Val
-    totals: blod.Val
+    checked: opencvx.Val
+    totals: opencvx.Val
 }
 
-priv fn new_run(tables: [str], todo: [str]) -> Run needs { blod.store.Io } fails { blod.StoreError } {
-    Run { id: hex(blod.store.new_token()?), state: if todo.len() == 0 { "validated" } else { "pending" }, tables: tables.to_vec(), todo: todo.to_vec(), cursor: "", error: "", table: "", checked: blod.Val.empty_obj(), totals: blod.Val.empty_obj() }
+priv fn new_run(tables: [str], todo: [str]) -> Run needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    Run { id: hex(opencvx.store.new_token()?), state: if todo.len() == 0 { "validated" } else { "pending" }, tables: tables.to_vec(), todo: todo.to_vec(), cursor: "", error: "", table: "", checked: opencvx.Val.empty_obj(), totals: opencvx.Val.empty_obj() }
 }
 
-priv fn run_write(r: Run) -> blod.DocWrite {
+priv fn run_write(r: Run) -> opencvx.DocWrite {
     let v = jo([("state", js(r.state)), ("tables", strs(r.tables)), ("todo", strs(r.todo)), ("cursor", js(r.cursor)), ("error", js(r.error)), ("table", js(r.table)), ("checked", r.checked.clone()), ("totals", r.totals.clone())])
-    blod.DocWrite { tablet: blod.store.RUN_TABLET, id: blod.store.run_id(r.id), old: .None, new: .Some(v) }
+    opencvx.DocWrite { tablet: opencvx.store.RUN_TABLET, id: opencvx.store.run_id(r.id), old: .None, new: .Some(v) }
 }
 
-priv fn no_run(id: str) -> blod.DocWrite { blod.DocWrite { tablet: blod.store.RUN_TABLET, id: blod.store.run_id(id), old: .None, new: .None } }
+priv fn no_run(id: str) -> opencvx.DocWrite { opencvx.DocWrite { tablet: opencvx.store.RUN_TABLET, id: opencvx.store.run_id(id), old: .None, new: .None } }
 
 /// How far a run has come. One that is nowhere had nothing to check.
-priv fn run_of(mut c: blod.store.Db, dep: u64, id: str, begin: u64) -> Run needs { blod.store.Io } fails { blod.StoreError } {
-    let v: blod.Val = if id == "" { .Null } else { blod.store.get(mut c, dep, blod.store.RUN_TABLET, blod.store.run_id(id).raw, begin)? ?? .Null }
+priv fn run_of(mut c: opencvx.store.Db, dep: u64, id: str, begin: u64) -> Run needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let v: opencvx.Val = if id == "" { .Null } else { opencvx.store.get(mut c, dep, opencvx.store.RUN_TABLET, opencvx.store.run_id(id).raw, begin)? ?? .Null }
     Run {
-        id: id.clone(), state: if v is .Null { "validated" } else { text(v, "state") }, tables: blod.store.strings(v, "tables"), todo: blod.store.strings(v, "todo"), cursor: text(v, "cursor")
+        id: id.clone(), state: if v is .Null { "validated" } else { text(v, "state") }, tables: opencvx.store.strings(v, "tables"), todo: opencvx.store.strings(v, "todo"), cursor: text(v, "cursor")
         error: text(v, "error"), table: text(v, "table"), checked: at(v, ["checked"]), totals: at(v, ["totals"])
     }
 }
 
 /// The staged validators of the active schema and those of the pending one.
-priv struct Stage { runs: blod.Val, schema: blod.Val }
-priv fn stages(comp: blod.Val) -> Vec<Stage> {
+priv struct Stage { runs: opencvx.Val, schema: opencvx.Val }
+priv fn stages(comp: opencvx.Val) -> Vec<Stage> {
     [Stage { runs: at(comp, ["staged"]), schema: at(comp, ["schema"]) }, Stage { runs: at(comp, ["pending", "staged"]), schema: at(comp, ["pending", "schema"]) }]
 }
 
 /// The runs that a component's metadata names.
-priv fn runs_in(comp: blod.Val) -> Vec<str> {
+priv fn runs_in(comp: opencvx.Val) -> Vec<str> {
     let out: Vec<str> = []
     let enforced = text(at(comp, ["pending"]), "run")
     if enforced != "" { out.push(enforced) }
@@ -101,14 +101,14 @@ priv fn runs_in(comp: blod.Val) -> Vec<str> {
 }
 
 /// Notes with each table which validators its documents are held against, besides the enforced one.
-priv fn note_trials(mut comp: blod.Val) {
+priv fn note_trials(mut comp: opencvx.Val) {
     let pending = at(comp, ["pending"])
     let enforced = text(pending, "run")
     let both = stages(comp)
     let tables = at(comp, ["tables"])
     let (next, active) = (at(pending, ["schema"]), at(comp, ["schema"]))
     for t in fields(comp, "tables") {
-        let trials: Vec<blod.Val> = []
+        let trials: Vec<opencvx.Val> = []
         let named: Vec<str> = []
         let doc = document_type(next, t.key)
         if enforced != "" && !(doc is .Null) && !is_type(doc, "any") && !is_enforced(active, t.key, doc) {
@@ -129,9 +129,9 @@ priv fn note_trials(mut comp: blod.Val) {
 
 /// The tables whose documents must be checked before `schema` can replace `active`. Those in `proven`
 /// have a staged validator that holds for all documents and allows no more than the new one.
-priv fn tables_to_check(tables: blod.Val, active: blod.Val, schema: blod.Val, proven: [str]) -> Vec<str> {
+priv fn tables_to_check(tables: opencvx.Val, active: opencvx.Val, schema: opencvx.Val, proven: [str]) -> Vec<str> {
     let out: Vec<str> = []
-    if !blod.store.flag_of(schema, "schemaValidation") { return out }
+    if !opencvx.store.flag_of(schema, "schemaValidation") { return out }
     for t in items(schema, "tables") {
         let name = text(t, "tableName")
         let document = at(t, ["documentType"])
@@ -142,21 +142,21 @@ priv fn tables_to_check(tables: blod.Val, active: blod.Val, schema: blod.Val, pr
 }
 
 /// Whether the active schema already guarantees `document`.
-priv fn is_enforced(active: blod.Val, table: str, document: blod.Val) -> bool {
-    if !blod.store.flag_of(active, "schemaValidation") { return false }
+priv fn is_enforced(active: opencvx.Val, table: str, document: opencvx.Val) -> bool {
+    if !opencvx.store.flag_of(active, "schemaValidation") { return false }
     let old = document_type(active, table)
     !(old is .Null) && accepts_no_more(old, document)
 }
 
-priv fn document_type(schema: blod.Val, table: str) -> blod.Val { table_entry(schema, table, "documentType") }
-priv fn staged_type(schema: blod.Val, table: str) -> blod.Val { table_entry(schema, table, "stagedDocumentType") }
+priv fn document_type(schema: opencvx.Val, table: str) -> opencvx.Val { table_entry(schema, table, "documentType") }
+priv fn staged_type(schema: opencvx.Val, table: str) -> opencvx.Val { table_entry(schema, table, "stagedDocumentType") }
 
-priv fn table_entry(schema: blod.Val, table: str, key: str) -> blod.Val {
+priv fn table_entry(schema: opencvx.Val, table: str, key: str) -> opencvx.Val {
     match schema.field("tables") { .Some(all) => entry_in(all, table, key), .None => .Null }
 }
 
 /// This is asked for each table, so nothing else may be copied. See `fields_fit`.
-priv fn entry_in(tables: blod.Val, table: str, key: str) -> blod.Val {
+priv fn entry_in(tables: opencvx.Val, table: str, key: str) -> opencvx.Val {
     match tables {
         .List(all) => { for i in 0..all.len() { if text(all[i], "tableName") == table { return at(all[i], [key.clone()]) } } }
         _ => ()
@@ -164,19 +164,19 @@ priv fn entry_in(tables: blod.Val, table: str, key: str) -> blod.Val {
     .Null
 }
 
-priv fn table_range(tablet: u32) -> blod.KeyRange {
-    blod.KeyRange { ix: blod.store.IX_BY_ID, lo: blod.store.id_prefix(tablet).into_vec(), hi: .Some(blod.store.id_prefix(tablet + 1).into_vec()) }
+priv fn table_range(tablet: u32) -> opencvx.KeyRange {
+    opencvx.KeyRange { ix: opencvx.store.IX_BY_ID, lo: opencvx.store.id_prefix(tablet).into_vec(), hi: .Some(opencvx.store.id_prefix(tablet + 1).into_vec()) }
 }
 
 /// Leaves out of a table's range what is before `cursor`. Another table may have taken the place of the
 /// one that the cursor is from. That one is read from its beginning.
-priv fn go_on(mut range: blod.KeyRange, cursor: str) {
+priv fn go_on(mut range: opencvx.KeyRange, cursor: str) {
     let key = pg.decode_bytea_hex("\\x$cursor") ?? return
     if key.len() > range.lo.len() && key[0..range.lo.len()] == range.lo { range.lo = key }
 }
 
 /// The error of the first of `rows` that does not fit.
-priv fn first_misfit(rows: [blod.store.Row], table: str, document: blod.Val, component: blod.store.Component) -> Option<str> {
+priv fn first_misfit(rows: [opencvx.store.Row], table: str, document: opencvx.Val, component: opencvx.store.Component) -> Option<str> {
     for r in rows {
         if document_mismatch(document, r.doc, .Some(component)) is .Some(why) { return .Some("Document with ID \"${r.id.encode()}\" in table \"$table\" does not match the schema: $why") }
     }
@@ -184,7 +184,7 @@ priv fn first_misfit(rows: [blod.store.Row], table: str, document: blod.Val, com
 }
 
 /// Checks one more page of documents for the component `path`. True when there was nothing left to do.
-priv fn advance(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, path: str) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn advance(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, path: str) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let (begin, meta) = snapshot(mut k, mut c, dep)?
     let .Some(raw) = meta.raw_component(path) else { return true }
     let .Some(component) = meta.component(path) else { return true }
@@ -193,25 +193,25 @@ priv fn advance(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, path: s
         if r.state != "pending" { continue }
         step(mut c, meta, component, begin, mut r)?
         // If another node was faster, or a write has failed the run, that counts.
-        let _ = put(mut c, meta, blod.Txn { dep, begin, reads: [blod.store.run_range(id), blod.store.meta_range()], writes: [run_write(r)] })?
+        let _ = put(mut c, meta, opencvx.Txn { dep, begin, reads: [opencvx.store.run_range(id), opencvx.store.meta_range()], writes: [run_write(r)] })?
         return false
     }
     true
 }
 
 /// Checks the next page of `r`.
-priv fn step(mut c: blod.store.Db, meta: blod.store.Meta, component: blod.store.Component, begin: u64, mut r: Run) needs { blod.store.Io } fails { blod.StoreError } {
+priv fn step(mut c: opencvx.store.Db, meta: opencvx.store.Meta, component: opencvx.store.Component, begin: u64, mut r: Run) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     if r.checked is .Obj(done) && done.len() == 0 {
-        for size in blod.store.table_sizes(mut c, meta.dep)? {
+        for size in opencvx.store.table_sizes(mut c, meta.dep)? {
             for name in r.tables { if component.table(name) is .Some(t) && t.tablet == size.tablet { r.totals.set(name, .Some(jn(size.docs))) } }
         }
     }
     let name: str = r.todo.get_cloned(0) ?? ""
-    let rows: Vec<blod.store.Row> = []
+    let rows: Vec<opencvx.store.Row> = []
     if component.table(name) is .Some(t) {
         let range = table_range(t.tablet)
         go_on(mut range, r.cursor)
-        rows = blod.store.scan(mut c, meta.dep, range, begin, false, PAGE_ROWS)?
+        rows = opencvx.store.scan(mut c, meta.dep, range, begin, false, PAGE_ROWS)?
         for x in t.trials {
             if x.run != r.id { continue }
             if first_misfit(rows, name, x.doc, component) is .Some(why) {
@@ -222,7 +222,7 @@ priv fn step(mut c: blod.store.Db, meta: blod.store.Meta, component: blod.store.
             }
         }
     }
-    r.checked.set(name, .Some(jn(blod.store.num_of(r.checked, name) + rows.len())))
+    r.checked.set(name, .Some(jn(opencvx.store.num_of(r.checked, name) + rows.len())))
     r.cursor = ""
     if rows.len() == PAGE_ROWS {
         let next = rows[rows.len() - 1].key.clone()
@@ -233,13 +233,13 @@ priv fn step(mut c: blod.store.Db, meta: blod.store.Meta, component: blod.store.
 }
 
 /// Goes on with the checks of a deployment until `stop`, in the background.
-pub fn check_documents(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, stop: u64) needs { blod.exec.Env } fails { blod.StoreError } {
+pub fn check_documents(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, stop: u64) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     loop {
         // Asked before the metadata is read, so that it knows all of these runs.
-        let open = blod.store.unchecked(mut c, dep)?
+        let open = opencvx.store.unchecked(mut c, dep)?
         if open.len() == 0 { return }
         let (begin, meta) = snapshot(mut k, mut c, dep)?
-        for id in open { if run_of(mut c, dep, id, begin)?.state != "pending" { blod.store.checked(mut c, dep, id)? } }
+        for id in open { if run_of(mut c, dep, id, begin)?.state != "pending" { opencvx.store.checked(mut c, dep, id)? } }
         let idle = true
         for comp in fields(meta.raw, "components") { if runs_in(comp.val).len() > 0 && !advance(mut k, mut c, dep, comp.key)? { idle = false } }
         if idle || std.sys.Clock.now() > stop { return }
@@ -249,13 +249,13 @@ pub fn check_documents(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
 // ---- Status -----------------------------------------------------------------------------------
 
 /// Where the schemas of a push are, as `wait_for_schema` answers.
-priv fn schema_status(mut c: blod.store.Db, meta: blod.store.Meta, begin: u64, ids: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
-    let status = blod.Val.empty_obj()
+priv fn schema_status(mut c: opencvx.store.Db, meta: opencvx.store.Meta, begin: u64, ids: opencvx.Val) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let status = opencvx.Val.empty_obj()
     let complete = true
     let .Obj(wanted_ids) = ids else { return jo([("type", js("complete"))]) }
     for w in wanted_ids {
         let .Str(id) = w.val else { continue }
-        let raw: blod.Val = match meta.raw_component(w.key) { .Some(r) => r.to_owned(), .None => .Null }
+        let raw: opencvx.Val = match meta.raw_component(w.key) { .Some(r) => r.to_owned(), .None => .Null }
         let valid = text(raw, "schemaId") == id
         if !valid {
             if text(at(raw, ["pending"]), "id") != id { return jo([("type", js("raceDetected"))]) }
@@ -271,7 +271,7 @@ priv fn schema_status(mut c: blod.store.Db, meta: blod.store.Meta, begin: u64, i
 }
 
 /// How many indexes that are not staged are ready, and how many there are.
-priv fn index_counts(raw: blod.Val) -> (u64, u64) {
+priv fn index_counts(raw: opencvx.Val) -> (u64, u64) {
     let done = 0u64
     let total = 0u64
     for t in fields(raw, "tables") {
@@ -285,7 +285,7 @@ priv fn index_counts(raw: blod.Val) -> (u64, u64) {
 }
 
 /// Works on the schemas `ids` until they are ready or `timeout_ms` is over.
-priv fn wait_for(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ids: blod.Val, timeout_ms: u64) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn wait_for(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, ids: opencvx.Val, timeout_ms: u64) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let stop = std.sys.Clock.now() + std.num.min(timeout_ms, MAX_WAIT_MS) * 1_000_000
     loop {
         let (begin, meta) = snapshot(mut k, mut c, dep)?
@@ -293,13 +293,13 @@ priv fn wait_for(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ids: b
         if text(status, "type") != "inProgress" || std.sys.Clock.now() > stop { return status }
         let idle = true
         if ids is .Obj(all) { for w in all { if w.val is .Str(_) && !advance(mut k, mut c, dep, w.key)? { idle = false } } }
-        if waits_for_indexes(status) && !blod.store.fill_indexes(mut c, dep, std.sys.Clock.now() + 200_000_000)? { idle = false }
+        if waits_for_indexes(status) && !opencvx.store.fill_indexes(mut c, dep, std.sys.Clock.now() + 200_000_000)? { idle = false }
         if idle { std.sys.Clock.sleep(std.time.millis(20)) }
     }
 }
 
-priv fn waits_for_indexes(status: blod.Val) -> bool {
-    for x in fields(status, "components") { if blod.store.num_of(x.val, "indexesComplete") < blod.store.num_of(x.val, "indexesTotal") { return true } }
+priv fn waits_for_indexes(status: opencvx.Val) -> bool {
+    for x in fields(status, "components") { if opencvx.store.num_of(x.val, "indexesComplete") < opencvx.store.num_of(x.val, "indexesTotal") { return true } }
     false
 }
 

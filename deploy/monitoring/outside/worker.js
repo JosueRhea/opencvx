@@ -1,6 +1,6 @@
 // Watches from outside what cannot tell of its own death: the machine, its network, its name and certificate, and the
 // monitoring on it. A Cloudflare Worker that runs every minute. See docs/monitoring.md.
-//   HEALTH_URL   https://NAME/_blod/health
+//   HEALTH_URL   https://NAME/_opencvx/health
 //   ALERT_URL    where to send messages, an ntfy topic
 //   ALERT_TOKEN  of an ntfy account. Without it ntfy.sh mostly refuses: Workers share their addresses with many others
 //   SECRET       the monitoring calls /beat/SECRET every five minutes
@@ -33,7 +33,7 @@ export default {
     const now = [why && "server", silent && "monitoring"].filter(Boolean).join();
     if (now === (before ?? "")) return;
     const text = [why && `The server cannot be reached from outside: ${why}`, silent && `The monitoring has said nothing for ${Math.round((Date.now() - +beat) / 60_000)} minutes`].filter(Boolean).join(". ") || "The server and its monitoring are back.";
-    const r = await fetch(env.ALERT_URL, { method: "POST", body: text, headers: { ...(env.ALERT_TOKEN && { authorization: `Bearer ${env.ALERT_TOKEN}` }), title: now ? "blod is in trouble" : "blod is well again", priority: now ? "urgent" : "default", tags: now ? "rotating_light" : "white_check_mark" } });
+    const r = await fetch(env.ALERT_URL, { method: "POST", body: text, headers: { ...(env.ALERT_TOKEN && { authorization: `Bearer ${env.ALERT_TOKEN}` }), title: now ? "opencvx is in trouble" : "opencvx is well again", priority: now ? "urgent" : "default", tags: now ? "rotating_light" : "white_check_mark" } });
     // Said only when it was heard; otherwise the next minute tries again.
     if (r.ok) await env.STATE.put("trouble", now);
     else throw new Error(`the message was refused: ${r.status}`);

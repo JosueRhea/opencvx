@@ -1,7 +1,7 @@
 /// Scheduled functions as documents. Users see `_scheduled_functions`. What they do not see is in
 /// `_scheduled_job_args`, whose document has the same random part in its ID: where it runs and when.
 /// A job is waiting or running exactly while that document has `nextTs`.
-namespace blod.sched
+namespace opencvx.sched
 
 const JOBS: str = "_scheduled_functions"
 const DETAILS: str = "_scheduled_job_args"
@@ -34,65 +34,65 @@ pub fn indexes_of(table: str) -> Vec<(str, Vec<str>)> {
 pub fn is_timed(table: str) -> bool { table == DETAILS || table == NEXT_RUNS }
 
 /// Notes what the change of a document of such a table means for the store.
-pub fn note_due(mut out: Vec<blod.Due>, table: str, key: Vec<u8>, old: Option<blod.Val>, new: Option<blod.Val>) {
+pub fn note_due(mut out: Vec<opencvx.Due>, table: str, key: Vec<u8>, old: Option<opencvx.Val>, new: Option<opencvx.Val>) {
     let was = moment(old, "nextTs")
     let is = moment(new, "nextTs")
-    if was != is { out.push(blod.Due { pool: if table == NEXT_RUNS { CRONS_POOL } else { FUNCTIONS_POOL }, key: key.clone(), at: is }) }
+    if was != is { out.push(opencvx.Due { pool: if table == NEXT_RUNS { CRONS_POOL } else { FUNCTIONS_POOL }, key: key.clone(), at: is }) }
     let ended = moment(old, "completedTs")
     let ends = moment(new, "completedTs")
-    if ended != ends { out.push(blod.Due { pool: OLD_POOL, key: key.clone(), at: match ends { .Some(t) => .Some(t.saturating_add(KEPT_NS)), .None => .None } }) }
+    if ended != ends { out.push(opencvx.Due { pool: OLD_POOL, key: key.clone(), at: match ends { .Some(t) => .Some(t.saturating_add(KEPT_NS)), .None => .None } }) }
 }
 
-priv fn moment(doc: Option<blod.Val>, key: str) -> Option<i64> { match doc { .Some(d) => whole_of(d, key), .None => .None } }
+priv fn moment(doc: Option<opencvx.Val>, key: str) -> Option<i64> { match doc { .Some(d) => whole_of(d, key), .None => .None } }
 
 /// A whole number, whichever kind it was stored as.
-priv fn whole_of(v: blod.Val, key: str) -> Option<i64> {
+priv fn whole_of(v: opencvx.Val, key: str) -> Option<i64> {
     match v.field(key) {
         .Some(x) => match x { .Int(n) => .Some(n), .Num(n) => .Some(n.to_i64()), _ => .None }
         .None => .None
     }
 }
 
-priv fn refusal(text: str) -> blod.UdfError { blod.UdfError { message: text.clone(), data: .None } }
+priv fn refusal(text: str) -> opencvx.UdfError { opencvx.UdfError { message: text.clone(), data: .None } }
 
 /// For what cannot be refused, because nobody asked for it.
-priv fn trouble(e: blod.UdfError) -> blod.StoreError { blod.StoreError { why: e.message.clone(), unknown: false } }
+priv fn trouble(e: opencvx.UdfError) -> opencvx.StoreError { opencvx.StoreError { why: e.message.clone(), unknown: false } }
 
-priv fn record(fields: [(str, blod.Val)]) -> blod.Val {
-    let out = blod.Val.empty_obj()
+priv fn record(fields: [(str, opencvx.Val)]) -> opencvx.Val {
+    let out = opencvx.Val.empty_obj()
     for f in fields { out.set(f.0, .Some(f.1.clone())) }
     out
 }
 
-priv fn text(s: str) -> blod.Val { .Str(s.clone()) }
-priv fn part(v: blod.Val, key: str) -> blod.Val { match v.field(key) { .Some(x) => x.to_owned(), .None => .Null } }
+priv fn text(s: str) -> opencvx.Val { .Str(s.clone()) }
+priv fn part(v: opencvx.Val, key: str) -> opencvx.Val { match v.field(key) { .Some(x) => x.to_owned(), .None => .Null } }
 
 /// Milliseconds as JavaScript counts them.
-priv fn millis_of(ns: i64) -> blod.Val { .Num((ns / 1_000_000).to_f64() + (ns % 1_000_000).to_f64() / 1_000_000.0) }
+priv fn millis_of(ns: i64) -> opencvx.Val { .Num((ns / 1_000_000).to_f64() + (ns % 1_000_000).to_f64() / 1_000_000.0) }
 
-struct Job { raw: [u8; 16], shown: blod.Val, details: blod.Val }
+struct Job { raw: [u8; 16], shown: opencvx.Val, details: opencvx.Val }
 
 fn Job.is_active(j: Job) -> bool { whole_of(j.details, "nextTs") is .Some(_) }
-fn Job.is_canceled(j: Job) -> bool { blod.store.text_of(part(j.shown, "state"), "kind") == "canceled" }
+fn Job.is_canceled(j: Job) -> bool { opencvx.store.text_of(part(j.shown, "state"), "kind") == "canceled" }
 
 /// The job of the component whose tables `tx` sees.
-priv fn load(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, raw: [u8; 16]) -> Option<Job> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn load(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, raw: [u8; 16]) -> Option<Job> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let .Some(a) = tx.number_of(meta, JOBS) else { return .None }
     let .Some(b) = tx.number_of(meta, DETAILS) else { return .None }
-    let .Some(shown) = tx.read(meta, mut c, blod.DocId { table: a, raw })? else { return .None }
-    let .Some(details) = tx.read(meta, mut c, blod.DocId { table: b, raw })? else { return .None }
+    let .Some(shown) = tx.read(meta, mut c, opencvx.DocId { table: a, raw })? else { return .None }
+    let .Some(details) = tx.read(meta, mut c, opencvx.DocId { table: b, raw })? else { return .None }
     .Some(Job { raw, shown, details })
 }
 
-priv fn save(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, j: Job) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn save(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, j: Job) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     for t in [(JOBS, j.shown.clone()), (DETAILS, j.details.clone())] {
         let .Some(n) = tx.number_of(meta, t.0) else { continue }
-        let _ = tx.write(meta, mut c, blod.DocId { table: n, raw: j.raw }, .Some(t.1.clone()))?
+        let _ = tx.write(meta, mut c, opencvx.DocId { table: n, raw: j.raw }, .Some(t.1.clone()))?
     }
 }
 
 /// Ends a job, whatever it was doing.
-priv fn conclude(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, move j: Job, state: blod.Val) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn conclude(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, move j: Job, state: opencvx.Val) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let job = j
     let now = tx.txn.begin.to_i64()
     job.details.set("nextTs", .None)
@@ -102,12 +102,12 @@ priv fn conclude(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.
     save(mut tx, meta, mut c, job)?
 }
 
-priv fn state_of(kind: str) -> blod.Val { record([("kind", text(kind))]) }
+priv fn state_of(kind: str) -> opencvx.Val { record([("kind", text(kind))]) }
 
 // ---- What functions ask for -----------------------------------------------------------------------
 
 /// Answers `ctx.scheduler` in a query or mutation. `None` when `op` is something else.
-pub fn syscall(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call, op: str, args: str) -> Option<str> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+pub fn syscall(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, call: opencvx.Call, op: str, args: str) -> Option<str> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     match op {
         "1.0/schedule" => .Some(schedule(mut tx, meta, mut c, call, args)?)
         "1.0/cancel_job" => { cancel_asked(mut tx, meta, mut c, call, args)?; .Some("null") }
@@ -116,7 +116,7 @@ pub fn syscall(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db
 }
 
 /// The same in an action, where each call is a transaction of its own.
-pub fn from_action(mut k: blod.exec.Caches, mut c: blod.store.Db, call: blod.Call, op: str, args: str) -> Option<Result<str, blod.UdfError>> needs { blod.exec.Env } fails { blod.StoreError } {
+pub fn from_action(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, call: opencvx.Call, op: str, args: str) -> Option<Result<str, opencvx.UdfError>> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     match op {
         "1.0/actions/schedule" => .Some(transact(mut k, mut c, call.dep, .Schedule { call: call.clone(), args: args.clone() })?)
         "1.0/actions/cancel_job" => .Some(transact(mut k, mut c, call.dep, .Cancel { call: call.clone(), args: args.clone() })?)
@@ -125,30 +125,30 @@ pub fn from_action(mut k: blod.exec.Caches, mut c: blod.store.Db, call: blod.Cal
 }
 
 /// What `ctx.scheduler.runAt` sends.
-struct Plan { component: str, path: str, args: blod.Val, at: i64 }
+struct Plan { component: str, path: str, args: opencvx.Val, at: i64 }
 
-priv fn wrong(why: str) -> blod.UdfError { refusal("Invalid arguments for `scheduler`: $why") }
+priv fn wrong(why: str) -> opencvx.UdfError { refusal("Invalid arguments for `scheduler`: $why") }
 
-priv fn read_plan(meta: blod.store.Meta, call: blod.Call, args: str, now: i64) -> Plan fails { blod.UdfError } {
-    let a = try { blod.data.raw_json(args)? } catch { blod.BadValue { why } => fail wrong(why) }
-    if !(a is .Obj(_)) { fail wrong("invalid type: ${blod.data.describe(a)}, expected struct ScheduleArgs") }
+priv fn read_plan(meta: opencvx.store.Meta, call: opencvx.Call, args: str, now: i64) -> Plan fails { opencvx.UdfError } {
+    let a = try { opencvx.data.raw_json(args)? } catch { opencvx.BadValue { why } => fail wrong(why) }
+    if !(a is .Obj(_)) { fail wrong("invalid type: ${opencvx.data.describe(a)}, expected struct ScheduleArgs") }
     for key in ["name", "functionHandle", "reference"] {
-        if a.field(key) is .Some(v) && !(v is .Str(_) | .Null) { fail wrong("invalid type: ${blod.data.describe(v)}, expected a string") }
+        if a.field(key) is .Some(v) && !(v is .Str(_) | .Null) { fail wrong("invalid type: ${opencvx.data.describe(v)}, expected a string") }
     }
-    if a.field("ts") is .Some(v) && !(v is .Num(_)) { fail wrong("invalid type: ${blod.data.describe(v)}, expected f64") }
+    if a.field("ts") is .Some(v) && !(v is .Num(_)) { fail wrong("invalid type: ${opencvx.data.describe(v)}, expected f64") }
     let .Num(ts) = part(a, "ts") else { fail wrong("missing field `ts`") }
     if a.field("args") is .None { fail wrong("missing field `args`") }
-    let (component, path) = try { address(meta, call.component, a)? } catch { blod.UdfError { message, .. } => {
-        let steps = blod.store.text_of(a, "reference").split("/")
+    let (component, path) = try { address(meta, call.component, a)? } catch { opencvx.UdfError { message, .. } => {
+        let steps = opencvx.store.text_of(a, "reference").split("/")
         fail refusal(if call.kind is .Action && message.starts_with("Child component") { "Couldn't resolve ${std.text.join(steps[2..].to_vec(), ".")}" } else { message })
     } }
-    let given: blod.Val = match part(a, "args") { .List(xs) => .List(xs), x => .List([x]) }
-    let values = try { blod.data.to_value(given)? } catch { blod.BadValue { why } => fail refusal("Invalid argument `args` for `scheduler`: $why") }
+    let given: opencvx.Val = match part(a, "args") { .List(xs) => .List(xs), x => .List([x]) }
+    let values = try { opencvx.data.to_value(given)? } catch { opencvx.BadValue { why } => fail refusal("Invalid argument `args` for `scheduler`: $why") }
     let at = nanos_of(ts, now)?
-    let (module, name) = blod.exec.split_path(path)
+    let (module, name) = opencvx.exec.split_path(path)
     let full = "$module:$name"
     // An action hears that there is no such function before anything else about it, as when calling it.
-    let functions = match meta.raw_component(component) { .Some(x) => part(x, "functions"), .None => blod.Val.Null }
+    let functions = match meta.raw_component(component) { .Some(x) => part(x, "functions"), .None => opencvx.Val.Null }
     let known = functions.field(full) is .Some(_)
     if call.kind is .Action {
         if !known {
@@ -156,7 +156,7 @@ priv fn read_plan(meta: blod.store.Meta, call: blod.Call, args: str, now: i64) -
             fail refusal("Couldn't resolve $within.${full.replace(".js:", ".").replace("/", ".")}")
         }
     } else if module.starts_with("_system/") { fail refusal("You don't have permission to perform this operation.") } else if !known {
-        let modules = match meta.raw_component(component) { .Some(x) => blod.store.strings(x, "modules"), .None => [] }
+        let modules = match meta.raw_component(component) { .Some(x) => opencvx.store.strings(x, "modules"), .None => [] }
         if !modules.contains(module) { fail refusal("Attempted to schedule function at nonexistent path: ${if component == "" { "" } else { "$component " }}$module") }
         fail refusal("Attempted to schedule function, but no exported function $name found in the file: $module${if component == "" { "" } else { " in '$component'" }}. Did you forget to export it?")
     }
@@ -164,32 +164,32 @@ priv fn read_plan(meta: blod.store.Meta, call: blod.Call, args: str, now: i64) -
 }
 
 /// The function that `a` names, which may be in another component.
-priv fn address(meta: blod.store.Meta, component: str, a: blod.Val) -> (str, str) fails { blod.UdfError } {
+priv fn address(meta: opencvx.store.Meta, component: str, a: opencvx.Val) -> (str, str) fails { opencvx.UdfError } {
     let handle = part(a, "functionHandle")
     let reference = part(a, "reference")
     if handle is .Str(s) {
         if !s.starts_with("function://") { fail wrong("Invalid function handle $s") }
         let rest: str = s["function://".len()..].clone()
         let id: str = rest[0..(rest.find("#") ?? rest.len())].clone()
-        let _ = try { blod.data.decode_id(id)? } catch { blod.BadValue { why } => fail wrong(why) }
-        return blod.deploy.target_of(meta, component, a)?
+        let _ = try { opencvx.data.decode_id(id)? } catch { opencvx.BadValue { why } => fail wrong(why) }
+        return opencvx.deploy.target_of(meta, component, a)?
     }
     if reference is .Str(s) && !(part(a, "name") is .Str(_)) {
         let steps = s.split("/")
         if steps[0] != "_reference" || steps.len() < 3 { fail wrong("Invalid reference: $s") }
         if steps[1] == "currentSystemUdfInComponent" {
-            let _ = try { blod.data.decode_id(steps[2])? } catch { blod.BadValue { why } => fail wrong(why) }
+            let _ = try { opencvx.data.decode_id(steps[2])? } catch { opencvx.BadValue { why } => fail wrong(why) }
         }
-        return blod.deploy.target_of(meta, component, a)?
+        return opencvx.deploy.target_of(meta, component, a)?
     }
     if !(part(a, "name") is .Str(_)) { fail wrong("Missing required argument 'name'") }
-    let name = blod.store.text_of(a, "name")
-    if blod.exec.bad_path(name) is .Some(why) { fail wrong(why) }
+    let name = opencvx.store.text_of(a, "name")
+    if opencvx.exec.bad_path(name) is .Some(why) { fail wrong(why) }
     (component.clone(), name)
 }
 
 /// Seconds since 1970 in nanoseconds, if that is not too far away.
-priv fn nanos_of(ts: f64, now: i64) -> i64 fails { blod.UdfError } {
+priv fn nanos_of(ts: f64, now: i64) -> i64 fails { opencvx.UdfError } {
     if ts < 0.0 { fail refusal("Invalid arguments for `ts`: cannot convert float seconds to Duration: value is negative") }
     if !(ts < 18446744073709551616.0) { fail refusal("Invalid arguments for `ts`: cannot convert float seconds to Duration: value is either too big or NaN") }
     let seconds = ts.floor()
@@ -212,11 +212,11 @@ priv fn shown_duration(seconds: u64, nanos: u64) -> str {
     "$whole.$decimals$unit"
 }
 
-priv fn schedule(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call, args: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn schedule(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, call: opencvx.Call, args: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let now = std.time.wall_ns()
     let plan = read_plan(meta, call, args, now)?
     // The reference looks for the function in its module.
-    tx.consult("module ${plan.component}/${blod.exec.split_path(plan.path).0}")
+    tx.consult("module ${plan.component}/${opencvx.exec.split_path(plan.path).0}")
     let size = plan.args.size()
     if tx.usage.functions_scheduled >= MAX_SCHEDULED { fail refusal("Too many functions scheduled by this mutation (limit: $MAX_SCHEDULED)") }
     if tx.usage.scheduled_bytes + size > MAX_ARGS_BYTES { fail refusal("Too large total size of the arguments of scheduled functions from this mutation (limit: $MAX_ARGS_BYTES bytes)") }
@@ -225,7 +225,7 @@ priv fn schedule(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.
     tx.usage.largest_scheduled = std.num.max(tx.usage.largest_scheduled, size)
     // What a cancelled job schedules is cancelled as well.
     let canceled = false
-    if call.job is .Some(parent) && !parent.cron && blod.DocId.decode(parent.id) is .Some(id) {
+    if call.job is .Some(parent) && !parent.cron && opencvx.DocId.decode(parent.id) is .Some(id) {
         let outside = tx.step_aside(parent.component)
         if load(mut tx, meta, mut c, id.raw)? is .Some(p) { canceled = p.is_canceled() }
         tx.step_back(move outside)
@@ -244,13 +244,13 @@ priv fn schedule(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.
     text(id.encode()).json()
 }
 
-priv fn cancel_asked(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call, args: str) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn cancel_asked(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, call: opencvx.Call, args: str) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let bad = "Invalid arguments for `db.cancel_job`"
-    let a = try { blod.data.raw_json(args)? } catch { blod.BadValue { why } => fail refusal("$bad: $why") }
-    if !(a is .Obj(_)) { fail refusal("$bad: invalid type: ${blod.data.describe(a)}, expected struct CancelJobArgs") }
+    let a = try { opencvx.data.raw_json(args)? } catch { opencvx.BadValue { why } => fail refusal("$bad: $why") }
+    if !(a is .Obj(_)) { fail refusal("$bad: invalid type: ${opencvx.data.describe(a)}, expected struct CancelJobArgs") }
     let .Some(given) = a.field("id") else { fail refusal("$bad: missing field `id`") }
-    let .Str(given) = given else { fail refusal("$bad: invalid type: ${blod.data.describe(given)}, expected a string") }
-    let id = try { blod.data.decode_id(given)? } catch { blod.BadValue { why } => fail refusal("Invalid argument `id` for `db.cancel_job`: $why") }
+    let .Str(given) = given else { fail refusal("$bad: invalid type: ${opencvx.data.describe(given)}, expected a string") }
+    let id = try { opencvx.data.decode_id(given)? } catch { opencvx.BadValue { why } => fail refusal("Invalid argument `id` for `db.cancel_job`: $why") }
     // The reference looks for what an action cancels among the jobs of the app, wherever the action is.
     let outside = tx.step_aside(if call.kind is .Action { "" } else { call.component })
     let table = tx.table_name(meta, id.table)
@@ -263,7 +263,7 @@ priv fn cancel_asked(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.st
 }
 
 /// Cancels a job that has not ended. An action that is running goes on, but nobody hears of it.
-priv fn cancel(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, raw: [u8; 16]) -> bool needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn cancel(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, raw: [u8; 16]) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let .Some(j) = load(mut tx, meta, mut c, raw)? else { return false }
     if !j.is_active() { return false }
     conclude(mut tx, meta, mut c, j, state_of("canceled"))?
@@ -271,7 +271,7 @@ priv fn cancel(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db
 }
 
 /// What the log of a mutation says about how much it scheduled.
-pub fn warnings(u: blod.data.Usage) -> Vec<str> {
+pub fn warnings(u: opencvx.data.Usage) -> Vec<str> {
     let out: Vec<str> = []
     if u.functions_scheduled * 5 > MAX_SCHEDULED * 4 { out.push("[WARN] Many functions scheduled by this mutation (actual: ${u.functions_scheduled}, limit: $MAX_SCHEDULED).") }
     if u.scheduled_bytes * 5 > MAX_ARGS_BYTES * 4 { out.push("[WARN] Large total size of the arguments of scheduled functions from this mutation (actual: ${u.scheduled_bytes} bytes, limit: $MAX_ARGS_BYTES bytes).") }

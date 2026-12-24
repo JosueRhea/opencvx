@@ -1,4 +1,4 @@
-namespace blod.cluster
+namespace opencvx.cluster
 
 test "a name fits into a host name and an admin key" {
     assert valid_name("happy-otter-123") && valid_name("a")

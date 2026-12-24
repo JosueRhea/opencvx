@@ -1,27 +1,27 @@
 /// `/api/v1/backups...`. Backups are a service that Convex sells for its own cloud. The reference has
 /// their routes, refuses to make any, and therefore never has one; so do we. Exports are not backups.
-namespace blod.files
+namespace opencvx.files
 
 const MIN_KEPT: u64 = 604_800
 const MAX_KEPT: u64 = 2_592_000
 
-priv fn no_backup() -> blod.ApiError { export_error(404, "BackupNotFound", "Backup not found") }
+priv fn no_backup() -> opencvx.ApiError { export_error(404, "BackupNotFound", "Backup not found") }
 
 /// The body as JSON of any shape.
-priv fn json_in(r: blod.net.Request) -> blod.Val fails { blod.ApiError } {
-    if !blod.http.is_json((r.header("content-type") ?? "").to_owned()) { fail blod.http.bad("BadJsonBody", "Expected request with `Content-Type: application/json`") }
+priv fn json_in(r: opencvx.net.Request) -> opencvx.Val fails { opencvx.ApiError } {
+    if !opencvx.http.is_json((r.header("content-type") ?? "").to_owned()) { fail opencvx.http.bad("BadJsonBody", "Expected request with `Content-Type: application/json`") }
     match r.fault {
-        .TooLarge => fail blod.http.bad("BadJsonBody", "Failed to buffer the request body: length limit exceeded")
-        .Broken => fail blod.http.bad("BadJsonBody", "Failed to buffer the request body: error reading a body from connection")
+        .TooLarge => fail opencvx.http.bad("BadJsonBody", "Failed to buffer the request body: length limit exceeded")
+        .Broken => fail opencvx.http.bad("BadJsonBody", "Failed to buffer the request body: error reading a body from connection")
         .None => ()
     }
-    try { blod.http.parse_json(r.body)? } catch { blod.BadValue { why } => fail blod.http.bad("BadJsonBody", "Failed to parse the request body as JSON: $why") }
+    try { opencvx.http.parse_json(r.body)? } catch { opencvx.BadValue { why } => fail opencvx.http.bad("BadJsonBody", "Failed to parse the request body as JSON: $why") }
 }
 
 /// Checks a schedule. The shape comes first; what is wrong otherwise is only said to administrators.
 /// Without errors this is for how many seconds backups should be kept.
-priv fn schedule_in(v: blod.Val) -> Result<u64, blod.ApiError> fails { blod.ApiError } {
-    let no_match = blod.http.bad("BadJsonBody", "Failed to deserialize the JSON body into the target type: data did not match any variant of untagged enum BackupScheduleRequest")
+priv fn schedule_in(v: opencvx.Val) -> Result<u64, opencvx.ApiError> fails { opencvx.ApiError } {
+    let no_match = opencvx.http.bad("BadJsonBody", "Failed to deserialize the JSON body into the target type: data did not match any variant of untagged enum BackupScheduleRequest")
     let kept: u64 = match v.field("expirationDeltaSecs") {
         .None | .Some(.Null) => MIN_KEPT
         .Some(.Int(n)) if n >= 0 => n.to_u64()
@@ -30,24 +30,24 @@ priv fn schedule_in(v: blod.Val) -> Result<u64, blod.ApiError> fails { blod.ApiE
     if !(v.field("includeStorage") is .None | .Some(.Null) | .Some(.Bool(_))) { fail no_match }
     if v.field("cronspec") is .Some(.Str(_)) { return .Ok(kept) }
     let (hour, minute) = (small_in(v, "hourUtc") ?? fail no_match, small_in(v, "minuteUtc") ?? fail no_match)
-    let frequency = blod.store.text_of(v, "frequency")
+    let frequency = opencvx.store.text_of(v, "frequency")
     if frequency != "daily" && frequency != "weekly" { fail no_match }
-    let day = blod.store.text_of(v, "dayOfWeek")
+    let day = opencvx.store.text_of(v, "dayOfWeek")
     if v.field("dayOfWeek") is .Some(_) && !["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"].any({ x => x == day }) { fail no_match }
-    if (frequency == "weekly") != (day != "") { return .Err(blod.http.bad("InvalidBackupSchedule", "dayOfWeek is required for weekly schedules and omitted for daily schedules")) }
-    if hour > 23 || minute > 59 { return .Err(blod.http.bad("InvalidBackupSchedule", "hourUtc must be between 0 and 23 and minuteUtc between 0 and 59")) }
+    if (frequency == "weekly") != (day != "") { return .Err(opencvx.http.bad("InvalidBackupSchedule", "dayOfWeek is required for weekly schedules and omitted for daily schedules")) }
+    if hour > 23 || minute > 59 { return .Err(opencvx.http.bad("InvalidBackupSchedule", "hourUtc must be between 0 and 23 and minuteUtc between 0 and 59")) }
     .Ok(kept)
 }
 
 /// A `u8`.
-priv fn small_in(v: blod.Val, key: str) -> Option<u64> { match v.field(key) { .Some(.Int(n)) => if n >= 0 && n <= 255 { .Some(n.to_u64()) } else { .None }, _ => .None } }
+priv fn small_in(v: opencvx.Val, key: str) -> Option<u64> { match v.field(key) { .Some(.Int(n)) => if n >= 0 && n <= 255 { .Some(n.to_u64()) } else { .None }, _ => .None } }
 
-pub fn backups(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+pub fn backups(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let who = asking(hub, mut c, mut f, r)?
     let path = r.path()
     match path {
         "/api/v1/backups" => {
-            let given = blod.http.parameters(r.query(), ["limit", "cursor"])?
+            let given = opencvx.http.parameters(r.query(), ["limit", "cursor"])?
             let limit = 50u64
             let (asked, cursor) = (given.get_cloned(0) ?? .None, given.get_cloned(1) ?? .None)
             if asked is .Some(text) {
@@ -56,51 +56,51 @@ pub fn backups(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut
                 limit = n ?? fail bad_query("limit: ${if text == "" { "cannot parse integer from empty string" } else { "invalid digit found in string" }}")
             }
             let _ = who?
-            if limit == 0 || limit > 100 { fail blod.http.bad("LimitOutOfRange", "The limit for backups must be between 1 and 100") }
+            if limit == 0 || limit > 100 { fail opencvx.http.bad("LimitOutOfRange", "The limit for backups must be between 1 and 100") }
             // Nobody has a cursor, because there never was a second page.
-            if cursor is .Some(_) { fail blod.http.bad("InvalidCursor", "Failed to parse cursor") }
-            blod.http.json(fields_of([("backups", .List([])), ("pagination", fields_of([("hasMore", .Bool(false))]))]))
+            if cursor is .Some(_) { fail opencvx.http.bad("InvalidCursor", "Failed to parse cursor") }
+            opencvx.http.json(fields_of([("backups", .List([])), ("pagination", fields_of([("hasMore", .Bool(false))]))]))
         }
         "/api/v1/backups/request" => {
             if r.body.len() > 0 {
                 let body = json_in(r)?
-                if !(body is .Null) && body != .List([]) { let _ = blod.http.read_json(r.body, "RequestCloudBackup", [blod.http.may("includeStorage", .Flag)])? }
+                if !(body is .Null) && body != .List([]) { let _ = opencvx.http.read_json(r.body, "RequestCloudBackup", [opencvx.http.may("includeStorage", .Flag)])? }
             }
             let _ = who?
             fail export_error(403, "BackupEntitlementUnavailable", "Backup entitlement is unavailable for this deployment.")
         }
         "/api/v1/backups/restore" => {
-            let slots: Vec<blod.http.Slot> = [blod.http.may("backupId", .Text), blod.http.may("exportId", .Text), blod.http.may("sourceDeploymentName", .Text)]
+            let slots: Vec<opencvx.http.Slot> = [opencvx.http.may("backupId", .Text), opencvx.http.may("exportId", .Text), opencvx.http.may("sourceDeploymentName", .Text)]
             let _ = json_in(r)?
-            let got = blod.http.read_strictly(r.body, "RestoreBackupRequest", slots)?
-            let id = blod.http.opt_text_at(got, 0) ?? blod.http.opt_text_at(got, 1) ?? blod.http.text_at(blod.http.read_body(r, "RestoreBackupRequest", [blod.http.need("backupId", .Text)])?, 0)
+            let got = opencvx.http.read_strictly(r.body, "RestoreBackupRequest", slots)?
+            let id = opencvx.http.opt_text_at(got, 0) ?? opencvx.http.opt_text_at(got, 1) ?? opencvx.http.text_at(opencvx.http.read_body(r, "RestoreBackupRequest", [opencvx.http.need("backupId", .Text)])?, 0)
             let d = who?
-            if blod.http.opt_text_at(got, 2) is .Some(name) && name != d.name { fail blod.http.bad("CrossDeploymentRestoreUnavailable", "Cross-deployment restores are unavailable for this deployment.") }
-            let which = blod.DocId.decode(id) ?? fail blod.http.bad("InvalidExportId", "Invalid backup export id.")
+            if opencvx.http.opt_text_at(got, 2) is .Some(name) && name != d.name { fail opencvx.http.bad("CrossDeploymentRestoreUnavailable", "Cross-deployment restores are unavailable for this deployment.") }
+            let which = opencvx.DocId.decode(id) ?? fail opencvx.http.bad("InvalidExportId", "Invalid backup export id.")
             if export_doc(mut k, mut c, d.id, which)? is .None { fail export_error(404, "SnapshotNotFound", "Requested snapshot not found") }
-            fail blod.http.bad("BackupNotRestorable", "Only deployment-wide backups can be restored.")
+            fail opencvx.http.bad("BackupNotRestorable", "Only deployment-wide backups can be restored.")
         }
         "/api/v1/backups/schedule" => match r.method {
             "PUT" => {
                 let checked = schedule_in(json_in(r)?)?
                 let _ = who?
                 let kept = checked?
-                if kept < MIN_KEPT { fail blod.http.bad("ExpirationTooShort", "Expiration delta must be at least ${MIN_KEPT}s") }
-                if kept > MAX_KEPT { fail blod.http.bad("ExpirationTooLong", "Expiration delta must be at most ${MAX_KEPT}s") }
-                fail blod.http.bad("ScheduledBackupsDisabled", "Scheduled backups are only available on the Convex Professional, Business, and Enterprise plans. See https://www.convex.dev/plans to upgrade.")
+                if kept < MIN_KEPT { fail opencvx.http.bad("ExpirationTooShort", "Expiration delta must be at least ${MIN_KEPT}s") }
+                if kept > MAX_KEPT { fail opencvx.http.bad("ExpirationTooLong", "Expiration delta must be at most ${MAX_KEPT}s") }
+                fail opencvx.http.bad("ScheduledBackupsDisabled", "Scheduled backups are only available on the Convex Professional, Business, and Enterprise plans. See https://www.convex.dev/plans to upgrade.")
             }
             "DELETE" => {
                 let _ = who?
-                blod.http.empty(200)
+                opencvx.http.empty(200)
             }
             _ => {
                 let _ = who?
-                blod.http.json(.Null)
+                opencvx.http.json(.Null)
             }
         }
         _ => {
             let _ = who?
-            if blod.DocId.decode(named(path, 4)) is .None { fail blod.http.bad("InvalidBackupId", "Invalid backup ID") }
+            if opencvx.DocId.decode(named(path, 4)) is .None { fail opencvx.http.bad("InvalidBackupId", "Invalid backup ID") }
             fail no_backup()
         }
     }

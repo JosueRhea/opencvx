@@ -1,5 +1,5 @@
 /// Which components, tables and columns somebody wants.
-namespace blod.streaming
+namespace opencvx.streaming
 
 /// Those that are named, and whether the others are wanted too.
 struct Columns { named: std.BTreeMap<str, bool>, other: bool }
@@ -25,7 +25,7 @@ priv fn one_part(component: str, table: Option<str>) -> Selection {
 const WORDS: [str; 4] = ["excl", "excluded", "incl", "included"]
 
 /// Whether a word says that something is wanted, or `None` for other values.
-priv fn wanted(v: blod.Val) -> Option<bool> {
+priv fn wanted(v: opencvx.Val) -> Option<bool> {
     match v { .Str("excl") | .Str("excluded") => .Some(false), .Str("incl") | .Str("included") => .Some(true), _ => .None }
 }
 
@@ -33,7 +33,7 @@ priv fn wanted(v: blod.Val) -> Option<bool> {
 fn Reader.selection(mut r: Reader) -> Selection fails { Wrong } {
     if r.peek() != '{' { fail r.unlike("struct Selection") }
     r.at += 1
-    let parts: Vec<(str, blod.Val)> = []
+    let parts: Vec<(str, opencvx.Val)> = []
     let other: Option<bool> = .None
     let inside = false
     while r.key(mut inside)? is .Some(key) {
@@ -48,7 +48,7 @@ fn Reader.selection(mut r: Reader) -> Selection fails { Wrong } {
 }
 
 /// What a value says about the tables of a component, or `None` if it does not say anything.
-priv fn tables_in(v: blod.Val) -> Option<Option<Tables>> {
+priv fn tables_in(v: opencvx.Val) -> Option<Option<Tables>> {
     if wanted(v) is .Some(w) { return if w { .None } else { .Some(.None) } }
     let out = some_tables(other_in(v)?)
     let .Obj(fields) = v else { return .None }
@@ -56,7 +56,7 @@ priv fn tables_in(v: blod.Val) -> Option<Option<Tables>> {
     .Some(.Some(out))
 }
 
-priv fn columns_in(v: blod.Val) -> Option<Option<Columns>> {
+priv fn columns_in(v: opencvx.Val) -> Option<Option<Columns>> {
     if wanted(v) is .Some(w) { return if w { .None } else { .Some(.None) } }
     let out = Columns { named: std.BTreeMap.new(), other: other_in(v)? }
     let .Obj(fields) = v else { return .None }
@@ -64,7 +64,7 @@ priv fn columns_in(v: blod.Val) -> Option<Option<Columns>> {
     .Some(.Some(out))
 }
 
-priv fn other_in(v: blod.Val) -> Option<bool> {
+priv fn other_in(v: opencvx.Val) -> Option<bool> {
     let .Some(x) = v.field("_other") else { return .None }
     wanted(x)
 }
@@ -75,9 +75,9 @@ fn Selection.trouble(s: Selection) -> Option<str> {
         if component_trouble(c) is .Some(why) { return .Some(why) }
         let .Some(.Some(tables)) = s.named.get_view(c) else { continue }
         for t in tables.named.keys_cloned() {
-            if blod.data.identifier_error(t) is .Some(why) { return .Some(why) }
+            if opencvx.data.identifier_error(t) is .Some(why) { return .Some(why) }
             let .Some(.Some(columns)) = tables.named.get_view(t) else { continue }
-            for name in columns.named.keys_cloned() { if blod.data.field_name_error(name) is .Some(why) { return .Some(why) } }
+            for name in columns.named.keys_cloned() { if opencvx.data.field_name_error(name) is .Some(why) { return .Some(why) } }
             if !columns.has("_id") { return .Some("`_id` must be included in the column selection") }
         }
     }
@@ -86,7 +86,7 @@ fn Selection.trouble(s: Selection) -> Option<str> {
 
 priv fn component_trouble(path: str) -> Option<str> {
     if path == "" { return .None }
-    for name in path.split("/") { if blod.data.identifier_error(name) is .Some(why) { return .Some(why) } }
+    for name in path.split("/") { if opencvx.data.identifier_error(name) is .Some(why) { return .Some(why) } }
     .None
 }
 
@@ -113,7 +113,7 @@ fn Selection.columns(s: Selection, component: str, table: str) -> Option<Columns
 struct Target { component: str, table: str, tablet: u32, number: u32, columns: Columns }
 
 /// The tables that `meta` has and somebody wants, in the order of their tablets.
-fn Selection.targets(s: Selection, meta: blod.store.Meta) -> Vec<Target> {
+fn Selection.targets(s: Selection, meta: opencvx.store.Meta) -> Vec<Target> {
     let out: Vec<Target> = []
     for c in meta.components {
         if !s.has(c.path) { continue }

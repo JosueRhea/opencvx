@@ -119,7 +119,7 @@ int64_t jsx_get_open(const char* url, size_t n, uint64_t limit) {
   g->f = std::make_shared<Fetch>();
   g->f->method = "GET";
   g->f->url.assign(url, n);
-  g->f->headers = {"accept: application/json", "user-agent: blod"};
+  g->f->headers = {"accept: application/json", "user-agent: opencvx"};
   g->f->box = std::make_shared<Inbox>();
   auto f = g->f;
   int64_t id;

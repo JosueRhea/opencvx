@@ -1,6 +1,6 @@
 /// Bundles: the modules of one component definition as one stored blob, in the layout that
 /// native/jsx.cpp reads.
-namespace blod.deploy
+namespace opencvx.deploy
 
 /// Where a pack lists its modules with their environments.
 const MANIFEST: str = "//modules"
@@ -15,13 +15,13 @@ priv fn push_entry(mut out: std.bytes.Bytes, path: str, content: str) {
 /// The modules as one blob.
 priv fn pack(modules: [Module]) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
-    let list: Vec<blod.Val> = []
+    let list: Vec<opencvx.Val> = []
     for m in modules {
         push_entry(mut out, m.path, m.source)
         if m.map != "" { push_entry(mut out, "${m.path}.map", m.map) }
         list.push(jo([("path", js(m.path)), ("environment", js(m.environment))]))
     }
-    let manifest: blod.Val = .List(list)
+    let manifest: opencvx.Val = .List(list)
     push_entry(mut out, MANIFEST, manifest.json())
     out.into_vec()
 }
@@ -38,7 +38,7 @@ priv fn unpack(b: [u8]) -> Vec<Module> {
         p += 8 + n + m
     }
     let out: Vec<Module> = []
-    let manifest = blod.Val.parse(texts.get_cloned_str(MANIFEST) ?? "[]") ?? .Null
+    let manifest = opencvx.Val.parse(texts.get_cloned_str(MANIFEST) ?? "[]") ?? .Null
     if manifest is .List(xs) {
         for x in xs {
             let path = text(x, "path")
@@ -52,13 +52,13 @@ priv fn unpack(b: [u8]) -> Vec<Module> {
 priv fn module_hash(m: Module) -> str { hex(std.crypto.sha256("${m.source}${m.map}")) }
 
 /// The modules of a stored bundle, none for a component that has no code yet.
-priv fn stored_modules(mut c: blod.store.Db, dep: u64, bundle: str) -> Vec<Module> needs { blod.store.Io } fails { blod.StoreError } {
+priv fn stored_modules(mut c: opencvx.store.Db, dep: u64, bundle: str) -> Vec<Module> needs { opencvx.store.Io } fails { opencvx.StoreError } {
     if bundle == "" { return [] }
-    match blod.store.get_bundle(mut c, dep, pg.decode_bytea_hex(bundle) ?? [])? { .Some(b) => unpack(b), .None => [] }
+    match opencvx.store.get_bundle(mut c, dep, pg.decode_bytea_hex(bundle) ?? [])? { .Some(b) => unpack(b), .None => [] }
 }
 
 /// A module of a request: `{path, source, sourceMap?, environment}`.
-priv fn read_module(x: blod.Val) -> Module fails { blod.ApiError } {
+priv fn read_module(x: opencvx.Val) -> Module fails { opencvx.ApiError } {
     let path = text(x, "path")
     for part in path.split("/") {
         for c in part.chars() {

@@ -1,5 +1,5 @@
 /// Whom a token speaks for, by the providers of `auth.config.ts`.
-namespace blod.auth
+namespace opencvx.auth
 
 /// A genuine token. `claims` is what `ctx.auth.getUserIdentity()` returns; the token is over at
 /// `until`, in seconds since 1970.
@@ -28,12 +28,12 @@ enum Kind {
     Keys
 }
 
-priv fn refused(code: str, message: str) -> blod.ApiError { blod.ApiError { status: 401, code: code.clone(), message: message.clone() } }
-priv fn bad_header(message: str) -> blod.ApiError { refused("InvalidAuthHeader", message) }
+priv fn refused(code: str, message: str) -> opencvx.ApiError { opencvx.ApiError { status: 401, code: code.clone(), message: message.clone() } }
+priv fn bad_header(message: str) -> opencvx.ApiError { refused("InvalidAuthHeader", message) }
 
 /// Whether `jwt` looks like a token at all, and the answer if it does not.
 pub fn is_token(jwt: str) -> bool { (try payload_of(jwt)).is_ok() }
-pub fn unreadable() -> blod.ApiError { bad_header(NO_PAYLOAD) }
+pub fn unreadable() -> opencvx.ApiError { bad_header(NO_PAYLOAD) }
 
 const NO_PAYLOAD: str = "Could not parse JWT payload. Check that the token is a valid JWT format with three base64-encoded parts separated by dots."
 const NO_ISSUER: str = "Missing issuer claim ('iss') in JWT payload. The JWT must include an 'iss' claim that matches one of your configured auth providers."
@@ -46,16 +46,16 @@ const LEEWAY: f64 = 5.0
 
 /// Finds out whom `jwt` speaks for. `None` when keys are missing: `waiter` goes on by itself once
 /// they are here, or cannot be had, and then has to ask again.
-pub fn judge(hub: blod.Hub, dep: u64, providers: blod.Val, jwt: str, waiter: Waiter) -> Option<Verified> needs { blod.exec.Jsx, std.sys.Clock } fails { blod.ApiError } {
+pub fn judge(hub: opencvx.Hub, dep: u64, providers: opencvx.Val, jwt: str, waiter: Waiter) -> Option<Verified> needs { opencvx.exec.Jsx, std.sys.Clock } fails { opencvx.ApiError } {
     loop {
         try { return .Some(verify(hub.keys, dep, providers, jwt, wall())?) } catch {
-            blod.ApiError { status, code, message } => fail blod.ApiError { status, code, message }
+            opencvx.ApiError { status, code, message } => fail opencvx.ApiError { status, code, message }
             Missing { url, kind, odd, round } => {
                 let now = std.sys.Clock.now()
                 let m = Missing { url, kind, odd, round }
                 match hub.keys.with({ mut k => k.park(dep, m, waiter.clone(), now) }) {
                     .Yes => return .None
-                    .Full => fail blod.ApiError { status: 503, code: "TooManyKeyRequests", message: "Too many requests wait for the keys of auth providers. Try again later." }
+                    .Full => fail opencvx.ApiError { status: 503, code: "TooManyKeyRequests", message: "Too many requests wait for the keys of auth providers. Try again later." }
                     .No => ()
                 }
             }
@@ -67,15 +67,15 @@ pub fn judge(hub: blod.Hub, dep: u64, providers: blod.Val, jwt: str, waiter: Wai
 pub fn wall() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1_000_000_000).to_u64() }
 
 /// Judges `jwt` at the time `now` with the keys that `keys` has.
-priv fn verify(keys: std.sync.Mutex<Keys>, dep: u64, providers: blod.Val, jwt: str, now: u64) -> Verified needs { blod.exec.Jsx, std.sys.Clock } fails { blod.ApiError, Missing } {
+priv fn verify(keys: std.sync.Mutex<Keys>, dep: u64, providers: opencvx.Val, jwt: str, now: u64) -> Verified needs { opencvx.exec.Jsx, std.sys.Clock } fails { opencvx.ApiError, Missing } {
     let p = payload_of(jwt) ?? fail bad_header(NO_PAYLOAD)
     let iss = p.iss.clone() ?? fail bad_header(NO_ISSUER)
     let list = items_of(providers)
     let i = list.find_index({ x => fits(x, iss, p.aud) }) ?? fail refused("NoAuthProvider", no_provider(list))
-    if blod.store.text_of(list[i], "type") == "customJwt" { verify_custom(keys, dep, list[i], jwt, p, now)? } else { verify_oidc(keys, dep, list[i], jwt, p, iss, now)? }
+    if opencvx.store.text_of(list[i], "type") == "customJwt" { verify_custom(keys, dep, list[i], jwt, p, now)? } else { verify_oidc(keys, dep, list[i], jwt, p, iss, now)? }
 }
 
-priv fn items_of(v: blod.Val) -> Vec<blod.Val> { match v { .List(xs) => xs.clone(), _ => [] } }
+priv fn items_of(v: opencvx.Val) -> Vec<opencvx.Val> { match v { .List(xs) => xs.clone(), _ => [] } }
 
 /// An issuer without what does not matter when two are compared.
 priv fn bare(iss: str) -> str {
@@ -85,29 +85,29 @@ priv fn bare(iss: str) -> str {
     full[0..n].clone()
 }
 
-priv fn fits(provider: blod.Val, iss: str, aud: [str]) -> bool {
-    let custom = blod.store.text_of(provider, "type") == "customJwt"
-    if bare(blod.store.text_of(provider, if custom { "issuer" } else { "domain" })) != bare(iss) { return false }
-    let app = blod.store.text_of(provider, "applicationID")
+priv fn fits(provider: opencvx.Val, iss: str, aud: [str]) -> bool {
+    let custom = opencvx.store.text_of(provider, "type") == "customJwt"
+    if bare(opencvx.store.text_of(provider, if custom { "issuer" } else { "domain" })) != bare(iss) { return false }
+    let app = opencvx.store.text_of(provider, "applicationID")
     if provider.field("applicationID") is .Some(.Str(_)) { holds(aud, app) } else { custom }
 }
 
-priv fn no_provider(list: [blod.Val]) -> str {
+priv fn no_provider(list: [opencvx.Val]) -> str {
     if list.len() == 0 { return "No auth provider found matching the given token (no providers configured). Check convex/auth.config.ts." }
     let names: Vec<str> = []
     for p in list {
         let app = match p.field("applicationID") { .Some(.Str(s)) => s.clone(), _ => "none" }
-        names.push(if blod.store.text_of(p, "type") == "customJwt" { "CustomJWT(issuer=${blod.store.text_of(p, "issuer")}, app_id=$app)" } else { "OIDC(domain=${blod.store.text_of(p, "domain")}, app_id=$app)" })
+        names.push(if opencvx.store.text_of(p, "type") == "customJwt" { "CustomJWT(issuer=${opencvx.store.text_of(p, "issuer")}, app_id=$app)" } else { "OIDC(domain=${opencvx.store.text_of(p, "domain")}, app_id=$app)" })
     }
     "No auth provider found matching the given token. Check that your JWT's issuer and audience match one of your configured providers: [${std.text.join(names, ", ")}]"
 }
 
 // ---- Custom issuers ---------------------------------------------------------------------------
 
-priv fn verify_custom(keys: std.sync.Mutex<Keys>, dep: u64, provider: blod.Val, jwt: str, p: Payload, now: u64) -> Verified needs { blod.exec.Jsx, std.sys.Clock } fails { blod.ApiError, Missing } {
+priv fn verify_custom(keys: std.sync.Mutex<Keys>, dep: u64, provider: opencvx.Val, jwt: str, p: Payload, now: u64) -> Verified needs { opencvx.exec.Jsx, std.sys.Clock } fails { opencvx.ApiError, Missing } {
     let h: Option<Header> = try { .Some(header_of(jwt, false)?) } catch { Unreadable {} => .None }
     let kid: Option<str> = match h { .Some(x) => x.kid.clone(), .None => .None }
-    let url = blod.store.text_of(provider, "jwks")
+    let url = opencvx.store.text_of(provider, "jwks")
     // The keys come first: if there is something wrong with them, that is what the caller hears.
     let found: Vec<Key> = if url.starts_with("data:") {
         named(keys_in(url) ?? fail bad_header("Invalid JWKS data URL. Check that the data URL is properly formatted and contains valid base64-encoded JSON."), kid)
@@ -117,11 +117,11 @@ priv fn verify_custom(keys: std.sync.Mutex<Keys>, dep: u64, provider: blod.Val, 
         match keys.with({ mut k => k.keys(dep, url, Kind.Custom, kid, false, tick) }) {
             .Ok(found) => found
             .Err(.Missing(m)) => fail m.clone()
-            .Err(.Failed { status, why }) => fail blod.ApiError { status, code: "InvalidAuthHeader", message: why.clone() }
+            .Err(.Failed { status, why }) => fail opencvx.ApiError { status, code: "InvalidAuthHeader", message: why.clone() }
         }
     }
     let .Some(name) = kid else { fail bad_header("Could not decode token. JWT may be missing a 'kid' (key ID) header.") }
-    let alg = blod.store.text_of(provider, "algorithm")
+    let alg = opencvx.store.text_of(provider, "algorithm")
     let good = match h { .Some(x) => x.alg == alg, .None => false } && found.len() > 0 && (found[0].alg ?? alg) == alg && signed(found[0], jwt, alg)
     if !good { fail bad_header("Could not decode token. The JWT's 'kid' (key ID) header is '$name', does this key match any key in the provider's JWKS?") }
     let t = now.to_f64()
@@ -144,13 +144,13 @@ priv fn named(keys: [Key], kid: Option<str>) -> Vec<Key> {
 }
 
 /// Refuses what is no URL at all. What it does lead to shows when it is fetched.
-priv fn check_url(url: str) fails { blod.ApiError } {
+priv fn check_url(url: str) fails { opencvx.ApiError } {
     let good = url != "" && !url.contains(":///")
     for i in 0..url.len() {
         let c = url.byte(i)
         if c <= ' ' || c > '~' || c == '"' || c == '<' || c == '>' || c == '\\' || c == '^' || c == '`' { good = false }
     }
-    if !good { fail blod.ApiError { status: 400, code: "InvalidAuthConfig", message: "Invalid JWKS URL '$url'. Check that the URL in your auth config is properly formatted." } }
+    if !good { fail opencvx.ApiError { status: 400, code: "InvalidAuthConfig", message: "Invalid JWKS URL '$url'. Check that the URL in your auth config is properly formatted." } }
 }
 
 /// The key set that a `data:` URL holds.
@@ -165,30 +165,30 @@ priv fn keys_in(url: str) -> Vec<Key> fails { Unreadable } {
 
 // ---- What a function sees ---------------------------------------------------------------------
 
-priv fn identity(iss: str, sub: str) -> Vec<blod.Field> {
-    [blod.Field { key: "tokenIdentifier", val: .Str("$iss|$sub") }, blod.Field { key: "issuer", val: .Str(iss.clone()) }, blod.Field { key: "subject", val: .Str(sub.clone()) }]
+priv fn identity(iss: str, sub: str) -> Vec<opencvx.Field> {
+    [opencvx.Field { key: "tokenIdentifier", val: .Str("$iss|$sub") }, opencvx.Field { key: "issuer", val: .Str(iss.clone()) }, opencvx.Field { key: "subject", val: .Str(sub.clone()) }]
 }
 
 /// Sets a field. A claim that has the name of an earlier field takes its place.
-priv fn put(mut who: Vec<blod.Field>, key: str, val: blod.Val) {
+priv fn put(mut who: Vec<opencvx.Field>, key: str, val: opencvx.Val) {
     for i in 0..who.len() {
         if who[i].key == key {
             who[i].val = val.clone()
             return
         }
     }
-    who.push(blod.Field { key: key.clone(), val: val.clone() })
+    who.push(opencvx.Field { key: key.clone(), val: val.clone() })
 }
 
-priv fn put_flat(mut who: Vec<blod.Field>, key: str, val: blod.Val) {
+priv fn put_flat(mut who: Vec<opencvx.Field>, key: str, val: opencvx.Val) {
     if val is .Obj(fields) { for f in fields { put_flat(mut who, "$key.${f.key}", f.val) } } else { put(mut who, key, val) }
 }
 
 // ---- OpenID Connect ---------------------------------------------------------------------------
 
-priv fn verify_oidc(keys: std.sync.Mutex<Keys>, dep: u64, provider: blod.Val, jwt: str, p: Payload, iss: str, now: u64) -> Verified needs { blod.exec.Jsx, std.sys.Clock } fails { blod.ApiError, Missing } {
-    if (try std.url.parse(iss)) is .Err(_) { fail blod.http.internal() }
-    let domain = blod.store.text_of(provider, "domain")
+priv fn verify_oidc(keys: std.sync.Mutex<Keys>, dep: u64, provider: opencvx.Val, jwt: str, p: Payload, iss: str, now: u64) -> Verified needs { opencvx.exec.Jsx, std.sys.Clock } fails { opencvx.ApiError, Missing } {
+    if (try std.url.parse(iss)) is .Err(_) { fail opencvx.http.internal() }
+    let domain = opencvx.store.text_of(provider, "domain")
     let odd = iss != domain && "$iss/" != domain && iss != "$domain/"
     let h: Option<Header> = try { .Some(header_of(jwt, true)?) } catch { Unreadable {} => .None }
     let kid: Option<str> = match h { .Some(x) => x.kid.clone(), .None => .None }
@@ -210,7 +210,7 @@ priv fn verify_oidc(keys: std.sync.Mutex<Keys>, dep: u64, provider: blod.Val, jw
     Verified { claims: fields_json(who), until: end.to_u64() }
 }
 
-priv fn undiscovered(iss: str, status: u16, why: str) -> blod.ApiError { blod.ApiError { status, code: "AuthProviderDiscoveryFailed", message: "Auth provider discovery of $iss failed$why" } }
+priv fn undiscovered(iss: str, status: u16, why: str) -> opencvx.ApiError { opencvx.ApiError { status, code: "AuthProviderDiscoveryFailed", message: "Auth provider discovery of $iss failed$why" } }
 
 /// The claims that OpenID Connect knows and functions see, in the order in which they see them.
 const PROFILE: [(str, str); 14] = [
@@ -226,7 +226,7 @@ const LOCALIZED: [str; 8] = ["name", "given_name", "family_name", "middle_name",
 const ADDRESS: [str; 6] = ["formatted", "street_address", "locality", "region", "postal_code", "country"]
 
 /// The identity that the claims of an ID token describe, and when it ends.
-priv fn claims_of(v: blod.Val, p: Payload) -> (Vec<blod.Field>, f64) fails { Unreadable } {
+priv fn claims_of(v: opencvx.Val, p: Payload) -> (Vec<opencvx.Field>, f64) fails { Unreadable } {
     let who = identity(p.iss ?? "", p.sub.clone() ?? fail Unreadable {})
     let end = p.exp ?? fail Unreadable {}
     if p.iat is .None { fail Unreadable {} }
@@ -262,7 +262,7 @@ priv fn claims_of(v: blod.Val, p: Payload) -> (Vec<blod.Field>, f64) fails { Unr
     (who, end)
 }
 
-priv fn put_claim(mut who: Vec<blod.Field>, v: blod.Val, claim: (str, str)) fails { Unreadable } {
+priv fn put_claim(mut who: Vec<opencvx.Field>, v: opencvx.Val, claim: (str, str)) fails { Unreadable } {
     let .Some(x) = given(v, claim.0) else { return }
     let good = if claim.0.ends_with("_verified") { x is .Bool(_) } else { x is .Str(_) }
     if !good { fail Unreadable {} }
@@ -270,7 +270,7 @@ priv fn put_claim(mut who: Vec<blod.Field>, v: blod.Val, claim: (str, str)) fail
 }
 
 /// A time given in seconds or as text, the way the official backend writes it.
-priv fn moment(v: blod.Val) -> str fails { Unreadable } {
+priv fn moment(v: opencvx.Val) -> str fails { Unreadable } {
     let (seconds, nanos): (i64, u64) = match v {
         .Num(n) => {
             if n.abs() > LAST_DATE { fail Unreadable {} }

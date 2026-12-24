@@ -1,5 +1,5 @@
 /// Which client is asking. Very old ones are told to upgrade.
-namespace blod.http
+namespace opencvx.http
 
 @derive(Copy, Eq)
 struct Version {
@@ -29,7 +29,7 @@ priv fn at_most(a: Version, b: Version) -> bool {
 pub fn Client.unknown() -> Client { Client { name: "unknown", version: "unknownversion", parsed: .None } }
 
 /// The client of a request, from its header or else from the version in a sync path.
-pub fn client_of(r: blod.net.Request, version: Option<str>) -> Client fails { blod.ApiError } {
+pub fn client_of(r: opencvx.net.Request, version: Option<str>) -> Client fails { opencvx.ApiError } {
     if r.header("convex-client") is .Some(h) { return named(h.to_owned())? }
     let .Some(text) = version else { return Client.unknown() }
     let parsed = try { parse_version(text)? } catch { why => fail bad("InvalidClientVersion", "Failed to parse client version: ${why.text}") }
@@ -37,7 +37,7 @@ pub fn client_of(r: blod.net.Request, version: Option<str>) -> Client fails { bl
 }
 
 /// `NAME-VERSION`, where both may contain dashes.
-priv fn named(s: str) -> Client fails { blod.ApiError } {
+priv fn named(s: str) -> Client fails { opencvx.ApiError } {
     let from = s.find("-") ?? fail bad("InvalidClientVersion", "Failed to parse client version string: '$s'. Expected format is {client_name}-{semver}, e.g. my-esolang-client-0.0.1")
     let at = from
     loop {

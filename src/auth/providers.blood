@@ -1,46 +1,46 @@
 /// The providers of `auth.config.ts`: which are acceptable, and what is kept of them.
-namespace blod.auth
+namespace opencvx.auth
 
-priv fn bad_config(why: str) -> blod.ApiError { blod.ApiError { status: 400, code: "InvalidAuthConfig", message: "The pushed auth config is invalid: $why" } }
+priv fn bad_config(why: str) -> opencvx.ApiError { opencvx.ApiError { status: 400, code: "InvalidAuthConfig", message: "The pushed auth config is invalid: $why" } }
 
 const LIST: str = "auth config file must include a list of provider credentials: "
 
 /// The providers in `list` as pushes report them, without what the server does not know.
-pub fn read_providers(list: [blod.Val]) -> blod.Val fails { blod.ApiError } {
+pub fn read_providers(list: [opencvx.Val]) -> opencvx.Val fails { opencvx.ApiError } {
     for i in 0..list.len() { if objection(list[i], "Provider at index $i") is .Some(why) { fail bad_config(why) } }
-    let out: Vec<blod.Val> = []
+    let out: Vec<opencvx.Val> = []
     for p in list { out.push(read_provider(p) ?? fail bad_config("${LIST}data did not match any variant of untagged enum SerializedAuthInfo ")) }
     for p in mut out {
-        let key = if blod.store.text_of(p, "type") == "customJwt" { "issuer" } else { "domain" }
-        p.set(key, .Some(.Str(full_url(blod.store.text_of(p, key))?)))
+        let key = if opencvx.store.text_of(p, "type") == "customJwt" { "issuer" } else { "domain" }
+        p.set(key, .Some(.Str(full_url(opencvx.store.text_of(p, key))?)))
     }
     .List(out)
 }
 
 /// What looks like a mistake in a provider. `it` names the provider.
-priv fn objection(p: blod.Val, it: str) -> Option<str> {
+priv fn objection(p: opencvx.Val, it: str) -> Option<str> {
     if p.field("applicationId") is .Some(_) || p.field("applicationid") is .Some(_) { return .Some("$LIST$it must have applicationID property spelled lowercase 'application', capital I, capital D.") }
-    let kind = blod.store.text_of(p, "type")
+    let kind = opencvx.store.text_of(p, "type")
     if p.field("type") is .Some(.Str(_)) && kind != "customJwt" && kind != "oidc" { return .Some("$LIST$it has unexpected 'type' value '$kind'") }
     if kind != "customJwt" { return if p.field("issuer") is .Some(_) { .Some("$LIST$it is oidc so cannot have an 'issuer' specified.") } else { .None } }
     if p.field("domain") is .Some(_) { return .Some("$LIST$it is a customJwt so cannot have a 'domain' specified") }
-    if bare(blod.store.text_of(p, "issuer")) == "https://api.workos.com" && given(p, "applicationID") is .None {
+    if bare(opencvx.store.text_of(p, "issuer")) == "https://api.workos.com" && given(p, "applicationID") is .None {
         return .Some("This auth configuration appears potentially insecure: $it has an issuer that is shared among many applications, so must specify an ApplicationID to check against an `aud` field of a JWT.")
     }
     .None
 }
 
 /// A provider, or `None` if it is not one.
-priv fn read_provider(p: blod.Val) -> Option<blod.Val> {
-    let custom = blod.store.text_of(p, "type") == "customJwt"
-    let out = blod.Val.empty_obj()
+priv fn read_provider(p: opencvx.Val) -> Option<opencvx.Val> {
+    let custom = opencvx.store.text_of(p, "type") == "customJwt"
+    let out = opencvx.Val.empty_obj()
     for key in if custom { ["issuer", "jwks", "algorithm"] } else { ["domain", "applicationID", "domain"] } {
         let .Some(.Str(s)) = p.field(key) else { return .None }
         out.set(key, .Some(.Str(s.clone())))
     }
     if custom {
-        if !holds(["RS256", "ES256", "ES384"], blod.store.text_of(p, "algorithm")) { return .None }
-        let app: blod.Val = match p.field("applicationID") { .Some(x) => x.to_owned(), .None => .Null }
+        if !holds(["RS256", "ES256", "ES384"], opencvx.store.text_of(p, "algorithm")) { return .None }
+        let app: opencvx.Val = match p.field("applicationID") { .Some(x) => x.to_owned(), .None => .Null }
         if !(app is .Str(_) | .Null) { return .None }
         out.set("applicationID", .Some(app))
         out.set("type", .Some(.Str("customJwt")))
@@ -49,7 +49,7 @@ priv fn read_provider(p: blod.Val) -> Option<blod.Val> {
 }
 
 /// An address with its scheme, otherwise as it was written.
-priv fn full_url(s: str) -> str fails { blod.ApiError } {
+priv fn full_url(s: str) -> str fails { opencvx.ApiError } {
     let full = if has_scheme(s) { s.clone() } else { "https://$s" }
     let why = if s.starts_with("\"") { "starts with a double quote (\")" } else { match (try std.url.parse(full)).ok() {
         .None => url_fault(full)
@@ -96,18 +96,18 @@ priv fn url_fault(s: str) -> str {
 
 /// Makes `next` the providers in the metadata `raw`. Those that were there keep their places and the
 /// time since when they are there, new ones follow in an order of their own.
-pub fn set_providers(mut raw: blod.Val, next: blod.Val, now: f64) {
+pub fn set_providers(mut raw: opencvx.Val, next: opencvx.Val, now: f64) {
     let list = items_of(next)
-    let kept: Vec<blod.Val> = []
+    let kept: Vec<opencvx.Val> = []
     if raw.field("auth") is .Some(.List(old)) { for p in old { if list.any({ x => x == p }) { kept.push(p.clone()) } } }
-    let new: Vec<blod.Val> = []
+    let new: Vec<opencvx.Val> = []
     for p in list { if !kept.any({ x => x == p }) && !new.any({ x => x == p }) { new.push(p.clone()) } }
     new.sort_by({ a, b => rank(a).cmp(rank(b)) })
     for p in move new { kept.push(p) }
-    let since = blod.Val.empty_obj()
+    let since = opencvx.Val.empty_obj()
     for p in kept {
         let id = provider_id(p)
-        let t: blod.Val = match raw.field("authSince") { .Some(was) => match was.field(id) { .Some(t) => t.to_owned(), .None => .Num(now) }, .None => .Num(now) }
+        let t: opencvx.Val = match raw.field("authSince") { .Some(was) => match was.field(id) { .Some(t) => t.to_owned(), .None => .Num(now) }, .None => .Num(now) }
         since.set(id, .Some(t))
     }
     raw.set("auth", .Some(.List(kept)))
@@ -115,30 +115,30 @@ pub fn set_providers(mut raw: blod.Val, next: blod.Val, now: f64) {
 }
 
 /// Orders new providers. A byte between the fields keeps short ones first.
-priv fn rank(p: blod.Val) -> str {
-    let custom = blod.store.text_of(p, "type") == "customJwt"
+priv fn rank(p: opencvx.Val) -> str {
+    let custom = opencvx.store.text_of(p, "type") == "customJwt"
     let out = if custom { "1" } else { "0" }
     if p.field("applicationID") is .Some(.Str(_)) { out.push("1") } else { out.push("0") }
     for key in ["applicationID", "domain", "issuer", "jwks", "algorithm"] {
-        out.push(blod.store.text_of(p, key))
+        out.push(opencvx.store.text_of(p, key))
         out.push_byte(0)
     }
     out
 }
 
-priv fn provider_id(p: blod.Val) -> str {
+priv fn provider_id(p: opencvx.Val) -> str {
     let h = std.crypto.sha256(std.bytes.of_str(p.json()))
     let raw = [0u8; 16]
     for i in 0..16 { raw[i] = h[i] }
-    blod.DocId { table: AUTH_TABLE, raw }.encode()
+    opencvx.DocId { table: AUTH_TABLE, raw }.encode()
 }
 
 /// The table that these would be documents of. No table of an app has this number.
 const AUTH_TABLE: u32 = 26
 
 /// The providers as `_system/frontend/listAuthProviders` shows them.
-pub fn list_providers(raw: blod.Val) -> blod.Val {
-    let out: Vec<blod.Val> = []
+pub fn list_providers(raw: opencvx.Val) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
     if raw.field("auth") is .Some(.List(all)) {
         for p in all {
             let id = provider_id(p)

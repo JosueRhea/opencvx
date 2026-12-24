@@ -1,8 +1,8 @@
 /// Addresses, handles and mounts over a small made-up deployment.
-namespace blod.deploy
+namespace opencvx.deploy
 
-priv fn sample() -> blod.store.Meta {
-    let raw = blod.Val.parse(r#"{"env":{"A":"1"},"components":{
+priv fn sample() -> opencvx.store.Meta {
+    let raw = opencvx.Val.parse(r#"{"env":{"A":"1"},"components":{
         "":{"id":"root","state":"active","functions":{"a.js:f":{"kind":"Query","public":true},"dir/b.js:default":{"kind":"Query"}},
             "httpRoutes":[{"route":{"path":"/x","method":"GET"}},{"route":{"path":"/one/*","method":"POST"}}],"mounts":{"/one/":"_reference/childComponent/one"}},
         "one":{"id":"c1","state":"active","env":{"B":{"type":"envVar","name":"A"},"C":{"type":"value","value":"v"},"D":{"type":"envVar","name":"NONE"}},
@@ -10,12 +10,12 @@ priv fn sample() -> blod.store.Meta {
             "httpRoutes":[{"route":{"path":"/ping","method":"GET"}}],"mounts":{"/deep/":"_reference/childComponent/two"}},
         "one/two":{"id":"c2","state":"active","functions":{},"httpRoutes":[{"route":{"path":"/ping","method":"GET"}}]},
         "gone":{"id":"c3","state":"unmounted","functions":{}}}}"#) ?? .Null
-    blod.store.Meta.read(1, raw, 1)
+    opencvx.store.Meta.read(1, raw, 1)
 }
 
 priv fn aim(component: str, address: str) -> str {
     try {
-        let (c, f) = target_of(sample(), component, blod.Val.parse(address) ?? .Null)?
+        let (c, f) = target_of(sample(), component, opencvx.Val.parse(address) ?? .Null)?
         "$c|$f"
     } catch { e => e.message }
 }
@@ -32,7 +32,7 @@ test "addresses" {
 
 priv fn told(address: str, in_action: bool) -> str {
     try {
-        let (c, f) = target_for(sample(), "", blod.Val.parse(address) ?? .Null, "it", in_action)?
+        let (c, f) = target_for(sample(), "", opencvx.Val.parse(address) ?? .Null, "it", in_action)?
         "$c|$f"
     } catch { e => e.message }
 }

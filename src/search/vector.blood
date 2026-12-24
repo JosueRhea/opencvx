@@ -1,7 +1,7 @@
 /// Vector indexes: an exact scan over all vectors, by cosine similarity. The arithmetic follows the
 /// reference step by step, because applications see the scores. Its last digits depend on the processor,
 /// and so do ours: see `Lanes`.
-namespace blod.search
+namespace opencvx.search
 
 /// Vectors that share one allocation, so that a growing index is never copied.
 const BLOCK: u64 = 1024
@@ -33,7 +33,7 @@ priv fn Lanes.here(size: u64) -> Lanes {
 fn Lanes.x86(size: u64) -> Lanes { if size >= WIDE { .Wide } else { .Rounded } }
 
 /// `filters`, then the numbers of the vector at length one.
-priv fn vector_body(d: Def, doc: blod.Val) -> Option<Vec<u8>> {
+priv fn vector_body(d: Def, doc: opencvx.Val) -> Option<Vec<u8>> {
     let v = doc.path(d.field) ?? return .None
     let .List(items) = v else { return .None }
     if items.len() != d.size.to_u64() { return .None }

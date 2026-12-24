@@ -1,5 +1,5 @@
 /// The requests of tools that copy data out of a deployment or into it, such as Fivetran and Airbyte.
-namespace blod.streaming
+namespace opencvx.streaming
 
 const IMPORT: str = "/api/streaming_import/"
 
@@ -13,18 +13,18 @@ pub fn has(path: str) -> bool {
 
 /// The deployment, or the error that the request has no key. The reference looks at the rest of the
 /// request before it complains about that, but not if the key is wrong.
-priv fn asking(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, q: blod.net.Request) -> Result<blod.store.Deployment, blod.ApiError> needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
-    try { .Ok(blod.http.administered(hub, mut c, mut f, q)?) } catch {
-        blod.ApiError { status, code, message } => {
-            if status != 403 { fail blod.ApiError { status, code, message } }
-            .Err(blod.ApiError { status, code, message })
+priv fn asking(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, q: opencvx.net.Request) -> Result<opencvx.store.Deployment, opencvx.ApiError> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    try { .Ok(opencvx.http.administered(hub, mut c, mut f, q)?) } catch {
+        opencvx.ApiError { status, code, message } => {
+            if status != 403 { fail opencvx.ApiError { status, code, message } }
+            .Err(opencvx.ApiError { status, code, message })
         }
         _ => ?
     }
 }
 
 /// Answers a request of ours. `path` is its route, and `cl` who sent it.
-pub fn answer(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, q: blod.net.Request, cl: blod.http.Client, path: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+pub fn answer(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, q: opencvx.net.Request, cl: opencvx.http.Client, path: str) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let who = asking(hub, mut c, mut f, q)?
     match path {
         "/api/document_deltas" => {
@@ -42,25 +42,25 @@ pub fn answer(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
         "/api/get_table_column_names" => table_columns(mut k, mut c, who?.id)?
         "/api/test_streaming_export_connection" => {
             let _ = who?
-            blod.http.json_text("null")
+            opencvx.http.json_text("null")
         }
         "/api/streaming_import/get_schema" => active_schema(mut k, mut c, who?.id)?
         "/api/streaming_import/primary_key_indexes_ready" => key_indexes_ready(mut k, mut c, q, who)?
         // The reference does not mind a missing key here.
         "/api/streaming_import/replace_tables" => replace_tables(q)?
-        "/api/streaming_import/add_primary_key_indexes" => { add_key_indexes(mut k, mut c, q, who)?; blod.http.empty(200) }
-        "/api/streaming_import/clear_tables" => { clear_tables(mut k, mut c, q, who)?; blod.http.empty(200) }
-        "/api/streaming_import/import_airbyte_records" => { import_airbyte(mut k, mut c, q, who)?; blod.http.empty(200) }
-        "/api/streaming_import/apply_fivetran_operations" => { apply_fivetran(mut k, mut c, q, who)?; blod.http.empty(200) }
-        "/api/streaming_import/fivetran_create_table" => { create_fivetran_table(mut k, mut c, q, who)?; blod.http.empty(200) }
-        "/api/streaming_import/fivetran_truncate_table" => { cut_fivetran_table(mut k, mut c, q, who)?; blod.http.empty(200) }
+        "/api/streaming_import/add_primary_key_indexes" => { add_key_indexes(mut k, mut c, q, who)?; opencvx.http.empty(200) }
+        "/api/streaming_import/clear_tables" => { clear_tables(mut k, mut c, q, who)?; opencvx.http.empty(200) }
+        "/api/streaming_import/import_airbyte_records" => { import_airbyte(mut k, mut c, q, who)?; opencvx.http.empty(200) }
+        "/api/streaming_import/apply_fivetran_operations" => { apply_fivetran(mut k, mut c, q, who)?; opencvx.http.empty(200) }
+        "/api/streaming_import/fivetran_create_table" => { create_fivetran_table(mut k, mut c, q, who)?; opencvx.http.empty(200) }
+        "/api/streaming_import/fivetran_truncate_table" => { cut_fivetran_table(mut k, mut c, q, who)?; opencvx.http.empty(200) }
         "/api/data_sync_cursor_from_deltas" => cursor_from_deltas(mut k, mut c, q, who, cl.name)?
         "/api/v1/data/sync" => {
             let ask = sync_ask(q)?
             data_sync(mut k, mut c, who?.id, ask, cl.name, PAGE)?
         }
         "/api/v1/data/list_active_syncs" => {
-            let got = blod.http.parameters(q.query(), ["limit", "cursor"])?
+            let got = opencvx.http.parameters(q.query(), ["limit", "cursor"])?
             let limit: u64 = match got.get_cloned(0) ?? .None { .Some(text) => list_limit(text)?, .None => 50 }
             list_syncs(mut k, mut c, who?.id, limit, got.get_cloned(1) ?? .None)?
         }
@@ -70,12 +70,12 @@ pub fn answer(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
             std.enc.push_percent_decode_lossy(mut name, whole[(whole.rfind("/") ?? 0) + 1..])
             one_sync(mut k, mut c, who?.id, name)?
         }
-        _ => fail blod.http.internal()
+        _ => fail opencvx.http.internal()
     }
 }
 
 /// The limit in a query, which cannot be negative.
-priv fn list_limit(text: str) -> u64 fails { blod.ApiError } {
+priv fn list_limit(text: str) -> u64 fails { opencvx.ApiError } {
     if text.starts_with("-") { fail bad_query("limit", "invalid digit found in string") }
     query_integer("limit", text, 9_223_372_036_854_775_807)?.to_u64()
 }

@@ -1,30 +1,30 @@
 /// `/api/actions/*`: what actions in Node.js ask for. A token in the headers says on whose behalf.
-namespace blod.node
+namespace opencvx.node
 
 const TOKEN: str = "convex-action-callback-token"
 
-priv fn coded(code: str, message: str) -> blod.ApiError { blod.http.bad(code, message) }
+priv fn coded(code: str, message: str) -> opencvx.ApiError { opencvx.http.bad(code, message) }
 
 /// Who asks, and for which deployment.
-priv struct Asking { d: blod.store.Deployment, who: Caller }
+priv struct Asking { d: opencvx.store.Deployment, who: Caller }
 
 /// Finds out who asks. What has no good token gets no reason.
-priv fn asking(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> Asking needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let token: str = match r.header(TOKEN) { .Some(t) => t.to_owned(), .None => fail blod.http.internal() }
-    let name = name_in(token) ?? fail blod.http.internal()
-    if blod.http.name_in_host((r.header("host") ?? "").to_owned(), hub.config.url) is .Some(other) && other != name { fail blod.http.internal() }
-    let d = f.named(mut c, name)? ?? fail blod.http.internal()
-    let who = unseal(d, token, (std.time.wall_ns() / 1_000_000).to_u64()) ?? fail blod.http.internal()
+priv fn asking(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> Asking needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let token: str = match r.header(TOKEN) { .Some(t) => t.to_owned(), .None => fail opencvx.http.internal() }
+    let name = name_in(token) ?? fail opencvx.http.internal()
+    if opencvx.http.name_in_host((r.header("host") ?? "").to_owned(), hub.config.url) is .Some(other) && other != name { fail opencvx.http.internal() }
+    let d = f.named(mut c, name)? ?? fail opencvx.http.internal()
+    let who = unseal(d, token, (std.time.wall_ns() / 1_000_000).to_u64()) ?? fail opencvx.http.internal()
     // An action can also speak for somebody else, who then has to prove it as always.
-    if r.header("authorization") is .Some(_) { who.call.caller = blod.http.caller_of(hub, mut k, mut c, d, r, blod.http.token_of(r)?)? }
+    if r.header("authorization") is .Some(_) { who.call.caller = opencvx.http.caller_of(hub, mut k, mut c, d, r, opencvx.http.token_of(r)?)? }
     Asking { d, who }
 }
 
 /// Answers one of these requests. An action that was called comes back here with its outcome in `done`.
-pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, done: Option<blod.Outcome>) -> Option<blod.http.Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+pub fn route(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request, done: Option<opencvx.Outcome>) -> Option<opencvx.http.Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let a = asking(hub, mut k, mut c, mut f, r)?
     if r.method != "POST" {
-        let refused = blod.http.empty(405)
+        let refused = opencvx.http.empty(405)
         refused.head.add("allow", "POST")
         return .Some(refused)
     }
@@ -35,36 +35,36 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f
         "mutation" => return run(hub, mut k, mut c, r, a, .Mutation, done)?
         "action" => return run(hub, mut k, mut c, r, a, .Action, done)?
         "vector_search" => {
-            let got = blod.http.read_body(r, "VectorSearchRequest", [blod.http.need("query", .Any)])?
-            let query = blod.http.text_at(got, 0)
+            let got = opencvx.http.read_body(r, "VectorSearchRequest", [opencvx.http.need("query", .Any)])?
+            let query = opencvx.http.text_at(got, 0)
             check_vector_query(query)?
-            let meta = blod.exec.current_meta(mut c, a.d.id)?
-            let (last, _) = blod.store.latest(mut c, a.d.id)?
-            try { blod.data.nearest(mut c, meta, a.d.id, call.component, last, "{\"query\":$query}")? } catch {
-                blod.UdfError { message, .. } => fail if message == blod.http.internal().message { blod.http.internal() } else { coded(vector_code(message), message) }
+            let meta = opencvx.exec.current_meta(mut c, a.d.id)?
+            let (last, _) = opencvx.store.latest(mut c, a.d.id)?
+            try { opencvx.data.nearest(mut c, meta, a.d.id, call.component, last, "{\"query\":$query}")? } catch {
+                opencvx.UdfError { message, .. } => fail if message == opencvx.http.internal().message { opencvx.http.internal() } else { coded(vector_code(message), message) }
                 _ => ?
             }
         }
         "schedule_job" => "{\"jobId\":${schedule(mut k, mut c, r, call)?}}"
         "cancel_job" => {
-            let got = blod.http.read_body(r, "CancelDeveloperJobRequest", [blod.http.need("id", .Text)])?
-            match blod.sched.from_action(mut k, mut c, call, "1.0/actions/cancel_job", "{\"id\":${blod.sync.quote(blod.http.text_at(got, 0))}}")? {
+            let got = opencvx.http.read_body(r, "CancelDeveloperJobRequest", [opencvx.http.need("id", .Text)])?
+            match opencvx.sched.from_action(mut k, mut c, call, "1.0/actions/cancel_job", "{\"id\":${opencvx.sync.quote(opencvx.http.text_at(got, 0))}}")? {
                 .Some(.Ok(json)) => json
                 _ => fail coded("InvalidArgument", "Invalid scheduled function ID")
             }
         }
         "create_function_handle" => {
-            let got = blod.http.read_body(r, "CreateFunctionHandleRequest", [blod.http.may("udfPath", .Text), blod.http.may("reference", .Text)])?
-            let to = address(blod.http.opt_text_at(got, 0), blod.http.opt_text_at(got, 1), .None)?
-            let meta = blod.exec.current_meta(mut c, a.d.id)?
-            let (component, path) = try { blod.deploy.target_of(meta, call.component, to)? } catch { e => fail coded(if e.message.starts_with("Child component") { "InvalidReference" } else { "InvalidUdfPath" }, e.message) }
-            "{\"handle\":${blod.sync.quote(blod.deploy.handle_of(meta, component, path) ?? fail coded("FunctionHandleNotFound", "Function handle not found"))}}"
+            let got = opencvx.http.read_body(r, "CreateFunctionHandleRequest", [opencvx.http.may("udfPath", .Text), opencvx.http.may("reference", .Text)])?
+            let to = address(opencvx.http.opt_text_at(got, 0), opencvx.http.opt_text_at(got, 1), .None)?
+            let meta = opencvx.exec.current_meta(mut c, a.d.id)?
+            let (component, path) = try { opencvx.deploy.target_of(meta, call.component, to)? } catch { e => fail coded(if e.message.starts_with("Child component") { "InvalidReference" } else { "InvalidUdfPath" }, e.message) }
+            "{\"handle\":${opencvx.sync.quote(opencvx.deploy.handle_of(meta, component, path) ?? fail coded("FunctionHandleNotFound", "Function handle not found"))}}"
         }
         "sign_jwt" => {
             let args = signing(r)?
-            let meta = blod.exec.current_meta(mut c, a.d.id)?
-            let token = try { blod.auth.syscall(mut c, meta, call, "1.0/signJwt", args)? ?? "null" } catch {
-                blod.UdfError { message, .. } => fail coded(if message.starts_with("Invalid arguments") { "InvalidArguments" } else { "InvalidJwtRequest" }, message)
+            let meta = opencvx.exec.current_meta(mut c, a.d.id)?
+            let token = try { opencvx.auth.syscall(mut c, meta, call, "1.0/signJwt", args)? ?? "null" } catch {
+                opencvx.UdfError { message, .. } => fail coded(if message.starts_with("Invalid arguments") { "InvalidArguments" } else { "InvalidJwtRequest" }, message)
                 _ => ?
             }
             "{\"token\":$token}"
@@ -72,8 +72,8 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f
         // Services of the Convex cloud. Nobody here has a token for them.
         "create_service_token" => fail coded("AiGatewayUnavailable", "`getServiceToken(\"ai-gateway\")` requires an authenticated local deployment. Run `npx convex login`, then restart `npx convex dev`.")
         "create_integration_runtime_token" => {
-            let got = blod.http.read_body(r, "CreateIntegrationRuntimeTokenRequest", [blod.http.need("integration", .Text)])?
-            fail coded("IntegrationTokenUnavailable", "Tokens for the \"${blod.http.text_at(got, 0)}\" integration aren't available on this deployment because integrations are a Convex Cloud service.")
+            let got = opencvx.http.read_body(r, "CreateIntegrationRuntimeTokenRequest", [opencvx.http.need("integration", .Text)])?
+            fail coded("IntegrationTokenUnavailable", "Tokens for the \"${opencvx.http.text_at(got, 0)}\" integration aren't available on this deployment because integrations are a Convex Cloud service.")
         }
         "get_service_url" => "{\"url\":\"https://ai-gateway.convex.dev\"}"
         "storage_generate_upload_url" => "{\"url\":${about_file(mut k, mut c, call, "1.0/storageGenerateUploadUrl", "{}")?}}"
@@ -81,79 +81,79 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f
         "storage_get_metadata" => about_file(mut k, mut c, call, "1.0/storageGetMetadata", file_in(r)?)?
         "storage_delete" => about_file(mut k, mut c, call, "1.0/storageDelete", file_in(r)?)?
         "audit_log" => {
-            let _ = blod.http.read_body(r, "AuditLogParams", [blod.http.need("body", .Any)])?
+            let _ = opencvx.http.read_body(r, "AuditLogParams", [opencvx.http.need("body", .Any)])?
             fail coded("AuditLogNotSupportedInAction", "Audit logging is not yet supported in actions")
         }
         "analytics_query" => {
-            let _ = blod.http.read_body(r, "AnalyticsQueryRequest", [blod.http.need("sql", .Text), blod.http.may("params", .Any), blod.http.may("format", .Any)])?
+            let _ = opencvx.http.read_body(r, "AnalyticsQueryRequest", [opencvx.http.need("sql", .Text), opencvx.http.may("params", .Any), opencvx.http.may("format", .Any)])?
             fail coded("AnalyticsNeedsExport", "Analytics reads this deployment's S3 export. Set one up under Integrations.")
         }
-        _ => fail blod.http.internal()
+        _ => fail opencvx.http.internal()
     }
-    .Some(blod.http.json_text(text))
+    .Some(opencvx.http.json_text(text))
 }
 
 /// Runs a function for an action.
-priv fn run(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request, a: Asking, kind: blod.UdfKind, done: Option<blod.Outcome>) -> Option<blod.http.Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn run(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, r: opencvx.net.Request, a: Asking, kind: opencvx.UdfKind, done: Option<opencvx.Outcome>) -> Option<opencvx.http.Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let call = a.who.call
     if done is .Some(o) { return .Some(told(o, call.request_id)) }
-    let once: blod.http.Want = .Struct { name: "MutationIdentifier", fields: [blod.http.need("sessionId", .Text), blod.http.need("requestId", .Whole)] }
-    let got = blod.http.read_body(r, "NodeCallbackUdfPostRequest", [blod.http.may("path", .Text), blod.http.may("reference", .Text), blod.http.may("functionHandle", .Text), blod.http.need("args", .Any), blod.http.may("format", .Text), blod.http.may("mutationIdentifier", once)])?
-    let given = blod.http.opt_text_at(got, 0)
-    if given is .Some(p) && (blod.http.opt_text_at(got, 1) is .Some(_) || blod.http.opt_text_at(got, 2) is .Some(_)) { fail coded("InvalidUdfPathOrFunctionReference", "Both UDF path and function reference provided. Only one must be provided.") }
-    let to = address(given, blod.http.opt_text_at(got, 1), blod.http.opt_text_at(got, 2)) ?? fail blod.http.internal()
-    let meta = blod.exec.current_meta(mut c, a.d.id)?
-    let (component, path) = try { blod.deploy.target_of(meta, call.component, to)? } catch { e => fail if e.message.starts_with("Child component") { coded("InvalidReference", e.message) } else if e.message == "Function handle not found" { coded("FunctionHandleNotFound", e.message) } else { blod.http.internal() } }
-    let args = try { blod.http.read_args(blod.http.text_at(got, 3))? } catch { blod.BadValue { why } => {
-        let (module, name) = blod.exec.split_path(path)
+    let once: opencvx.http.Want = .Struct { name: "MutationIdentifier", fields: [opencvx.http.need("sessionId", .Text), opencvx.http.need("requestId", .Whole)] }
+    let got = opencvx.http.read_body(r, "NodeCallbackUdfPostRequest", [opencvx.http.may("path", .Text), opencvx.http.may("reference", .Text), opencvx.http.may("functionHandle", .Text), opencvx.http.need("args", .Any), opencvx.http.may("format", .Text), opencvx.http.may("mutationIdentifier", once)])?
+    let given = opencvx.http.opt_text_at(got, 0)
+    if given is .Some(p) && (opencvx.http.opt_text_at(got, 1) is .Some(_) || opencvx.http.opt_text_at(got, 2) is .Some(_)) { fail coded("InvalidUdfPathOrFunctionReference", "Both UDF path and function reference provided. Only one must be provided.") }
+    let to = address(given, opencvx.http.opt_text_at(got, 1), opencvx.http.opt_text_at(got, 2)) ?? fail opencvx.http.internal()
+    let meta = opencvx.exec.current_meta(mut c, a.d.id)?
+    let (component, path) = try { opencvx.deploy.target_of(meta, call.component, to)? } catch { e => fail if e.message.starts_with("Child component") { coded("InvalidReference", e.message) } else if e.message == "Function handle not found" { coded("FunctionHandleNotFound", e.message) } else { opencvx.http.internal() } }
+    let args = try { opencvx.http.read_args(opencvx.http.text_at(got, 3))? } catch { opencvx.BadValue { why } => {
+        let (module, name) = opencvx.exec.split_path(path)
         return .Some(failed("Invalid arguments for $module${if name == "default" { "" } else { ":$name" }}: $why\n"))
     } }
     let id = ""
     if got.get_cloned(5) is .Some(.Struct(m)) {
-        let session = blod.http.text_at(m, 0)
-        let _ = std.Uuid.parse(session) ?? fail blod.http.internal()
-        id = "node/$session/${blod.http.text_at(m, 1)}"
+        let session = opencvx.http.text_at(m, 0)
+        let _ = std.Uuid.parse(session) ?? fail opencvx.http.internal()
+        id = "node/$session/${opencvx.http.text_at(m, 1)}"
     }
-    if a.who.depth >= blod.exec.MAX_DEPTH { return .Some(failed("Cross component call depth limit exceeded. Do you have an infinite loop in your app?\n")) }
-    let caller = blod.auth.across(call.caller, call.component, component)
-    let inner = blod.Call { component, path, kind, args, caller, once: if kind is .Mutation { id } else { "" }, ..call.clone() }
+    if a.who.depth >= opencvx.exec.MAX_DEPTH { return .Some(failed("Cross component call depth limit exceeded. Do you have an infinite loop in your app?\n")) }
+    let caller = opencvx.auth.across(call.caller, call.component, component)
+    let inner = opencvx.Call { component, path, kind, args, caller, once: if kind is .Mutation { id } else { "" }, ..call.clone() }
     if kind is .Action {
-        blod.exec.act_below(hub, mut k, mut c, inner, .Http(r.clone()), a.who.depth + 1)?
+        opencvx.exec.act_below(hub, mut k, mut c, inner, .Http(r.clone()), a.who.depth + 1)?
         return .None
     }
-    let o = blod.exec.run(mut k, mut c, inner, .None)?
+    let o = opencvx.exec.run(mut k, mut c, inner, .None)?
     // The reference, too, finds this out when the function has run.
-    if blod.http.opt_text_at(got, 4) is .Some(_) { fail blod.http.internal() }
+    if opencvx.http.opt_text_at(got, 4) is .Some(_) { fail opencvx.http.internal() }
     .Some(told(o, call.request_id))
 }
 
-priv fn failed(why: str) -> blod.http.Answer {
-    told(blod.Outcome { result: .Err(blod.UdfError { message: why.clone(), data: .None }), logs: [], ts: 0, reads: [], journal: .None }, "")
+priv fn failed(why: str) -> opencvx.http.Answer {
+    told(opencvx.Outcome { result: .Err(opencvx.UdfError { message: why.clone(), data: .None }), logs: [], ts: 0, reads: [], journal: .None }, "")
 }
 
 /// An outcome as an action hears it: without the words that are for clients.
-priv fn told(o: blod.Outcome, request_id: str) -> blod.http.Answer {
+priv fn told(o: opencvx.Outcome, request_id: str) -> opencvx.http.Answer {
     let out = o.clone()
     if o.result is .Err(e) {
         let words = "[Request ID: $request_id] Server Error\n"
-        if e.message.starts_with(words) { out.result = .Err(blod.UdfError { message: e.message[words.len()..].clone(), data: e.data.clone() }) }
+        if e.message.starts_with(words) { out.result = .Err(opencvx.UdfError { message: e.message[words.len()..].clone(), data: e.data.clone() }) }
     }
-    blod.http.json_text(blod.http.outcome_text(out, .Encoded))
+    opencvx.http.json_text(opencvx.http.outcome_text(out, .Encoded))
 }
 
 /// Why no function can have this path. The name is what follows the last colon.
 priv fn bad_path(path: str) -> Option<str> {
     let at = path.rfind(":") ?? path.len()
     let module: str = path[0..at].clone()
-    match blod.http.bad_module(if module == "" || module.ends_with(".js") { module } else { "$module.js" }) {
+    match opencvx.http.bad_module(if module == "" || module.ends_with(".js") { module } else { "$module.js" }) {
         .Some(why) => .Some("Invalid module path '$module': $why")
-        .None => if at == path.len() { .None } else { blod.http.bad_identifier(path[at + 1..].clone()) }
+        .None => if at == path.len() { .None } else { opencvx.http.bad_identifier(path[at + 1..].clone()) }
     }
 }
 
-/// The function that a request names, as `blod.deploy.target_of` takes it.
-priv fn address(path: Option<str>, reference: Option<str>, handle: Option<str>) -> blod.Val fails { blod.ApiError } {
-    let out = blod.Val.empty_obj()
+/// The function that a request names, as `opencvx.deploy.target_of` takes it.
+priv fn address(path: Option<str>, reference: Option<str>, handle: Option<str>) -> opencvx.Val fails { opencvx.ApiError } {
+    let out = opencvx.Val.empty_obj()
     if path is .Some(p) {
         if reference is .Some(_) || handle is .Some(_) { fail coded("InvalidUdfPath", "Both UDF path and function reference provided. Only one must be provided.") }
         if bad_path(p) is .Some(why) { fail coded("InvalidUdfPath", why) }
@@ -163,23 +163,23 @@ priv fn address(path: Option<str>, reference: Option<str>, handle: Option<str>) 
 }
 
 /// The ID of a new job as JSON.
-priv fn schedule(mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request, call: blod.Call) -> str needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let got = blod.http.read_body(r, "ScheduleJobRequest", [blod.http.may("udfPath", .Text), blod.http.may("reference", .Text), blod.http.may("functionHandle", .Text), blod.http.need("udfArgs", .Any), blod.http.need("scheduledTs", .Float)])?
-    let to = address(blod.http.opt_text_at(got, 0), blod.http.opt_text_at(got, 1), blod.http.opt_text_at(got, 2))?
+priv fn schedule(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, r: opencvx.net.Request, call: opencvx.Call) -> str needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let got = opencvx.http.read_body(r, "ScheduleJobRequest", [opencvx.http.may("udfPath", .Text), opencvx.http.may("reference", .Text), opencvx.http.may("functionHandle", .Text), opencvx.http.need("udfArgs", .Any), opencvx.http.need("scheduledTs", .Float)])?
+    let to = address(opencvx.http.opt_text_at(got, 0), opencvx.http.opt_text_at(got, 1), opencvx.http.opt_text_at(got, 2))?
     let args = std.bytes.Bytes.new()
-    args.push_str("{\"ts\":${blod.http.text_at(got, 4)},\"args\":${blod.http.text_at(got, 3)}")
+    args.push_str("{\"ts\":${opencvx.http.text_at(got, 4)},\"args\":${opencvx.http.text_at(got, 3)}")
     if to is .Obj(fields) { for x in fields { args.push_str(",\"${x.key}\":${x.val.json()}") } }
     args.push_byte('}')
     // What goes wrong is said here as it is to a mutation, not as to an action.
-    let asker = blod.Call { kind: .Mutation, ..call.clone() }
-    match blod.sched.from_action(mut k, mut c, asker, "1.0/actions/schedule", args.into_str_lossy())? {
+    let asker = opencvx.Call { kind: .Mutation, ..call.clone() }
+    match opencvx.sched.from_action(mut k, mut c, asker, "1.0/actions/schedule", args.into_str_lossy())? {
         .Some(.Ok(id)) => id
         .Some(.Err(e)) => fail refusal_to_schedule(e.message)
-        .None => fail blod.http.internal()
+        .None => fail opencvx.http.internal()
     }
 }
 
-priv fn refusal_to_schedule(message: str) -> blod.ApiError {
+priv fn refusal_to_schedule(message: str) -> opencvx.ApiError {
     let about = "Invalid arguments for `scheduler`: "
     if message.starts_with(about) { return coded("InvalidUdfPath", message[about.len()..].clone()) }
     if message.starts_with("Invalid arguments for `ts`") { return coded("InvalidTimestamp", "Requested scheduled_ts is invalid") }
@@ -188,9 +188,9 @@ priv fn refusal_to_schedule(message: str) -> blod.ApiError {
 }
 
 /// The arguments of `signJwt` in a body, which may be any JSON.
-priv fn signing(r: blod.net.Request) -> str fails { blod.ApiError } {
-    if !blod.http.is_json(r.header("content-type") ?? "") { fail blod.http.bad_body("Expected request with `Content-Type: application/json`") }
-    let v = try { blod.http.parse_json(r.body)? } catch { blod.BadValue { why } => fail blod.http.bad_body("Failed to parse the request body as JSON: $why") }
+priv fn signing(r: opencvx.net.Request) -> str fails { opencvx.ApiError } {
+    if !opencvx.http.is_json(r.header("content-type") ?? "") { fail opencvx.http.bad_body("Expected request with `Content-Type: application/json`") }
+    let v = try { opencvx.http.parse_json(r.body)? } catch { opencvx.BadValue { why } => fail opencvx.http.bad_body("Failed to parse the request body as JSON: $why") }
     let wrong = "Invalid arguments for signJwt: "
     match v {
         .Obj(_) => std.text.from_utf8_lossy(r.body)
@@ -199,7 +199,7 @@ priv fn signing(r: blod.net.Request) -> str fails { blod.ApiError } {
             if xs.len() < 2 { fail coded("InvalidArguments", "${wrong}invalid length 1, expected struct SignArgs with 2 elements") }
             "{\"claims\":${xs[0].json()},\"expiresInSeconds\":${xs[1].json()}}"
         }
-        _ => fail coded("InvalidArguments", "${wrong}invalid type: ${blod.data.describe(v)}, expected struct SignArgs")
+        _ => fail coded("InvalidArguments", "${wrong}invalid type: ${opencvx.data.describe(v)}, expected struct SignArgs")
     }
 }
 
@@ -207,24 +207,24 @@ priv fn vector_code(message: str) -> str {
     if message.starts_with("Index ") && message.ends_with(" not found.") { "IndexNotFoundError" } else if message.starts_with("Expected a vector with dimensions") { "VectorDimensionsMismatch" } else if message.starts_with("Vector queries can fetch at most") { "VectorLimitTooLargeError" } else { "InvalidVectorQuery" }
 }
 
-/// Refuses what is no vector query, before `blod.data.nearest`, which says little about it.
-priv fn check_vector_query(text: str) fails { blod.ApiError } {
-    let q = blod.data.raw_json(text) ?? .Null
-    if !(q is .Obj(_)) { fail coded("InvalidVectorQuery", "invalid type: ${blod.data.describe(q)}, expected struct VectorSearchJson") }
+/// Refuses what is no vector query, before `opencvx.data.nearest`, which says little about it.
+priv fn check_vector_query(text: str) fails { opencvx.ApiError } {
+    let q = opencvx.data.raw_json(text) ?? .Null
+    if !(q is .Obj(_)) { fail coded("InvalidVectorQuery", "invalid type: ${opencvx.data.describe(q)}, expected struct VectorSearchJson") }
     for key in ["indexName", "vector"] { if q.field(key) is .None { fail coded("InvalidVectorQuery", "missing field `$key`") } }
 }
 
 /// The file that a request is about, as arguments of a system call.
-priv fn file_in(r: blod.net.Request) -> str fails { blod.ApiError } {
-    "{\"storageId\":${blod.sync.quote(blod.http.text_at(blod.http.read_body(r, "GetParams", [blod.http.need("storageId", .Text)])?, 0))}}"
+priv fn file_in(r: opencvx.net.Request) -> str fails { opencvx.ApiError } {
+    "{\"storageId\":${opencvx.sync.quote(opencvx.http.text_at(opencvx.http.read_body(r, "GetParams", [opencvx.http.need("storageId", .Text)])?, 0))}}"
 }
 
-priv fn about_file(mut k: blod.exec.Caches, mut c: blod.store.Db, call: blod.Call, op: str, args: str) -> str needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    match blod.exec.ask_about_file(mut k, mut c, call, op, args)? {
+priv fn about_file(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, call: opencvx.Call, op: str, args: str) -> str needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    match opencvx.exec.ask_about_file(mut k, mut c, call, op, args)? {
         .Ok(json) => json
         .Err(e) => {
             if e.message.starts_with("storage id ") { fail coded("StorageIdNotFound", e.message) }
-            let at = e.message.find("Invalid storage ID") ?? fail blod.http.internal()
+            let at = e.message.find("Invalid storage ID") ?? fail opencvx.http.internal()
             fail coded("InvalidStorageId", e.message[at..].clone())
         }
     }

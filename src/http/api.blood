@@ -1,9 +1,9 @@
 /// From a request to its answer. Functions run here; the bytes are net's business.
-namespace blod.http
+namespace opencvx.http
 
 /// What `net` does with the body of a request whose head has arrived. It runs on the thread that
 /// owns the sockets, so it only looks at the table.
-pub fn plan(r: blod.net.Request) -> blod.net.Plan {
+pub fn plan(r: opencvx.net.Request) -> opencvx.net.Plan {
     let .Some(route) = route_of(r) else { return .Skip }
     if !lists_word(route.methods, r.method) { return .Skip }
     match route.size {
@@ -18,40 +18,40 @@ pub fn plan(r: blod.net.Request) -> blod.net.Plan {
 }
 
 /// Hands a request to the threads for its kind, in the line of `dep`, or refuses it.
-pub fn queue(hub: blod.Hub, dep: u64, move r: blod.net.Request) needs { std.sys.Clock } {
+pub fn queue(hub: opencvx.Hub, dep: u64, move r: opencvx.net.Request) needs { std.sys.Clock } {
     let slow = is_slow(r)
     let (most, back) = if is_streamed(r) { (hub.transfers.most, hub.transfers.put(dep, .Http(r))) } else if slow { (hub.actions.most, hub.actions.put(dep, .Http(r))) } else { (hub.jobs.most, hub.jobs.put(dep, .Http(r))) }
     if back is .Some(j) && j is .Http(late) { refuse_busy(hub, late, most) }
 }
 
 /// Whether a request belongs on the threads for things that wait.
-pub fn is_slow(r: blod.net.Request) -> bool { match route_of(r) { .Some(route) => route.slow, .None => false } }
+pub fn is_slow(r: opencvx.net.Request) -> bool { match route_of(r) { .Some(route) => route.slow, .None => false } }
 
 /// Whether the route reads the body of a request while it arrives.
-pub fn is_streamed(r: blod.net.Request) -> bool { match route_of(r) { .Some(route) => route.size == .Stream, .None => false } }
+pub fn is_streamed(r: opencvx.net.Request) -> bool { match route_of(r) { .Some(route) => route.size == .Stream, .None => false } }
 /// A path that the reference does not have, for load balancers. Everything else on it is as for other paths.
-pub fn is_health(r: blod.net.Request) -> bool { !r.site && r.path() == "/_blod/health" }
+pub fn is_health(r: opencvx.net.Request) -> bool { !r.site && r.path() == "/_opencvx/health" }
 
 /// Says whether this node can do its work: it is not about to stop, and the database answers.
-pub fn health(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock } {
+pub fn health(hub: opencvx.Hub, r: opencvx.net.Request) needs { std.sys.Clock } {
     let silent = std.sys.Clock.now().saturating_sub(hub.database_seen.load(.SeqCst))
     let why = if hub.stopping.load(.SeqCst) { "stopping" } else if silent > SILENT { "the database does not answer" } else { "ok" }
     send(hub, r.conn, answer(if why == "ok" { 200 } else { 503 }, TEXT, why))
 }
 
 /// The numbers of this node for a monitoring system. Whoever comes through a load balancer gets what any unknown path gives.
-pub fn is_gauges(r: blod.net.Request) -> bool { !r.site && r.path() == "/_blod/metrics" && r.header("x-forwarded-for") is .None }
+pub fn is_gauges(r: opencvx.net.Request) -> bool { !r.site && r.path() == "/_opencvx/metrics" && r.header("x-forwarded-for") is .None }
 
-pub fn gauges(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock, std.sys.Fs } { send(hub, r.conn, answer(200, "text/plain; version=0.0.4; charset=utf-8", blod.ops.gauges(hub))) }
+pub fn gauges(hub: opencvx.Hub, r: opencvx.net.Request) needs { std.sys.Clock, std.sys.Fs } { send(hub, r.conn, answer(200, "text/plain; version=0.0.4; charset=utf-8", opencvx.ops.gauges(hub))) }
 
 /// The database is asked every second.
 const SILENT: u64 = 5_000_000_000
 
 /// Whether a request may be told to come back later. Administration waits.
-pub fn may_refuse(r: blod.net.Request) -> bool { match route_of(r) { .Some(route) => route.size is .Small || route.size is .Site, .None => false } }
+pub fn may_refuse(r: opencvx.net.Request) -> bool { match route_of(r) { .Some(route) => route.size is .Small || route.size is .Site, .None => false } }
 
 /// Tells a client that its deployment has too much to do: `most` things at once are allowed.
-pub fn refuse_busy(hub: blod.Hub, r: blod.net.Request, most: u64) {
+pub fn refuse_busy(hub: opencvx.Hub, r: opencvx.net.Request, most: u64) {
     let what = if r.site || r.path().starts_with("/http/") { "HTTP actions" } else if r.path().starts_with("/api/mutation") { "mutations" } else if r.path().starts_with("/api/query") { "queries" } else { "actions" }
     let a = busy(most, what)
     if !r.site { add_cors(mut a.head, r) }
@@ -59,21 +59,21 @@ pub fn refuse_busy(hub: blod.Hub, r: blod.net.Request, most: u64) {
 }
 
 /// The same for the HTTP action that would have answered `conn`.
-pub fn refuse_site(hub: blod.Hub, conn: u64, most: u64) { send(hub, conn, busy(most, "HTTP actions")) }
+pub fn refuse_site(hub: opencvx.Hub, conn: u64, most: u64) { send(hub, conn, busy(most, "HTTP actions")) }
 
 priv fn busy(most: u64, what: str) -> Answer {
-    failure(blod.ApiError { status: 429, code: "TooManyConcurrentRequests", message: "Too many concurrent requests. Your backend is limited to $most concurrent $what. If you need more resources, please contact support." })
+    failure(opencvx.ApiError { status: 429, code: "TooManyConcurrentRequests", message: "Too many concurrent requests. Your backend is limited to $most concurrent $what. If you need more resources, please contact support." })
 }
 
 /// Answers one request. A request that called an action comes twice: the second time with what
 /// became of it.
-pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, move r: blod.net.Request, done: Option<blod.Outcome>) needs { blod.exec.Env } {
+pub fn handle(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: Finder, move r: opencvx.net.Request, done: Option<opencvx.Outcome>) needs { opencvx.exec.Env } {
     k.by = .Admin { from: origin_of(r) }
     let .Some(route) = route_of(r) else {
         send(hub, r.conn, none(404))
         return
     }
-    if route.size == .Control && !blod.control.is_mine(hub, r) {
+    if route.size == .Control && !opencvx.control.is_mine(hub, r) {
         send(hub, r.conn, none(404))
         return
     }
@@ -96,17 +96,17 @@ pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
     if lists_word(route.methods, r.method) {
         for again in [true, false] {
             a = try { answer_for(hub, mut k, mut c, mut f, r, route, cl, done)? } catch {
-                blod.ApiError { status, code, message } => {
+                opencvx.ApiError { status, code, message } => {
                     if status == ASIDE { return }
-                    .Some(failure(blod.ApiError { status, code, message }))
+                    .Some(failure(opencvx.ApiError { status, code, message }))
                 }
-                blod.StoreError { why, .. } => {
+                opencvx.StoreError { why, .. } => {
                     // It was deleted a moment ago. There may be a new one of that name.
-                    if again && why == blod.store.NO_DEPLOYMENT {
+                    if again && why == opencvx.store.NO_DEPLOYMENT {
                         f = Finder.new()
                         continue
                     }
-                    if why == blod.store.TOO_MANY_WRITES { .Some(failure(blod.ApiError { status: 429, code: "TooManyWrites", message: blod.store.write_less(c) })) } else { .Some(failure(internal_error("store: $why"))) }
+                    if why == opencvx.store.TOO_MANY_WRITES { .Some(failure(opencvx.ApiError { status: 429, code: "TooManyWrites", message: opencvx.store.write_less(c) })) } else { .Some(failure(internal_error("store: $why"))) }
                 }
             }
             break
@@ -123,7 +123,7 @@ pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut 
     }
 }
 
-priv fn tell_age(mut head: blod.net.Head, age: Option<(str, str)>) {
+priv fn tell_age(mut head: opencvx.net.Head, age: Option<(str, str)>) {
     if age is .Some(a) {
         head.add("x-convex-deprecation-state", a.0)
         head.add("x-convex-deprecation-message", a.1)
@@ -138,11 +138,11 @@ priv fn none(status: u16) -> Answer {
     a
 }
 
-priv fn send(hub: blod.Hub, conn: u64, a: Answer) { hub.send(.Reply { conn, head: a.head.clone(), body: a.body.clone() }) }
+priv fn send(hub: opencvx.Hub, conn: u64, a: Answer) { hub.send(.Reply { conn, head: a.head.clone(), body: a.body.clone() }) }
 
 /// What each route does. `None` if it has answered, or will, by itself.
-priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, route: Route, cl: Client, done: Option<blod.Outcome>) -> Option<Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    if route.size == .Control { return .Some(blod.control.answer(hub, mut k, mut c, r)?) }
+priv fn answer_for(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: Finder, r: opencvx.net.Request, route: Route, cl: Client, done: Option<opencvx.Outcome>) -> Option<Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    if route.size == .Control { return .Some(opencvx.control.answer(hub, mut k, mut c, r)?) }
     match route.path {
         "/" => .Some(answer(200, TEXT, "This Convex deployment is running. See https://docs.convex.dev/."))
         // The reference is not told its version either unless it is released.
@@ -167,57 +167,57 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
             .Some(json_text("{\"success\":true,\"allowedOps\":[],\"isReadOnly\":false}"))
         }
         "/.well-known/jwks.json" => {
-            let a = json_text(blod.auth.public_keys(f.find(hub, mut c, r, .None)?.secret)?)
+            let a = json_text(opencvx.auth.public_keys(f.find(hub, mut c, r, .None)?.secret)?)
             a.head.add("cache-control", "public, max-age=300")
             .Some(a)
         }
         "/api/shapes2" => .Some(shapes(hub, mut k, mut c, mut f, r)?)
-        "/api/storage/upload" => .Some(blod.files.upload(hub, mut k, mut c, mut f, r)?)
-        "/api/storage/{}" => blod.files.download(hub, mut k, mut c, mut f, r)?
-        path if path.starts_with("/api/export/") => blod.files.exports(hub, mut k, mut c, mut f, r)?
-        path if path.starts_with("/api/v1/backups") => .Some(blod.files.backups(hub, mut k, mut c, mut f, r)?)
-        path if path.starts_with("/api/import") || path.starts_with("/api/v1/imports") || path == "/api/perform_import" || path == "/api/cancel_import" => .Some(blod.files.imports(hub, mut k, mut c, mut f, r)?)
-        path if blod.streaming.has(path) => .Some(blod.streaming.answer(hub, mut k, mut c, mut f, r, cl, path)?)
-        path if path.starts_with("/api/actions/") => blod.node.route(hub, mut k, mut c, mut f, r, done)?
+        "/api/storage/upload" => .Some(opencvx.files.upload(hub, mut k, mut c, mut f, r)?)
+        "/api/storage/{}" => opencvx.files.download(hub, mut k, mut c, mut f, r)?
+        path if path.starts_with("/api/export/") => opencvx.files.exports(hub, mut k, mut c, mut f, r)?
+        path if path.starts_with("/api/v1/backups") => .Some(opencvx.files.backups(hub, mut k, mut c, mut f, r)?)
+        path if path.starts_with("/api/import") || path.starts_with("/api/v1/imports") || path == "/api/perform_import" || path == "/api/cancel_import" => .Some(opencvx.files.imports(hub, mut k, mut c, mut f, r)?)
+        path if opencvx.streaming.has(path) => .Some(opencvx.streaming.answer(hub, mut k, mut c, mut f, r, cl, path)?)
+        path if path.starts_with("/api/actions/") => opencvx.node.route(hub, mut k, mut c, mut f, r, done)?
         "/api/delete_tables" => {
             let d = administered(hub, mut c, mut f, r)?
-            blod.data.delete_tables(mut k, mut c, d.id, unpacked(r, MAX_LARGE)?)?
+            opencvx.data.delete_tables(mut k, mut c, d.id, unpacked(r, MAX_LARGE)?)?
             .Some(empty(200))
         }
-        path if blod.ops.is_mine(path) => blod.ops.route(hub, mut k, mut c, mut f, r, cl)?
+        path if opencvx.ops.is_mine(path) => opencvx.ops.route(hub, mut k, mut c, mut f, r, cl)?
         "/api/cancel_job" => {
             let d = administered(hub, mut c, mut f, r)?
             let got = read_body(r, "CancelJobRequest", [need("id", .Text), may("componentId", .Text)])?
-            blod.sched.cancel_job(mut k, mut c, d.id, text_at(got, 1), text_at(got, 0))?
+            opencvx.sched.cancel_job(mut k, mut c, d.id, text_at(got, 1), text_at(got, 0))?
             .Some(empty(200))
         }
         "/api/cancel_all_jobs" => {
             let d = administered(hub, mut c, mut f, r)?
             let got = read_body(r, "CancelAllJobsRequest", [may("componentId", .Text), may("componentPath", .Text), may("udfPath", .Text), may("startNextTs", .Whole), may("endNextTs", .Whole)])?
-            blod.sched.cancel_all_jobs(mut k, mut c, d.id, text_at(got, 0), text_at(got, 1), opt_text_at(got, 2), whole_at(got, 3), whole_at(got, 4))?
+            opencvx.sched.cancel_all_jobs(mut k, mut c, d.id, text_at(got, 0), text_at(got, 1), opt_text_at(got, 2), whole_at(got, 3), whole_at(got, 4))?
             .Some(empty(200))
         }
         "/api/delete_scheduled_functions_table" => {
             let d = administered(hub, mut c, mut f, r)?
-            blod.sched.delete_table(mut k, mut c, d.id, text_at(read_body(r, "DeleteScheduledFunctionsTableRequest", [may("componentId", .Text)])?, 0))?
+            opencvx.sched.delete_table(mut k, mut c, d.id, text_at(read_body(r, "DeleteScheduledFunctionsTableRequest", [may("componentId", .Text)])?, 0))?
             .Some(empty(200))
         }
         _ => {
             let text = if r.method == "GET" { "" } else { unpacked(r, if route.size == .Push && proven(hub, mut c, mut f, r)? { MAX_PUSH } else { MAX_LARGE })? }
-            let body: blod.Val = blod.Val.parse(text) ?? .Null
-            let given = blod.store.text_of(body, "adminKey")
-            let token: Token = try { token_of(r)? } catch { blod.ApiError { .. } => .None }
+            let body: opencvx.Val = opencvx.Val.parse(text) ?? .Null
+            let given = opencvx.store.text_of(body, "adminKey")
+            let token: Token = try { token_of(r)? } catch { opencvx.ApiError { .. } => .None }
             let key: Option<str> = if given == "" { token.key() } else { .Some(plain_key(given)) }
             let d = f.find(hub, mut c, r, key)?
-            if blod.deploy.route(hub, mut k, mut c, d, r, text)? is .Some(a) { return .Some(if a == "" { empty(200) } else { json_text(a) }) }
+            if opencvx.deploy.route(hub, mut k, mut c, d, r, text)? is .Some(a) { return .Some(if a == "" { empty(200) } else { json_text(a) }) }
             std.sys.Stdio.eprintln("http: ${r.method} ${route.path} is not implemented")
-            fail blod.ApiError { status: 501, code: "NotImplemented", message: "${route.path} is not implemented" }
+            fail opencvx.ApiError { status: 501, code: "NotImplemented", message: "${route.path} is not implemented" }
         }
     }
 }
 
 /// The deployment whose administrator sends `r`, going by the header.
-pub fn administered(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> blod.store.Deployment needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+pub fn administered(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: Finder, r: opencvx.net.Request) -> opencvx.store.Deployment needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     let d = f.find(hub, mut c, r, token_of(r)?.key())?
     check_admin(mut c, d, r)?
     d
@@ -225,16 +225,16 @@ pub fn administered(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.
 
 /// Whether the header of `r` has the deployment's admin key. The one in the body counts too, but a body can
 /// only be read once it is unpacked, and 600 bytes from a stranger may unpack to all of `MAX_PUSH`.
-priv fn proven(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> bool needs { blod.store.Io } fails { blod.StoreError } {
+priv fn proven(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: Finder, r: opencvx.net.Request) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError } {
     if r.header("content-encoding") is .None { return false }
     try { let _ = administered(hub, mut c, mut f, r)?; true } catch {
-        blod.ApiError { .. } => false
+        opencvx.ApiError { .. } => false
         _ => ?
     }
 }
 
 /// The body of `r` as text, which may have up to `most` bytes if it is compressed, as pushes are.
-priv fn unpacked(r: blod.net.Request, most: u64) -> str fails { blod.ApiError } {
+priv fn unpacked(r: opencvx.net.Request, most: u64) -> str fails { opencvx.ApiError } {
     match r.fault {
         .TooLarge => fail bad("BadJsonBody", "Failed to buffer the request body: length limit exceeded")
         .Broken => fail bad("BadJsonBody", "Failed to buffer the request body: error reading a body from connection")
@@ -251,7 +251,7 @@ priv fn unpacked(r: blod.net.Request, most: u64) -> str fails { blod.ApiError } 
 const ECHOES: u64 = 4
 
 /// `POST /echo`: the body comes back while it is still arriving.
-priv fn echo(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock } {
+priv fn echo(hub: opencvx.Hub, r: opencvx.net.Request) needs { std.sys.Clock } {
     if !hub.echoes.with({ mut n => { let free = n < ECHOES; if free { n += 1 }; free } }) {
         send(hub, r.conn, answer(503, TEXT, "too many echoes"))
         return
@@ -260,8 +260,8 @@ priv fn echo(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock } {
     hub.echoes.with({ mut n => n -= 1 })
 }
 
-priv fn echo_body(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock } {
-    let head = blod.net.Head.new(200)
+priv fn echo_body(hub: opencvx.Hub, r: opencvx.net.Request) needs { std.sys.Clock } {
+    let head = opencvx.net.Head.new(200)
     head.add("content-type", "application/octet-stream")
     head.add("x-content-type-options", "nosniff")
     add_cors(mut head, r)
@@ -296,7 +296,7 @@ priv fn echo_body(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock } {
 const MAX_SESSIONS_OF_ONE: u64 = 10_000
 
 /// Starts a sync session.
-priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, cl: Client) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn upgrade(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: Finder, r: opencvx.net.Request, cl: Client) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     if !r.lists("connection", "upgrade") { fail bad("InvalidConnectionHeader", "Connection header did not include upgrade") }
     if !r.lists("upgrade", "websocket") { fail bad("InvalidUpgradeHeader", "Upgrade header did not include websocket") }
     if !((r.header("sec-websocket-version") ?? "") == "13") { fail bad("InvalidWebSocketVersionHeader", "Sec-WebSocket-Version header did not include 13") }
@@ -308,24 +308,24 @@ priv fn upgrade(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.
         slots.for_each({ _, x => if x.dep == dep { n += 1 } })
         n
     } })
-    if open >= MAX_SESSIONS_OF_ONE { fail blod.ApiError { status: 429, code: "TooManyConcurrentRequests", message: "Too many concurrent connections. This server is limited to $MAX_SESSIONS_OF_ONE for each deployment." } }
+    if open >= MAX_SESSIONS_OF_ONE { fail opencvx.ApiError { status: 429, code: "TooManyConcurrentRequests", message: "Too many concurrent connections. This server is limited to $MAX_SESSIONS_OF_ONE for each deployment." } }
     let conn = r.conn
-    let head = blod.net.Head.new(101)
+    let head = opencvx.net.Head.new(101)
     add_cors(mut head, r)
     head.add("upgrade", "websocket")
-    head.add("sec-websocket-accept", blod.net.accept_key(key))
+    head.add("sec-websocket-accept", opencvx.net.accept_key(key))
     // The two offers the reference takes. To any other it answers without compression.
     let offer = r.header("sec-websocket-extensions") ?? ""
     let deflate = offer == "permessage-deflate" || offer == "permessage-deflate; client_max_window_bits"
     if deflate { head.add("sec-websocket-extensions", "permessage-deflate") }
     let id = std.Uuid.v4() ?? fail internal()
-    let session: Option<blod.sync.Session> = .Some(blod.sync.Session.new(conn, dep, std.Uuid.text(id), cl.joins_chunks(), origin_of(r)))
-    hub.slots.with({ mut slots => slots.insert(conn, blod.Slot { inbox: [], busy: false, dep, session: std.mem.replace(mut session, .None) }) })
+    let session: Option<opencvx.sync.Session> = .Some(opencvx.sync.Session.new(conn, dep, std.Uuid.text(id), cl.joins_chunks(), origin_of(r)))
+    hub.slots.with({ mut slots => slots.insert(conn, opencvx.Slot { inbox: [], busy: false, dep, session: std.mem.replace(mut session, .None) }) })
     hub.send(.Upgrade { conn, head, deflate })
 }
 
 /// `POST /api/run_test_function`: a query that is not deployed, from the CLI or the dashboard.
-priv fn run_test_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn run_test_function(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: Finder, r: opencvx.net.Request) -> Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let module: Vec<Slot> = [need("path", .Text), need("source", .Text), may("sourceMap", .Text), may("environment", .Text)]
     let got = read_body(r, "RunTestFunctionArgs", [need("adminKey", .Text), need("bundle", .Struct { name: "ModuleJson", fields: module }), need("args", .Any), need("format", .Text), may("componentId", .Text)])?
     let key = plain_key(text_at(got, 0))
@@ -336,11 +336,11 @@ priv fn run_test_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.st
     let path = text_at(module, 0)
     if bad_module(path) is .Some(why) { fail bad("BadConvexModuleIdentifier", "Invalid module path '$path': $why") }
     if opt_text_at(module, 3) is .Some(e) && e != "isolate" { fail bad("InvalidTestQueryEnvironment", "Test queries must use the Convex runtime.") }
-    let args = try { read_args(text_at(got, 2))? } catch { blod.BadValue { why } => fail bad("InvalidArguments", why) }
+    let args = try { read_args(text_at(got, 2))? } catch { opencvx.BadValue { why } => fail bad("InvalidArguments", why) }
     let component = match opt_text_at(got, 4) {
-        .Some(id) => blod.deploy.component_with_id(blod.exec.current_meta(mut c, d.id)?, id) ?? fail internal()
+        .Some(id) => opencvx.deploy.component_with_id(opencvx.exec.current_meta(mut c, d.id)?, id) ?? fail internal()
         .None => ""
     }
-    let call = blod.Call { dep: d.id, component, path, kind: .Query, args, caller: .Admin(.None), request_id: new_request_id(), allow_internal: true, journal: .None, via: blod.Via { by: "Tester" } }
-    outcome_answer(blod.exec.run_source(mut k, mut c, blod.deploy.origin_of(hub, d.name), call, text_at(module, 1), opt_text_at(module, 2))?, format)
+    let call = opencvx.Call { dep: d.id, component, path, kind: .Query, args, caller: .Admin(.None), request_id: new_request_id(), allow_internal: true, journal: .None, via: opencvx.Via { by: "Tester" } }
+    outcome_answer(opencvx.exec.run_source(mut k, mut c, opencvx.deploy.origin_of(hub, d.name), call, text_at(module, 1), opt_text_at(module, 2))?, format)
 }

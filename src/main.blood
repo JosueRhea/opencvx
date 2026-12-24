@@ -1,13 +1,13 @@
-/// `blod serve` runs a node; `blod deployment` manages the deployments of a database.
-namespace blod
+/// `opencvx serve` runs a node; `opencvx deployment` manages the deployments of a database.
+namespace opencvx
 
-const USAGE: str = "usage: blod serve [--db URL] [--host IP] [--port N] [--site-port N] [--url URL] [--site-url URL] [--control-url URL] [--workers N] [--deployment NAME] [--notice SECONDS] [--write-limit MIB]\n                  --write-limit: what a deployment may write in a second, 4 MiB unless told otherwise, 0 for any amount\n                  --control-url: where `npx convex login` and projects are; its host must be one that leads here\n       blod deployment create NAME [--db URL]   prints its admin key, also when it exists\n       blod deployment pause|resume|delete NAME [--db URL]\n       blod deployment rotate-key NAME [--db URL]\n       blod deployment list [--db URL]\n       blod member create EMAIL [--db URL]      somebody who may log in; prints a token\n       The address of the database is better given in the variable BLOD_DB: others can see arguments.\n"
+const USAGE: str = "usage: opencvx serve [--db URL] [--host IP] [--port N] [--site-port N] [--url URL] [--site-url URL] [--control-url URL] [--workers N] [--deployment NAME] [--notice SECONDS] [--write-limit MIB]\n                  --write-limit: what a deployment may write in a second, 4 MiB unless told otherwise, 0 for any amount\n                  --control-url: where `npx convex login` and projects are; its host must be one that leads here\n       opencvx deployment create NAME [--db URL]   prints its admin key, also when it exists\n       opencvx deployment pause|resume|delete NAME [--db URL]\n       opencvx deployment rotate-key NAME [--db URL]\n       opencvx deployment list [--db URL]\n       opencvx member create EMAIL [--db URL]      somebody who may log in; prints a token\n       The address of the database is better given in the variable OPENCVX_DB: others can see arguments.\n"
 
 const ACTION_THREADS: u64 = 16
 
 /// `write_limit` is what a deployment may write in a second.
-priv fn node_with(write_limit: u64) -> blod.store.Node {
-    let n = blod.store.Node.new()
+priv fn node_with(write_limit: u64) -> opencvx.store.Node {
+    let n = opencvx.store.Node.new()
     n.write_limit = write_limit
     n
 }
@@ -47,7 +47,7 @@ fn misuse(args: [str], from: u64, texts: [str], numbers: [str]) -> Option<str> {
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Signals } {
-    let db = option("--db", std.sys.Env.var("BLOD_DB") ?? "postgres://blod@127.0.0.1:54329/postgres")
+    let db = option("--db", std.sys.Env.var("OPENCVX_DB") ?? "postgres://opencvx@127.0.0.1:54329/postgres")
     let verb = std.sys.Env.arg(0) ?? ""
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a) }
@@ -61,16 +61,16 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
         misuse(args, if args.len() > 1 && args[1] == "list" { 2 } else { 3 }, ["--db"], [])
     }
     if wrong is .Some(why) {
-        std.sys.Stdio.eprintln("blod: $why\n$USAGE")
+        std.sys.Stdio.eprintln("opencvx: $why\n$USAGE")
         return 2
     }
-    provide { blod.exec.Jsx } {
+    provide { opencvx.exec.Jsx } {
         try {
             if verb == "serve" {
                 let port = std.num.parse_u64(option("--port", "3210")) ?? 3210
                 let site = std.num.parse_u64(option("--site-port", "3211")) ?? 3211
                 let host = std.sys.Ipv4Addr.parse(option("--host", "127.0.0.1")) ?? {
-                    std.sys.Stdio.eprintln("blod: --host is an IPv4 address of this machine, or 0.0.0.0 for all of them")
+                    std.sys.Stdio.eprintln("opencvx: --host is an IPv4 address of this machine, or 0.0.0.0 for all of them")
                     return 2
                 }
                 let config = Config {
@@ -82,12 +82,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
                 provide { std.tasks.PoolTasks, std.os.Libc } { serve(move config, std.num.min(notice, 3600) * 1_000_000_000)? }
                 0
             } else if verb == "deployment" {
-                let c = blod.store.connect(db)?
+                let c = opencvx.store.connect(db)?
                 let r = manage(mut c, std.sys.Env.arg(1) ?? "", std.sys.Env.arg(2) ?? "")
                 c.close()
                 r?
             } else if verb == "member" {
-                let c = blod.store.connect(db)?
+                let c = opencvx.store.connect(db)?
                 let r = welcome(mut c, std.sys.Env.arg(1) ?? "", std.sys.Env.arg(2) ?? "")
                 c.close()
                 r?
@@ -96,20 +96,20 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
                 2
             }
         } catch {
-            StoreError { why, .. } => { std.sys.Stdio.eprintln("blod: $why"); 1 }
-            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("blod: $kind $path"); 1 }
+            StoreError { why, .. } => { std.sys.Stdio.eprintln("opencvx: $why"); 1 }
+            std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("opencvx: $kind $path"); 1 }
         }
     }
 }
 
-/// `blod deployment WHAT NAME`. Returns the exit code.
-priv fn manage(mut c: blod.store.Db, what: str, name: str) -> Result<u8, StoreError> needs { blod.exec.Env, std.sys.Stdio } {
+/// `opencvx deployment WHAT NAME`. Returns the exit code.
+priv fn manage(mut c: opencvx.store.Db, what: str, name: str) -> Result<u8, StoreError> needs { opencvx.exec.Env, std.sys.Stdio } {
     try {
-        blod.store.prepare(mut c, blod.exec.schema_sql())?
+        opencvx.store.prepare(mut c, opencvx.exec.schema_sql())?
         if what == "list" {
             let after = ""
             loop {
-                let page = blod.cluster.list(mut c, after)?
+                let page = opencvx.cluster.list(mut c, after)?
                 if page.len() == 0 { return .Ok(0) }
                 for (each, paused) in page {
                     say("$each${if paused { "\tpaused" } else { "" }}")
@@ -118,29 +118,29 @@ priv fn manage(mut c: blod.store.Db, what: str, name: str) -> Result<u8, StoreEr
             }
         }
         if what == "create" {
-            if !blod.cluster.valid_name(name) { return .Ok(complain("a name has up to 63 lowercase letters, digits and hyphens, and neither begins nor ends with a hyphen")) }
+            if !opencvx.cluster.valid_name(name) { return .Ok(complain("a name has up to 63 lowercase letters, digits and hyphens, and neither begins nor ends with a hyphen")) }
             let secret = std.sys.Random.bytes(32) ?? fail StoreError { why: "no entropy", unknown: false }
-            say(blod.http.admin_key(blod.store.create_deployment(mut c, name, secret, blod.store.first_meta())?))
+            say(opencvx.http.admin_key(opencvx.store.create_deployment(mut c, name, secret, opencvx.store.first_meta())?))
             return .Ok(0)
         }
         if what == "rotate-key" {
             // The old keys, and the tokens that functions have signed, are refused as soon as every node has
             // looked again: after five seconds, and in open sessions after a minute.
             let secret = std.sys.Random.bytes(32) ?? fail StoreError { why: "no entropy", unknown: false }
-            if !blod.store.set_secret(mut c, name, secret)? { return .Ok(complain("no deployment is called $name")) }
-            let .Some(d) = blod.store.deployment(mut c, name)? else { return .Ok(complain("no deployment is called $name")) }
-            say(blod.http.admin_key(d))
+            if !opencvx.store.set_secret(mut c, name, secret)? { return .Ok(complain("no deployment is called $name")) }
+            let .Some(d) = opencvx.store.deployment(mut c, name)? else { return .Ok(complain("no deployment is called $name")) }
+            say(opencvx.http.admin_key(d))
             return .Ok(0)
         }
         if what != "delete" && what != "pause" && what != "resume" { return .Ok(complain(USAGE)) }
-        let .Some(d) = blod.store.deployment(mut c, name)? else { return .Ok(complain("no deployment is called $name")) }
+        let .Some(d) = opencvx.store.deployment(mut c, name)? else { return .Ok(complain("no deployment is called $name")) }
         if what == "delete" {
-            let _ = blod.cluster.doom(mut c, name)?
-            let _ = blod.cluster.reap(mut c, std.u64.MAX)?
+            let _ = opencvx.cluster.doom(mut c, name)?
+            let _ = opencvx.cluster.reap(mut c, std.u64.MAX)?
             return .Ok(0)
         }
-        let k = blod.exec.Caches.new()
-        try { blod.deploy.set_paused(mut k, mut c, d.id, what == "pause")? } catch {
+        let k = opencvx.exec.Caches.new()
+        try { opencvx.deploy.set_paused(mut k, mut c, d.id, what == "pause")? } catch {
             ApiError { message, .. } => return .Ok(complain(message))
             e => fail e
         }
@@ -148,12 +148,12 @@ priv fn manage(mut c: blod.store.Db, what: str, name: str) -> Result<u8, StoreEr
     } catch { e => .Err(e) }
 }
 
-/// `blod member create EMAIL`. Returns the exit code.
-priv fn welcome(mut c: blod.store.Db, what: str, email: str) -> Result<u8, StoreError> needs { blod.exec.Env, std.sys.Stdio } {
+/// `opencvx member create EMAIL`. Returns the exit code.
+priv fn welcome(mut c: opencvx.store.Db, what: str, email: str) -> Result<u8, StoreError> needs { opencvx.exec.Env, std.sys.Stdio } {
     try {
         if what != "create" { return .Ok(complain(USAGE)) }
-        blod.store.prepare(mut c, blod.exec.schema_sql())?
-        let token = try { blod.control.admit(mut c, email)? } catch {
+        opencvx.store.prepare(mut c, opencvx.exec.schema_sql())?
+        let token = try { opencvx.control.admit(mut c, email)? } catch {
             ApiError { message, .. } => return .Ok(complain(message))
             _ => ?
         }
@@ -163,29 +163,29 @@ priv fn welcome(mut c: blod.store.Db, what: str, email: str) -> Result<u8, Store
 }
 
 priv fn say(line: str) needs { std.sys.Stdio } { std.sys.Stdio.write_out("$line\n") ?? () }
-priv fn complain(why: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("blod: $why"); 1 }
+priv fn complain(why: str) -> u8 needs { std.sys.Stdio } { std.sys.Stdio.eprintln("opencvx: $why"); 1 }
 
 /// Ends a node that cannot work with the database any more. Nothing it does from now on can be trusted, so it
 /// finishes nothing. Its clients go to other nodes.
 priv fn outdated() needs { std.sys.Stdio, std.os.Libc } {
-    std.sys.Stdio.eprintln("blod: ${blod.store.TOO_NEW}")
+    std.sys.Stdio.eprintln("opencvx: ${opencvx.store.TOO_NEW}")
     std.os.exit(1)
 }
 
 /// Makes the database ready. False when a signal came first.
-priv fn await_database(db: str, signals: std.sys.SignalWatcher) -> bool needs { blod.exec.Env, std.sys.Stdio, std.sys.Signals, std.os.Libc } fails { std.sys.IoError } {
+priv fn await_database(db: str, signals: std.sys.SignalWatcher) -> bool needs { opencvx.exec.Env, std.sys.Stdio, std.sys.Signals, std.os.Libc } fails { std.sys.IoError } {
     let said = ""
     loop {
         let trouble: Option<StoreError> = try {
-            let c = blod.store.connect(db)?
-            let r: Option<StoreError> = try { blod.store.prepare(mut c, blod.exec.schema_sql())?; .None } catch { e => .Some(e) }
+            let c = opencvx.store.connect(db)?
+            let r: Option<StoreError> = try { opencvx.store.prepare(mut c, opencvx.exec.schema_sql())?; .None } catch { e => .Some(e) }
             c.close()
             r
         } catch { e => .Some(e) }
         let .Some(e) = trouble else { return true }
-        if e.why == blod.store.TOO_NEW { outdated() }
+        if e.why == opencvx.store.TOO_NEW { outdated() }
         if e.why != said {
-            std.sys.Stdio.eprintln("blod: waiting for the database: ${e.why}")
+            std.sys.Stdio.eprintln("opencvx: waiting for the database: ${e.why}")
             said = e.why.clone()
         }
         if std.sys.Signals.wait(signals, .Some(500_000_000))? is .Some(_) { return false }
@@ -193,14 +193,14 @@ priv fn await_database(db: str, signals: std.sys.SignalWatcher) -> bool needs { 
 }
 
 /// Runs a node until its sockets fail or it is told to stop. Then it still works for `notice` nanoseconds.
-priv fn serve(move config: Config, notice: u64) needs { blod.exec.Env, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError, StoreError } {
+priv fn serve(move config: Config, notice: u64) needs { opencvx.exec.Env, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError, StoreError } {
     // Before any thread begins, those of V8 included: on Linux they inherit from this one that signals are read,
     // not obeyed, and a single one that does not ends the process at once.
     let signals = std.sys.Signals.open([.Term, .Int])?
     let r: Result<(), StoreError> = try {
         // Functions reach this machine and its network only where that is wanted, as in tests.
-        blod.exec.Jsx.init(if std.sys.Env.var("BLOD_ALLOW_PRIVATE_FETCH") is .Some(_) { 1 } else { 0 })
-        blod.files.configure()?
+        opencvx.exec.Jsx.init(if std.sys.Env.var("OPENCVX_ALLOW_PRIVATE_FETCH") is .Some(_) { 1 } else { 0 })
+        opencvx.files.configure()?
         .Ok(if await_database(config.db, signals)? { run(config, signals, notice)? })
     } catch {
         std.sys.IoError { kind, path } => .Err(StoreError { why: "$kind $path", unknown: false })
@@ -210,33 +210,33 @@ priv fn serve(move config: Config, notice: u64) needs { blod.exec.Env, std.sys.F
     if r is .Err(e) { fail e }
 }
 
-priv fn run(move config: Config, signals: std.sys.SignalWatcher, notice: u64) needs { blod.exec.Env, std.sys.Fs, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
-    let api = blod.net.listen(config.host, config.port)?
-    let site = blod.net.listen(config.host, config.site_port)?
-    let poll = blod.net.open()?
-    let waker = blod.net.waker(mut poll)?
+priv fn run(move config: Config, signals: std.sys.SignalWatcher, notice: u64) needs { opencvx.exec.Env, std.sys.Fs, std.sys.Stdio, std.sys.Signals, std.tasks.Tasks, std.os.Libc } fails { std.sys.IoError } {
+    let api = opencvx.net.listen(config.host, config.port)?
+    let site = opencvx.net.listen(config.host, config.site_port)?
+    let poll = opencvx.net.open()?
+    let waker = opencvx.net.waker(mut poll)?
     let hub = Hub {
-        jobs: blod.cluster.Queue.new(config.workers), actions: blod.cluster.Queue.new(ACTION_THREADS), transfers: blod.cluster.Queue.new(TRANSFERS), outs: std.sync.Channel.unbounded<blod.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), filing: std.sync.Mutex.new<Vec<u64>>([]), echoes: std.sync.Mutex.new<u64>(0), flows: std.sync.Mutex.new<Map<u64, blod.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<blod.exec.Acts>(blod.exec.Acts.new()), node: node_with(config.write_limit), live: std.sync.Mutex.new<blod.sync.Live>(blod.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new()), database_seen: std.sync.Atomic.new(std.sys.Clock.now()), stopping: std.sync.Atomic.new(false), held: std.sync.Mutex.new<blod.sched.Held>(blod.sched.Held.new()), keys: std.sync.Mutex.new<blod.auth.Keys>(blod.auth.Keys.new()), book: std.sync.Mutex.new<blod.ops.Book>(blod.ops.Book.new())
+        jobs: opencvx.cluster.Queue.new(config.workers), actions: opencvx.cluster.Queue.new(ACTION_THREADS), transfers: opencvx.cluster.Queue.new(TRANSFERS), outs: std.sync.Channel.unbounded<opencvx.net.Out>()
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), filing: std.sync.Mutex.new<Vec<u64>>([]), echoes: std.sync.Mutex.new<u64>(0), flows: std.sync.Mutex.new<Map<u64, opencvx.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<opencvx.exec.Acts>(opencvx.exec.Acts.new()), node: node_with(config.write_limit), live: std.sync.Mutex.new<opencvx.sync.Live>(opencvx.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new()), database_seen: std.sync.Atomic.new(std.sys.Clock.now()), stopping: std.sync.Atomic.new(false), held: std.sync.Mutex.new<opencvx.sched.Held>(opencvx.sched.Held.new()), keys: std.sync.Mutex.new<opencvx.auth.Keys>(opencvx.auth.Keys.new()), book: std.sync.Mutex.new<opencvx.ops.Book>(opencvx.ops.Book.new())
     }
-    let arrived = std.sync.Channel.unbounded<blod.net.In>()
-    std.sys.Stdio.eprintln("blod: listening on ${hub.config.port} and ${hub.config.site_port}")
+    let arrived = std.sync.Channel.unbounded<opencvx.net.In>()
+    std.sys.Stdio.eprintln("opencvx: listening on ${hub.config.port} and ${hub.config.site_port}")
     let failure: Option<std.sys.IoError> = .None
     scope {
         let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for i in 0..hub.config.workers { tasks.push_linear(fork { work(hub, hub.jobs) }) }
         for i in 0..ACTION_THREADS { tasks.push_linear(fork { work(hub, hub.actions) }) }
         for i in 0..TRANSFERS { tasks.push_linear(fork { transfer(hub) }) }
-        for i in 0..blod.files.WORKERS { tasks.push_linear(fork { work_on_files(hub) }) }
+        for i in 0..opencvx.files.WORKERS { tasks.push_linear(fork { work_on_files(hub) }) }
         tasks.push_linear(fork { sort(hub, arrived) })
         tasks.push_linear(fork { tail(hub) })
         tasks.push_linear(fork { watch(hub) })
         tasks.push_linear(fork { background(hub) })
         tasks.push_linear(fork { seek(hub) })
-        tasks.push_linear(fork { blod.auth.keep(hub) })
+        tasks.push_linear(fork { opencvx.auth.keep(hub) })
         tasks.push_linear(fork { write_down(hub) })
         tasks.push_linear(fork { attend(hub) })
-        failure = try { blod.net.run(mut poll, api, site, arrived, hub.outs, hub.flows, signals, notice)?; .None } catch { e => .Some(e) }
+        failure = try { opencvx.net.run(mut poll, api, site, arrived, hub.outs, hub.flows, signals, notice)?; .None } catch { e => .Some(e) }
         // Without connections nobody was left to hear it from.
         hub.stop()
         let patience = std.sys.Clock.now() + 5_000_000_000
@@ -253,28 +253,28 @@ priv fn run(move config: Config, signals: std.sys.SignalWatcher, notice: u64) ne
 }
 
 /// Sends what the sockets brought to the right place.
-priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) needs { std.sys.Clock, std.sys.Fs } {
+priv fn sort(hub: Hub, arrived: std.sync.Channel<opencvx.net.In>) needs { std.sys.Clock, std.sys.Fs } {
     while (try arrived.recv()).ok() is .Some(m) {
         match move m {
             .Http(request) => {
                 // Nobody has to wait in a line to hear how this node is.
-                if blod.http.is_health(request) {
-                    blod.http.health(hub, request)
+                if opencvx.http.is_health(request) {
+                    opencvx.http.health(hub, request)
                     continue
                 }
-                if blod.http.is_gauges(request) {
-                    blod.http.gauges(hub, request)
+                if opencvx.http.is_gauges(request) {
+                    opencvx.http.gauges(hub, request)
                     continue
                 }
-                let dep = blod.http.line_of(hub, request)
-                blod.http.queue(hub, dep, request)
+                let dep = opencvx.http.line_of(hub, request)
+                opencvx.http.queue(hub, dep, request)
             }
             .Text { conn, text } => hub.deliver(conn, .Text(text))
             .Packed { conn, data } => hub.deliver(conn, .Packed(data))
             .Full(conn) => hub.deliver(conn, .Full)
             .Drained(conn) => hub.deliver(conn, .Drained)
             .Gone(conn) => hub.deliver(conn, .Gone)
-            // The load balancer hears it from /_blod/health.
+            // The load balancer hears it from /_opencvx/health.
             .Leave => hub.stopping.store(true, .SeqCst)
             .Stop => hub.stop()
         }
@@ -282,14 +282,14 @@ priv fn sort(hub: Hub, arrived: std.sync.Channel<blod.net.In>) needs { std.sys.C
 }
 
 /// Gives actions a thread when something outside happened for them. Without this they would all hang.
-priv fn watch(hub: Hub) needs { blod.exec.Jsx, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
-    try { blod.exec.watch(hub)? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("blod: actions cannot run: $kind") }
+priv fn watch(hub: Hub) needs { opencvx.exec.Jsx, std.sys.Poll, std.sys.Clock, std.sys.Stdio } {
+    try { opencvx.exec.watch(hub)? } catch { std.sys.IoError { kind, .. } => std.sys.Stdio.eprintln("opencvx: actions cannot run: $kind") }
 }
 
 /// A connection for a thread. Later it comes back by itself. `None` when the node stops first.
-priv fn connect(hub: Hub) -> Option<blod.store.Db> needs { blod.store.Io, std.sys.Stdio } {
+priv fn connect(hub: Hub) -> Option<opencvx.store.Db> needs { opencvx.store.Io, std.sys.Stdio } {
     while !hub.jobs.is_closed() {
-        try { return .Some(hub.node.connect(hub.config.db)?) } catch { e => std.sys.Stdio.eprintln("blod: ${e.why}") }
+        try { return .Some(hub.node.connect(hub.config.db)?) } catch { e => std.sys.Stdio.eprintln("opencvx: ${e.why}") }
         std.sys.Clock.sleep(std.time.millis(500))
     }
     .None
@@ -297,89 +297,89 @@ priv fn connect(hub: Hub) -> Option<blod.store.Db> needs { blod.store.Io, std.sy
 
 /// Everything that happens on its own: one pass a second. Every node runs it, so each task must
 /// tolerate company.
-priv fn background(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
+priv fn background(hub: Hub) needs { opencvx.exec.Env, std.sys.Stdio } {
     let .Some(c) = connect(hub) else { return }
-    let k = blod.exec.Caches.new()
+    let k = opencvx.exec.Caches.new()
     while !hub.jobs.is_closed() {
         let failed: Option<StoreError> = try {
-            for dep in blod.store.tick(mut c)? { blod.deploy.check_documents(mut k, mut c, dep, std.sys.Clock.now() + 300_000_000)? }
-            blod.files.sweep(mut c)?
-            blod.control.expire(mut c)?
-            let _ = blod.cluster.reap(mut c, std.sys.Clock.now() + 300_000_000)?
+            for dep in opencvx.store.tick(mut c)? { opencvx.deploy.check_documents(mut k, mut c, dep, std.sys.Clock.now() + 300_000_000)? }
+            opencvx.files.sweep(mut c)?
+            opencvx.control.expire(mut c)?
+            let _ = opencvx.cluster.reap(mut c, std.sys.Clock.now() + 300_000_000)?
             .None
         } catch { e => .Some(e) }
-        if failed is .Some(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }
+        if failed is .Some(e) { std.sys.Stdio.eprintln("opencvx: ${e.why}") }
         std.sys.Clock.sleep(std.time.seconds(1))
     }
     c.close()
 }
 
 /// Finds the scheduled functions whose time has come.
-priv fn seek(hub: Hub) needs { blod.store.Io, std.sys.Stdio } {
+priv fn seek(hub: Hub) needs { opencvx.store.Io, std.sys.Stdio } {
     let .Some(c) = connect(hub) else { return }
-    blod.sched.seek(hub, mut c)
+    opencvx.sched.seek(hub, mut c)
     c.close()
 }
 
 /// Writes the logs and the metrics.
-priv fn write_down(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
+priv fn write_down(hub: Hub) needs { opencvx.exec.Env, std.sys.Stdio } {
     let .Some(c) = connect(hub) else { return }
-    blod.ops.keep(hub, mut c)
+    opencvx.ops.keep(hub, mut c)
     c.close()
 }
 
 /// Usage limits and log streams.
-priv fn attend(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
+priv fn attend(hub: Hub) needs { opencvx.exec.Env, std.sys.Stdio } {
     let .Some(c) = connect(hub) else { return }
-    blod.ops.attend(hub, mut c)
+    opencvx.ops.attend(hub, mut c)
     c.close()
 }
 
 /// Exports and imports of any deployment.
-priv fn work_on_files(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
+priv fn work_on_files(hub: Hub) needs { opencvx.exec.Env, std.sys.Stdio } {
     let .Some(c) = connect(hub) else { return }
-    blod.files.work_on_jobs(hub, mut c)
+    opencvx.files.work_on_jobs(hub, mut c)
     c.close()
 }
 
 /// A function thread: one database connection, some isolates, one job at a time.
-priv fn work(hub: Hub, jobs: blod.cluster.Queue) needs { blod.exec.Env, std.sys.Stdio } {
-    let k = blod.exec.Caches.new()
-    let f = blod.http.Finder.new()
+priv fn work(hub: Hub, jobs: opencvx.cluster.Queue) needs { opencvx.exec.Env, std.sys.Stdio } {
+    let k = opencvx.exec.Caches.new()
+    let f = opencvx.http.Finder.new()
     let .Some(c) = connect(hub) else { return }
     while jobs.take() is .Some(taken) {
-        let blod.cluster.Taken { job, dep, stale, began } = move taken
-        if stale && job is .Http(r) && blod.http.may_refuse(r) {
-            blod.http.refuse_busy(hub, r, jobs.most)
+        let opencvx.cluster.Taken { job, dep, stale, began } = move taken
+        if stale && job is .Http(r) && opencvx.http.may_refuse(r) {
+            opencvx.http.refuse_busy(hub, r, jobs.most)
             jobs.done(dep, began)
             continue
         }
         let conn = match job { .Session { conn, .. } => conn, .SessionAction { conn, .. } => conn, .SessionMutation { conn, .. } => conn, _ => 0 }
         let failed: Option<StoreError> = try {
             match move job {
-                .Http(request) => blod.http.handle(hub, mut k, mut c, mut f, request, .None)
-                .Work(work) => blod.exec.work(hub, mut k, mut c, work)?
+                .Http(request) => opencvx.http.handle(hub, mut k, mut c, mut f, request, .None)
+                .Work(work) => opencvx.exec.work(hub, mut k, mut c, work)?
                 .Acted { then, outcome, .. } => match move then {
-                    .Http(request) => blod.http.handle(hub, mut k, mut c, mut f, request, .Some(outcome))
-                    .Session { conn, request_id } => blod.sync.acted(hub, conn, request_id, outcome)
+                    .Http(request) => opencvx.http.handle(hub, mut k, mut c, mut f, request, .Some(outcome))
+                    .Session { conn, request_id } => opencvx.sync.acted(hub, conn, request_id, outcome)
                     _ => ()
                 }
-                .Session { conn, .. } => blod.sync.work(hub, mut k, mut c, conn)?
-                .SessionAction { conn, request_id, call } => blod.exec.act(hub, mut k, mut c, call, .Session { conn, request_id })?
-                .SessionMutation { conn, request_id, call } => blod.sync.run_mutation(hub, mut k, mut c, conn, request_id, call)?
-                .Due(claim) => blod.sched.work(hub, mut k, mut c, claim)
-                .Ended { run, result, logs } => blod.sched.ended(hub, mut k, mut c, run, result, logs)
-                .Send(sending) => blod.files.send(hub, mut c, sending)?
-                .Query(run) => blod.sync.run_query(hub, mut k, mut c, run)?
+                .Session { conn, .. } => opencvx.sync.work(hub, mut k, mut c, conn)?
+                .SessionAction { conn, request_id, call } => opencvx.exec.act(hub, mut k, mut c, call, .Session { conn, request_id })?
+                .SessionMutation { conn, request_id, call } => opencvx.sync.run_mutation(hub, mut k, mut c, conn, request_id, call)?
+                .Due(claim) => opencvx.sched.work(hub, mut k, mut c, claim)
+                .Ended { run, result, logs } => opencvx.sched.ended(hub, mut k, mut c, run, result, logs)
+                .Send(sending) => opencvx.files.send(hub, mut c, sending)?
+                .Query(run) => opencvx.sync.run_query(hub, mut k, mut c, run)?
             }
             .None
         } catch { e => .Some(e) }
         if failed is .Some(e) {
-            std.sys.Stdio.eprintln("blod: ${e.why}")
+            std.sys.Stdio.eprintln("opencvx: ${e.why}")
             // The session lost its place. The client reconnects and gets everything again.
             hub.send(.Close { conn, code: 1011, reason: "InternalServerError" })
         }
-        blod.ops.take(hub, mut k)
+        opencvx.ops.take(hub, mut k)
         jobs.done(dep, began)
     }
     c.close()
@@ -389,19 +389,19 @@ priv fn work(hub: Hub, jobs: blod.cluster.Queue) needs { blod.exec.Env, std.sys.
 const TRANSFERS: u64 = 64
 
 /// Moves large bodies, one after the other. Between them it has no database connection.
-priv fn transfer(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
+priv fn transfer(hub: Hub) needs { opencvx.exec.Env, std.sys.Stdio } {
     while hub.transfers.take() is .Some(taken) {
-        let blod.cluster.Taken { job, dep, began, .. } = move taken
+        let opencvx.cluster.Taken { job, dep, began, .. } = move taken
         let conn = match job { .Http(request) => request.conn, .Send(sending) => sending.conn, _ => 0 }
         let .Some(c) = connect(hub) else { hub.abort(conn); hub.transfers.done(dep, began); continue }
         match move job {
             .Http(request) => {
-                let k = blod.exec.Caches.new()
-                let f = blod.http.Finder.new()
-                blod.http.handle(hub, mut k, mut c, mut f, request, .None)
-                blod.ops.take(hub, mut k)
+                let k = opencvx.exec.Caches.new()
+                let f = opencvx.http.Finder.new()
+                opencvx.http.handle(hub, mut k, mut c, mut f, request, .None)
+                opencvx.ops.take(hub, mut k)
             }
-            .Send(sending) => if (try blod.files.send(hub, mut c, sending)) is .Err(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }
+            .Send(sending) => if (try opencvx.files.send(hub, mut c, sending)) is .Err(e) { std.sys.Stdio.eprintln("opencvx: ${e.why}") }
             _ => ()
         }
         c.close()
@@ -411,30 +411,30 @@ priv fn transfer(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
 
 /// Follows the log of every deployment that somebody here is watching, whichever node commits, and
 /// breaks long silences.
-priv fn tail(hub: Hub) needs { blod.exec.Env, std.sys.Stdio, std.os.Libc } {
+priv fn tail(hub: Hub) needs { opencvx.exec.Env, std.sys.Stdio, std.os.Libc } {
     let .Some(c) = connect(hub) else { return }
-    let schema = blod.exec.schema_sql()
+    let schema = opencvx.exec.schema_sql()
     let pinged = 0u64
     let looked = 0u64
     while !hub.jobs.is_closed() {
         // Whoever was put off because the sockets were behind should not wait longer than that.
-        std.sys.Clock.sleep(std.time.millis(if blod.sync.wake_late(hub) { 1 } else { 10 }))
+        std.sys.Clock.sleep(std.time.millis(if opencvx.sync.wake_late(hub) { 1 } else { 10 }))
         let now = std.sys.Clock.now()
         if now - looked < 9_000_000 { continue }
         looked = now
-        let failed: Option<StoreError> = try { blod.sync.follow_all(hub, mut c)?; .None } catch { e => .Some(e) }
+        let failed: Option<StoreError> = try { opencvx.sync.follow_all(hub, mut c)?; .None } catch { e => .Some(e) }
         if failed is .Some(e) {
-            std.sys.Stdio.eprintln("blod: ${e.why}")
+            std.sys.Stdio.eprintln("opencvx: ${e.why}")
             std.sys.Clock.sleep(std.time.millis(200))
         }
         if now - pinged > 1_000_000_000 {
             pinged = now
             let alive = try {
-                if blod.store.outdated(mut c, schema)? { outdated() }
+                if opencvx.store.outdated(mut c, schema)? { outdated() }
                 true
             } catch { StoreError { .. } => false }
             if alive { hub.database_seen.store(std.sys.Clock.now(), .SeqCst) }
-            blod.sync.ping_all(hub, now)
+            opencvx.sync.ping_all(hub, now)
         }
     }
     c.close()

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds native/build/libjsx: the V8, libcurl and OpenSSL shim that blod links.
+# Builds native/build/libjsx: the V8, libcurl and OpenSSL shim that opencvx links.
 #   macOS: brew install v8 openssl@3     Linux: deploy/toolchain.sh, and see deploy/Dockerfile for the packages
 # Without static destructors, because the watchdog and event threads run until the process is gone.
 set -eu

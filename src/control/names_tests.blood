@@ -1,10 +1,10 @@
-namespace blod.control
+namespace opencvx.control
 
 test "made up names are those of deployments" {
     provide { std.sys.Host } {
         for _ in 0..200 {
             let n = new_name()?
-            assert looks_like_a_name(n) && blod.cluster.valid_name(n)
+            assert looks_like_a_name(n) && opencvx.cluster.valid_name(n)
         }
     }
     for no in ["", "a-b", "a-b-", "a--1", "a-b-c", "a-b-1-2", "A-b-1", "a1-b-1"] { assert !looks_like_a_name(no) }
@@ -20,7 +20,7 @@ test "a slug can stand in addresses and is no number" {
     for s in ["My Shop!", "2026", "", std.text.repeat("x-", 60)] { assert slug_of(slug_of(s)) == slug_of(s) }
 }
 
-priv fn refers(s: str) -> bool { try { check_reference(s)?; true } catch { blod.ApiError { .. } => false } }
+priv fn refers(s: str) -> bool { try { check_reference(s)?; true } catch { opencvx.ApiError { .. } => false } }
 
 test "what may refer to a deployment" {
     for yes in ["staging", "dev/ada", "preview/fix-1", "abc"] { assert refers(yes) }
@@ -37,5 +37,5 @@ test "an address of a person has one form" {
 test "numbers in paths and bodies that cannot be" {
     assert id_in("12") == 12
     for no in ["", "-1", "1.5", "x", "9007199254740993", "99999999999999999999999"] { assert id_in(no) == 0 }
-    for no in ["{\"n\":-1}", "{\"n\":1e300}", "{\"n\":0.5}", "{\"n\":\"1\"}", "{}"] { assert number_in(blod.Val.parse(no)?, "n") == 0 }
+    for no in ["{\"n\":-1}", "{\"n\":1e300}", "{\"n\":0.5}", "{\"n\":\"1\"}", "{}"] { assert number_in(opencvx.Val.parse(no)?, "n") == 0 }
 }

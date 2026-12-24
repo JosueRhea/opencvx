@@ -1,8 +1,8 @@
-import { startBlod } from "./lib/blod.mjs";
+import { startOpencvx } from "./lib/opencvx.mjs";
 import { execFileSync, execSync } from "node:child_process";
 import http from "node:http";
 const [,, dir, base, which] = process.argv; const port = +base;
-const b = await startBlod({ port, sitePort: port + 1, log: "perf" + port });
+const b = await startOpencvx({ port, sitePort: port + 1, log: "perf" + port });
 const agent = new http.Agent({ keepAlive: true, maxSockets: 2000 });
 const post = (kind, path, args) => new Promise((ok, no) => {
   const r = http.request(`${b.url}/api/${kind}`, { agent, method: "POST", headers: { "content-type": "application/json" } }, (res) => { let s = ""; res.on("data", (d) => (s += d)); res.on("end", () => ok(JSON.parse(s))); });

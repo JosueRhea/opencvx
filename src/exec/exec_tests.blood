@@ -1,5 +1,5 @@
 /// The JavaScript host as src/exec uses it, without a database.
-namespace blod.exec
+namespace opencvx.exec
 
 /// Calls whatever it can reach on `globalThis` with values that hardly anybody expects.
 const HOSTILE: str = r##"
@@ -150,7 +150,7 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             while late < 200 && std.sys.Clock.now() - began < 20_000_000_000 {
                 std.sys.Clock.sleep(std.time.millis(5))
                 for h in hs {
-                    if Jsx.pump(h) == MESSAGES { for m in messages(h) { if blod.store.text_of(m, "ok") == "late" { late += 1 } } }
+                    if Jsx.pump(h) == MESSAGES { for m in messages(h) { if opencvx.store.text_of(m, "ok") == "late" { late += 1 } } }
                 }
             }
             assert late == 200
@@ -266,17 +266,17 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
     }
 }
 
-test "nothing a function calls brings the process down" { provide { std.sys.Host, blod.exec.Jsx } { check(.Hostile) } }
-test "evaluating gives a string or an error" { provide { std.sys.Host, blod.exec.Jsx } { check(.Values) } }
-test "a greedy function is stopped, and the next one runs" { provide { std.sys.Host, blod.exec.Jsx } { check(.Limits) } }
-test "a run leaves nothing behind" { provide { std.sys.Host, blod.exec.Jsx } { check(.Leaks) } }
-test "the host takes any bytes" { provide { std.sys.Host, blod.exec.Jsx } { check(.Garbage) } }
-test "waiting costs no thread" { provide { std.sys.Host, blod.exec.Jsx } { check(.Waiting) } }
-test "a thread keeps a few isolates warm" { provide { std.sys.Host, blod.exec.Jsx } { check(.Warm) } }
-test "actions that wait do not keep their garbage" { provide { std.sys.Host, blod.exec.Jsx } { check(.Litter) } }
-test "code may be in any alphabet" { provide { std.sys.Host, blod.exec.Jsx } { check(.Letters) } }
-test "modules that allow it stay loaded" { provide { std.sys.Host, blod.exec.Jsx } { check(.Reuse) } }
-test "positions come from source maps" { provide { std.sys.Host, blod.exec.Jsx } { check(.Positions) } }
+test "nothing a function calls brings the process down" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Hostile) } }
+test "evaluating gives a string or an error" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Values) } }
+test "a greedy function is stopped, and the next one runs" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Limits) } }
+test "a run leaves nothing behind" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Leaks) } }
+test "the host takes any bytes" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Garbage) } }
+test "waiting costs no thread" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Waiting) } }
+test "a thread keeps a few isolates warm" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Warm) } }
+test "actions that wait do not keep their garbage" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Litter) } }
+test "code may be in any alphabet" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Letters) } }
+test "modules that allow it stay loaded" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Reuse) } }
+test "positions come from source maps" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Positions) } }
 
 test "paths of functions" {
     assert split_path("a/b:c") == ("a/b.js", "c")

@@ -1,12 +1,12 @@
 /// What can be checked without a database. The rest is in the `data` scenarios.
-namespace blod.data
+namespace opencvx.data
 
-priv fn js(text: str) -> blod.Val { blod.Val.parse(text) ?? .Null }
+priv fn js(text: str) -> opencvx.Val { opencvx.Val.parse(text) ?? .Null }
 
 /// One component with the table `t`, indexed by `k`.
-priv fn small_meta() -> blod.store.Meta {
+priv fn small_meta() -> opencvx.store.Meta {
     let raw = js("{\"next\":{\"ix\":20,\"tablet\":20,\"number\":10009},\"components\":{\"\":{\"tables\":{\"t\":{\"tablet\":16,\"number\":10001,\"indexes\":{\"by_k\":{\"type\":\"database\",\"fields\":[\"k\"],\"ix\":17}}}}}}}")
-    blod.store.Meta.read(1, raw, 5)
+    opencvx.store.Meta.read(1, raw, 5)
 }
 
 priv fn writer() -> Tx { Tx.new(1, 5, "", 1000.0, .Mutation, .None) }
@@ -16,10 +16,10 @@ priv fn why(q: str) -> str {
     try {
         let _ = read_query(v)?
         ""
-    } catch { blod.BadValue { why } => why.clone() }
+    } catch { opencvx.BadValue { why } => why.clone() }
 }
 
-priv fn doc_id(n: u8) -> blod.DocId { blod.DocId { table: 10001, raw: [n; 16] } }
+priv fn doc_id(n: u8) -> opencvx.DocId { opencvx.DocId { table: 10001, raw: [n; 16] } }
 
 test "floats are shown as the reference's debug format does" {
     let cases: Vec<(f64, str)> = [(1.0, "1.0"), (-0.0, "-0.0"), (0.5, "0.5"), (1e300, "1e300"), (1e-7, "1e-7"), (1e15, "1000000000000000.0"), (1e16, "1e16"), (123456.75, "123456.75")]
@@ -39,7 +39,7 @@ test "names follow the reference's rules" {
 }
 
 test "special values decode, and nothing else may start with a dollar sign" {
-    assert to_value(raw_json("{\"$$integer\":\"AQAAAAAAAAA=\"}")?)? == blod.Val.Int(1)
+    assert to_value(raw_json("{\"$$integer\":\"AQAAAAAAAAA=\"}")?)? == opencvx.Val.Int(1)
     for bad in ["{\"$$integer\":1}", "{\"$$integer\":\"AQ==\"}", "{\"$$bytes\":\"*\"}", "{\"$$zip\":1}", "{\"a\":{\"$$b\":1,\"c\":2}}", "{\"$$float\":\"AAAAAAAA8D8=\"}"] {
         let r = try to_value(raw_json(bad)?)
         assert r is .Err(_)
@@ -106,13 +106,13 @@ test "a new table is part of the commit even when its documents are gone" {
     let number = at_ref(tx, meta, r).number
     assert number == 10009
     let doc = js("{\"_id\":\"a\"}")
-    tx.put(meta, r, blod.DocId { table: number, raw: [1u8; 16] }, .None, .Some(doc.clone()))?
-    tx.put(meta, r, blod.DocId { table: number, raw: [1u8; 16] }, .Some(doc), .None)?
+    tx.put(meta, r, opencvx.DocId { table: number, raw: [1u8; 16] }, .None, .Some(doc.clone()))?
+    tx.put(meta, r, opencvx.DocId { table: number, raw: [1u8; 16] }, .Some(doc), .None)?
     let _ = tx.finish(meta)
     // The deletion stays, for those who follow the log.
     assert tx.txn.writes.len() == 2
     assert tx.txn.writes[0].old == .None && tx.txn.writes[0].new == .None
-    let next = blod.store.Meta.read(1, tx.txn.writes[1].new ?? .Null, 6)
+    let next = opencvx.store.Meta.read(1, tx.txn.writes[1].new ?? .Null, 6)
     let found = 0u32
     if next.component("") is .Some(c) && c.table("made") is .Some(t) { found = t.number }
     assert found == 10009
@@ -122,21 +122,21 @@ test "a query cannot write" {
     let meta = small_meta()
     let tx = Tx.new(1, 5, "", 1000.0, .Query, .None)
     let r = tx.table(meta, "t") ?? TableRef.New(9)
-    let wrote = try { tx.put(meta, r, doc_id(1), .None, .Some(js("{\"_id\":\"a\"}")))?; true } catch { blod.StoreError { .. } => false, blod.UdfError { .. } => true }
+    let wrote = try { tx.put(meta, r, doc_id(1), .None, .Some(js("{\"_id\":\"a\"}")))?; true } catch { opencvx.StoreError { .. } => false, opencvx.UdfError { .. } => true }
     assert !wrote
 }
 
 test "every commit timestamp in a key is found" {
     let meta = small_meta()
-    let w = blod.DocWrite { tablet: 16, id: doc_id(1), old: .None, new: .Some(js("{\"_id\":\"a\"}")) }
+    let w = opencvx.DocWrite { tablet: 16, id: doc_id(1), old: .None, new: .Some(js("{\"_id\":\"a\"}")) }
     let doc = w.new ?? .Null
-    let stamp: blod.Val = .Obj([blod.Field { key: "$$commitTs", val: .Null }])
+    let stamp: opencvx.Val = .Obj([opencvx.Field { key: "$$commitTs", val: .Null }])
     doc.set("k", .Some(.List([.Int(7), stamp])))
     w.new = .Some(doc.clone())
-    let entries = blod.store.entries_of(meta, [w])
+    let entries = opencvx.store.entries_of(meta, [w])
     assert entries.len() == 2
     entries[1].stamp(1234567890123)
-    assert entries[1].key == blod.store.index_key(["k"], doc.with_commit_ts(1234567890123))
+    assert entries[1].key == opencvx.store.index_key(["k"], doc.with_commit_ts(1234567890123))
 }
 
 test "validators explain themselves with the path" {
@@ -205,15 +205,15 @@ test "whatever user code sends is answered, never a crash" {
         let tx = writer()
         open(mut tx, meta, round, text)
         if tx.streams[0].broken is .None { opened_ok += 1 }
-        let value: Option<(blod.Val, Vec<str>)> = try {
+        let value: Option<(opencvx.Val, Vec<str>)> = try {
             let a = Args.new("db.patch", text)?
-            let id = blod.store.text_of(a.raw, "id")
+            let id = opencvx.store.text_of(a.raw, "id")
             let _ = id_trouble(id)
             .Some(a.object("value", true)?)
-        } catch { blod.UdfError { .. } => .None }
+        } catch { opencvx.UdfError { .. } => .None }
         if value is .Some(v) {
             let _ = show(v.0)
-            let wrong: Option<blod.UdfError> = try { let _ = finished(v.0.clone(), doc_id(1), 5.0)?; .None } catch { e => .Some(e) }
+            let wrong: Option<opencvx.UdfError> = try { let _ = finished(v.0.clone(), doc_id(1), 5.0)?; .None } catch { e => .Some(e) }
             if wrong is .None { assert v.0 is .Obj(_) }
         }
     }
@@ -232,25 +232,25 @@ test "of two fields with one name the last counts, for everybody who looks" {
 }
 
 test "values are the same only when a reader could not tell them apart" {
-    assert(!blod.Val.Num(0.0).same(.Num(-0.0)))
-    assert(blod.Val.Num(0.0 / 0.0).same(.Num(0.0 / 0.0)))
+    assert(!opencvx.Val.Num(0.0).same(.Num(-0.0)))
+    assert(opencvx.Val.Num(0.0 / 0.0).same(.Num(0.0 / 0.0)))
     assert(!js("{\"a\":[0]}").same(js("{\"a\":[-0.0]}")))
     assert(js("{\"a\":[1,\"x\",null]}").same(js("{\"a\":[1,\"x\",null]}")))
 }
 
 test "a deployment has a limited number of tables, in all components together" {
-    let tables = blod.Val.empty_obj()
-    for i in 0..blod.store.MAX_TABLES - 1 { tables.set("t$i", .Some(js("{\"tablet\":${i + 100},\"number\":${i + 100},\"indexes\":{}}"))) }
+    let tables = opencvx.Val.empty_obj()
+    for i in 0..opencvx.store.MAX_TABLES - 1 { tables.set("t$i", .Some(js("{\"tablet\":${i + 100},\"number\":${i + 100},\"indexes\":{}}"))) }
     tables.set("_storage", .Some(js("{\"tablet\":99,\"number\":99,\"indexes\":{}}")))
     let raw = js("{\"next\":{\"ix\":20,\"tablet\":20000,\"number\":20000},\"components\":{\"\":{\"tables\":{}}}}")
     with_in(mut raw, ["components", "part", "tables"], tables)
-    let meta = blod.store.Meta.read(1, raw, 5)
+    let meta = opencvx.store.Meta.read(1, raw, 5)
     let tx = writer()
     let _ = tx.table_for_insert(meta, "last")?
     // One that is there, and the server's own, are always all right.
     let _ = tx.table_for_insert(meta, "last")?
     let _ = tx.table_for_insert(meta, "_exports")?
-    let more = try { let _ = tx.table_for_insert(meta, "more")?; "" } catch { blod.UdfError { message, .. } => message.clone() }
+    let more = try { let _ = tx.table_for_insert(meta, "more")?; "" } catch { opencvx.UdfError { message, .. } => message.clone() }
     assert more.contains("Number of tables cannot exceed 10000.")
 }
 
@@ -259,7 +259,7 @@ test "a document is checked without a copy of the schema" {
     for i in 0..30u64 { fields = "$fields${if i == 0 { "" } else { "," }}\"f$i\":{\"fieldType\":{\"type\":\"string\"},\"optional\":true}" }
     let tables = ""
     for i in 0..300u64 { tables = "$tables${if i == 0 { "" } else { "," }}{\"tableName\":\"${if i == 0 { "t" } else { "t$i" }}\",\"documentType\":{\"type\":\"object\",\"value\":{$fields}}}" }
-    let meta = blod.store.Meta.read(1, js("{\"components\":{\"\":{\"schema\":{\"schemaValidation\":true,\"tables\":[$tables]},\"tables\":{}}}}"), 5)
+    let meta = opencvx.store.Meta.read(1, js("{\"components\":{\"\":{\"schema\":{\"schemaValidation\":true,\"tables\":[$tables]},\"tables\":{}}}}"), 5)
     let (tx, good, bad) = (writer(), js("{\"f1\":\"x\"}"), js("{\"f1\":1}"))
     provide { std.sys.Host } {
         let start = std.sys.Clock.now()

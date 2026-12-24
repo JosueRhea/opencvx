@@ -2,7 +2,7 @@
 /// threads that run functions. The lease only avoids double work: that a mutation happens once is
 /// decided by its own transaction, which ends the job too, and that an action starts once by the
 /// transaction that marks it as started.
-namespace blod.sched
+namespace opencvx.sched
 
 /// A node that says nothing for this long is taken for dead, and its jobs are given to others.
 const LEASE_NS: u64 = 10_000_000_000
@@ -57,7 +57,7 @@ priv fn held_key(dep: u64, pool: u8, key: [u8]) -> Vec<u8> {
 }
 
 /// Forgets a claim. By now this node may have claimed the same job again, and keeps that.
-priv fn release(hub: blod.Hub, dep: u64, pool: u8, keys: [Vec<u8>], at: i64) {
+priv fn release(hub: opencvx.Hub, dep: u64, pool: u8, keys: [Vec<u8>], at: i64) {
     hub.held.with({ mut h => for key in keys {
         let k = held_key(dep, pool, key)
         if h.all.get_view(k) is .Some(x) && x.at == at { let _ = h.all.remove(k) }
@@ -66,7 +66,7 @@ priv fn release(hub: blod.Hub, dep: u64, pool: u8, keys: [Vec<u8>], at: i64) {
 }
 
 /// The action has begun: it needs its lease, but no thread.
-priv fn let_go_on(hub: blod.Hub, run: Run) {
+priv fn let_go_on(hub: opencvx.Hub, run: Run) {
     hub.held.with({ mut h => { let _ = h.all.modify(held_key(run.dep, run.pool, run.key), { mut x => if x.at == run.at { x.waits = false } }) } })
     hub.node.ring_for_work()
 }
@@ -74,11 +74,11 @@ priv fn let_go_on(hub: blod.Hub, run: Run) {
 // ---- Leasing -----------------------------------------------------------------------------------
 
 /// Finds work until the node ends. One thread of the node does nothing else.
-pub fn seek(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io, std.sys.Stdio } {
+pub fn seek(hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.store.Io, std.sys.Stdio } {
     let renewed = std.sys.Clock.now()
     while !hub.actions.is_closed() {
         let pause = LOOK_NS
-        let failed: Option<blod.StoreError> = try {
+        let failed: Option<opencvx.StoreError> = try {
             let now = std.sys.Clock.now()
             if now - renewed > RENEW_NS {
                 renew(hub, mut c)?
@@ -88,27 +88,27 @@ pub fn seek(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io, std.sys.
             pause = if hub.stopping.load(.SeqCst) { LOOK_NS } else { std.num.min(claim(hub, mut c)?, LOOK_NS) }
             .None
         } catch { e => .Some(e) }
-        if failed is .Some(e) { std.sys.Stdio.eprintln("blod: ${e.why}") }
+        if failed is .Some(e) { std.sys.Stdio.eprintln("opencvx: ${e.why}") }
         if pause > 0 { hub.node.wait_for_work(std.time.nanos(pause)) }
     }
 }
 
 /// Takes what is due and returns how long there will be nothing else.
-priv fn claim(hub: blod.Hub, mut c: blod.store.Db) -> u64 needs { blod.store.Io } fails { blod.StoreError } {
+priv fn claim(hub: opencvx.Hub, mut c: opencvx.store.Db) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let waiting = 0u64
     hub.held.with({ mut h => h.all.for_each({ _, x => if x.waits { waiting += 1 } }) })
     // Somebody who gets ready rings the bell.
     if waiting >= MAX_WAITING { return LOOK_NS }
-    let r = blod.store.query(mut c, "SELECT o_dep, o_pool, o_id, o_wait FROM claim_jobs($$1::int, $$2::bigint)", [blod.store.int(MAX_WAITING - waiting), blod.store.int(LEASE_NS)])?
+    let r = opencvx.store.query(mut c, "SELECT o_dep, o_pool, o_id, o_wait FROM claim_jobs($$1::int, $$2::bigint)", [opencvx.store.int(MAX_WAITING - waiting), opencvx.store.int(LEASE_NS)])?
     let pause = LOOK_NS
     let old: Vec<Claim> = []
     for i in 0..r.rows.len() {
-        if blod.store.cell(r, i, 0) == "" { pause = blod.store.num(r, i, 3); continue }
-        let dep = blod.store.num(r, i, 0)
-        let pool = blod.store.num(r, i, 1).to_u8()
-        let key = blod.store.bytes_of(r, i, 2)
-        let at = blod.store.num(r, i, 3).to_i64()
-        hub.held.with({ mut h => h.all.insert(held_key(dep, pool, key), HeldJob { dep, pool, key: key.clone(), at, lease: blod.store.num(r, i, 3) + LEASE_NS, waits: true }) })
+        if opencvx.store.cell(r, i, 0) == "" { pause = opencvx.store.num(r, i, 3); continue }
+        let dep = opencvx.store.num(r, i, 0)
+        let pool = opencvx.store.num(r, i, 1).to_u8()
+        let key = opencvx.store.bytes_of(r, i, 2)
+        let at = opencvx.store.num(r, i, 3).to_i64()
+        hub.held.with({ mut h => h.all.insert(held_key(dep, pool, key), HeldJob { dep, pool, key: key.clone(), at, lease: opencvx.store.num(r, i, 3) + LEASE_NS, waits: true }) })
         if pool == OLD_POOL {
             let last = old.len()
             if last > 0 && old[last - 1].dep == dep { old[last - 1].keys.push(key) } else { old.push(Claim { dep, pool, keys: [key], at }) }
@@ -118,7 +118,7 @@ priv fn claim(hub: blod.Hub, mut c: blod.store.Db) -> u64 needs { blod.store.Io 
     pause
 }
 
-priv fn renew(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io } fails { blod.StoreError } {
+priv fn renew(hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let deps: Vec<str> = []
     let pools: Vec<str> = []
     let keys: Vec<str> = []
@@ -131,22 +131,22 @@ priv fn renew(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io } fails
     } }) })
     if deps.len() == 0 { return }
     // A node that was paused may have lost some to others.
-    let r = blod.store.query(mut c, "UPDATE jobs j SET lease_until = clock_ns() + $$5::bigint FROM (SELECT k.dep, k.pool, k.id, k.lease_until FROM unnest($$1::bigint[], $$2::smallint[], $$3::bytea[], $$4::bigint[]) AS u(d, p, i, l) JOIN jobs k ON k.dep = u.d AND k.pool = u.p AND k.id = u.i WHERE k.lease_until = u.l FOR UPDATE OF k SKIP LOCKED) x WHERE j.dep = x.dep AND j.pool = x.pool AND j.id = x.id RETURNING j.dep, j.pool, j.id, x.lease_until, j.lease_until", [array(deps), array(pools), array(keys), array(leases), blod.store.int(LEASE_NS)])?
+    let r = opencvx.store.query(mut c, "UPDATE jobs j SET lease_until = clock_ns() + $$5::bigint FROM (SELECT k.dep, k.pool, k.id, k.lease_until FROM unnest($$1::bigint[], $$2::smallint[], $$3::bytea[], $$4::bigint[]) AS u(d, p, i, l) JOIN jobs k ON k.dep = u.d AND k.pool = u.p AND k.id = u.i WHERE k.lease_until = u.l FOR UPDATE OF k SKIP LOCKED) x WHERE j.dep = x.dep AND j.pool = x.pool AND j.id = x.id RETURNING j.dep, j.pool, j.id, x.lease_until, j.lease_until", [array(deps), array(pools), array(keys), array(leases), opencvx.store.int(LEASE_NS)])?
     for i in 0..r.rows.len() {
-        let (old, new) = (blod.store.num(r, i, 3), blod.store.num(r, i, 4))
-        hub.held.with({ mut h => { let _ = h.all.modify(held_key(blod.store.num(r, i, 0), blod.store.num(r, i, 1).to_u8(), blod.store.bytes_of(r, i, 2)), { mut x => if x.lease == old { x.lease = new } }) } })
+        let (old, new) = (opencvx.store.num(r, i, 3), opencvx.store.num(r, i, 4))
+        hub.held.with({ mut h => { let _ = h.all.modify(held_key(opencvx.store.num(r, i, 0), opencvx.store.num(r, i, 1).to_u8(), opencvx.store.bytes_of(r, i, 2)), { mut x => if x.lease == old { x.lease = new } }) } })
     }
 }
 
 priv fn array(items: [str]) -> pg.Param { pg.Param.text("{${std.text.join(items.to_vec(), ",")}}") }
 
 /// Whether what `claim` took is still this node's. It is not when the node was paused for longer than a lease.
-priv fn is_ours(hub: blod.Hub, mut c: blod.store.Db, claim: Claim) -> bool needs { blod.store.Io } fails { blod.StoreError } {
+priv fn is_ours(hub: opencvx.Hub, mut c: opencvx.store.Db, claim: Claim) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let key = held_key(claim.dep, claim.pool, claim.keys[0])
     for _i in 0..5 {
         let lease = hub.held.with({ mut h => match h.all.get_view(key) { .Some(x) => if x.at == claim.at { x.lease } else { 0 }, .None => 0 } })
         if lease == 0 { return false }
-        let r = blod.store.query(mut c, "SELECT 1 FROM jobs WHERE dep = $$1 AND pool = $$2 AND id = $$3 AND lease_until = $$4 AND lease_until > clock_ns()", [blod.store.int(claim.dep), blod.store.int(claim.pool.to_u64()), blod.store.bytea(claim.keys[0]), blod.store.int(lease)])?
+        let r = opencvx.store.query(mut c, "SELECT 1 FROM jobs WHERE dep = $$1 AND pool = $$2 AND id = $$3 AND lease_until = $$4 AND lease_until > clock_ns()", [opencvx.store.int(claim.dep), opencvx.store.int(claim.pool.to_u64()), opencvx.store.bytea(claim.keys[0]), opencvx.store.int(lease)])?
         if r.rows.len() > 0 { return true }
         // It may just be being renewed.
         std.sys.Clock.sleep(std.time.millis(20))
@@ -155,21 +155,21 @@ priv fn is_ours(hub: blod.Hub, mut c: blod.store.Db, claim: Claim) -> bool needs
 }
 
 /// Gives a job back that cannot run now.
-priv fn park(mut c: blod.store.Db, dep: u64, pool: u8, key: [u8], pause: u64) needs { blod.store.Io } fails { blod.StoreError } {
-    let _ = blod.store.query(mut c, "SELECT park_job($$1, $$2, $$3, $$4)", [blod.store.int(dep), blod.store.int(pool.to_u64()), blod.store.bytea(key), blod.store.int(pause)])?
+priv fn park(mut c: opencvx.store.Db, dep: u64, pool: u8, key: [u8], pause: u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let _ = opencvx.store.query(mut c, "SELECT park_job($$1, $$2, $$3, $$4)", [opencvx.store.int(dep), opencvx.store.int(pool.to_u64()), opencvx.store.bytea(key), opencvx.store.int(pause)])?
 }
 
 /// Forgets a job whose document is gone with its table.
-priv fn drop_job(mut c: blod.store.Db, dep: u64, pool: u8, key: [u8]) needs { blod.store.Io } fails { blod.StoreError } {
-    let _ = blod.store.query(mut c, "DELETE FROM jobs WHERE dep = $$1 AND pool = $$2 AND id = $$3", [blod.store.int(dep), blod.store.int(pool.to_u64()), blod.store.bytea(key)])?
+priv fn drop_job(mut c: opencvx.store.Db, dep: u64, pool: u8, key: [u8]) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let _ = opencvx.store.query(mut c, "DELETE FROM jobs WHERE dep = $$1 AND pool = $$2 AND id = $$3", [opencvx.store.int(dep), opencvx.store.int(pool.to_u64()), opencvx.store.bytea(key)])?
 }
 
 // ---- Transactions of our own ----------------------------------------------------------------------
 
 /// Something to do in a transaction that belongs to no function.
 enum Op {
-    Schedule { call: blod.Call, args: str }
-    Cancel { call: blod.Call, args: str }
+    Schedule { call: opencvx.Call, args: str }
+    Cancel { call: opencvx.Call, args: str }
     /// `POST /api/cancel_job`
     CancelOne { component: str, id: str }
     CancelMany { component: str, only: Option<(str, str)>, from: i64, to: i64 }
@@ -180,33 +180,33 @@ enum Op {
 }
 
 /// Does `op`, again and again until nobody interferes.
-priv fn transact(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, op: Op) -> Result<str, blod.UdfError> needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn transact(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, op: Op) -> Result<str, opencvx.UdfError> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     for i in 0..MAX_TRIES {
-        let (begin, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
-        let tx = blod.data.Tx.new(dep, begin, "", (std.time.wall_ns() / 1_000_000).to_f64(), .Mutation, .None)
+        let (begin, meta) = opencvx.deploy.snapshot(mut k, mut c, dep)?
+        let tx = opencvx.data.Tx.new(dep, begin, "", (std.time.wall_ns() / 1_000_000).to_f64(), .Mutation, .None)
         tx.by = k.by.clone()
         let said = try { apply(mut tx, meta, mut c, op)? } catch {
-            blod.UdfError { message, data } => return .Err(blod.UdfError { message, data })
+            opencvx.UdfError { message, data } => return .Err(opencvx.UdfError { message, data })
             _ => ?
         }
         let entries = tx.finish(meta)
         if tx.txn.writes.len() == 0 { return .Ok(said) }
-        let done = try { let _ = blod.store.commit(mut c, tx.txn, entries, blod.store.new_token()?)?; true } catch {
-            blod.Conflict { .. } => false
+        let done = try { let _ = opencvx.store.commit(mut c, tx.txn, entries, opencvx.store.new_token()?)?; true } catch {
+            opencvx.Conflict { .. } => false
             _ => ?
         }
         if done { return .Ok(said) }
         std.sys.Clock.sleep(std.time.millis(std.num.min(i * 2, 50).to_i64()))
     }
-    fail blod.StoreError { why: "scheduled functions kept changing", unknown: false }
+    fail opencvx.StoreError { why: "scheduled functions kept changing", unknown: false }
 }
 
 /// The same for what cannot be refused.
-priv fn must(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, op: Op) -> str needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn must(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, op: Op) -> str needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     match transact(mut k, mut c, dep, op)? { .Ok(s) => s, .Err(e) => fail trouble(e) }
 }
 
-priv fn apply(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, op: Op) -> str needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn apply(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, op: Op) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     match op {
         .Schedule { call, args } => {
             tx.component = call.component.clone()
@@ -218,7 +218,7 @@ priv fn apply(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
         }
         .CancelOne { component, id } => {
             let outside = tx.step_aside(component)
-            let given = blod.DocId.decode(id) ?? fail refusal("InvalidId")
+            let given = opencvx.DocId.decode(id) ?? fail refusal("InvalidId")
             if tx.table_name(meta, given.table) is .Some(name) && name != JOBS { fail refusal("InvalidId") }
             let j = load(mut tx, meta, mut c, given.raw)?
             if cancel(mut tx, meta, mut c, given.raw)? && j is .Some(j) { tx.tell(meta, "cancel_scheduled_function", [("scheduled_function_id", text(id)), ("function_path", part(j.details, "path"))])? }
@@ -227,13 +227,13 @@ priv fn apply(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
         }
         .CancelMany { component, only, from, to } => {
             let outside = tx.step_aside(component)
-            let range: Vec<blod.Val> = [blod.data.condition("Gte", "nextTs", .Int(from)), blod.data.condition("Lt", "nextTs", .Int(to))]
+            let range: Vec<opencvx.Val> = [opencvx.data.condition("Gte", "nextTs", .Int(from)), opencvx.data.condition("Lt", "nextTs", .Int(to))]
             let index = "by_next"
-            let filters: Vec<blod.Val> = []
+            let filters: Vec<opencvx.Val> = []
             if only is .Some(f) {
                 index = "by_path"
-                range = [blod.data.condition("Eq", "path", text(f.1)), range[0].clone(), range[1].clone()]
-                filters.push(blod.data.where_equal("component", f.0))
+                range = [opencvx.data.condition("Eq", "path", text(f.1)), range[0].clone(), range[1].clone()]
+                filters.push(opencvx.data.where_equal("component", f.0))
             }
             let all = tx.look_up(meta, mut c, DETAILS, index, range, filters, "asc", CANCELED_AT_ONCE)?
             let n = 0u64
@@ -278,13 +278,13 @@ priv fn apply(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
 }
 
 /// Milliseconds to wait after `n` failures: twice as long each time, and not the same for everybody.
-priv fn backoff(n: i64, first: i64, most: i64) -> i64 needs { std.sys.Random } fails { blod.StoreError } {
+priv fn backoff(n: i64, first: i64, most: i64) -> i64 needs { std.sys.Random } fails { opencvx.StoreError } {
     let whole = std.num.min(first.saturating_mul(1i64 << std.num.min(n, 30)), most)
     whole / 2 + (lot()? % (whole / 2 + 1).to_u64()).to_i64()
 }
 
 /// The component and the name of the table that a key of the store is about.
-priv fn place(meta: blod.store.Meta, key: [u8]) -> Option<(str, str)> {
+priv fn place(meta: opencvx.store.Meta, key: [u8]) -> Option<(str, str)> {
     if key.len() != 20 { return .None }
     let tablet = std.bytes.load_u32_be(key, 0)
     for c in meta.components { for t in c.tables { if t.tablet == tablet { return .Some((c.path.clone(), t.name.clone())) } } }
@@ -299,13 +299,13 @@ priv fn raw_at(key: [u8]) -> [u8; 16] {
 
 fn Job.is_for(j: Job, run: Run) -> bool { whole_of(j.details, "nextTs") == .Some(run.due) }
 fn Timer.is_for(t: Timer, run: Run) -> bool { whole_of(t.next, "nextTs") == .Some(run.due) }
-fn Job.is_running(j: Job) -> bool { blod.store.text_of(part(j.shown, "state"), "kind") == "inProgress" }
+fn Job.is_running(j: Job) -> bool { opencvx.store.text_of(part(j.shown, "state"), "kind") == "inProgress" }
 
 /// The run that is written down as going on.
-priv fn execution_of(state: blod.Val) -> str { blod.store.text_of(state, "execution_id") }
+priv fn execution_of(state: opencvx.Val) -> str { opencvx.store.text_of(state, "execution_id") }
 
 /// Notes that a run begins. False when there is nothing to run any more.
-priv fn begin_run(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, run: Run) -> bool needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn begin_run(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, run: Run) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let outside = tx.step_aside(run.component)
     let good = false
     if run.pool == CRONS_POOL {
@@ -325,10 +325,10 @@ priv fn begin_run(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store
     good
 }
 
-priv fn going(key: str, run: Run) -> blod.Val { record([(key.clone(), text("inProgress")), ("request_id", text(run.request_id)), ("execution_id", text(run.execution))]) }
+priv fn going(key: str, run: Run) -> opencvx.Val { record([(key.clone(), text("inProgress")), ("request_id", text(run.request_id)), ("execution_id", text(run.execution))]) }
 
 /// Notes how a run ended, unless the job was cancelled or somebody else has given it up.
-priv fn end_run(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, run: Run, e: Ending) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn end_run(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, run: Run, e: Ending) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let outside = tx.step_aside(run.component)
     if run.pool == CRONS_POOL {
         if load_timer(mut tx, meta, mut c, run.raw)? is .Some(t) && t.is_for(run) && t.is_running() == run.started && (!run.started || execution_of(part(t.next, "state")) == run.execution) { conclude_run(mut tx, meta, mut c, t, e)? }
@@ -340,27 +340,27 @@ priv fn end_run(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.D
 
 // ---- Mutations: the run and its end are one transaction ----------------------------------------------
 
-priv fn run_in(call: blod.Call, j: blod.JobRef) -> Option<Run> {
-    let raw = blod.DocId.decode(j.id)?.raw
+priv fn run_in(call: opencvx.Call, j: opencvx.JobRef) -> Option<Run> {
+    let raw = opencvx.DocId.decode(j.id)?.raw
     .Some(Run { dep: call.dep, pool: if j.cron { CRONS_POOL } else { FUNCTIONS_POOL }, key: [], at: 0, component: j.component.clone(), raw, request_id: call.request_id.clone(), execution: j.execution.clone(), due: j.due, started: true, began: 0 })
 }
 
 /// Before the function of a job runs in `tx`: whether it still should.
-pub fn enter(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> bool needs { blod.store.Io } fails { blod.StoreError } {
+pub fn enter(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, call: opencvx.Call) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let .Some(j) = call.job else { return true }
     let .Some(run) = run_in(call, j) else { return false }
     try { begin_run(mut tx, meta, mut c, run)? } catch {
-        blod.UdfError { message, data } => fail trouble(blod.UdfError { message, data })
+        opencvx.UdfError { message, data } => fail trouble(opencvx.UdfError { message, data })
         _ => ?
     }
 }
 
 /// After it has succeeded.
-pub fn leave(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call, v: blod.Val, logs: [str], seconds: f64) needs { blod.store.Io } fails { blod.StoreError } {
+pub fn leave(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, call: opencvx.Call, v: opencvx.Val, logs: [str], seconds: f64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let .Some(j) = call.job else { return }
     let .Some(run) = run_in(call, j) else { return }
     try { end_run(mut tx, meta, mut c, run, Ending { result: .Ok(v.clone()), lines: logs.to_vec(), seconds })? } catch {
-        blod.UdfError { message, data } => fail trouble(blod.UdfError { message, data })
+        opencvx.UdfError { message, data } => fail trouble(opencvx.UdfError { message, data })
         _ => ?
     }
 }
@@ -368,38 +368,38 @@ pub fn leave(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, 
 // ---- On the threads ------------------------------------------------------------------------------
 
 /// Does what was claimed. If that fails, the lease runs out and somebody tries again.
-pub fn work(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, claim: Claim) needs { blod.exec.Env, std.sys.Stdio } {
+pub fn work(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, claim: Claim) needs { opencvx.exec.Env, std.sys.Stdio } {
     let goes_on = try {
         if claim.pool == OLD_POOL { forget(mut k, mut c, claim)?; false } else { attend(hub, mut k, mut c, claim)? }
-    } catch { blod.StoreError { why, .. } => {
-        std.sys.Stdio.eprintln("blod: a scheduled function: $why")
+    } catch { opencvx.StoreError { why, .. } => {
+        std.sys.Stdio.eprintln("opencvx: a scheduled function: $why")
         false
     } }
     if !goes_on { release(hub, claim.dep, claim.pool, claim.keys, claim.at) }
 }
 
-priv fn forget(mut k: blod.exec.Caches, mut c: blod.store.Db, claim: Claim) needs { blod.exec.Env } fails { blod.StoreError } {
-    let meta = blod.exec.current_meta(mut c, claim.dep)?
+priv fn forget(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, claim: Claim) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let meta = opencvx.exec.current_meta(mut c, claim.dep)?
     for key in claim.keys { if place(meta, key) is .None { drop_job(mut c, claim.dep, claim.pool, key)? } }
     while must(mut k, mut c, claim.dep, .Forget(claim.keys.clone()))? == "more" {}
 }
 
 /// Runs a function that is due. True when it is an action, which is still running then.
-priv fn attend(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, claim: Claim) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn attend(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, claim: Claim) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     // The commit is not older than the metadata that comes with it.
-    let (begin, m) = blod.store.meta_now(mut c, claim.dep)?
-    let r: Result<bool, blod.StoreError> = m.with({ meta => try attend_with(hub, mut k, mut c, claim, begin, meta) })
+    let (begin, m) = opencvx.store.meta_now(mut c, claim.dep)?
+    let r: Result<bool, opencvx.StoreError> = m.with({ meta => try attend_with(hub, mut k, mut c, claim, begin, meta) })
     std.sync.Shared.release(move m)
     match r { .Ok(running) => running, .Err(e) => fail e }
 }
 
-priv fn attend_with(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, claim: Claim, begin: u64, meta: blod.store.Meta) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn attend_with(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, claim: Claim, begin: u64, meta: opencvx.store.Meta) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let key = claim.keys[0].clone()
-    if blod.deploy.is_paused(meta) || blod.ops.is_disabled(meta) { if is_ours(hub, mut c, claim)? { park(mut c, claim.dep, claim.pool, key, PAUSED_NS)? }; return false }
+    if opencvx.deploy.is_paused(meta) || opencvx.ops.is_disabled(meta) { if is_ours(hub, mut c, claim)? { park(mut c, claim.dep, claim.pool, key, PAUSED_NS)? }; return false }
     let .Some(at) = place(meta, key) else { drop_job(mut c, claim.dep, claim.pool, key)?; return false }
     let run = Run { dep: claim.dep, pool: claim.pool, key: key.clone(), at: claim.at, component: at.0.clone(), raw: raw_at(key), request_id: hex_of(8)?, execution: hex_of(16)?, due: 0, started: false, began: std.sys.Clock.now() }
-    let tx = blod.data.Tx.new(claim.dep, begin, "", 0.0, .Query, .None)
-    let .Some(d) = try { read_duty(mut tx, meta, mut c, run)? } catch { blod.UdfError { message, data } => fail trouble(blod.UdfError { message, data }), _ => ? } else {
+    let tx = opencvx.data.Tx.new(claim.dep, begin, "", 0.0, .Query, .None)
+    let .Some(d) = try { read_duty(mut tx, meta, mut c, run)? } catch { opencvx.UdfError { message, data } => fail trouble(opencvx.UdfError { message, data }), _ => ? } else {
         drop_job(mut c, claim.dep, claim.pool, key)?
         return false
     }
@@ -414,8 +414,8 @@ priv fn attend_with(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
         let _ = must(mut k, mut c, run.dep, .End { run, ending: failure("Transient error while executing action") })?
         return false
     }
-    let about = match meta.raw_component(d.component) { .Some(x) => part(part(x, "functions"), d.path), _ => blod.Val.Null }
-    let kind: blod.UdfKind = match blod.store.text_of(about, "kind") {
+    let about = match meta.raw_component(d.component) { .Some(x) => part(part(x, "functions"), d.path), _ => opencvx.Val.Null }
+    let kind: opencvx.UdfKind = match opencvx.store.text_of(about, "kind") {
         "Mutation" => .Mutation
         "Action" => .Action
         other => {
@@ -423,77 +423,77 @@ priv fn attend_with(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
             return false
         }
     }
-    let ref = blod.JobRef { component: run.component.clone(), id: d.id.clone(), cron: run.pool == CRONS_POOL, whole: true, within: kind is .Mutation, execution: run.execution.clone(), due: run.due }
-    let call = blod.Call { dep: run.dep, component: d.component.clone(), path: d.path.clone(), kind, args: d.args.clone(), caller: .Anonymous, request_id: run.request_id.clone(), allow_internal: true, journal: .None, job: .Some(ref), via: blod.Via { by: if run.pool == CRONS_POOL { "Cron" } else { "Scheduler" } } }
+    let ref = opencvx.JobRef { component: run.component.clone(), id: d.id.clone(), cron: run.pool == CRONS_POOL, whole: true, within: kind is .Mutation, execution: run.execution.clone(), due: run.due }
+    let call = opencvx.Call { dep: run.dep, component: d.component.clone(), path: d.path.clone(), kind, args: d.args.clone(), caller: .Anonymous, request_id: run.request_id.clone(), allow_internal: true, journal: .None, job: .Some(ref), via: opencvx.Via { by: if run.pool == CRONS_POOL { "Cron" } else { "Scheduler" } } }
     if kind is .Action {
         if !is_ours(hub, mut c, claim)? { return false }
-        if !blod.exec.has_room(hub, run.dep) { park(mut c, run.dep, run.pool, key, FULL_NS)?; return false }
+        if !opencvx.exec.has_room(hub, run.dep) { park(mut c, run.dep, run.pool, key, FULL_NS)?; return false }
         if must(mut k, mut c, run.dep, .Begin(run.clone()))? == "" { return false }
         run.started = true
         let_go_on(hub, run)
-        blod.exec.act(hub, mut k, mut c, call, .Job(run))?
+        opencvx.exec.act(hub, mut k, mut c, call, .Job(run))?
         return true
     }
-    let end: Result<blod.exec.JobEnd, blod.StoreError> = try { .Ok(blod.exec.run_job(mut k, mut c, call)?) } catch { e => .Err(e) }
+    let end: Result<opencvx.exec.JobEnd, opencvx.StoreError> = try { .Ok(opencvx.exec.run_job(mut k, mut c, call)?) } catch { e => .Err(e) }
     match end {
         .Ok(e) => if e.conflicts { delay(mut k, mut c, run, true)? } else if e.result is .Err(why) && !e.gone {
             let _ = must(mut k, mut c, run.dep, .End { run, ending: Ending { result: .Err(why.clone()), lines: e.logs.clone(), seconds: seconds_since(run.began) } })?
         }
         .Err(e) => {
-            std.sys.Stdio.eprintln("blod: a scheduled mutation: ${e.why}")
+            std.sys.Stdio.eprintln("opencvx: a scheduled mutation: ${e.why}")
             delay(mut k, mut c, run, false)?
         }
     }
     false
 }
 
-priv fn delay(mut k: blod.exec.Caches, mut c: blod.store.Db, run: Run, conflict: bool) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn delay(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, run: Run, conflict: bool) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     // A cron's time is the name of its run, so it stays. The lease is what it waits for.
     if run.pool == CRONS_POOL {
-        let _ = blod.store.query(mut c, "UPDATE jobs SET lease_until = clock_ns() + $$4::bigint WHERE dep = $$1 AND pool = $$2 AND id = $$3 AND lease_until > 0", [blod.store.int(run.dep), blod.store.int(run.pool.to_u64()), blod.store.bytea(run.key), blod.store.int(CRON_RETRY_NS)])?
+        let _ = opencvx.store.query(mut c, "UPDATE jobs SET lease_until = clock_ns() + $$4::bigint WHERE dep = $$1 AND pool = $$2 AND id = $$3 AND lease_until > 0", [opencvx.store.int(run.dep), opencvx.store.int(run.pool.to_u64()), opencvx.store.bytea(run.key), opencvx.store.int(CRON_RETRY_NS)])?
         return
     }
     let _ = must(mut k, mut c, run.dep, .Delay { run: run.clone(), conflict })?
 }
 
 /// An action that `work` began has ended.
-pub fn ended(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, run: Run, result: Result<blod.Val, str>, logs: [str]) needs { blod.exec.Env, std.sys.Stdio } {
+pub fn ended(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, run: Run, result: Result<opencvx.Val, str>, logs: [str]) needs { opencvx.exec.Env, std.sys.Stdio } {
     let ending = Ending { result: result.clone(), lines: logs.to_vec(), seconds: seconds_since(run.began) }
     // The database may be away for a moment. What nobody writes down counts as a run that was lost.
     for _try in 0..5 {
-        let failed: Option<blod.StoreError> = try { let _ = must(mut k, mut c, run.dep, .End { run: run.clone(), ending: ending.clone() })?; .None } catch { e => .Some(e) }
+        let failed: Option<opencvx.StoreError> = try { let _ = must(mut k, mut c, run.dep, .End { run: run.clone(), ending: ending.clone() })?; .None } catch { e => .Some(e) }
         let .Some(e) = failed else { break }
-        std.sys.Stdio.eprintln("blod: a scheduled action: ${e.why}")
+        std.sys.Stdio.eprintln("opencvx: a scheduled action: ${e.why}")
         std.sys.Clock.sleep(std.time.millis(500))
     }
     release(hub, run.dep, run.pool, [run.key.clone()], run.at)
 }
 
 priv fn seconds_since(began: u64) -> f64 needs { std.sys.Clock } { (std.sys.Clock.now() - began).to_f64() / 1_000_000_000.0 }
-priv fn hex_of(n: u64) -> str needs { std.sys.Random } fails { blod.StoreError } { std.enc.hex_str(std.sys.Random.bytes(n) ?? fail blod.StoreError { why: "no entropy", unknown: false }) }
+priv fn hex_of(n: u64) -> str needs { std.sys.Random } fails { opencvx.StoreError } { std.enc.hex_str(std.sys.Random.bytes(n) ?? fail opencvx.StoreError { why: "no entropy", unknown: false }) }
 priv fn failure(why: str) -> Ending { Ending { result: .Err(why.clone()), lines: [], seconds: 0.0 } }
 
 /// What a job is about.
-struct Duty { id: str, component: str, path: str, args: blod.Val, running: str, due: i64 }
+struct Duty { id: str, component: str, path: str, args: opencvx.Val, running: str, due: i64 }
 
-priv fn read_duty(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, run: Run) -> Option<Duty> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn read_duty(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, run: Run) -> Option<Duty> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let outside = tx.step_aside(run.component)
     let found: Option<Duty> = .None
     if run.pool == CRONS_POOL {
         if load_timer(mut tx, meta, mut c, run.raw)? is .Some(t) {
-            found = .Some(Duty { id: blod.store.text_of(t.cron, "_id"), component: run.component.clone(), path: t.path(), args: t.args(), running: execution_of(part(t.next, "state")), due: whole_of(t.next, "nextTs") ?? 0 })
+            found = .Some(Duty { id: opencvx.store.text_of(t.cron, "_id"), component: run.component.clone(), path: t.path(), args: t.args(), running: execution_of(part(t.next, "state")), due: whole_of(t.next, "nextTs") ?? 0 })
         }
     } else if load(mut tx, meta, mut c, run.raw)? is .Some(j) && j.is_active() {
-        found = .Some(Duty { id: blod.store.text_of(j.shown, "_id"), component: blod.store.text_of(j.details, "component"), path: blod.store.text_of(j.details, "path"), args: part(j.shown, "args"), running: execution_of(part(j.shown, "state")), due: whole_of(j.details, "nextTs") ?? 0 })
+        found = .Some(Duty { id: opencvx.store.text_of(j.shown, "_id"), component: opencvx.store.text_of(j.details, "component"), path: opencvx.store.text_of(j.details, "path"), args: part(j.shown, "args"), running: execution_of(part(j.shown, "state")), due: whole_of(j.details, "nextTs") ?? 0 })
     }
     tx.step_back(move outside)
     found
 }
 
 /// Why a function cannot run, whose kind the metadata gives as `kind`.
-priv fn not_runnable(meta: blod.store.Meta, d: Duty, kind: str) -> str {
-    let (module, name) = blod.exec.split_path(d.path)
+priv fn not_runnable(meta: opencvx.store.Meta, d: Duty, kind: str) -> str {
+    let (module, name) = opencvx.exec.split_path(d.path)
     if kind != "" { return "Unsupported function type. FunctionName(\"$name\") in module \"$module\" is defined as a $kind. \"\n                            \"Only Mutation and Action can be scheduled." }
-    let modules = match meta.raw_component(d.component) { .Some(x) => if blod.store.text_of(x, "state") == "unmounted" { [] } else { blod.store.strings(x, "modules") }, .None => [] }
+    let modules = match meta.raw_component(d.component) { .Some(x) => if opencvx.store.text_of(x, "state") == "unmounted" { [] } else { opencvx.store.strings(x, "modules") }, .None => [] }
     if modules.contains(module) { "Couldn't find \"$name\" in module \"$module\"." } else { "Couldn't find JavaScript module '$module'. Did you forget to run `npx convex dev`?" }
 }

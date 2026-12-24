@@ -7,7 +7,7 @@ import { spawn, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { startBlod } from "./blod.mjs";
+import { startOpencvx } from "./opencvx.mjs";
 import { freePorts } from "./proxy.mjs";
 import { ROOT, waitFor } from "./targets.mjs";
 
@@ -20,9 +20,9 @@ let bad = 0;
 const check = (what, ok, more = "") => (console.log(`${ok ? "ok  " : "BAD "} ${what} ${more} [${((Date.now() - began) / 1000).toFixed(1)} s]`), ok || bad++);
 
 const ports = await freePorts(8);
-const a = await startBlod({ port: ports[0], sitePort: ports[1], log: `sched-nodes-${process.pid}` });
-const bin = process.env.BLOD_BIN ?? path.join(ROOT, "../bin/blod");
-const db = `${process.env.BLOD_PG ?? "postgres://blod@127.0.0.1:54329"}/blod_conf_${process.pid}_${ports[0]}?sslmode=disable`;
+const a = await startOpencvx({ port: ports[0], sitePort: ports[1], log: `sched-nodes-${process.pid}` });
+const bin = process.env.OPENCVX_BIN ?? path.join(ROOT, "../bin/opencvx");
+const db = `${process.env.OPENCVX_PG ?? "postgres://opencvx@127.0.0.1:54329"}/opencvx_conf_${process.pid}_${ports[0]}?sslmode=disable`;
 const crowdKey = execFileSync(bin, ["deployment", "create", "crowd", "--db", db]).toString().trim();
 const children = [];
 const start = async (i, name = "conformance") => {

@@ -1,15 +1,15 @@
 /// The rules for function paths such as `messages/list:recent`.
-namespace blod.http
+namespace opencvx.http
 
 const MAX_IDENTIFIER: u64 = 64
 
 /// Refuses a path no function can have. Otherwise the same path, without slashes that say nothing.
-pub fn check_path(path: str) -> str fails { blod.ApiError } {
+pub fn check_path(path: str) -> str fails { opencvx.ApiError } {
     let at = path.rfind(":") ?? path.len()
     let module = path[0..at].clone()
     let why = bad_module(module)
     if why is .Some(w) { why = .Some("Invalid module path '$module': $w") } else if at < path.len() { why = bad_identifier(path[at + 1..].clone()) }
-    if why is .Some(w) { fail blod.ApiError { status: 400, code: "BadConvexFunctionIdentifier", message: "$path is not a valid path to a Convex function. $w" } }
+    if why is .Some(w) { fail opencvx.ApiError { status: 400, code: "BadConvexFunctionIdentifier", message: "$path is not a valid path to a Convex function. $w" } }
     // The reference lets these pass its checks and then trips over them.
     let from = if (try module.rfind("/")).ok() is .Some(s) { s + 1 } else { 0 }
     let stem = module[from..].clone()

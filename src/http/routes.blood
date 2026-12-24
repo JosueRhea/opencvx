@@ -1,6 +1,6 @@
 /// Every path the node answers. A package adds a route with one line in `ROUTES`, and one in `answer_for`
 /// in `api.blood`.
-namespace blod.http
+namespace opencvx.http
 
 /// How big a body may be, and how it reaches its route.
 @derive(Copy, Eq)
@@ -220,7 +220,7 @@ const SITE_VERSION: Route = bare("/version", "GET,HEAD")
 const SITE_ACTION: Route = site("/**")
 
 /// The route of a request. The site port has HTTP actions and nothing else.
-priv fn route_of(r: blod.net.Request) -> Option<Route> {
+priv fn route_of(r: opencvx.net.Request) -> Option<Route> {
     let path = r.path()
     if r.site { return .Some(if path == SITE_VERSION.path { SITE_VERSION.clone() } else { SITE_ACTION.clone() }) }
     for i in 0..ROUTES.len() { if fits(ROUTES[i].path, path) { return .Some(ROUTES[i].clone()) } }

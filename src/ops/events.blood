@@ -1,5 +1,5 @@
 /// What log streams send: events made of the rows of `fnlogs` and of the audit log.
-namespace blod.ops
+namespace opencvx.ops
 
 /// An event, before any service has given it its own form.
 struct Told {
@@ -39,9 +39,9 @@ struct Frame { name: str, file: str, line: u64, column: u64 }
 /// Which events a log stream wants.
 struct Wish { errors: bool, topics: Option<Vec<str>> }
 
-priv fn wish_of(config: blod.Val) -> Wish {
-    let sort = blod.store.text_of(config, "type")
-    Wish { errors: sort == "sentry" || sort == "postHogErrorTracking", topics: if config.field("topics") is .Some(.List(_)) { .Some(blod.store.strings(config, "topics")) } else { .None } }
+priv fn wish_of(config: opencvx.Val) -> Wish {
+    let sort = opencvx.store.text_of(config, "type")
+    Wish { errors: sort == "sentry" || sort == "postHogErrorTracking", topics: if config.field("topics") is .Some(.List(_)) { .Some(opencvx.store.strings(config, "topics")) } else { .None } }
 }
 
 fn Wish.has(w: Wish, topic: str) -> bool {
@@ -51,22 +51,22 @@ fn Wish.has(w: Wish, topic: str) -> bool {
 }
 
 /// Seconds as the logs have them, in whole milliseconds.
-priv fn ms_of(v: blod.Val, key: str) -> u64 { if part(v, key) is .Num(s) && s > 0.0 && s < 10_000_000_000_000.0 { (s * 1000.0).to_u64() } else { 0 } }
+priv fn ms_of(v: opencvx.Val, key: str) -> u64 { if part(v, key) is .Num(s) && s > 0.0 && s < 10_000_000_000_000.0 { (s * 1000.0).to_u64() } else { 0 } }
 
-priv fn number_of(v: blod.Val, key: str) -> u64 { match part(v, key) { .Num(n) if n > 0.0 && n < 9_000_000_000_000_000_000.0 => n.to_u64(), .Int(n) if n > 0 => n.to_u64(), _ => 0 } }
+priv fn number_of(v: opencvx.Val, key: str) -> u64 { match part(v, key) { .Num(n) if n > 0.0 && n < 9_000_000_000_000_000_000.0 => n.to_u64(), .Int(n) if n > 0 => n.to_u64(), _ => 0 } }
 
 priv fn udf_name(word: str) -> str { match word { "Query" => "query", "Mutation" => "mutation", "Action" => "action", _ => "http_action" } }
 
 /// The function of an event as JSON.
-priv fn function_json(head: blod.Val, more: blod.Val, path: str, component: str, ended: bool) -> str {
-    let udf = blod.store.text_of(head, "udfType")
+priv fn function_json(head: opencvx.Val, more: opencvx.Val, path: str, component: str, ended: bool) -> str {
+    let udf = opencvx.store.text_of(head, "udfType")
     let out = std.bytes.Bytes.new()
     push_text(mut out, "path", path)
     if component != "" { push_text(mut out, "component_path", component) }
     push_text(mut out, "type", udf_name(udf))
-    push_raw(mut out, "cached", match udf { "Query" => "${blod.store.flag_of(head, "cachedResult")}", "Mutation" => "null", _ => if ended { "null" } else { "false" } })
-    push_text(mut out, "request_id", blod.store.text_of(head, "requestId"))
-    push_raw(mut out, "runtime", match blod.store.text_of(head, "environment") { "invalid" => "null", "node" => "\"node\"", _ => "\"convex\"" })
+    push_raw(mut out, "cached", match udf { "Query" => "${opencvx.store.flag_of(head, "cachedResult")}", "Mutation" => "null", _ => if ended { "null" } else { "false" } })
+    push_text(mut out, "request_id", opencvx.store.text_of(head, "requestId"))
+    push_raw(mut out, "runtime", match opencvx.store.text_of(head, "environment") { "invalid" => "null", "node" => "\"node\"", _ => "\"convex\"" })
     push_raw(mut out, "mutation_queue_length", "null")
     push_raw(mut out, "mutation_retry_count", if udf == "Mutation" { "${number_of(more, "tries")}" } else { "null" })
     out.push_byte('}')
@@ -79,19 +79,19 @@ priv struct LogRow { kind: str, head: str, lines: str, more: str }
 /// The events of a row, in their order.
 priv fn events_of(r: LogRow, wish: Wish) -> Vec<Told> {
     let out: Vec<Told> = []
-    let h: blod.Val = blod.Val.parse("${r.head}}") ?? return out
-    let m: blod.Val = blod.Val.parse(r.more) ?? .Null
+    let h: opencvx.Val = opencvx.Val.parse("${r.head}}") ?? return out
+    let m: opencvx.Val = opencvx.Val.parse(r.more) ?? .Null
     if r.kind == "-1" {
         if wish.has("storage_api_bandwidth") { out.push(bandwidth_event(h)) }
         return out
     }
-    let path = blod.store.text_of(h, "identifier")
-    let component = blod.store.text_of(h, "componentPath")
-    let udf = blod.store.text_of(h, "udfType")
+    let path = opencvx.store.text_of(h, "identifier")
+    let component = opencvx.store.text_of(h, "componentPath")
+    let udf = opencvx.store.text_of(h, "udfType")
     let ended = r.kind == "1"
     // What an action says is told while it runs.
     if wish.has("console") && !(ended && (udf == "Action" || udf == "HttpAction")) {
-        let said: blod.Val = blod.Val.parse(r.lines) ?? .Null
+        let said: opencvx.Val = opencvx.Val.parse(r.lines) ?? .Null
         if said is .List(all) { for l in all { out.push(line_event(h, m, path, component, udf, l)) } }
     }
     if !ended { return out }
@@ -100,20 +100,20 @@ priv fn events_of(r: LogRow, wish: Wish) -> Vec<Told> {
     out
 }
 
-priv fn line_event(h: blod.Val, m: blod.Val, outer: str, home: str, udf: str, l: blod.Val) -> Told {
+priv fn line_event(h: opencvx.Val, m: opencvx.Val, outer: str, home: str, udf: str, l: opencvx.Val) -> Told {
     // A function that was called by this one is the one that counts.
     let inner = l.field("udfPath") is .Some(.Str(_))
-    let path: str = if inner { blod.store.text_of(l, "udfPath") } else { outer.clone() }
-    let component: str = if inner { blod.store.text_of(l, "componentPath") } else { home.clone() }
-    let word = blod.store.text_of(l, "level")
+    let path: str = if inner { opencvx.store.text_of(l, "udfPath") } else { outer.clone() }
+    let component: str = if inner { opencvx.store.text_of(l, "componentPath") } else { home.clone() }
+    let word = opencvx.store.text_of(l, "level")
     let ms = number_of(l, "timestamp")
     let out = std.bytes.Bytes.new()
     push_count(mut out, "timestamp", ms)
     push_text(mut out, "topic", "console")
     push_raw(mut out, "function", function_json(h, m, path, component, false))
     push_text(mut out, "log_level", word)
-    push_text(mut out, "message", std.text.join(blod.store.strings(l, "messages"), " "))
-    push_raw(mut out, "is_truncated", "${blod.store.flag_of(l, "isTruncated")}")
+    push_text(mut out, "message", std.text.join(opencvx.store.strings(l, "messages"), " "))
+    push_raw(mut out, "is_truncated", "${opencvx.store.flag_of(l, "isTruncated")}")
     push_raw(mut out, "system_code", "null")
     let level: Severity = match word { "ERROR" => .Error, "WARN" => .Warn, "DEBUG" => .Debug, _ => .Info }
     Told { topic: "console", ms, body: out.into_str_lossy(), path, udf: udf_name(udf), level }
@@ -127,7 +127,7 @@ const USAGE: [(str, str); 17] = [
     ("network_egress_bytes", "networkEgressBytes"), ("memory_used_mb", "memoryUsedMb")
 ]
 
-priv fn count_or_null(v: blod.Val, key: str) -> str { if part(v, key) is .Null { "null" } else { "${number_of(v, key)}" } }
+priv fn count_or_null(v: opencvx.Val, key: str) -> str { if part(v, key) is .Null { "null" } else { "${number_of(v, key)}" } }
 
 /// Why a function ran, in the words of log streams.
 priv fn reason_word(caller: str, udf: str, why: str) -> str {
@@ -142,7 +142,7 @@ priv fn reason_word(caller: str, udf: str, why: str) -> str {
     }
 }
 
-priv fn run_event(h: blod.Val, m: blod.Val, path: str, component: str, udf: str) -> Told {
+priv fn run_event(h: opencvx.Val, m: opencvx.Val, path: str, component: str, udf: str) -> Told {
     let failed = part(h, "error") is .Str(_)
     let action = udf == "Action" || udf == "HttpAction"
     let ms = ms_of(h, "timestamp")
@@ -155,10 +155,10 @@ priv fn run_event(h: blod.Val, m: blod.Val, path: str, component: str, udf: str)
     push_text(mut out, "status", if failed { "failure" } else { "success" })
     push_raw(mut out, "error_message", part(h, "error").json())
     push_raw(mut out, "occ_info", part(h, "occInfo").json())
-    push_raw(mut out, "will_retry", "${blod.store.flag_of(h, "willRetry")}")
-    let job = blod.store.text_of(m, "job")
-    push_raw(mut out, "scheduler_info", if job == "" { "null" } else { "{\"job_id\":${blod.sync.quote(job)}}" })
-    push_text(mut out, "run_reason", reason_word(blod.store.text_of(h, "caller"), udf, blod.store.text_of(m, "why")))
+    push_raw(mut out, "will_retry", "${opencvx.store.flag_of(h, "willRetry")}")
+    let job = opencvx.store.text_of(m, "job")
+    push_raw(mut out, "scheduler_info", if job == "" { "null" } else { "{\"job_id\":${opencvx.sync.quote(job)}}" })
+    push_text(mut out, "run_reason", reason_word(opencvx.store.text_of(h, "caller"), udf, opencvx.store.text_of(m, "why")))
     let u = part(h, "usageStats")
     let usage = std.bytes.Bytes.new()
     for i in 0..USAGE.len() { push_count(mut usage, USAGE[i].0, number_of(u, USAGE[i].1)) }
@@ -171,17 +171,17 @@ priv fn run_event(h: blod.Val, m: blod.Val, path: str, component: str, udf: str)
     Told { topic: "function_execution", ms, body: out.into_str_lossy(), path: path.clone(), udf: udf_name(udf), level: if failed { .Error } else { .Info } }
 }
 
-priv fn crash_event(h: blod.Val, m: blod.Val, udf: str, error: str) -> Told {
+priv fn crash_event(h: opencvx.Val, m: opencvx.Val, udf: str, error: str) -> Told {
     let size = std.num.min(number_of(m, "stack"), error.len())
     let cut = error.len() - size
     let whole = std.text.from_utf8_lossy(std.bytes.of_str(error)[0..cut])
     let stack = std.text.from_utf8_lossy(std.bytes.of_str(error)[cut..])
     let message: str = if whole.ends_with("\n") { whole[0..whole.len() - 1].clone() } else { whole }
     let crash = Crash {
-        message, frames: frames_of(stack), component: blod.store.text_of(h, "componentPath"), request: blod.store.text_of(h, "requestId"), cached: if udf == "Query" { .Some(blod.store.flag_of(h, "cachedResult")) } else { .None }
-        user: blod.store.text_of(m, "user"), ip: blod.store.text_of(m, "ip"), data: match m.field("data") { .Some(v) => .Some(v.json()), .None => .None }
+        message, frames: frames_of(stack), component: opencvx.store.text_of(h, "componentPath"), request: opencvx.store.text_of(h, "requestId"), cached: if udf == "Query" { .Some(opencvx.store.flag_of(h, "cachedResult")) } else { .None }
+        user: opencvx.store.text_of(m, "user"), ip: opencvx.store.text_of(m, "ip"), data: match m.field("data") { .Some(v) => .Some(v.json()), .None => .None }
     }
-    Told { topic: "exception", ms: ms_of(h, "timestamp"), body: "", path: blod.store.text_of(h, "identifier"), udf: udf_name(udf), level: .Error, crash: .Some(crash) }
+    Told { topic: "exception", ms: ms_of(h, "timestamp"), body: "", path: opencvx.store.text_of(h, "identifier"), udf: udf_name(udf), level: .Error, crash: .Some(crash) }
 }
 
 /// The lines of a stack, `at NAME (FILE:LINE:COLUMN)` or `at FILE:LINE:COLUMN`.
@@ -209,22 +209,22 @@ priv fn number_after(s: str) -> (str, u64) {
 }
 
 /// Somebody has loaded a file by its address.
-priv fn bandwidth_event(h: blod.Val) -> Told {
+priv fn bandwidth_event(h: opencvx.Val) -> Told {
     let ms = ms_of(h, "timestamp")
     let out = std.bytes.Bytes.new()
     push_count(mut out, "timestamp", ms)
     push_text(mut out, "topic", "storage_api_bandwidth")
-    push_text(mut out, "storage_id", blod.store.text_of(h, "file"))
+    push_text(mut out, "storage_id", opencvx.store.text_of(h, "file"))
     push_count(mut out, "egress_bytes", number_of(h, "bytes"))
     Told { topic: "storage_api_bandwidth", ms, body: out.into_str_lossy() }
 }
 
-priv fn audit_event(doc: blod.Val) -> Told {
+priv fn audit_event(doc: opencvx.Val) -> Told {
     let ms = if part(doc, "_creationTime") is .Num(t) && t > 0.0 && t < 10_000_000_000_000_000.0 { t.to_u64() } else { 0 }
     let out = std.bytes.Bytes.new()
     push_count(mut out, "timestamp", ms)
     push_text(mut out, "topic", "audit_log")
-    push_text(mut out, "audit_log_action", blod.store.text_of(doc, "action"))
+    push_text(mut out, "audit_log_action", opencvx.store.text_of(doc, "action"))
     push_text(mut out, "audit_log_metadata", part(doc, "metadata").json())
     Told { topic: "audit_log", ms, body: out.into_str_lossy() }
 }

@@ -7,7 +7,7 @@ compiler and V8.
 cp deploy/env.example deploy/.env
 sed -i.bak "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" deploy/.env && rm deploy/.env.bak
 docker compose -f deploy/compose.yaml up -d --build --wait
-docker compose -f deploy/compose.yaml exec blod-1 blod deployment create main
+docker compose -f deploy/compose.yaml exec opencvx-1 opencvx deployment create main
 ```
 
 The last line prints the admin key. Now an app, in a directory of its own:

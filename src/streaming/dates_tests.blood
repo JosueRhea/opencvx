@@ -1,4 +1,4 @@
-namespace blod.streaming
+namespace opencvx.streaming
 
 priv fn read_date(s: str) -> str { try { "${date_ms(s)?}" } catch { e => e.why } }
 

@@ -1,9 +1,9 @@
-# blod: a horizontally scalable, multi-tenant Convex backend in Blood
+# opencvx: a horizontally scalable, multi-tenant Convex backend in Blood
 
 ## Goal
 
-An app written for Convex runs on blod **without changing a line**: same npm `convex` package, same
-CLI, same results, same errors. Unlike the open-source backend, blod runs many deployments on one
+An app written for Convex runs on opencvx **without changing a line**: same npm `convex` package, same
+CLI, same results, same errors. Unlike the open-source backend, opencvx runs many deployments on one
 cluster and grows by adding machines.
 
 | # | Goal | Proven by |
@@ -40,7 +40,7 @@ client library or a new dashboard. The CLI is used in its self-hosted mode.
 ## Architecture
 
 ```
- convex client / CLI ──► load balancer (TLS) ──► any blod node ──► Postgres shard(s)
+ convex client / CLI ──► load balancer (TLS) ──► any opencvx node ──► Postgres shard(s)
                                                   HTTP, WebSocket      one append-only log per deployment
                                                   V8 isolates          documents, indexes, commits, jobs
                                                   subscriptions   ◄── every node tails the log
@@ -85,27 +85,27 @@ the skeleton, and error texts lack source positions. `deploy` and `runtime` own 
 Signatures are in the code; this is who calls whom and who owns what. Agree with the other side
 before changing one.
 
-- **`mut c: blod.store.Db`** is a worker's own database connection. It reconnects by itself, and only
+- **`mut c: opencvx.store.Db`** is a worker's own database connection. It reconnects by itself, and only
   `store` talks SQL about documents, indexes, commits and bundles. Other packages may add tables to
   `sql/schema.sql` through the lead and keep their SQL in their own namespace, through a function `store`
   exposes for running statements.
-- **`blod.store.Meta`** is the deployment's metadata document: `raw` is the JSON, the rest a parsed
+- **`opencvx.store.Meta`** is the deployment's metadata document: `raw` is the JSON, the rest a parsed
   view. Every function run reads it (`meta_range()`), so a push conflicts with running mutations.
   Whoever adds a key to `raw` documents it at the top of `src/store/meta.blood`.
-- **`blod.store.tick(mut c)`** runs once a second on every node, for cleanup and backfill.
-- **`blod.data`** answers every syscall about documents: `open`, `call`, and scans. It never sees
-  JavaScript. It also owns validation: `blod.data.check_args(meta, component, validator, args)` and
+- **`opencvx.store.tick(mut c)`** runs once a second on every node, for cleanup and backfill.
+- **`opencvx.data`** answers every syscall about documents: `open`, `call`, and scans. It never sees
+  JavaScript. It also owns validation: `opencvx.data.check_args(meta, component, validator, args)` and
   `check_return(..)`, which `exec` calls around each run, and `Tx.journal`, which `exec` copies between
   `Call.journal` and `Outcome.journal`.
-- **`blod.exec.run(mut k, mut c, call, at)`** is the only way to run a function. It owns finding the
+- **`opencvx.exec.run(mut k, mut c, call, at)`** is the only way to run a function. It owns finding the
   function (component paths and references included), retries, error texts with source positions, log
   lines and request IDs. `UdfError.message` is the complete text a client gets.
-- **`blod.exec.http_action(hub, mut k, mut c, dep, request)`** (new, `runtime`) runs the `http.js`
+- **`opencvx.exec.http_action(hub, mut k, mut c, dep, request)`** (new, `runtime`) runs the `http.js`
   router of the app and streams the response as `Out.Part`/`Out.Reply`. `http` decides which requests go
   there and owns the framing.
 - **`hub.actions`** is the queue for anything that waits for the outside world. `hub.jobs` is for
   short work. `Hub.deliver` gives a sync session an event.
-- **`blod.deploy`** writes metadata; everybody else only reads it. The pushed function analysis is kept in
+- **`opencvx.deploy`** writes metadata; everybody else only reads it. The pushed function analysis is kept in
   `raw.components[path].functions["mod.js:name"]` = `{kind, public, args, returns, pos}`.
 - `src/main.blood` and `src/hub.blood` belong to the lead. Wiring needed there is a contract request, and
   you may carry the change on your own branch meanwhile: say so in your report.
@@ -114,32 +114,32 @@ Added by wave 1:
 
 - **Admin routes** are one line in `ROUTES` (`src/http/routes.blood`) and one in `answer_for` (`src/http/api.blood`).
   `administered(..)` checks a key in the header, `push(..)` one in the body. Bodies too big for memory: size `.Stream`, `hub.read_body`.
-- **System functions** (`_system/...`) are one match line in `blod.data.system` or `blod.deploy.system`.
+- **System functions** (`_system/...`) are one match line in `opencvx.data.system` or `opencvx.deploy.system`.
 - **System documents** (`_storage`, `_scheduled_functions`) are created with `Tx.insert_system`, in the shape users see. Private
   details go into other tables whose name starts with `_`. Use is counted in `tx.usage`.
 - **Syscalls** of JavaScript reach other packages through `src/exec/seams.blood`, and nowhere else.
-- **Long snapshots** (exports) are held with `blod.store.pin` / `unpin`. Statements run at most 10 s.
-- **Work in the background** goes into `blod.store.tick`-like loops of your own, started in `src/main.blood`; every node runs them.
+- **Long snapshots** (exports) are held with `opencvx.store.pin` / `unpin`. Statements run at most 10 s.
+- **Work in the background** goes into `opencvx.store.tick`-like loops of your own, started in `src/main.blood`; every node runs them.
 
 Added by wave 2:
 
-- **Queues.** `blod.http.queue(hub, dep, request)` picks the queue; each is a `blod.cluster.Queue`, fair between deployments. A new kind of `Job` needs its deployment in `Job.dep`.
+- **Queues.** `opencvx.http.queue(hub, dep, request)` picks the queue; each is a `opencvx.cluster.Queue`, fair between deployments. A new kind of `Job` needs its deployment in `Job.dep`.
 - **Actions** occupy no thread while they wait (`Acts` and `watch` in `src/exec/action.blood`).
 - **Chores** (`src/store/chores.blood`) are work that outlives a request, written with the change that needs it. A new kind goes
   into `WORTH_DOING` too, which leaves out those that only wait.
-- **File contents** are written with `blod.files.Writer` and owned by a document whose first field is `$file`.
+- **File contents** are written with `opencvx.files.Writer` and owned by a document whose first field is `$file`.
 - **Search rows** live in `search`. Log keys whose index number has the top bit set are words.
-- **Tables with a column `dep`** are emptied by `blod.cluster.reap` when a deployment is deleted. What lives outside Postgres needs a
+- **Tables with a column `dep`** are emptied by `opencvx.cluster.reap` when a deployment is deleted. What lives outside Postgres needs a
   row in such a table that a sweep finds.
 - **Time** for jobs is the clock of Postgres, never a node's.
 
 Added by wave 3:
 
-- **Function logs and counters**: hand a `blod.ops.Note` over when an execution ends. Each node writes its notes down in batches, so a
-  node that dies loses the last second of them. What must not be lost, like the audit log (`blod.ops.record`), goes into the transaction.
+- **Function logs and counters**: hand a `opencvx.ops.Note` over when an execution ends. Each node writes its notes down in batches, so a
+  node that dies loses the last second of them. What must not be lost, like the audit log (`opencvx.ops.record`), goes into the transaction.
 - **Node actions** run in processes of their own that a keeper starts (`node-executor/`). They call back on `/api/actions/*` with a
   token for one run.
-- **Long work in the background** passes a share above 1 to `blod.store.check_pace`, so that mutations go on beside it.
+- **Long work in the background** passes a share above 1 to `opencvx.store.check_pace`, so that mutations go on beside it.
 - **Work that another node may take over** commits only if the place it started from is still the current one, in the same transaction.
 
 ### Wave 1: the core
@@ -192,4 +192,4 @@ refuses to run if one has no owner.
 | A bad value traps and takes the whole node down | Request data only through operations that can fail; fuzz tests on every parser |
 | Reference tests are not public | Our scenarios are the specification, so coverage is tracked item by item |
 | Search ranking may be impossible to match exactly | `search` finds out first; any gap is brought to the owner, not normalized away |
-| Convex's backend licence (FSL-1.1) forbids offering a competing product with its code | We copy no code from it. Internal use is fine. If blod will be **sold as a service**, get legal advice first |
+| Convex's backend licence (FSL-1.1) forbids offering a competing product with its code | We copy no code from it. Internal use is fine. If opencvx will be **sold as a service**, get legal advice first |

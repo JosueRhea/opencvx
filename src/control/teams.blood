@@ -1,12 +1,12 @@
 /// Teams, the people in them, and the tokens and keys that were given out.
-namespace blod.control
+namespace opencvx.control
 
 const TEAM: str = "json_build_object('id', t.id, 'name', t.name, 'slug', t.slug, 'creator', t.creator, 'suspended', false, 'referralCode', '', 'referredBy', NULL)"
 /// What a key of a deployment allows: everything. Keys that allow less are refused when somebody wants to make one.
 const ACTIONS: str = "deployment:deploy,deployment:env:view,deployment:env:write,deployment:pause,deployment:unpause,deployment:logs:view,deployment:metrics:view,deployment:integrations:view,deployment:integrations:write,deployment:data:view,deployment:data:write,deployment:backups:view,deployment:backups:create,deployment:backups:download,deployment:backups:delete,deployment:backups:import,deployment:functions:actAsUser,deployment:functions:runInternalQueries,deployment:functions:runInternalMutations,deployment:functions:runInternalActions,deployment:functions:runTestQuery,deployment:auditLog:view,deployment:usageLimits:view,deployment:usageLimits:write,deployment:usage:view"
 
 /// An address of a person, in the one form in which it is compared.
-priv fn email_of(text: str) -> str fails { blod.ApiError } {
+priv fn email_of(text: str) -> str fails { opencvx.ApiError } {
     let e = text.trim().ascii_lower_str()
     let at = (try e.find("@")).ok() ?? 0
     let ok = at > 0 && at + 1 < e.len() && e.len() <= 254
@@ -16,90 +16,90 @@ priv fn email_of(text: str) -> str fails { blod.ApiError } {
 }
 
 /// The member with an address, who is made if there is none.
-priv fn member_with(mut c: blod.store.Db, email: str) -> u64 needs { blod.store.Io } fails { blod.StoreError } {
-    let _ = blod.store.query(mut c, "INSERT INTO members (email, made) VALUES ($$1, $NOW) ON CONFLICT DO NOTHING", [pg.Param.text(email)])?
-    blod.store.num(blod.store.query(mut c, "SELECT id FROM members WHERE email = $$1", [pg.Param.text(email)])?, 0, 0)
+priv fn member_with(mut c: opencvx.store.Db, email: str) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let _ = opencvx.store.query(mut c, "INSERT INTO members (email, made) VALUES ($$1, $NOW) ON CONFLICT DO NOTHING", [pg.Param.text(email)])?
+    opencvx.store.num(opencvx.store.query(mut c, "SELECT id FROM members WHERE email = $$1", [pg.Param.text(email)])?, 0, 0)
 }
 
-/// `blod member create EMAIL`: a member with a team, and a token to log in with. For a member who exists it is only
+/// `opencvx member create EMAIL`: a member with a team, and a token to log in with. For a member who exists it is only
 /// another token.
-pub fn admit(mut c: blod.store.Db, email: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+pub fn admit(mut c: opencvx.store.Db, email: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     let address = email_of(email)?
     let member = member_with(mut c, address)?
-    if blod.store.query(mut c, "SELECT 1 FROM team_members WHERE member = $$1 LIMIT 1", [blod.store.int(member)])?.rows.len() == 0 {
+    if opencvx.store.query(mut c, "SELECT 1 FROM team_members WHERE member = $$1 LIMIT 1", [opencvx.store.int(member)])?.rows.len() == 0 {
         let _ = create_team(mut c, Who { access: 0, kind: "member", member }, address[0..address.find("@") ?? address.len()].clone())?
     }
     mint(mut c, "member", "command line of the server", member, 0, 0, member, 0)?
 }
 
 /// Makes a team whose admin is the caller, and returns its number.
-priv fn create_team(mut c: blod.store.Db, w: Who, name: str) -> u64 needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn create_team(mut c: opencvx.store.Db, w: Who, name: str) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     if w.member == 0 { fail forbidden("create teams") }
     let title = check_title("team", name)?
     let slug = slug_of(title)
     for _attempt in 0..5 {
-        let made = blod.store.execute(mut c, "WITH t AS (INSERT INTO teams (name, slug, creator, made) VALUES ($$2, $$3, $$4, $NOW) ON CONFLICT DO NOTHING RETURNING id, name), m AS (INSERT INTO team_members SELECT id, $$4::bigint, 'admin' FROM t)${logged("t", Deed { team: "t.id", action: "team:create", details: "json_build_object('name', t.name)" })} SELECT id FROM t", [blod.store.int(w.access), pg.Param.text(title), pg.Param.text(slug), blod.store.int(w.member)])?
-        if made.rows.len() > 0 { return blod.store.num(made, 0, 0) }
+        let made = opencvx.store.execute(mut c, "WITH t AS (INSERT INTO teams (name, slug, creator, made) VALUES ($$2, $$3, $$4, $NOW) ON CONFLICT DO NOTHING RETURNING id, name), m AS (INSERT INTO team_members SELECT id, $$4::bigint, 'admin' FROM t)${logged("t", Deed { team: "t.id", action: "team:create", details: "json_build_object('name', t.name)" })} SELECT id FROM t", [opencvx.store.int(w.access), pg.Param.text(title), pg.Param.text(slug), opencvx.store.int(w.member)])?
+        if made.rows.len() > 0 { return opencvx.store.num(made, 0, 0) }
         slug = "${slug_of(title)}-${std.text.to_hex(secret_bytes()?)[0..5]}"
     }
-    fail blod.StoreError { why: "no free name for a team", unknown: false }
+    fail opencvx.StoreError { why: "no free name for a team", unknown: false }
 }
 
 /// Changes what a member may do. A team always keeps an admin.
-priv fn change_role(mut c: blod.store.Db, w: Who, t: Team, text: str) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn change_role(mut c: opencvx.store.Db, w: Who, t: Team, text: str) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     t.for_admins("change the roles of members")?
-    let b = blod.deploy.read_body(text, "{memberId:n,role:=admin|developer|custom;?,customRoles:[n]?}")?
-    let role = blod.store.text_of(b, "role")
+    let b = opencvx.deploy.read_body(text, "{memberId:n,role:=admin|developer|custom;?,customRoles:[n]?}")?
+    let role = opencvx.store.text_of(b, "role")
     if role == "custom" || b.field("customRoles") is .Some(_) { fail refuse(400, "NotSupported", "This server has no custom roles") }
     if role == "" { return }
-    let r = blod.store.execute(mut c, "WITH held AS (SELECT member, role FROM team_members WHERE team = $$2 ORDER BY member FOR UPDATE), m AS (UPDATE team_members SET role = $$4 WHERE team = $$2 AND member = $$3 AND ($$4 = 'admin' OR EXISTS (SELECT 1 FROM held WHERE role = 'admin' AND member <> $$3)) RETURNING team, member, role)${logged("m", Deed { team: "m.team", action: "member:updateRole", details: "json_build_object('memberId', m.member, 'role', m.role)" })} SELECT 1 FROM m", [blod.store.int(w.access), blod.store.int(t.id), blod.store.int(number_in(b, "memberId")), pg.Param.text(role)])?
+    let r = opencvx.store.execute(mut c, "WITH held AS (SELECT member, role FROM team_members WHERE team = $$2 ORDER BY member FOR UPDATE), m AS (UPDATE team_members SET role = $$4 WHERE team = $$2 AND member = $$3 AND ($$4 = 'admin' OR EXISTS (SELECT 1 FROM held WHERE role = 'admin' AND member <> $$3)) RETURNING team, member, role)${logged("m", Deed { team: "m.team", action: "member:updateRole", details: "json_build_object('memberId', m.member, 'role', m.role)" })} SELECT 1 FROM m", [opencvx.store.int(w.access), opencvx.store.int(t.id), opencvx.store.int(number_in(b, "memberId")), pg.Param.text(role)])?
     if r.rows.len() == 0 { fail refuse(400, "CannotChangeRole", "There is no such member, or nobody else is an admin of the team") }
 }
 
 // ---- Tokens and keys ------------------------------------------------------------------------------------
 
 /// How the CLI and people see a key: `prod:happy-otter-123|7.0123...`.
-priv fn key_for(d: Placed, access: u64) -> str { "${d.kind}:${blod.http.lent_key(d.d, access)}" }
+priv fn key_for(d: Placed, access: u64) -> str { "${d.kind}:${opencvx.http.lent_key(d.d, access)}" }
 
 /// `POST /v1/deployments/NAME/create_deploy_key`
-priv fn create_deploy_key(mut c: blod.store.Db, w: Who, d: Placed, text: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn create_deploy_key(mut c: opencvx.store.Db, w: Who, d: Placed, text: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     d.for_holders()?
-    let b = blod.deploy.read_body(text, "{name:s,allowedActions:[s]?,expiresAt:n?}")?
+    let b = opencvx.deploy.read_body(text, "{name:s,allowedActions:[s]?,expiresAt:n?}")?
     if b.member("allowedActions") is .Some(some) && some.items() is .Some(list) {
         for one in ACTIONS.split(",") { if !list.any({ x => x.as_str() == .Some(one) }) { fail refuse(400, "NotSupported", "This server cannot make a deploy key that allows only some actions") } }
     }
-    let name = check_title("key", blod.store.text_of(b, "name"))?
+    let name = check_title("key", opencvx.store.text_of(b, "name"))?
     let end = end_in(mut c, b)?
-    let made = blod.store.execute(mut c, "WITH k AS (INSERT INTO access (kind, name, dep, creator, made, expires) VALUES ('deploy', $$3, $$2, nullif($$4::bigint, 0), $NOW, nullif($$5::bigint, 0)) RETURNING id, name)${logged("k JOIN placed d ON d.dep = $$2 JOIN projects p ON p.id = d.project JOIN deployments x ON x.id = d.dep", Deed { team: "p.team", action: "deployment:token:create", details: "json_build_object('deploymentName', x.name, 'name', k.name)" })} SELECT id FROM k", [blod.store.int(w.access), blod.store.int(d.d.id), pg.Param.text(name), blod.store.int(w.member), blod.store.int(end)])?
-    "{\"deployKey\":${blod.sync.quote(key_for(d, blod.store.num(made, 0, 0)))}}"
+    let made = opencvx.store.execute(mut c, "WITH k AS (INSERT INTO access (kind, name, dep, creator, made, expires) VALUES ('deploy', $$3, $$2, nullif($$4::bigint, 0), $NOW, nullif($$5::bigint, 0)) RETURNING id, name)${logged("k JOIN placed d ON d.dep = $$2 JOIN projects p ON p.id = d.project JOIN deployments x ON x.id = d.dep", Deed { team: "p.team", action: "deployment:token:create", details: "json_build_object('deploymentName', x.name, 'name', k.name)" })} SELECT id FROM k", [opencvx.store.int(w.access), opencvx.store.int(d.d.id), pg.Param.text(name), opencvx.store.int(w.member), opencvx.store.int(end)])?
+    "{\"deployKey\":${opencvx.sync.quote(key_for(d, opencvx.store.num(made, 0, 0)))}}"
 }
 
 /// `POST /v1/projects/ID/create_preview_deploy_key`: a key that makes previews and nothing else.
-priv fn create_preview_key(mut c: blod.store.Db, w: Who, p: Project, text: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn create_preview_key(mut c: opencvx.store.Db, w: Who, p: Project, text: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     if w.kind == "preview" { fail forbidden("create keys with this key") }
-    let b = blod.deploy.read_body(text, "{name:s,expiresAt:n?}")?
-    let name = check_title("key", blod.store.text_of(b, "name"))?
+    let b = opencvx.deploy.read_body(text, "{name:s,expiresAt:n?}")?
+    let name = check_title("key", opencvx.store.text_of(b, "name"))?
     let end = end_in(mut c, b)?
     let token = mint(mut c, "preview", name, 0, 0, p.id, w.member, end)?
-    note(mut c, w, p.team, "project:token:create", "{\"projectId\":${p.id},\"name\":${blod.sync.quote(name)}}")?
-    "{\"previewDeployKey\":${blod.sync.quote("preview:${p.team_slug}:${p.slug}|$token")}}"
+    note(mut c, w, p.team, "project:token:create", "{\"projectId\":${p.id},\"name\":${opencvx.sync.quote(name)}}")?
+    "{\"previewDeployKey\":${opencvx.sync.quote("preview:${p.team_slug}:${p.slug}|$token")}}"
 }
 
 /// Takes back tokens or keys. `given` is a number, a name or the secret itself, and `whose` a condition on `access`
 /// with the parameter 2.
-priv fn revoke(mut c: blod.store.Db, w: Who, whose: str, of: u64, text: str, team: u64, action: str) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
-    let given = blod.store.text_of(blod.deploy.read_body(text, "{id:s}")?, "id")
+priv fn revoke(mut c: opencvx.store.Db, w: Who, whose: str, of: u64, text: str, team: u64, action: str) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    let given = opencvx.store.text_of(opencvx.deploy.read_body(text, "{id:s}")?, "id")
     let from = match (try given.find("|")).ok() { .Some(bar) => bar + 1, .None => 0 }
     let token: str = given[from..].clone()
     // The secret of a deployment's key begins with its number.
     let dot = (try token.find(".")).ok() ?? token.len()
     let id = id_in(token[0..dot].clone())
-    let gone = blod.store.execute(mut c, "DELETE FROM access WHERE $whose AND (id = $$2::bigint OR hash = $$3 OR name = $$4) RETURNING name", [blod.store.int(of), blod.store.int(id), blod.store.bytea(hash_of(token)), pg.Param.text(given)])?
+    let gone = opencvx.store.execute(mut c, "DELETE FROM access WHERE $whose AND (id = $$2::bigint OR hash = $$3 OR name = $$4) RETURNING name", [opencvx.store.int(of), opencvx.store.int(id), opencvx.store.bytea(hash_of(token)), pg.Param.text(given)])?
     if gone.rows.len() == 0 { fail refuse(404, "AccessTokenNotFound", "There is no such token") }
-    if team > 0 { note(mut c, w, team, action, "{\"name\":${blod.sync.quote(blod.store.cell(gone, 0, 0))}}")? }
+    if team > 0 { note(mut c, w, team, action, "{\"name\":${opencvx.sync.quote(opencvx.store.cell(gone, 0, 0))}}")? }
 }
 
 /// Writes down what the caller did, where no other statement can.
-priv fn note(mut c: blod.store.Db, w: Who, team: u64, action: str, details: str) needs { blod.store.Io } fails { blod.StoreError } {
-    let _ = blod.store.execute(mut c, "INSERT INTO team_log (team, at, member, access, action, details) VALUES ($$1, $NOW, nullif($$2::bigint, 0), $$3, $$4, $$5)", [blod.store.int(team), blod.store.int(w.member), blod.store.int(w.access), pg.Param.text(action), pg.Param.text(details)])?
+priv fn note(mut c: opencvx.store.Db, w: Who, team: u64, action: str, details: str) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let _ = opencvx.store.execute(mut c, "INSERT INTO team_log (team, at, member, access, action, details) VALUES ($$1, $NOW, nullif($$2::bigint, 0), $$3, $$4, $$5)", [opencvx.store.int(team), opencvx.store.int(w.member), opencvx.store.int(w.access), pg.Param.text(action), pg.Param.text(details)])?
 }

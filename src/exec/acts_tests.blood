@@ -1,4 +1,4 @@
-namespace blod.exec
+namespace opencvx.exec
 
 priv fn hold(a: std.sync.Mutex<Acts>, id: u64, n: u64) { a.with({ mut all => { let _ = all.seats.modify(id, { mut s => s.held = n }) } }) }
 
@@ -21,7 +21,7 @@ test "a deployment cannot take all the memory for actions, and who holds the mos
 
 test "who finds no place waits, but not for ever" {
     let a = std.sync.Mutex.new<Acts>(Acts.new())
-    let one = Parked { until: 10, call: blod.Call { dep: 1, component: "", path: "a", kind: .Action, args: .Null, caller: .Anonymous, request_id: "", allow_internal: false, journal: .None }, then: .Act { act: 0, call: 0 }, depth: 0, more: "", body: [] }
+    let one = Parked { until: 10, call: opencvx.Call { dep: 1, component: "", path: "a", kind: .Action, args: .Null, caller: .Anonymous, request_id: "", allow_internal: false, journal: .None }, then: .Act { act: 0, call: 0 }, depth: 0, more: "", body: [] }
     assert park(a, one.clone(), 10) is .Some(_)
     assert park(a, one, 9) is .None
     assert give_up_waiting(a, 9).len() == 0

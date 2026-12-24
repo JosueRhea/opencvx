@@ -1,15 +1,15 @@
 /// Runs functions: finds them, gives them a transaction, answers their calls, commits, retries.
-namespace blod.exec
+namespace opencvx.exec
 
 /// What one worker thread keeps between requests. All of it is a cache.
 pub struct Caches {
     pub pool: Pool
-    /// What has run, for the logs and the metrics. `blod.ops.take` collects it after each job.
-    pub notes: Vec<blod.ops.Note> = []
+    /// What has run, for the logs and the metrics. `opencvx.ops.take` collects it after each job.
+    pub notes: Vec<opencvx.ops.Note> = []
     /// Who has sent the request that is being answered, for the audit log.
-    pub by: blod.ops.Author = .System
+    pub by: opencvx.ops.Author = .System
     /// What this job has used that is in no note, and its deployment.
-    pub used: Option<(u64, blod.ops.Used)> = .None
+    pub used: Option<(u64, opencvx.ops.Used)> = .None
 }
 
 pub fn Caches.new() -> Caches { Caches { pool: Pool.new() } }
@@ -27,15 +27,15 @@ const MAX_RESULT: u64 = 16_777_216
 struct Fault {
     text: str
     frames: str = ""
-    data: Option<blod.Val> = .None
+    data: Option<opencvx.Val> = .None
     /// The function had begun. Otherwise it was refused.
     ran: bool = false
 }
 
 struct Ran {
-    result: Result<blod.Val, Fault>
+    result: Result<opencvx.Val, Fault>
     logs: Vec<str> = []
-    /// The same lines as `blod.ops` keeps them: JSON objects.
+    /// The same lines as `opencvx.ops` keeps them: JSON objects.
     lines: Vec<str> = []
     saw_identity: bool = false
     saw_time: bool = false
@@ -55,36 +55,36 @@ struct Target {
     /// When this code was pushed, in milliseconds. Importing it always sees this time.
     pushed: f64
     /// The function's metadata, with its validators.
-    about: blod.Val
+    about: opencvx.Val
     /// For a module that lets its next call go on in the same context: a name that is another one as soon as
     /// loading it could give anything else, or belongs to somebody else. Otherwise empty.
     shared: str = ""
 }
 
 priv fn refused(text: str) -> Fault { Fault { text: text.clone() } }
-priv fn refused_by(e: blod.UdfError) -> Fault { Fault { text: e.message.clone(), data: e.data.clone() } }
+priv fn refused_by(e: opencvx.UdfError) -> Fault { Fault { text: e.message.clone(), data: e.data.clone() } }
 
 /// What the function that called sees.
-fn Fault.inner(f: Fault, always: bool) -> blod.UdfError {
-    blod.UdfError { message: if f.ran || always { "${f.text}\n${f.frames}" } else { f.text.clone() }, data: f.data.clone() }
+fn Fault.inner(f: Fault, always: bool) -> opencvx.UdfError {
+    opencvx.UdfError { message: if f.ran || always { "${f.text}\n${f.frames}" } else { f.text.clone() }, data: f.data.clone() }
 }
 
 /// What a client sees.
-fn Fault.outer(f: Fault, request_id: str) -> blod.UdfError {
-    blod.UdfError { message: "[Request ID: $request_id] Server Error\n${f.text}\n${f.frames}", data: f.data.clone() }
+fn Fault.outer(f: Fault, request_id: str) -> opencvx.UdfError {
+    opencvx.UdfError { message: "[Request ID: $request_id] Server Error\n${f.text}\n${f.frames}", data: f.data.clone() }
 }
 
 /// A copy of the current metadata of a deployment, for whoever changes it or is seldom called. That of a large app
-/// takes a tenth of a second: what runs often borrows it from `blod.store.meta_now`.
-pub fn current_meta(mut c: blod.store.Db, dep: u64) -> blod.store.Meta needs { Env } fails { blod.StoreError } {
-    let (_, m) = blod.store.meta_now(mut c, dep)?
+/// takes a tenth of a second: what runs often borrows it from `opencvx.store.meta_now`.
+pub fn current_meta(mut c: opencvx.store.Db, dep: u64) -> opencvx.store.Meta needs { Env } fails { opencvx.StoreError } {
+    let (_, m) = opencvx.store.meta_now(mut c, dep)?
     defer std.sync.Shared.release(move m)
     m.with({ meta => meta.clone() })
 }
 
 /// The auth providers of a deployment.
-pub fn auth_providers(mut c: blod.store.Db, dep: u64) -> blod.Val needs { Env } fails { blod.StoreError } {
-    let (_, m) = blod.store.meta_now(mut c, dep)?
+pub fn auth_providers(mut c: opencvx.store.Db, dep: u64) -> opencvx.Val needs { Env } fails { opencvx.StoreError } {
+    let (_, m) = opencvx.store.meta_now(mut c, dep)?
     defer std.sync.Shared.release(move m)
     m.with({ meta => match meta.raw.field("auth") { .Some(a) => a.to_owned(), .None => .List([]) } })
 }
@@ -98,12 +98,12 @@ pub fn split_path(path: str) -> (str, str) {
     (module, name)
 }
 
-priv fn kind_word(k: blod.UdfKind) -> str {
+priv fn kind_word(k: opencvx.UdfKind) -> str {
     match k { .Query => "Query", .Mutation => "Mutation", .Action => "Action", .HttpAction => "HttpAction" }
 }
 
 /// Finds the function `call` names, or says why it cannot be called.
-priv fn resolve(m: blod.store.Meta, call: blod.Call) -> Target fails { Fault } {
+priv fn resolve(m: opencvx.store.Meta, call: opencvx.Call) -> Target fails { Fault } {
     if standstill(m) is .Some(why) { fail refused(why) }
     let (path, name) = split_path(call.path)
     let stem: str = path[0..path.len() - 3].clone()
@@ -111,30 +111,30 @@ priv fn resolve(m: blod.store.Meta, call: blod.Call) -> Target fails { Fault } {
     let inside = if call.component == "" { "" } else { " in '${call.component}'" }
     let missing = "Could not find public function for '$shown'$inside."
     let .Some(component) = m.raw_component(call.component) else { fail refused(if call.component == "" { missing } else { "Component path '${call.component}' not found" }) }
-    let about: blod.Val = .Null
+    let about: opencvx.Val = .Null
     if call.kind is .HttpAction { if component.field("httpRoutes") is .None { fail refused(missing) } } else {
         let .Some(fs) = component.field("functions") else { fail refused(missing) }
         let .Some(f) = fs.member("$path:$name") else { fail refused(missing) }
-        if !call.allow_internal && !blod.store.flag_of(f, "public") { fail refused(missing) }
-        let kind = blod.store.text_of(f, "kind")
+        if !call.allow_internal && !opencvx.store.flag_of(f, "public") { fail refused(missing) }
+        let kind = opencvx.store.text_of(f, "kind")
         if kind != kind_word(call.kind) { fail refused("Trying to execute $path:$name as ${kind_word(call.kind)}, but it is defined as $kind.") }
         about = f.to_owned()
     }
-    let pushed = blod.store.num_of(component, "pushed")
+    let pushed = opencvx.store.num_of(component, "pushed")
     if pushed == 0 { pushed = m.ts / 1_000_000 }
-    let bundle = blod.store.text_of(component, "bundle")
+    let bundle = opencvx.store.text_of(component, "bundle")
     let env = environment(m, call.component)
-    let shared = if blod.store.flag_of(about, "reuse") && (call.kind is .Query || call.kind is .Mutation) { "${m.dep}/$bundle\n$pushed\n${call.component}\n$path\n$env" } else { "" }
+    let shared = if opencvx.store.flag_of(about, "reuse") && (call.kind is .Query || call.kind is .Mutation) { "${m.dep}/$bundle\n$pushed\n${call.component}\n$path\n$env" } else { "" }
     Target { path, name, bundle, env, pushed: pushed.to_f64(), about, shared }
 }
 
 /// Puts a component's modules into V8's shared cache, and gives the name they have there.
-priv fn load_bundle(mut c: blod.store.Db, dep: u64, bundle: str) -> str needs { Env } fails { blod.StoreError } {
+priv fn load_bundle(mut c: opencvx.store.Db, dep: u64, bundle: str) -> str needs { Env } fails { opencvx.StoreError } {
     let id = "$dep/$bundle"
     if Jsx.bundle_has(id) != 0 { return id }
     let hash = pg.decode_bytea_hex(bundle) ?? []
-    let .Some(pack) = blod.store.get_bundle(mut c, dep, hash)? else { fail blod.StoreError { why: "bundle $bundle is missing", unknown: false } }
-    if Jsx.bundle_put(id, pack) != 0 { fail blod.StoreError { why: "bundle $bundle is corrupt", unknown: false } }
+    let .Some(pack) = opencvx.store.get_bundle(mut c, dep, hash)? else { fail opencvx.StoreError { why: "bundle $bundle is missing", unknown: false } }
+    if Jsx.bundle_put(id, pack) != 0 { fail opencvx.StoreError { why: "bundle $bundle is corrupt", unknown: false } }
     id
 }
 
@@ -156,7 +156,7 @@ priv fn init_text(kind: str, args: str, t: Target, request_id: str, more: str) -
     push_field(mut out, "requestId", request_id)
     push_field(mut out, "bundle", t.bundle)
     out.push_str(",\"pushed\":")
-    blod.push_num(mut out, t.pushed)
+    opencvx.push_num(mut out, t.pushed)
     out.push_str(more)
     out.push_str(",\"env\":")
     out.push_str(t.env)
@@ -165,23 +165,23 @@ priv fn init_text(kind: str, args: str, t: Target, request_id: str, more: str) -
 }
 
 /// Reads a run's end out of its `done` message.
-priv fn finish(done: blod.Val) -> Result<str, Fault> {
+priv fn finish(done: opencvx.Val) -> Result<str, Fault> {
     if done.field("ok") is .Some(v) && v is .Str(s) { return .Ok(s.clone()) }
     let .Some(e) = done.field("err") else { return .Err(Fault { text: "Uncaught Error", ran: true }) }
-    let encoded = blod.store.text_of(e, "data")
+    let encoded = opencvx.store.text_of(e, "data")
     .Err(Fault {
-        text: blod.store.text_of(e, "text"), frames: blod.store.text_of(e, "frames"), ran: true
-        data: if e.field("data") is .None { .None } else { .Some(blod.Val.parse(encoded) ?? .Null) }
+        text: opencvx.store.text_of(e, "text"), frames: opencvx.store.text_of(e, "frames"), ran: true
+        data: if e.field("data") is .None { .None } else { .Some(opencvx.Val.parse(encoded) ?? .Null) }
     })
 }
 
-priv fn parse_result(t: Target, text: str) -> Result<blod.Val, Fault> {
+priv fn parse_result(t: Target, text: str) -> Result<opencvx.Val, Fault> {
     // An isolate has written JSON. A process may have said anything.
-    if blod.store.flag_of(t.about, "node") {
-        let why: Option<str> = try { let _ = blod.http.parse_json(std.bytes.of_str(text))?; .None } catch { blod.BadValue { why } => .Some(why) }
+    if opencvx.store.flag_of(t.about, "node") {
+        let why: Option<str> = try { let _ = opencvx.http.parse_json(std.bytes.of_str(text))?; .None } catch { opencvx.BadValue { why } => .Some(why) }
         if why is .Some(why) { return .Err(refused("Function ${t.path}:${t.name} failed. Could not parse return value as json: $why")) }
     }
-    try { .Ok(value_of(raw_of(text)?)?) } catch { blod.BadValue { why } => .Err(refused("Function ${t.path}:${t.name} return value invalid: $why")) }
+    try { .Ok(value_of(raw_of(text)?)?) } catch { opencvx.BadValue { why } => .Err(refused("Function ${t.path}:${t.name} return value invalid: $why")) }
 }
 
 /// Turns what a function returned into its result.
@@ -190,7 +190,7 @@ fn Ran.take(mut r: Ran, t: Target, result: Result<str, Fault>) {
         .Err(e) => r.result = .Err(e.clone())
         .Ok(text) => {
             if text.contains(COMMIT_TS) { r.text = text.clone() }
-            r.result = parse_result(t, text.replace(COMMIT_TS, blod.Val.Int(0).json()))
+            r.result = parse_result(t, text.replace(COMMIT_TS, opencvx.Val.Int(0).json()))
             let size = match r.result { .Ok(v) => v.size(), .Err(_) => 0 }
             if size > MAX_RESULT { r.result = .Err(refused("Function ${t.path}:${t.name} return value is too large (actual: ${mib(size)} MiB, limit: 16 MiB)")) }
         }
@@ -211,35 +211,35 @@ priv fn death(st: i32, h: i64, limit_s: u64) -> Fault needs { Jsx } {
         OOM => "JavaScript execution ran out of memory (maximum memory usage: 64 MB)"
         OK => "Returned promise will never resolve"
         REFUSED => {
-            let e = blod.Val.parse(take_out(h)) ?? .Null
-            return Fault { text: blod.store.text_of(e, "text"), frames: blod.store.text_of(e, "frames"), ran: true }
+            let e = opencvx.Val.parse(take_out(h)) ?? .Null
+            return Fault { text: opencvx.store.text_of(e, "text"), frames: opencvx.store.text_of(e, "frames"), ran: true }
         }
         _ => take_out(h)
     }
     Fault { text, ran: true }
 }
 
-priv fn messages(h: i64) -> Vec<blod.Val> needs { Jsx } {
-    match blod.Val.parse(take_out(h)) ?? .Null { .List(xs) => xs, _ => [] }
+priv fn messages(h: i64) -> Vec<opencvx.Val> needs { Jsx } {
+    match opencvx.Val.parse(take_out(h)) ?? .Null { .List(xs) => xs, _ => [] }
 }
 
 /// The last word of a run, if it has ended: a rejection that nobody handled overrules a result.
-priv fn ending(ms: [blod.Val]) -> Option<Result<str, Fault>> {
+priv fn ending(ms: [opencvx.Val]) -> Option<Result<str, Fault>> {
     let out: Option<Result<str, Fault>> = .None
-    for m in ms { if blod.store.text_of(m, "t") == "done" { out = .Some(finish(m)) } }
+    for m in ms { if opencvx.store.text_of(m, "t") == "done" { out = .Some(finish(m)) } }
     out
 }
 
-priv fn log_line(m: blod.Val) -> str { "[${blod.store.text_of(m, "level")}] ${blod.store.text_of(m, "text")}" }
+priv fn log_line(m: opencvx.Val) -> str { "[${opencvx.store.text_of(m, "level")}] ${opencvx.store.text_of(m, "text")}" }
 
 /// The same line with its parts apart.
-priv fn structured(m: blod.Val) -> str needs { std.sys.Clock } {
+priv fn structured(m: opencvx.Val) -> str needs { std.sys.Clock } {
     let parts: str = match m.field("parts") { .Some(p) => p.json(), .None => "[]" }
-    blod.ops.line(blod.store.text_of(m, "level"), parts, m.field("cut") is .Some(_), wall_ms())
+    opencvx.ops.line(opencvx.store.text_of(m, "level"), parts, m.field("cut") is .Some(_), wall_ms())
 }
 
 /// The answer to a call, as JavaScript reads it.
-priv fn reply_text(r: Result<str, blod.UdfError>) -> str {
+priv fn reply_text(r: Result<str, opencvx.UdfError>) -> str {
     match r {
         .Ok(json) => "+$json"
         .Err(e) => {
@@ -258,7 +258,7 @@ priv fn reply_text(r: Result<str, blod.UdfError>) -> str {
 
 /// A query or mutation that is running, with the transaction it works in.
 priv struct Frame {
-    call: blod.Call
+    call: opencvx.Call
     now: f64
     seed: str
     depth: u64
@@ -267,25 +267,25 @@ priv struct Frame {
 }
 
 /// Runs a query or mutation inside `tx`. Functions it calls share `tx`.
-priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut tx: blod.data.Tx, f: Frame) -> Ran needs { Env } fails { blod.StoreError } {
+priv fn in_tx(mut pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db, mut tx: opencvx.data.Tx, f: Frame) -> Ran needs { Env } fails { opencvx.StoreError } {
     if f.call.path.starts_with("_system/") {
         return match system(mut tx, meta, mut c, f.call)? {
-            .Ok(json) => Ran { result: .Ok(blod.Val.parse(json) ?? .Null) }
+            .Ok(json) => Ran { result: .Ok(opencvx.Val.parse(json) ?? .Null) }
             .Err(e) => Ran { result: .Err(refused_by(e)) }
         }
     }
     let t: Target = if f.loose is .Some(t) { t.clone() } else { try { resolve(meta, f.call)? } catch { e => return Ran { result: .Err(e) } } }
     if f.call.args is .Str(text) {
-        let why = if text.starts_with("[") { try { let _ = blod.http.read_args(text)?; "" } catch { blod.BadValue { why } => why } } else { "" }
+        let why = if text.starts_with("[") { try { let _ = opencvx.http.read_args(text)?; "" } catch { opencvx.BadValue { why } => why } } else { "" }
         return Ran { result: .Err(refused(if why == "" { "Invalid arguments provided" } else { "Invalid arguments for ${t.path}${if t.name == "default" { "" } else { ":${t.name}" }}: $why" })) }
     }
     let bundle = if f.loose is .Some(_) { t.bundle.clone() } else { load_bundle(mut c, f.call.dep, t.bundle)? }
     try { check_args(tx, meta, t.about, f.call.args)? } catch { e => return Ran { result: .Err(refused_by(e)) } }
     let more = std.bytes.Bytes.new()
     more.push_str(",\"now\":")
-    blod.push_num(mut more, f.now)
+    opencvx.push_num(mut more, f.now)
     push_field(mut more, "seed", f.seed)
-    push_field(mut more, "snapshot", blod.version_text(tx.txn.begin))
+    push_field(mut more, "snapshot", opencvx.version_text(tx.txn.begin))
     more.push_str(",\"tables\":${table_numbers(tx, meta)},\"admin\":${f.call.caller is .Admin(_)}")
     let made = tables_made(tx)
     let h = pool_take(mut pool, t.shared)
@@ -309,7 +309,7 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
         let ms = messages(h)
         result = ending(ms)
         for m in ms {
-            let what = blod.store.text_of(m, "t")
+            let what = opencvx.store.text_of(m, "t")
             if m.field("time") is .Some(v) && v is .Bool(true) { ran.saw_time = true }
             if what == "identity" { ran.saw_identity = true }
             // The books are only needed once somebody asks for them or adds to them.
@@ -325,17 +325,17 @@ priv fn in_tx(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut t
             }
             // What a function started and did not wait for does not happen.
             if result is .Some(_) || st != OK { continue }
-            let id = blod.store.num_of(m, "id")
-            let args = blod.store.text_of(m, "args")
+            let id = opencvx.store.num_of(m, "id")
+            let args = opencvx.store.text_of(m, "args")
             match what {
                 "stream" => if open_stream(mut tx, meta, id, args) is .Some(e) { st = Jsx.event(h, REPLY, id.to_i64(), reply_text(.Err(e)), []) }
                 "cleanup" => close_stream(mut tx, id)
                 "sys" => {
-                    let r: Result<str, blod.UdfError> = try { .Ok(tx_call(mut pool, meta, mut c, mut tx, f, mut ran, blod.store.text_of(m, "op"), args, id)?) } catch {
-                        blod.UdfError { message, data } => .Err(blod.UdfError { message, data })
-                        blod.StoreError { why, unknown } => {
+                    let r: Result<str, opencvx.UdfError> = try { .Ok(tx_call(mut pool, meta, mut c, mut tx, f, mut ran, opencvx.store.text_of(m, "op"), args, id)?) } catch {
+                        opencvx.UdfError { message, data } => .Err(opencvx.UdfError { message, data })
+                        opencvx.StoreError { why, unknown } => {
                             pool_give(mut pool, h, true)
-                            fail blod.StoreError { why, unknown }
+                            fail opencvx.StoreError { why, unknown }
                         }
                     }
                     if tables_made(tx) != made {
@@ -366,21 +366,21 @@ priv fn push_log(mut logs: Vec<str>, line: str, most: u64) {
 priv fn overflow(most: u64) -> str { "Log overflow (maximum $most). Remaining log lines omitted." }
 
 /// A line of the server itself.
-priv fn own_line(level: str, text: str) -> str needs { std.sys.Clock } { blod.ops.line(level, "[${blod.sync.quote(text)}]", false, wall_ms()) }
+priv fn own_line(level: str, text: str) -> str needs { std.sys.Clock } { opencvx.ops.line(level, "[${opencvx.sync.quote(text)}]", false, wall_ms()) }
 
 /// Answers a system call of a query or mutation.
-priv fn tx_call(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut tx: blod.data.Tx, f: Frame, mut ran: Ran, op: str, args: str, id: u64) -> str needs { Env } fails { blod.StoreError, blod.UdfError } {
+priv fn tx_call(mut pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db, mut tx: opencvx.data.Tx, f: Frame, mut ran: Ran, op: str, args: str, id: u64) -> str needs { Env } fails { opencvx.StoreError, opencvx.UdfError } {
     match op {
         "1.0/runUdf" => nested(mut pool, meta, mut c, mut tx, f, mut ran, args, id)?
         "1.0/getUserIdentity" => {
             ran.saw_identity = true
             identity_json(f.call.caller)
         }
-        "1.0/signJwt" | "1.0/getDeploymentJwks" => blod.auth.syscall(mut c, meta, f.call, op, args)? ?? ""
+        "1.0/signJwt" | "1.0/getDeploymentJwks" => opencvx.auth.syscall(mut c, meta, f.call, op, args)? ?? ""
         // Such an entry goes to log streams that have asked for the topic `custom_audit`, and nobody can: the
         // reference refuses that to everyone who hosts it. So it is checked and goes nowhere.
         "1.0/auditLog" => {
-            let a = try { raw_of(args)? } catch { blod.BadValue { why } => fail refusal(why) }
+            let a = try { raw_of(args)? } catch { opencvx.BadValue { why } => fail refusal(why) }
             if a.field("body") is .None { fail refusal("Invalid arguments for `auditLog`: missing field `body`") }
             "null"
         }
@@ -396,10 +396,10 @@ priv fn tx_call(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut
 
 /// `ctx.runQuery` and `ctx.runMutation` in a query or mutation. What a mutation that fails has
 /// written is undone, and the caller goes on.
-priv fn nested(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut tx: blod.data.Tx, f: Frame, mut ran: Ran, args: str, id: u64) -> str needs { Env } fails { blod.StoreError, blod.UdfError } {
+priv fn nested(mut pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db, mut tx: opencvx.data.Tx, f: Frame, mut ran: Ran, args: str, id: u64) -> str needs { Env } fails { opencvx.StoreError, opencvx.UdfError } {
     let a = read_call(args, "runUdf")?
-    let word = blod.store.text_of(a, "udfType")
-    let kind: blod.UdfKind = match word {
+    let word = opencvx.store.text_of(a, "udfType")
+    let kind: opencvx.UdfKind = match word {
         "query" | "snapshotQuery" => .Query
         "mutation" => .Mutation
         "action" => fail refusal("Invalid argument `udfType` for `runUdf`: Only queries and mutations can be called as nested UDFs, got Action")
@@ -425,15 +425,15 @@ priv fn nested(mut pool: Pool, meta: blod.store.Meta, mut c: blod.store.Db, mut 
     }
     for line in r.logs { push_log(mut ran.logs, line, MAX_LOG_LINES) }
     let (module, name) = split_path(inner.call.path)
-    for line in r.lines { if ran.lines.len() < MAX_LOG_LINES { ran.lines.push(blod.ops.line_of(line, inner.call.component, "$module:$name")) } }
+    for line in r.lines { if ran.lines.len() < MAX_LOG_LINES { ran.lines.push(opencvx.ops.line_of(line, inner.call.component, "$module:$name")) } }
     ran.saw_identity = ran.saw_identity || r.saw_identity
     ran.saw_time = ran.saw_time || r.saw_time
     match r.result { .Ok(v) => v.json(), .Err(e) => fail e.inner(false) }
 }
 
 /// Reads the arguments of a system call that calls a function. `what` is its name in messages.
-priv fn read_call(args: str, what: str) -> blod.Val fails { blod.UdfError } {
-    let a = try { raw_of(args)? } catch { blod.BadValue { why } => fail refusal("Invalid arguments for `$what`: $why") }
+priv fn read_call(args: str, what: str) -> opencvx.Val fails { opencvx.UdfError } {
+    let a = try { raw_of(args)? } catch { opencvx.BadValue { why } => fail refusal("Invalid arguments for `$what`: $why") }
     if what == "runUdf" && a.field("udfType") is .None { fail refusal("Invalid arguments for `$what`: missing field `udfType`") }
     if a.field("args") is .None { fail refusal("Invalid arguments for `$what`: missing field `args`") }
     check_address(a, what)?
@@ -441,9 +441,9 @@ priv fn read_call(args: str, what: str) -> blod.Val fails { blod.UdfError } {
 }
 
 /// The call that `ctx.runQuery`, `ctx.runMutation` or `ctx.runAction` describes.
-priv fn inner_call(meta: blod.store.Meta, outer: blod.Call, kind: blod.UdfKind, a: blod.Val, what: str) -> blod.Call fails { blod.UdfError } {
+priv fn inner_call(meta: opencvx.store.Meta, outer: opencvx.Call, kind: opencvx.UdfKind, a: opencvx.Val, what: str) -> opencvx.Call fails { opencvx.UdfError } {
     let (component, path) = target_of(meta, outer, a, what)?
-    let args: blod.Val = match a.field("args") {
+    let args: opencvx.Val = match a.field("args") {
         .Some(v) => match v {
             .Obj(_) => .List([v.to_owned()])
             .List(_) if what != "runUdf" => v.to_owned()
@@ -451,12 +451,12 @@ priv fn inner_call(meta: blod.store.Meta, outer: blod.Call, kind: blod.UdfKind, 
         }
         .None => .List([])
     }
-    let args = try { value_of(args)? } catch { blod.BadValue { why } => fail refusal("Invalid argument `args` for `$what`: $why") }
-    blod.Call { dep: outer.dep, component, path, kind, args, caller: outer.caller.clone(), request_id: outer.request_id.clone(), allow_internal: true, journal: .None, from: outer.from.clone(), job: part_of(outer.job), via: blod.Via { by: "Action", parent: outer.via.execution.clone() } }
+    let args = try { value_of(args)? } catch { opencvx.BadValue { why } => fail refusal("Invalid argument `args` for `$what`: $why") }
+    opencvx.Call { dep: outer.dep, component, path, kind, args, caller: outer.caller.clone(), request_id: outer.request_id.clone(), allow_internal: true, journal: .None, from: outer.from.clone(), job: part_of(outer.job), via: opencvx.Via { by: "Action", parent: outer.via.execution.clone() } }
 }
 
 /// What `ctx.auth.getUserIdentity()` sees.
-priv fn identity_json(caller: blod.Caller) -> str {
+priv fn identity_json(caller: opencvx.Caller) -> str {
     match caller {
         .Anonymous => "null"
         .User(claims) => claims.clone()
@@ -465,9 +465,9 @@ priv fn identity_json(caller: blod.Caller) -> str {
     }
 }
 
-priv fn quoted_or_null(text: Option<str>) -> str { match text { .Some(s) => blod.sync.quote(s), .None => "null" } }
+priv fn quoted_or_null(text: Option<str>) -> str { match text { .Some(s) => opencvx.sync.quote(s), .None => "null" } }
 
-priv fn request_json(call: blod.Call) -> str {
+priv fn request_json(call: opencvx.Call) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"ip\":${quoted_or_null(call.from.ip)},\"userAgent\":${quoted_or_null(call.from.user_agent)}")
     push_field(mut out, "requestId", call.request_id)
@@ -486,7 +486,7 @@ const COMMIT_TS: str = "{\"$$commitTs\":null}"
 struct Settled {
     ran: Ran
     ts: u64
-    reads: Vec<blod.KeyRange> = []
+    reads: Vec<opencvx.KeyRange> = []
     journal: Option<str> = .None
     /// Others were always faster.
     conflicts: bool = false
@@ -494,34 +494,34 @@ struct Settled {
     gone: bool = false
 }
 
-fn Settled.outcome(s: Settled, call: blod.Call) -> blod.Outcome {
-    let result: Result<blod.Val, blod.UdfError> = match s.ran.result { .Ok(v) => .Ok(v.clone()), .Err(e) => .Err(e.outer(call.request_id)) }
-    let o = blod.Outcome { result, logs: s.ran.logs.clone(), ts: s.ts, reads: s.reads.clone(), journal: s.journal.clone() }
+fn Settled.outcome(s: Settled, call: opencvx.Call) -> opencvx.Outcome {
+    let result: Result<opencvx.Val, opencvx.UdfError> = match s.ran.result { .Ok(v) => .Ok(v.clone()), .Err(e) => .Err(e.outer(call.request_id)) }
+    let o = opencvx.Outcome { result, logs: s.ran.logs.clone(), ts: s.ts, reads: s.reads.clone(), journal: s.journal.clone() }
     tell(mut o, s.ran)
     o
 }
 
 /// Random bytes in hex: the seed of one attempt, or a request ID.
-priv fn random_hex(bytes: u64) -> str needs { std.sys.Random } fails { blod.StoreError } {
-    std.enc.hex_str(std.sys.Random.bytes(bytes) ?? fail blod.StoreError { why: "no entropy", unknown: false })
+priv fn random_hex(bytes: u64) -> str needs { std.sys.Random } fails { opencvx.StoreError } {
+    std.enc.hex_str(std.sys.Random.bytes(bytes) ?? fail opencvx.StoreError { why: "no entropy", unknown: false })
 }
 
 /// Runs `call` to its end. Queries run at `at`, or now. Mutations are retried until they commit.
 /// A call that came without a request ID gets one, so that every error can be found in the logs.
-priv fn with_request_id(asked: blod.Call) -> blod.Call needs { std.sys.Random } fails { blod.StoreError } {
+priv fn with_request_id(asked: opencvx.Call) -> opencvx.Call needs { std.sys.Random } fails { opencvx.StoreError } {
     let call = asked.clone()
     if call.request_id.len() == 0 { call.request_id = random_hex(8)? }
     call
 }
 
-pub fn run(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, at: Option<u64>) -> blod.Outcome needs { Env } fails { blod.StoreError } {
+pub fn run(mut k: Caches, mut c: opencvx.store.Db, asked: opencvx.Call, at: Option<u64>) -> opencvx.Outcome needs { Env } fails { opencvx.StoreError } {
     let call = with_request_id(asked)?
-    let s = if call.kind is .Action { Settled { ran: action(mut k, mut c, call, 0)?, ts: blod.store.latest(mut c, call.dep)?.0 } } else { settle(mut k, mut c, call, at, .None)? }
+    let s = if call.kind is .Action { Settled { ran: action(mut k, mut c, call, 0)?, ts: opencvx.store.latest(mut c, call.dep)?.0 } } else { settle(mut k, mut c, call, at, .None)? }
     s.outcome(call)
 }
 
 /// Runs a query at `at` for a caller that knows when the metadata changed last, as of `at` or later.
-pub fn run_at(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, at: u64, meta_ts: u64) -> blod.Outcome needs { Env } fails { blod.StoreError } {
+pub fn run_at(mut k: Caches, mut c: opencvx.store.Db, asked: opencvx.Call, at: u64, meta_ts: u64) -> opencvx.Outcome needs { Env } fails { opencvx.StoreError } {
     let call = with_request_id(asked)?
     settle(mut k, mut c, call, .Some(at), .Some(meta_ts))?.outcome(call)
 }
@@ -529,7 +529,7 @@ pub fn run_at(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, at: u64, me
 /// Versions are kept for longer than this, so what was read within it was all there.
 const SURE_NS: u64 = 100_000_000_000
 
-priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<u64>, known: Option<u64>) -> Settled needs { Env } fails { blod.StoreError } {
+priv fn settle(mut k: Caches, mut c: opencvx.store.Db, call: opencvx.Call, at: Option<u64>, known: Option<u64>) -> Settled needs { Env } fails { opencvx.StoreError } {
     let tries = 0u64
     let waits = 0u64
     let paced = call.kind is .Mutation && !call.path.starts_with("_system/")
@@ -539,25 +539,25 @@ priv fn settle(mut k: Caches, mut c: blod.store.Db, call: blod.Call, at: Option<
         let (begin, meta_ts) = match (at, known) {
             (.Some(ts), .Some(changed)) => (ts, changed)
             _ => {
-                let (last, changed) = blod.store.latest(mut c, call.dep)?
+                let (last, changed) = opencvx.store.latest(mut c, call.dep)?
                 (at ?? last, changed)
             }
         }
-        let m = blod.store.meta_at(mut c, call.dep, begin, meta_ts)?
-        let r: Result<Option<Settled>, blod.StoreError> = m.with({ meta => try attempt(mut k, mut c, meta, call, at, source, begin, chosen, mut tries, mut waits) })
+        let m = opencvx.store.meta_at(mut c, call.dep, begin, meta_ts)?
+        let r: Result<Option<Settled>, opencvx.StoreError> = m.with({ meta => try attempt(mut k, mut c, meta, call, at, source, begin, chosen, mut tries, mut waits) })
         std.sync.Shared.release(move m)
         match move r { .Ok(.Some(s)) => return s, .Ok(.None) => {}, .Err(e) => fail e }
     }
 }
 
 /// Runs `call` once. Nothing comes back if it has to run again.
-priv fn attempt(mut k: Caches, mut c: blod.store.Db, meta: blod.store.Meta, call: blod.Call, at: Option<u64>, source: str, begin: u64, chosen: u64, mut tries: u64, mut waits: u64) -> Option<Settled> needs { Env } fails { blod.StoreError } {
+priv fn attempt(mut k: Caches, mut c: opencvx.store.Db, meta: opencvx.store.Meta, call: opencvx.Call, at: Option<u64>, source: str, begin: u64, chosen: u64, mut tries: u64, mut waits: u64) -> Option<Settled> needs { Env } fails { opencvx.StoreError } {
     let wall = std.time.wall_ns()
     let now = wall_ms()
     // Only mutations of apps have a source, and only they are held back.
     if source != "" {
-        try { blod.store.check_pace(mut c, call.dep, 1)? } catch { e => {
-            if waits >= PACE_RETRIES || e.why != blod.store.TOO_MANY_WRITES { fail e }
+        try { opencvx.store.check_pace(mut c, call.dep, 1)? } catch { e => {
+            if waits >= PACE_RETRIES || e.why != opencvx.store.TOO_MANY_WRITES { fail e }
             waits += 1
             std.sys.Clock.sleep(std.time.millis(100))
             return .None
@@ -578,21 +578,21 @@ priv fn attempt(mut k: Caches, mut c: blod.store.Db, meta: blod.store.Meta, call
     if call.kind is .Query || ran.result is .Err(_) || tx.txn.writes.len() == 0 {
         // This node may have stood still while others deleted what it read. A commit looks for itself.
         let slow = std.sys.Clock.now() - chosen > SURE_NS || at is .Some(_) && begin.saturating_add(SURE_NS) < std.time.wall_ns().to_u64()
-        if slow && begin < blod.store.floor(mut c, call.dep)? {
-            if at is .Some(_) { fail blod.StoreError { why: "the snapshot is no longer there", unknown: false } }
+        if slow && begin < opencvx.store.floor(mut c, call.dep)? {
+            if at is .Some(_) { fail opencvx.StoreError { why: "the snapshot is no longer there", unknown: false } }
             return .None
         }
         tell_of(mut k.notes, note)
         return .Some(Settled { ran, ts: begin, reads: tx.txn.reads.clone(), journal: journal_of(tx) })
     }
-    let met = blod.Conflict { table: "" }
-    let committed: Option<u64> = try { .Some(blod.store.commit(mut c, tx.txn, entries, blod.store.new_token()?)?) } catch {
-        blod.Conflict { table, id, source: by } => { met = blod.Conflict { table, id, source: by }; .None }
+    let met = opencvx.Conflict { table: "" }
+    let committed: Option<u64> = try { .Some(opencvx.store.commit(mut c, tx.txn, entries, opencvx.store.new_token()?)?) } catch {
+        opencvx.Conflict { table, id, source: by } => { met = opencvx.Conflict { table, id, source: by }; .None }
         _ => ?
     }
     if committed is .Some(ts) {
         tell_of(mut k.notes, note)
-        if ran.text != "" { ran.result = .Ok(blod.Val.parse(ran.text.replace(COMMIT_TS, blod.Val.Int(ts.to_i64()).json())) ?? .Null) }
+        if ran.text != "" { ran.result = .Ok(opencvx.Val.parse(ran.text.replace(COMMIT_TS, opencvx.Val.Int(ts.to_i64()).json())) ?? .Null) }
         return .Some(Settled { ran, ts })
     }
     tell_of(mut k.notes, beaten(note, meta, met, tries + 1 < MAX_ATTEMPTS))
@@ -606,12 +606,12 @@ priv fn attempt(mut k: Caches, mut c: blod.store.Db, meta: blod.store.Meta, call
 }
 
 /// How the mutation of a job ended. Its error is what `_scheduled_functions` shows.
-pub struct JobEnd { pub result: Result<blod.Val, str>, pub logs: Vec<str>, pub conflicts: bool, pub gone: bool }
+pub struct JobEnd { pub result: Result<opencvx.Val, str>, pub logs: Vec<str>, pub conflicts: bool, pub gone: bool }
 
 /// Runs the mutation of a job, which ends the job in the same transaction if it succeeds.
-pub fn run_job(mut k: Caches, mut c: blod.store.Db, call: blod.Call) -> JobEnd needs { Env } fails { blod.StoreError } {
+pub fn run_job(mut k: Caches, mut c: opencvx.store.Db, call: opencvx.Call) -> JobEnd needs { Env } fails { opencvx.StoreError } {
     let s = settle(mut k, mut c, call, .None, .None)?
     JobEnd { result: s.ran.shown(), logs: s.ran.logs.clone(), conflicts: s.conflicts, gone: s.gone }
 }
 
-fn Ran.shown(r: Ran) -> Result<blod.Val, str> { match r.result { .Ok(v) => .Ok(v.clone()), .Err(e) => .Err(if e.ran || e.text.contains("\n") { "${e.text}\n${e.frames}" } else { e.text.clone() }) } }
+fn Ran.shown(r: Ran) -> Result<opencvx.Val, str> { match r.result { .Ok(v) => .Ok(v.clone()), .Err(e) => .Err(if e.ran || e.text.contains("\n") { "${e.text}\n${e.frames}" } else { e.text.clone() }) } }

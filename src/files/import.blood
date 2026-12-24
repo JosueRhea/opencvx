@@ -6,7 +6,7 @@
 /// in its component's metadata under a name that begins with `_importing`, so that commits maintain its
 /// indexes. Each batch of rows is committed together with the place in the file it came from
 /// (`$at`), so whoever continues after a crash neither loses nor repeats a row.
-namespace blod.files
+namespace opencvx.files
 
 const IMPORTS: str = "_snapshot_imports"
 const PARTS: str = "_snapshot_import_parts"
@@ -29,7 +29,7 @@ const MAX_PARTS: u64 = 10_000
 
 // ---- The document -----------------------------------------------------------------------------
 
-priv fn new_import(o: Options, state: blod.Val) -> blod.Val {
+priv fn new_import(o: Options, state: opencvx.Val) -> opencvx.Val {
     let format = fields_of([("format", .Str(o.format.clone()))])
     if o.table != "" { format.set("table", .Some(.Str(o.table.clone()))) }
     fields_of([
@@ -48,14 +48,14 @@ pub struct Options {
     component: str
 }
 
-priv fn options_of(doc: blod.Val) -> Options {
+priv fn options_of(doc: opencvx.Val) -> Options {
     let f = field(doc, "format")
-    Options { format: blod.store.text_of(f, "format"), mode: blod.store.text_of(doc, "mode"), table: blod.store.text_of(f, "table"), component: blod.store.text_of(doc, "component_path") }
+    Options { format: opencvx.store.text_of(f, "format"), mode: opencvx.store.text_of(doc, "mode"), table: opencvx.store.text_of(f, "table"), component: opencvx.store.text_of(doc, "component_path") }
 }
 
-priv fn stage_of(doc: blod.Val) -> str { blod.store.text_of(field(doc, "state"), "state") }
+priv fn stage_of(doc: opencvx.Val) -> str { opencvx.store.text_of(field(doc, "state"), "state") }
 
-priv fn staged(doc: blod.Val, stage: str, more: [(str, blod.Val)]) -> blod.Val {
+priv fn staged(doc: opencvx.Val, stage: str, more: [(str, opencvx.Val)]) -> opencvx.Val {
     let state = fields_of(more)
     state.set("state", .Some(.Str(stage.clone())))
     let out = doc.clone()
@@ -63,34 +63,34 @@ priv fn staged(doc: blod.Val, stage: str, more: [(str, blod.Val)]) -> blod.Val {
     out
 }
 
-priv fn failed_with(doc: blod.Val, why: str) -> blod.Val { staged(doc, "failed", [("error_message", .Str(why.clone()))]) }
+priv fn failed_with(doc: opencvx.Val, why: str) -> opencvx.Val { staged(doc, "failed", [("error_message", .Str(why.clone()))]) }
 
 /// Tells how far the import is. `mark` also becomes one of the lines that stay.
-priv fn said(doc: blod.Val, text: str, mark: bool) -> blod.Val {
+priv fn said(doc: opencvx.Val, text: str, mark: bool) -> opencvx.Val {
     let old = field(doc, "state")
-    let lines: Vec<blod.Val> = match old.field("checkpoint_messages") { .Some(.List(xs)) => xs.clone(), _ => [] }
+    let lines: Vec<opencvx.Val> = match old.field("checkpoint_messages") { .Some(.List(xs)) => xs.clone(), _ => [] }
     if mark { lines.push(.Str(text.clone())) }
     staged(doc, "in_progress", [("progress_message", if mark { field(old, "progress_message") } else { .Str(text.clone()) }), ("checkpoint_messages", .List(lines))])
 }
 
 /// Notes how many rows of a table are written. The number never goes down.
-priv fn counted(mut doc: blod.Val, component: str, table: str, rows: u64) {
-    let list: Vec<blod.Val> = match doc.field("checkpoints") { .Some(.List(xs)) => xs.clone(), _ => [] }
+priv fn counted(mut doc: opencvx.Val, component: str, table: str, rows: u64) {
+    let list: Vec<opencvx.Val> = match doc.field("checkpoints") { .Some(.List(xs)) => xs.clone(), _ => [] }
     for c in mut list {
-        if blod.store.text_of(c, "component_path") == component && blod.store.text_of(c, "display_table_name") == table && rows > time_of(c, "num_rows_written") { c.set("num_rows_written", .Some(time_val(rows))) }
+        if opencvx.store.text_of(c, "component_path") == component && opencvx.store.text_of(c, "display_table_name") == table && rows > time_of(c, "num_rows_written") { c.set("num_rows_written", .Some(time_val(rows))) }
     }
     doc.set("checkpoints", .Some(.List(list)))
 }
 
-priv fn age_of(doc: blod.Val) -> u64 needs { std.sys.Clock } {
-    let made = blod.store.num_of(doc, "_creationTime")
+priv fn age_of(doc: opencvx.Val) -> u64 needs { std.sys.Clock } {
+    let made = opencvx.store.num_of(doc, "_creationTime")
     let now = now_ms()
     if now > made { now - made } else { 0 }
 }
 
 // ---- The job ----------------------------------------------------------------------------------
 
-priv fn work_on_import(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) -> Next needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn work_on_import(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job) -> Next needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let .Some(doc) = look_at(mut k, mut c, j.dep, j.id)? else { return .Missing }
     let stage = stage_of(doc)
     let age = age_of(doc)
@@ -113,9 +113,9 @@ priv fn work_on_import(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job
         .None
     } catch {
         Refused { why } => .Some(why)
-        blod.StoreError { why, unknown } => {
-            if j.tries <= MAX_FAILURES || why == LEAVES { fail blod.StoreError { why, unknown } }
-            std.sys.Stdio.eprintln("blod: an import is given up: $why")
+        opencvx.StoreError { why, unknown } => {
+            if j.tries <= MAX_FAILURES || why == LEAVES { fail opencvx.StoreError { why, unknown } }
+            std.sys.Stdio.eprintln("opencvx: an import is given up: $why")
             .Some("Hit an error while importing:\nYour request couldn't be completed. Try again later.")
         }
     }
@@ -124,7 +124,7 @@ priv fn work_on_import(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job
 }
 
 /// Removes what an import that is over has left: its uploaded bytes and tables that never became visible.
-priv fn clean_up(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn clean_up(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let mine = hidden_prefix(j.id)
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, j.dep, "")?
@@ -144,13 +144,13 @@ priv fn clean_up(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) need
         let s = Step.begin(mut k, mut c, j.dep, "")?
         let some = s.list(mut c, PARTS, "by_import#system", .Some(.Str(j.id.encode())), 100)?
         if some.len() == 0 { return }
-        for d in some { if blod.DocId.decode(blod.store.text_of(d, "_id")) is .Some(id) { s.put(mut c, id, .None)? } }
+        for d in some { if opencvx.DocId.decode(opencvx.store.text_of(d, "_id")) is .Some(id) { s.put(mut c, id, .None)? } }
         let _ = s.commit(mut c, 1)?
     }
 }
 
 /// Like `commit`, and makes `raw` the metadata if it is given.
-fn Step.commit_with(mut s: Step, mut c: blod.store.Db, tries: u64, raw: Option<blod.Val>) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+fn Step.commit_with(mut s: Step, mut c: opencvx.store.Db, tries: u64, raw: Option<opencvx.Val>) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     if raw is .Some(new) {
         let entries = s.tx.finish_with(s.meta, new)
         return s.send_off(mut c, tries, entries)?
@@ -171,8 +171,8 @@ struct Sheet {
 /// An import that somebody works on.
 struct Importer {
     dep: u64
-    id: blod.DocId
-    doc: blod.Val
+    id: opencvx.DocId
+    doc: opencvx.Val
     want: Options
     src: Source
     zip: Vec<Zip>
@@ -180,15 +180,15 @@ struct Importer {
     /// Component and table of those whose rows are written the way exports write them.
     exported: Vec<(str, str)>
     /// The metadata as it will be, made from the latest: large apps have megabytes of it. One or none.
-    after: Vec<blod.store.Meta>
+    after: Vec<opencvx.store.Meta>
 }
 
-priv fn begin_import_run(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, doc: blod.Val) -> Importer needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+priv fn begin_import_run(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: opencvx.DocId, doc: opencvx.Val) -> Importer needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     let s = Step.begin(mut k, mut c, dep, "")?
     let parts = s.list(mut c, PARTS, "by_import#system", .Some(.Str(id.encode())), MAX_PARTS)?
-    parts.sort_by({ a, b => blod.store.num_of(a, "number").cmp(blod.store.num_of(b, "number")) })
+    parts.sort_by({ a, b => opencvx.store.num_of(a, "number").cmp(opencvx.store.num_of(b, "number")) })
     let src = Source.new(dep)
-    for p in parts { src.add(blod.store.text_of(p, "$$file"), blod.store.num_of(p, "size")) }
+    for p in parts { src.add(opencvx.store.text_of(p, "$$file"), opencvx.store.num_of(p, "size")) }
     let want = options_of(doc)
     let x = Importer { dep, id, doc: doc.clone(), want, src, zip: [], sheets: [], exported: [], after: [] }
     if x.want.format != "zip" {
@@ -205,7 +205,7 @@ priv fn begin_import_run(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64
         } else if table_in(name, "generated_schema.jsonl") is .Some((folder, table)) {
             let component = x.placed(folder, table)?
             let rows = x.rows(mut c, i)?
-            let way: Result<blod.Val, blod.StoreError> = try { .Ok(first_line(mut c, mut rows)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+            let way: Result<opencvx.Val, opencvx.StoreError> = try { .Ok(first_line(mut c, mut rows)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, opencvx.StoreError { why, unknown } => .Err(opencvx.StoreError { why, unknown }) }
             rows.release()
             match way? {
                 .Str(s) => if s != "uniform" { fail hit("cannot parse $name: exports from before 2024 are not supported. Please export again.") }
@@ -217,7 +217,7 @@ priv fn begin_import_run(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64
     x
 }
 
-priv fn first_line(mut c: blod.store.Db, mut rows: Rows) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+priv fn first_line(mut c: opencvx.store.Db, mut rows: Rows) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     rows.next(mut c, false)? ?? fail faulty("Row 1 wasn't valid JSON: EOF while parsing a value at line 1 column 0")
 }
 
@@ -235,7 +235,7 @@ priv fn table_in(path: str, file: str) -> Option<(str, str)> {
 
 /// The component that a folder of a ZIP file belongs to, if the name of the table is one.
 fn Importer.placed(x: Importer, folder: str, table: str) -> str fails { Refused } {
-    if blod.data.identifier_error(table) is .Some(why) { fail hit("table name '$table' invalid: $why") }
+    if opencvx.data.identifier_error(table) is .Some(why) { fail hit("table name '$table' invalid: $why") }
     component_in(folder, x.want.component)?
 }
 
@@ -248,7 +248,7 @@ priv fn component_in(folder: str, base: str) -> str fails { Refused } {
         let name: str = front[from..].clone()
         let before: str = front[0..from].clone()
         if name == "" || !(before == "_components/" || before.ends_with("/_components/")) { break }
-        if blod.data.identifier_error(name) is .Some(why) { fail hit("component name '$name' invalid: $why") }
+        if opencvx.data.identifier_error(name) is .Some(why) { fail hit("component name '$name' invalid: $why") }
         names.push(name)
         rest = before[0..before.len() - "_components/".len()].clone()
     }
@@ -262,7 +262,7 @@ priv fn component_in(folder: str, base: str) -> str fails { Refused } {
 }
 
 /// Opens the rows of the sheet or file number `entry`. Call `release` at last.
-fn Importer.rows(x: Importer, mut c: blod.store.Db, entry: u64) -> Rows needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+fn Importer.rows(x: Importer, mut c: opencvx.store.Db, entry: u64) -> Rows needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     if x.zip.len() == 0 { return open_rows(mut c, x.src.clone(), x.want.format)? }
     let u = try { x.zip[0].unpack(mut c, x.zip[0].files[entry])? } catch { NotZip {} => fail bad_zip(), _ => ? }
     rows_of_lines(Feed { src: Source.new(x.dep), at: 0, packed: [u], buf: [], used: 0 })
@@ -281,16 +281,16 @@ priv fn change_of(mut all: Vec<Change>, component: str, table: str) -> u64 {
 }
 
 /// Reads the whole file once, and says what would happen.
-fn Importer.look_through(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+fn Importer.look_through(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     let all: Vec<Change> = []
     for i in 0..x.sheets.len() {
         let rows = x.rows(mut c, x.sheets[i].entry)?
-        let done: Result<(), blod.StoreError> = try { .Ok(count_rows(mut c, mut j, x.sheets[i], mut rows, mut all)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+        let done: Result<(), opencvx.StoreError> = try { .Ok(count_rows(mut c, mut j, x.sheets[i], mut rows, mut all)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, opencvx.StoreError { why, unknown } => .Err(opencvx.StoreError { why, unknown }) }
         rows.release()
         done?
     }
     let s = Step.begin(mut k, mut c, x.dep, "")?
-    let sizes = blod.store.table_sizes(mut c, x.dep)?
+    let sizes = opencvx.store.table_sizes(mut c, x.dep)?
     if x.want.mode == "ReplaceAll" {
         for comp in s.meta.components { for t in comp.tables { if !t.name.starts_with("_") { let _ = change_of(mut all, comp.path, t.name) } } }
     }
@@ -303,7 +303,7 @@ fn Importer.look_through(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.s
     }
     let text = summary(all)
     let ask = all.any({ a => a.deleted > 0 })
-    let list: Vec<blod.Val> = []
+    let list: Vec<opencvx.Val> = []
     for a in all {
         list.push(fields_of([
             ("component_path", if a.component == "" { .Null } else { .Str(a.component.clone()) }), ("display_table_name", .Str(a.table.clone())), ("tablet_id", .Null), ("num_rows_written", .Int(0))
@@ -326,12 +326,12 @@ fn Importer.look_through(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.s
 
 priv fn table_exists(table: str) -> Refused { faulty("Table $table already exists. Please choose a new table name or use replace/append modes.") }
 
-priv fn docs_in(sizes: [blod.store.TableSize], tablet: u32) -> u64 {
+priv fn docs_in(sizes: [opencvx.store.TableSize], tablet: u32) -> u64 {
     for s in sizes { if s.tablet == tablet { return s.docs } }
     0
 }
 
-priv fn count_rows(mut c: blod.store.Db, mut j: Job, sheet: Sheet, mut rows: Rows, mut all: Vec<Change>) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+priv fn count_rows(mut c: opencvx.store.Db, mut j: Job, sheet: Sheet, mut rows: Rows, mut all: Vec<Change>) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     let no_id = false
     while rows.next(mut c, false)? is .Some(row) {
         j.renew(mut c)?
@@ -344,10 +344,10 @@ priv fn count_rows(mut c: blod.store.Db, mut j: Job, sheet: Sheet, mut rows: Row
 }
 
 /// The name in a row of `_tables`.
-priv fn listed_name(row: blod.Val, number: u64) -> str fails { Refused } {
+priv fn listed_name(row: opencvx.Val, number: u64) -> str fails { Refused } {
     if !(row is .Obj(_)) { fail faulty("Row $number wasn't an object") }
     let name = match row.field("name") { .Some(.Str(s)) => s.clone(), _ => fail bad_row(number, "table requires name") }
-    if blod.data.identifier_error(name) is .Some(why) { fail faulty("${blod.http.debug(name)} isn't a valid table name: $why") }
+    if opencvx.data.identifier_error(name) is .Some(why) { fail faulty("${opencvx.http.debug(name)} isn't a valid table name: $why") }
     name
 }
 
@@ -381,7 +381,7 @@ priv fn summary(all: [Change]) -> str {
 
 /// Makes sure that a component and its parents are there. One that no push has brought is not mounted
 /// anywhere, and only holds tables.
-priv fn add_component(mut raw: blod.Val, path: str) -> bool needs { std.sys.Random } fails { blod.StoreError } {
+priv fn add_component(mut raw: opencvx.Val, path: str) -> bool needs { std.sys.Random } fails { opencvx.StoreError } {
     if path == "" { return false }
     let made = false
     let front = ""
@@ -391,7 +391,7 @@ priv fn add_component(mut raw: blod.Val, path: str) -> bool needs { std.sys.Rand
         let there = match raw.field("components") { .Some(cs) => cs.field(front) is .Some(_), .None => false }
         if there { continue }
         let id = std.enc.hex_str(std.sys.Random.bytes(16) ?? fail trouble("no entropy"))
-        blod.data.with_in(mut raw, ["components", front.clone()], fields_of([("id", .Str(id)), ("state", .Str("unmounted")), ("imported", .Bool(true)), ("name", .Str(name.clone())), ("definition", .Str(front.clone())), ("functions", blod.Val.empty_obj()), ("tables", blod.Val.empty_obj())]))
+        opencvx.data.with_in(mut raw, ["components", front.clone()], fields_of([("id", .Str(id)), ("state", .Str("unmounted")), ("imported", .Bool(true)), ("name", .Str(name.clone())), ("definition", .Str(front.clone())), ("functions", opencvx.Val.empty_obj()), ("tables", opencvx.Val.empty_obj())]))
         made = true
     }
     made
@@ -403,41 +403,41 @@ priv fn add_component(mut raw: blod.Val, path: str) -> bool needs { std.sys.Rand
 /// empty. `number` is the one the table will have.
 struct Target { component: str, table: str, number: u32, hidden: str }
 
-priv fn hidden_prefix(id: blod.DocId) -> str { "_importing:${id.encode()}:" }
+priv fn hidden_prefix(id: opencvx.DocId) -> str { "_importing:${id.encode()}:" }
 
-priv fn plan_of(doc: blod.Val) -> Vec<Target> {
+priv fn plan_of(doc: opencvx.Val) -> Vec<Target> {
     let out: Vec<Target> = []
     if doc.field("$$plan") is .Some(.List(xs)) {
-        for x in xs { out.push(Target { component: blod.store.text_of(x, "component"), table: blod.store.text_of(x, "table"), number: blod.store.num_of(x, "number").to_u32(), hidden: blod.store.text_of(x, "hidden") }) }
+        for x in xs { out.push(Target { component: opencvx.store.text_of(x, "component"), table: opencvx.store.text_of(x, "table"), number: opencvx.store.num_of(x, "number").to_u32(), hidden: opencvx.store.text_of(x, "hidden") }) }
     }
     out
 }
 
-priv fn plan_val(plan: [Target]) -> blod.Val {
-    let out: Vec<blod.Val> = []
+priv fn plan_val(plan: [Target]) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
     for t in plan { out.push(fields_of([("component", .Str(t.component.clone())), ("table", .Str(t.table.clone())), ("number", .Num(t.number.to_f64())), ("hidden", .Str(t.hidden.clone()))])) }
     .List(out)
 }
 
 /// The tables of a component in the metadata.
-priv fn tables_in(raw: blod.Val, component: str) -> blod.Val {
+priv fn tables_in(raw: opencvx.Val, component: str) -> opencvx.Val {
     match raw.field("components") {
-        .Some(cs) => match cs.field(component) { .Some(x) => match x.field("tables") { .Some(t) => t.to_owned(), .None => blod.Val.empty_obj() }, .None => blod.Val.empty_obj() }
-        .None => blod.Val.empty_obj()
+        .Some(cs) => match cs.field(component) { .Some(x) => match x.field("tables") { .Some(t) => t.to_owned(), .None => opencvx.Val.empty_obj() }, .None => opencvx.Val.empty_obj() }
+        .None => opencvx.Val.empty_obj()
     }
 }
 
-priv fn without_table(raw: blod.Val, component: str, table: str) -> blod.Val {
+priv fn without_table(raw: opencvx.Val, component: str, table: str) -> opencvx.Val {
     let tables = tables_in(raw, component)
     tables.set(table, .None)
     let out = raw.clone()
-    blod.data.with_in(mut out, ["components", component.clone(), "tables"], tables)
+    opencvx.data.with_in(mut out, ["components", component.clone(), "tables"], tables)
     out
 }
 
 /// The metadata as it will be after the import. Rows are checked and written as if that were true
 /// already, so that they get the right IDs and references between new tables are valid.
-priv fn afterwards(raw: blod.Val, plan: [Target], all: bool) -> blod.Val {
+priv fn afterwards(raw: opencvx.Val, plan: [Target], all: bool) -> opencvx.Val {
     let out = raw.clone()
     let .Some(.Obj(cs)) = raw.field("components") else { return out }
     for comp in cs {
@@ -455,14 +455,14 @@ priv fn afterwards(raw: blod.Val, plan: [Target], all: bool) -> blod.Val {
             tables.set(t.table, .Some(new))
             any = true
         }
-        if any { blod.data.with_in(mut out, ["components", comp.key.clone(), "tables"], tables) }
+        if any { opencvx.data.with_in(mut out, ["components", comp.key.clone(), "tables"], tables) }
     }
     out
 }
 
 /// The definitions of a table's indexes without what differs between two tables.
-priv fn bare_indexes(table: blod.Val) -> blod.Val {
-    let out = blod.Val.empty_obj()
+priv fn bare_indexes(table: opencvx.Val) -> opencvx.Val {
+    let out = opencvx.Val.empty_obj()
     if table.field("indexes") is .Some(.Obj(xs)) {
         for x in xs {
             let def = x.val.clone()
@@ -475,8 +475,8 @@ priv fn bare_indexes(table: blod.Val) -> blod.Val {
 }
 
 /// What must not change while an import runs: the schemas, of which rows are checked against one.
-priv fn schemas_in(raw: blod.Val) -> str {
-    let out = blod.Val.empty_obj()
+priv fn schemas_in(raw: opencvx.Val) -> str {
+    let out = opencvx.Val.empty_obj()
     if raw.field("components") is .Some(.Obj(cs)) {
         for x in cs {
             let (schema, pending) = (field(x.val, "schema"), field(x.val, "pending"))
@@ -507,12 +507,12 @@ priv fn assign(mut all: Vec<Numbered>, component: str, table: str, number: u32) 
 }
 
 /// The numbers that the file asks for: those in `_tables`, else those in the first ID of each table.
-fn Importer.asked_numbers(x: Importer, mut c: blod.store.Db) -> Vec<Numbered> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+fn Importer.asked_numbers(x: Importer, mut c: opencvx.store.Db) -> Vec<Numbered> needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     let out: Vec<Numbered> = []
     for i in 0..x.sheets.len() {
         if x.sheets[i].table != "_tables" { continue }
         let rows = x.rows(mut c, x.sheets[i].entry)?
-        let done: Result<(), blod.StoreError> = try { .Ok(read_numbers(mut c, mut rows, x.sheets[i].component, mut out)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+        let done: Result<(), opencvx.StoreError> = try { .Ok(read_numbers(mut c, mut rows, x.sheets[i].component, mut out)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, opencvx.StoreError { why, unknown } => .Err(opencvx.StoreError { why, unknown }) }
         rows.release()
         done?
     }
@@ -520,18 +520,18 @@ fn Importer.asked_numbers(x: Importer, mut c: blod.store.Db) -> Vec<Numbered> ne
         let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
         if table == "_tables" || position(out, component, table) is .Some(_) { continue }
         let rows = x.rows(mut c, x.sheets[i].entry)?
-        let first: Result<Option<blod.Val>, blod.StoreError> = try { .Ok(rows.next(mut c, false)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+        let first: Result<Option<opencvx.Val>, opencvx.StoreError> = try { .Ok(rows.next(mut c, false)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, opencvx.StoreError { why, unknown } => .Err(opencvx.StoreError { why, unknown }) }
         rows.release()
         let .Some(row) = first? else { continue }
-        if blod.DocId.decode(blod.store.text_of(row, "_id")) is .Some(id) { assign(mut out, component, table, id.table)? }
+        if opencvx.DocId.decode(opencvx.store.text_of(row, "_id")) is .Some(id) { assign(mut out, component, table, id.table)? }
     }
     out
 }
 
-priv fn read_numbers(mut c: blod.store.Db, mut rows: Rows, component: str, mut out: Vec<Numbered>) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+priv fn read_numbers(mut c: opencvx.store.Db, mut rows: Rows, component: str, mut out: Vec<Numbered>) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     while rows.next(mut c, false)? is .Some(row) {
         let name = listed_name(row, rows.count)?
-        let given: Option<blod.Val> = match row.field("id") { .Some(v) => .Some(v.to_owned()), .None => .None }
+        let given: Option<opencvx.Val> = match row.field("id") { .Some(v) => .Some(v.to_owned()), .None => .None }
         let n: f64 = match given { .Some(.Int(n)) => n.to_f64(), .Some(.Num(n)) => n, _ => 0.0 }
         let number = std.f64.min(std.f64.max(n, 0.0), 4294967295.0).to_u64().to_u32()
         if number == 0 { fail bad_row(rows.count, "table requires id (received ${match given { .Some(v) => "Some(${debug_json(v)})", .None => "None" }})") }
@@ -541,13 +541,13 @@ priv fn read_numbers(mut c: blod.store.Db, mut rows: Rows, component: str, mut o
 }
 
 /// JSON as Rust shows it for debugging.
-priv fn debug_json(v: blod.Val) -> str {
+priv fn debug_json(v: opencvx.Val) -> str {
     match v {
         .Null => "Null"
         .Bool(b) => "Bool($b)"
         .Int(n) => "Number($n)"
-        .Num(n) => "Number(${blod.http.number_text(n)})"
-        .Str(s) => "String(${blod.http.debug(s)})"
+        .Num(n) => "Number(${opencvx.http.number_text(n)})"
+        .Str(s) => "String(${opencvx.http.debug(s)})"
         .List(xs) => {
             let parts: Vec<str> = []
             for x in xs { parts.push(debug_json(x)) }
@@ -555,7 +555,7 @@ priv fn debug_json(v: blod.Val) -> str {
         }
         .Obj(fs) => {
             let parts: Vec<str> = []
-            for f in fs { parts.push("${blod.http.debug(f.key)}: ${debug_json(f.val)}") }
+            for f in fs { parts.push("${opencvx.http.debug(f.key)}: ${debug_json(f.val)}") }
             "Object {${std.text.join(parts, ", ")}}"
         }
         other => other.json()
@@ -564,7 +564,7 @@ priv fn debug_json(v: blod.Val) -> str {
 
 /// Decides where every table goes and makes the hidden ones, all in one commit. False if the import is
 /// not to be done any more.
-fn Importer.plan(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db) -> bool needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+fn Importer.plan(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     let asked = x.asked_numbers(mut c)?
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, x.dep, "")?
@@ -578,9 +578,9 @@ fn Importer.plan(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db)
         new.set("$$plan", .Some(plan_val(plan)))
         new.set("$$schemas", .Some(.Str(schemas)))
         new.set("$$at", .Some(fields_of([("sheet", .Num(0.0)), ("row", .Num(0.0)), ("total", .Num(0.0))])))
-        let list: Vec<blod.Val> = match new.field("checkpoints") { .Some(.List(xs)) => xs.clone(), _ => [] }
+        let list: Vec<opencvx.Val> = match new.field("checkpoints") { .Some(.List(xs)) => xs.clone(), _ => [] }
         for p in mut list {
-            for t in plan { if t.hidden != "" && t.component == blod.store.text_of(p, "component_path") && t.table == blod.store.text_of(p, "display_table_name") { p.set("tablet_id", .Some(.Str("${blod.store.num_of(field(tables_in(raw, t.component), t.hidden), "tablet")}"))) } }
+            for t in plan { if t.hidden != "" && t.component == opencvx.store.text_of(p, "component_path") && t.table == opencvx.store.text_of(p, "display_table_name") { p.set("tablet_id", .Some(.Str("${opencvx.store.num_of(field(tables_in(raw, t.component), t.hidden), "tablet")}"))) } }
         }
         new.set("checkpoints", .Some(.List(list)))
         s.put(mut c, x.id, .Some(new.clone()))?
@@ -593,15 +593,15 @@ fn Importer.plan(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db)
 }
 
 /// The targets of all tables. Hidden tables are added to `raw`.
-fn Importer.targets(x: Importer, mut c: blod.store.Db, mut raw: blod.Val, asked: [Numbered]) -> Vec<Target> needs { blod.exec.Env } fails { blod.StoreError, Refused } {
-    let live = blod.store.Meta.read(x.dep, raw, 0)
+fn Importer.targets(x: Importer, mut c: opencvx.store.Db, mut raw: opencvx.Val, asked: [Numbered]) -> Vec<Target> needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
+    let live = opencvx.store.Meta.read(x.dep, raw, 0)
     let all: Vec<Numbered> = asked.to_vec()
     // Tables without IDs keep their number if it is free. Later any number will do.
     let more: Vec<(str, str)> = []
     for h in x.sheets { if h.table != "_tables" { more.push((h.component.clone(), h.table.clone())) } }
     if x.want.mode == "ReplaceAll" {
         // Tables of the schema that are not in the file become empty ones.
-        for comp in live.components { for t in items_in(schema_of(live, comp.path), "tables") { more.push((comp.path.clone(), blod.store.text_of(t, "tableName"))) } }
+        for comp in live.components { for t in items_in(schema_of(live, comp.path), "tables") { more.push((comp.path.clone(), opencvx.store.text_of(t, "tableName"))) } }
     }
     for m in more {
         if position(all, m.0, m.1) is .Some(_) { continue }
@@ -616,14 +616,14 @@ fn Importer.targets(x: Importer, mut c: blod.store.Db, mut raw: blod.Val, asked:
         } }
     }
     // Some system tables are only made when they are needed.
-    for o in all { if blod.data.system_table(o.number) is .Some(t) && t != o.table { fail conflict_with(o.table, o.component, t) } }
+    for o in all { if opencvx.data.system_table(o.number) is .Some(t) && t != o.table { fail conflict_with(o.table, o.component, t) } }
     all.sort_by({ a, b => match a.component.cmp(b.component) { .Equal => a.table.cmp(b.table), o => o } })
     let out: Vec<Target> = []
-    let sizes = blod.store.table_sizes(mut c, x.dep)?
+    let sizes = opencvx.store.table_sizes(mut c, x.dep)?
     let (tables, made) = (live.user_tables(), 0u64)
     for o in all {
         if o.table != "_storage" && o.table.starts_with("_") { fail hit("Invalid table name ${o.table} starts with metadata prefix '_'") }
-        let there: Option<blod.store.Table> = match live.component(o.component) { .Some(comp) => match comp.table(o.table) { .Some(t) => .Some(t.to_owned()), .None => .None }, .None => .None }
+        let there: Option<opencvx.store.Table> = match live.component(o.component) { .Some(comp) => match comp.table(o.table) { .Some(t) => .Some(t.to_owned()), .None => .None }, .None => .None }
         if there is .Some(t) {
             if x.want.mode == "RequireEmpty" && docs_in(sizes, t.tablet) > 0 { fail table_exists(o.table) }
             if x.want.mode == "Append" {
@@ -634,15 +634,15 @@ fn Importer.targets(x: Importer, mut c: blod.store.Db, mut raw: blod.Val, asked:
         }
         if there is .None && o.table != "_storage" {
             made += 1
-            if tables + made > blod.store.MAX_TABLES { fail hit(blod.store.TOO_MANY_TABLES) }
+            if tables + made > opencvx.store.MAX_TABLES { fail hit(opencvx.store.TOO_MANY_TABLES) }
         }
         let number = if o.number != 0 { o.number } else if o.table == "_storage" { FILE_NUMBER } else { free_number(live, out, o.component) }
         let hidden = "${hidden_prefix(x.id)}${out.len()}"
         let entry = hidden_copy(mut raw, field(tables_in(live.raw, o.component), o.table), o.table)
-        blod.data.with_in(mut raw, ["components", o.component.clone(), "tables", hidden.clone()], entry)
+        opencvx.data.with_in(mut raw, ["components", o.component.clone(), "tables", hidden.clone()], entry)
         // Tables that are created from now on must not get the same number.
         let next = field(raw, "next")
-        if number.to_u64() >= blod.store.num_of(next, "number") && number.to_u64() < FAR_NUMBER {
+        if number.to_u64() >= opencvx.store.num_of(next, "number") && number.to_u64() < FAR_NUMBER {
             next.set("number", .Some(.Num((number + 1).to_f64())))
             raw.set("next", .Some(next))
         }
@@ -653,7 +653,7 @@ fn Importer.targets(x: Importer, mut c: blod.store.Db, mut raw: blod.Val, asked:
 }
 
 /// Whether the tables can be together once the import is done.
-priv fn check_numbers(live: blod.store.Meta, plan: [Target], all: bool) fails { Refused } {
+priv fn check_numbers(live: opencvx.store.Meta, plan: [Target], all: bool) fails { Refused } {
     for i in 0..plan.len() {
         let t = plan[i]
         for o in plan[i + 1..] { if o.component == t.component && o.number == t.number { fail hit("conflict between `${t.table}` and `${o.table}`${in_component(t.component)} with table number ${t.number}") } }
@@ -666,7 +666,7 @@ priv fn check_numbers(live: blod.store.Meta, plan: [Target], all: bool) fails { 
 }
 
 /// The lowest number that no table of the component has.
-priv fn free_number(live: blod.store.Meta, plan: [Target], component: str) -> u32 {
+priv fn free_number(live: opencvx.store.Meta, plan: [Target], component: str) -> u32 {
     let taken: Set<u32> = Set.new()
     if live.component(component) is .Some(comp) { for t in comp.tables { let _ = taken.insert(t.number) } }
     for t in plan { if t.component == component { let _ = taken.insert(t.number) } }
@@ -676,8 +676,8 @@ priv fn free_number(live: blod.store.Meta, plan: [Target], component: str) -> u3
 }
 
 /// An empty table with the indexes of `old`, which may be missing.
-priv fn hidden_copy(mut raw: blod.Val, old: blod.Val, table: str) -> blod.Val {
-    let new = blod.data.new_table(mut raw, table, 0)
+priv fn hidden_copy(mut raw: opencvx.Val, old: opencvx.Val, table: str) -> opencvx.Val {
+    let new = opencvx.data.new_table(mut raw, table, 0)
     // Nobody may find it by the number of an ID.
     new.set("number", .Some(.Num(0.0)))
     if !(old is .Obj(_)) { return new }
@@ -688,7 +688,7 @@ priv fn hidden_copy(mut raw: blod.Val, old: blod.Val, table: str) -> blod.Val {
     if indexes is .Obj(xs) {
         for x in xs.clone() {
             let def = x.val.clone()
-            def.set("ix", .Some(.Num(blod.store.take_next(mut raw, "ix").to_f64())))
+            def.set("ix", .Some(.Num(opencvx.store.take_next(mut raw, "ix").to_f64())))
             indexes.set(x.key, .Some(def))
         }
     }
@@ -696,9 +696,9 @@ priv fn hidden_copy(mut raw: blod.Val, old: blod.Val, table: str) -> blod.Val {
     out
 }
 
-priv fn schema_of(meta: blod.store.Meta, component: str) -> blod.Val { match meta.raw_component(component) { .Some(c) => field(c.to_owned(), "schema"), .None => .Null } }
+priv fn schema_of(meta: opencvx.store.Meta, component: str) -> opencvx.Val { match meta.raw_component(component) { .Some(c) => field(c.to_owned(), "schema"), .None => .Null } }
 
-priv fn items_in(v: blod.Val, key: str) -> Vec<blod.Val> { match v.field(key) { .Some(.List(xs)) => xs.clone(), _ => [] } }
+priv fn items_in(v: opencvx.Val, key: str) -> Vec<opencvx.Val> { match v.field(key) { .Some(.List(xs)) => xs.clone(), _ => [] } }
 
 // ---- Writing ----------------------------------------------------------------------------------
 
@@ -706,20 +706,20 @@ priv fn items_in(v: blod.Val, key: str) -> Vec<blod.Val> { match v.field(key) { 
 @derive(Copy)
 struct Over {}
 
-fn Importer.perform(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
-    if x.zip.len() > 0 { for z in x.zip[0].files { if stored_in(z.name) is .Some((_, id)) && blod.DocId.decode(id) is .None { fail hit("_storage id '$id' invalid: ${undecodable(id)}") } } }
+fn Importer.perform(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
+    if x.zip.len() > 0 { for z in x.zip[0].files { if stored_in(z.name) is .Some((_, id)) && opencvx.DocId.decode(id) is .None { fail hit("_storage id '$id' invalid: ${undecodable(id)}") } } }
     if x.doc.field("$$plan") is .None && !x.plan(mut k, mut c)? { return }
     try {
-        let first = blod.store.num_of(field(x.doc, "$$at"), "sheet")
+        let first = opencvx.store.num_of(field(x.doc, "$$at"), "sheet")
         for i in first..x.sheets.len() {
             if x.sheets[i].table == "_tables" { continue }
             x.note(mut k, mut c, "Importing \"${shown_table(x.sheets[i].table)}\"${in_component(x.sheets[i].component)}")?
             if x.sheets[i].table == "_storage" { x.write_files(mut k, mut c, mut j, i)?; continue }
             let rows = x.rows(mut c, x.sheets[i].entry)?
-            let done: Result<Option<Over>, blod.StoreError> = try { x.write_rows(mut k, mut c, mut j, i, mut rows)?; .Ok(.None) } catch {
+            let done: Result<Option<Over>, opencvx.StoreError> = try { x.write_rows(mut k, mut c, mut j, i, mut rows)?; .Ok(.None) } catch {
                 Refused { why } => { rows.release(); fail Refused { why } }
                 Over {} => .Ok(.Some(Over {}))
-                blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown })
+                opencvx.StoreError { why, unknown } => .Err(opencvx.StoreError { why, unknown })
             }
             rows.release()
             if done? is .Some(_) { return }
@@ -735,7 +735,7 @@ fn Importer.perform(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.
 priv fn shown_table(table: str) -> str { if table == "_storage" { "_file_storage" } else { table.clone() } }
 
 /// Changes the document, which must still be in progress.
-fn Importer.update(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, edit: blod.Val -> blod.Val) needs { blod.exec.Env } fails { blod.StoreError, Over } {
+fn Importer.update(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, edit: opencvx.Val -> opencvx.Val) needs { opencvx.exec.Env } fails { opencvx.StoreError, Over } {
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, x.dep, "")?
         let doc = s.doc(mut c, x.id)? ?? fail Over {}
@@ -750,11 +750,11 @@ fn Importer.update(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.D
     fail too_busy()
 }
 
-fn Importer.note(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, text: str) needs { blod.exec.Env } fails { blod.StoreError, Over } {
+fn Importer.note(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, text: str) needs { opencvx.exec.Env } fails { opencvx.StoreError, Over } {
     x.update(mut k, mut c, { d => said(d, text, false) })?
 }
 
-fn Importer.write_rows(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job, i: u64, mut rows: Rows) needs { blod.exec.Env } fails { blod.StoreError, Refused, Over } {
+fn Importer.write_rows(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job, i: u64, mut rows: Rows) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused, Over } {
     let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
     let exported = x.exported.any({ e => e.0 == component && e.1 == table })
     if rows.csv.len() > 0 { rows.csv[0].optional = x.may_be_missing(mut k, mut c, component, table)? }
@@ -765,7 +765,7 @@ fn Importer.write_rows(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.sto
     }
     let over = false
     while !over {
-        let batch: Vec<blod.Val> = []
+        let batch: Vec<opencvx.Val> = []
         let size = 0u64
         while batch.len() <= MAX_ROWS && size <= MAX_ROWS_BYTES {
             let .Some(row) = rows.next(mut c, false)? else { over = true; break }
@@ -782,31 +782,31 @@ fn Importer.write_rows(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.sto
 }
 
 /// The document once a sheet is done and the next one begins.
-priv fn finished_sheet(move doc: blod.Val, i: u64, component: str, table: str, rows: u64, documents: u64) -> blod.Val {
+priv fn finished_sheet(move doc: opencvx.Val, i: u64, component: str, table: str, rows: u64, documents: u64) -> opencvx.Val {
     // Another node that took this import over may be further already. It has counted these.
-    if blod.store.num_of(field(doc, "$$at"), "sheet") > i { return doc }
+    if opencvx.store.num_of(field(doc, "$$at"), "sheet") > i { return doc }
     let out = doc
     counted(mut out, component, table, rows)
-    let total = blod.store.num_of(field(out, "$$at"), "total") + documents
+    let total = opencvx.store.num_of(field(out, "$$at"), "total") + documents
     out.set("$$at", .Some(fields_of([("sheet", .Num((i + 1).to_f64())), ("row", .Num(0.0)), ("total", .Num(total.to_f64()))])))
     out
 }
 
 /// Fields that are optional in the schema are left out of a document where CSV has nothing.
-fn Importer.may_be_missing(x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, component: str, table: str) -> Vec<str> needs { blod.exec.Env } fails { blod.StoreError } {
+fn Importer.may_be_missing(x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, component: str, table: str) -> Vec<str> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let s = Step.begin(mut k, mut c, x.dep, "")?
     let out: Vec<str> = []
         for t in items_in(schema_of(s.meta, component), "tables") {
-        if blod.store.text_of(t, "tableName") != table { continue }
+        if opencvx.store.text_of(t, "tableName") != table { continue }
         let is = field(t, "documentType")
-        let kinds: Vec<blod.Val> = if blod.store.text_of(is, "type") == "union" { items_in(is, "value") } else { [is] }
-        for o in kinds { if blod.store.text_of(o, "type") == "object" && o.field("value") is .Some(.Obj(fs)) { for f in fs { if blod.store.flag_of(f.val, "optional") { out.push(f.key.clone()) } } } }
+        let kinds: Vec<opencvx.Val> = if opencvx.store.text_of(is, "type") == "union" { items_in(is, "value") } else { [is] }
+        for o in kinds { if opencvx.store.text_of(o, "type") == "object" && o.field("value") is .Some(.Obj(fs)) { for f in fs { if opencvx.store.flag_of(f.val, "optional") { out.push(f.key.clone()) } } } }
     }
     out
 }
 
 /// Writes rows in several commits, each with the place in the file after it. `from` rows are before them.
-fn Importer.write_batch(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job, i: u64, batch: [blod.Val], from: u64) needs { blod.exec.Env } fails { blod.StoreError, Refused, Over } {
+fn Importer.write_batch(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job, i: u64, batch: [opencvx.Val], from: u64) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused, Over } {
     let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
     let ids: Set<str> = Set.new()
     for d in batch { if d.field("_id") is .Some(.Str(s)) { if !ids.insert(s.clone()) { fail hit("Objects in table \"$table\" have duplicate _id fields") } } }
@@ -836,40 +836,40 @@ fn Importer.write_batch(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.st
 
 /// An import writes half as fast as a deployment may, so that its mutations go on meanwhile. Where those
 /// alone write as much, it takes its chances with them after a while.
-fn Importer.wait_turn(x: Importer, mut c: blod.store.Db, mut j: Job) needs { blod.exec.Env } fails { blod.StoreError } {
+fn Importer.wait_turn(x: Importer, mut c: opencvx.store.Db, mut j: Job) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let waits = 0u64
     loop {
-        let _ = blod.store.latest(mut c, x.dep)?
+        let _ = opencvx.store.latest(mut c, x.dep)?
         waits += 1
-        try { blod.store.check_pace(mut c, x.dep, if waits < 20 { 2 } else { 1 })?; return } catch { e => if e.why != blod.store.TOO_MANY_WRITES { fail e } }
+        try { opencvx.store.check_pace(mut c, x.dep, if waits < 20 { 2 } else { 1 })?; return } catch { e => if e.why != opencvx.store.TOO_MANY_WRITES { fail e } }
         j.renew(mut c)?
         std.sys.Clock.sleep(std.time.millis(100))
     }
 }
 
 /// How many rows of the sheet `i` are written, or `None` if it is done.
-priv fn written_of(doc: blod.Val, i: u64) -> Option<u64> {
+priv fn written_of(doc: opencvx.Val, i: u64) -> Option<u64> {
     let at = field(doc, "$$at")
-    let sheet = blod.store.num_of(at, "sheet")
-    if sheet > i { .None } else if sheet == i { .Some(blod.store.num_of(at, "row")) } else { .Some(0) }
+    let sheet = opencvx.store.num_of(at, "sheet")
+    if sheet > i { .None } else if sheet == i { .Some(opencvx.store.num_of(at, "row")) } else { .Some(0) }
 }
 
 /// A transaction in which the tables are what they will be.
-fn Importer.step(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db) -> Step needs { blod.exec.Env } fails { blod.StoreError } {
+fn Importer.step(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db) -> Step needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     for _ in 0..TRIES {
-        let (begin, changed) = blod.store.latest(mut c, x.dep)?
+        let (begin, changed) = opencvx.store.latest(mut c, x.dep)?
         if (try x.after.pop()).ok() is .Some(meta) && meta.ts == changed {
-            return Step { tx: blod.data.Tx.new(x.dep, begin, "", now_ms().to_f64(), .Mutation, .None), meta }
+            return Step { tx: opencvx.data.Tx.new(x.dep, begin, "", now_ms().to_f64(), .Mutation, .None), meta }
         }
-        let now = blod.exec.current_meta(mut c, x.dep)?
-        x.after = [blod.store.Meta.read(x.dep, afterwards(now.raw, plan_of(x.doc), x.want.mode == "ReplaceAll"), now.ts)]
+        let now = opencvx.exec.current_meta(mut c, x.dep)?
+        x.after = [opencvx.store.Meta.read(x.dep, afterwards(now.raw, plan_of(x.doc), x.want.mode == "ReplaceAll"), now.ts)]
     }
     fail trouble("the metadata keeps changing")
 }
 
 /// Inserts the rows of the sheet `i` after its first `from`, and changes the import's own document in the same
 /// commit. If the import is somewhere else, another node has it now, and this one must not write.
-fn Importer.insert(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, i: u64, from: u64, docs: [blod.Val], edit: blod.Val -> blod.Val) needs { blod.exec.Env } fails { blod.StoreError, Refused, Over } {
+fn Importer.insert(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, i: u64, from: u64, docs: [opencvx.Val], edit: opencvx.Val -> opencvx.Val) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused, Over } {
     let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
     for tries in 0..TRIES {
         let s = x.step(mut k, mut c)?
@@ -878,21 +878,21 @@ fn Importer.insert(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.D
         let new = edit(doc)
         s.put(mut c, x.id, .Some(new.clone()))?
         let target = match s.meta.component(component) { .Some(comp) => match comp.table(table) { .Some(t) => t.clone(), .None => fail trouble("a table that is being imported is gone") }, .None => fail trouble("a component that is being imported is gone") }
-        let ids: Vec<(u32, blod.DocId)> = []
-        for d in docs { if blod.DocId.decode(blod.store.text_of(d, "_id")) is .Some(id) && id.table == target.number { ids.push((target.tablet, id)) } }
-        let there = blod.store.get_many(mut c, x.dep, ids, s.tx.txn.begin)?
+        let ids: Vec<(u32, opencvx.DocId)> = []
+        for d in docs { if opencvx.DocId.decode(opencvx.store.text_of(d, "_id")) is .Some(id) && id.table == target.number { ids.push((target.tablet, id)) } }
+        let there = opencvx.store.get_many(mut c, x.dep, ids, s.tx.txn.begin)?
         for n in 0..there.len() { if there[n] is .Some(_) { fail hit("Cannot create document with _id ${ids[n].1.encode()} that already exists. Try to update it with `db.patch` or `db.replace`.") } }
-        if blod.store.first_deleted(mut c, x.dep, ids, s.tx.txn.begin)? is .Some(n) { fail hit("Cannot recreate document with _id ${ids[n].1.encode()} that was deleted. Try to insert it without an _id or insert into another table.") }
+        if opencvx.store.first_deleted(mut c, x.dep, ids, s.tx.txn.begin)? is .Some(n) { fail hit("Cannot recreate document with _id ${ids[n].1.encode()} that was deleted. Try to insert it without an _id or insert into another table.") }
         s.tx.component = component.clone()
-        for d in docs { let _ = try { s.tx.import(s.meta, table, d.clone())? } catch { blod.UdfError { message, .. } => fail hit(message), _ => ? } }
+        for d in docs { let _ = try { s.tx.import(s.meta, table, d.clone())? } catch { opencvx.UdfError { message, .. } => fail hit(message), _ => ? } }
         s.tx.component = ""
         let entries = s.tx.finish(s.meta)
         // That there was nothing with these IDs has been looked at too.
         for t in ids {
-            let key = blod.store.id_key(t.0, t.1.encode())
+            let key = opencvx.store.id_key(t.0, t.1.encode())
             let end = key.clone()
             end.push(0)
-            s.tx.txn.reads.push(blod.KeyRange { ix: blod.store.IX_BY_ID, lo: key, hi: .Some(end) })
+            s.tx.txn.reads.push(opencvx.KeyRange { ix: opencvx.store.IX_BY_ID, lo: key, hi: .Some(end) })
         }
         let done = s.send_off(mut c, tries, entries)?
         let Step { meta, .. } = move s
@@ -909,15 +909,15 @@ fn Importer.insert(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.D
 // ---- Files ------------------------------------------------------------------------------------
 
 /// What `_storage/documents.jsonl` says about a file.
-struct Known { size: Option<u64>, mime: Option<str>, sum: Option<[u8; 32]>, uuid: str, time: blod.Val }
+struct Known { size: Option<u64>, mime: Option<str>, sum: Option<[u8; 32]>, uuid: str, time: opencvx.Val }
 
 /// Reads the list of files, then stores each. Files that are not in the list are taken too, and entries
 /// without a file are not.
-fn Importer.write_files(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job, i: u64) needs { blod.exec.Env } fails { blod.StoreError, Refused, Over } {
+fn Importer.write_files(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job, i: u64) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused, Over } {
     let component = x.sheets[i].component.clone()
     let list: Map<str, Known> = Map.new()
     let rows = x.rows(mut c, x.sheets[i].entry)?
-    let done: Result<(), blod.StoreError> = try { .Ok(read_files(mut c, mut j, mut rows, mut list)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+    let done: Result<(), opencvx.StoreError> = try { .Ok(read_files(mut c, mut j, mut rows, mut list)?) } catch { Refused { why } => { rows.release(); fail Refused { why } }, opencvx.StoreError { why, unknown } => .Err(opencvx.StoreError { why, unknown }) }
     rows.release()
     done?
     let total = list.len()
@@ -972,22 +972,22 @@ priv fn undecodable(id: str) -> str {
     "Unable to decode ID"
 }
 
-priv fn read_files(mut c: blod.store.Db, mut j: Job, mut rows: Rows, mut out: Map<str, Known>) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+priv fn read_files(mut c: opencvx.store.Db, mut j: Job, mut rows: Rows, mut out: Map<str, Known>) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     while rows.next(mut c, false)? is .Some(row) {
         j.renew(mut c)?
         let n = rows.count
         let .Some(given) = row.field("_id") else { fail bad_row(n, "missing field `_id`") }
         let .Str(id) = given else { fail bad_row(n, "invalid type for `_id`, expected a string") }
-        let at = blod.DocId.decode(id) ?? fail bad_row(n, undecodable(id))
+        let at = opencvx.DocId.decode(id) ?? fail bad_row(n, undecodable(id))
         if at.table != FILE_NUMBER { fail hit("_storage entry has invalid ID $id (TableNumber(${at.table}) != TableNumber($FILE_NUMBER))") }
-        let (mime, sum, uuid) = (blod.store.text_of(row, "contentType"), blod.store.text_of(row, "sha256"), blod.store.text_of(row, "internalId"))
+        let (mime, sum, uuid) = (opencvx.store.text_of(row, "contentType"), opencvx.store.text_of(row, "sha256"), opencvx.store.text_of(row, "internalId"))
         let known = Known {
             size: match row.field("size") { .Some(.Int(s)) => .Some(std.num.max(s, 0).to_u64()), .Some(.Num(s)) => .Some(std.f64.max(s, 0.0).to_u64()), _ => .None }
-            mime: if mime == "" { .None } else { .Some(try { normal_mime(mime)? } catch { blod.BadValue { why } => fail bad_row(n, why) }) }
+            mime: if mime == "" { .None } else { .Some(try { normal_mime(mime)? } catch { opencvx.BadValue { why } => fail bad_row(n, why) }) }
             sum: .None, uuid: "", time: .Null
         }
         if sum != "" {
-            let raw = try { base64(sum)? } catch { blod.BadValue { why } => fail bad_row(n, why) }
+            let raw = try { base64(sum)? } catch { opencvx.BadValue { why } => fail bad_row(n, why) }
             known.sum = .Some(sha_of(raw) ?? fail bad_row(n, "sha256 not 32 bytes"))
         }
         if uuid != "" { known.uuid = uuid_of(uuid) ?? fail bad_row(n, "Couldn't parse storage_id") }
@@ -1002,16 +1002,16 @@ priv fn read_files(mut c: blod.store.Db, mut j: Job, mut rows: Rows, mut out: Ma
 }
 
 /// Copies a file of the ZIP file to where files are stored.
-fn Importer.store_file(x: Importer, mut c: blod.store.Db, mut j: Job, entry: u64, known: Known) -> Content needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+fn Importer.store_file(x: Importer, mut c: opencvx.store.Db, mut j: Job, entry: u64, known: Known) -> Content needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     let u = try { x.zip[0].unpack(mut c, x.zip[0].files[entry])? } catch { NotZip {} => fail bad_zip(), _ => ? }
     let w = Writer.open(mut c, x.dep)?
-    let done: Result<Option<Content>, blod.StoreError> = try {
+    let done: Result<Option<Content>, opencvx.StoreError> = try {
         while u.next(mut c)? is .Some(b) {
             w.push(mut c, b)?
             j.renew(mut c)?
         }
         .Ok(.Some(w.finish(mut c)?))
-    } catch { NotZip {} => .Ok(.None), blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+    } catch { NotZip {} => .Ok(.None), opencvx.StoreError { why, unknown } => .Err(opencvx.StoreError { why, unknown }) }
     u.release()
     let why: Option<str> = match done? {
         .None => .Some("invalid zip file")
@@ -1028,7 +1028,7 @@ fn Importer.store_file(x: Importer, mut c: blod.store.Db, mut j: Job, entry: u64
 // ---- The end ----------------------------------------------------------------------------------
 
 /// Makes the new tables visible, all at once.
-fn Importer.finish(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.Db) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
+fn Importer.finish(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     let all = x.want.mode == "ReplaceAll"
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, x.dep, "")?
@@ -1037,7 +1037,7 @@ fn Importer.finish(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.D
         let plan = plan_of(doc)
         let raw = s.meta.raw.clone()
         let changed = "Could not complete import because schema changed. Avoid modifying schema.ts while importing tables"
-        if schemas_in(raw) != blod.store.text_of(doc, "$$schemas") { fail hit(changed) }
+        if schemas_in(raw) != opencvx.store.text_of(doc, "$$schemas") { fail hit(changed) }
         for t in plan {
             if t.hidden == "" { continue }
             let tables = tables_in(raw, t.component)
@@ -1048,18 +1048,18 @@ fn Importer.finish(mut x: Importer, mut k: blod.exec.Caches, mut c: blod.store.D
         }
         x.check_references(mut c, s.meta, plan)?
         check_numbers(s.meta, plan, all)?
-        let total = blod.store.num_of(field(doc, "$$at"), "total")
+        let total = opencvx.store.num_of(field(doc, "$$at"), "total")
         let new = staged(doc, "completed", [("timestamp", time_val(s.tx.txn.begin)), ("num_rows_written", time_val(total))])
         for f in ["$$at", "$$plan", "$$schemas"] { new.set(f, .None) }
         s.put(mut c, x.id, .Some(new))?
-        s.tell(.Admin { from: blod.Origin {} }, "snapshot_import", told_of(doc, raw, plan, all))?
+        s.tell(.Admin { from: opencvx.Origin {} }, "snapshot_import", told_of(doc, raw, plan, all))?
         if s.commit_with(mut c, tries, .Some(afterwards(raw, plan, all)))? { return }
     }
     fail too_busy()
 }
 
 /// What the audit log says about an import.
-priv fn told_of(doc: blod.Val, raw: blod.Val, plan: [Target], all: bool) -> Vec<(str, blod.Val)> {
+priv fn told_of(doc: opencvx.Val, raw: opencvx.Val, plan: [Target], all: bool) -> Vec<(str, opencvx.Val)> {
     let (came, went): (Vec<(str, str)>, Vec<(str, str)>) = ([], [])
     for t in plan { came.push((t.component.clone(), t.table.clone())) }
     if all { if raw.field("components") is .Some(.Obj(cs)) { for comp in cs {
@@ -1073,35 +1073,35 @@ priv fn told_of(doc: blod.Val, raw: blod.Val, plan: [Target], all: bool) -> Vec<
 }
 
 /// The first tables by component. There may be too many for one entry.
-priv fn grouped(mut tables: Vec<(str, str)>) -> blod.Val {
+priv fn grouped(mut tables: Vec<(str, str)>) -> opencvx.Val {
     tables.sort()
-    let out: Vec<(str, Vec<blod.Val>)> = []
+    let out: Vec<(str, Vec<opencvx.Val>)> = []
     for i in 0..std.num.min(tables.len(), 20) {
         if out.len() == 0 || out[out.len() - 1].0 != tables[i].0 { out.push((tables[i].0.clone(), [])) }
         out[out.len() - 1].1.push(.Str(tables[i].1.clone()))
     }
-    let all: Vec<blod.Val> = []
+    let all: Vec<opencvx.Val> = []
     for g in out { all.push(fields_of([("component", if g.0 == "" { .Null } else { .Str(g.0.clone()) }), ("table_names", .List(g.1.clone()))])) }
     .List(all)
 }
 
 /// Documents that stay may point into a table that gets another number, and then their schema would
 /// not hold any more.
-fn Importer.check_references(x: Importer, mut c: blod.store.Db, meta: blod.store.Meta, plan: [Target]) needs { blod.exec.Env } fails { blod.StoreError, Refused } {
-    let sizes = blod.store.table_sizes(mut c, x.dep)?
+fn Importer.check_references(x: Importer, mut c: opencvx.store.Db, meta: opencvx.store.Meta, plan: [Target]) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
+    let sizes = opencvx.store.table_sizes(mut c, x.dep)?
     for comp in meta.components {
         let .Some(raw) = meta.raw_component(comp.path) else { continue }
         let own = raw.to_owned()
         for schema in [field(own, "schema"), field(field(own, "pending"), "schema")] {
             for t in items_in(schema, "tables") {
-                let name = blod.store.text_of(t, "tableName")
+                let name = opencvx.store.text_of(t, "tableName")
                 if plan.any({ p => p.component == comp.path && p.table == name }) { continue }
                 let .Some(own) = comp.table(name) else { continue }
                 if docs_in(sizes, own.tablet) == 0 { continue }
                 for p in plan {
                     if p.component != comp.path { continue }
                     let .Some(old) = comp.table(p.table) else { continue }
-                    if old.number != p.number && blod.data.mentions(field(t, "documentType"), p.table) { fail hit("Import changes table '${p.table}' which is referenced by '$name' in the schema") }
+                    if old.number != p.number && opencvx.data.mentions(field(t, "documentType"), p.table) { fail hit("Import changes table '${p.table}' which is referenced by '$name' in the schema") }
                 }
             }
         }

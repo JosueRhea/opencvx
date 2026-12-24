@@ -1,4 +1,4 @@
-// Starts the two systems under comparison: the official backend ("oracle") and blod.
+// Starts the two systems under comparison: the official backend ("oracle") and opencvx.
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
@@ -13,7 +13,7 @@ const ORACLE_SHA = {
   "aarch64-unknown-linux-gnu": "ec17c8004b06b2406d761a4d8444c2ad1cca41154f7a67e6a4c0163a0f0c41fc",
   "x86_64-unknown-linux-gnu": "550c44de36b5805f1d9669cbad680ab7415dc1d48ddaa22dce8299f281c7c561",
 };
-const SECRET = createHash("sha256").update("blod conformance").digest("hex");
+const SECRET = createHash("sha256").update("opencvx conformance").digest("hex");
 
 // `dead` tells why the server is gone, so that a crash is reported at once.
 export async function waitFor(url, ms = 20000, dead = () => null) {

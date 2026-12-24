@@ -1,65 +1,65 @@
 /// HTTP actions: the user's own endpoints, on the site port and below `/http` on the main one.
-namespace blod.http
+namespace opencvx.http
 
 /// A request for an HTTP action, with everything that running it needs. Whoever runs it answers on
 /// `conn`: with one `Out.Reply`, or with `hub.start`, `hub.part` as often as needed, and `hub.end`.
 pub struct HttpCall {
     pub conn: u64
     pub request_id: str
-    pub caller: blod.Caller
+    pub caller: opencvx.Caller
     pub method: str
     /// The whole URL as the client sees it.
     pub url: str
-    pub headers: Vec<blod.net.Header>
+    pub headers: Vec<opencvx.net.Header>
     /// `None` for methods without one.
     pub body: Option<Vec<u8>>
-    pub from: blod.Origin
+    pub from: opencvx.Origin
 }
 
 /// Runs the HTTP action a request is for. It answers by itself.
-priv fn run_action(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn run_action(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: Finder, r: opencvx.net.Request) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let refused: Option<str> = .None
-    let t: Token = try { token_of(r)? } catch { blod.ApiError { message, .. } => {
+    let t: Token = try { token_of(r)? } catch { opencvx.ApiError { message, .. } => {
         refused = .Some(message)
         .None
     } }
     let d = f.find(hub, mut c, r, .None)?
-    let caller: blod.Caller = if refused is .Some(why) { .Unknown(why.clone()) } else { try { caller_of(hub, mut k, mut c, d, r, t)? } catch {
-        blod.ApiError { status, code, message } => {
-            if status == ASIDE { fail blod.ApiError { status, code, message } }
+    let caller: opencvx.Caller = if refused is .Some(why) { .Unknown(why.clone()) } else { try { caller_of(hub, mut k, mut c, d, r, t)? } catch {
+        opencvx.ApiError { status, code, message } => {
+            if status == ASIDE { fail opencvx.ApiError { status, code, message } }
             .Unknown(message)
         }
         _ => ?
     } }
     let url = url_of(r, authority(hub.config.url)) ?? fail internal()
     match r.fault {
-        .TooLarge => fail blod.ApiError { status: 413, code: "RequestTooLarge", message: "The request body is too large (maximum: $MAX_SITE bytes)" }
+        .TooLarge => fail opencvx.ApiError { status: 413, code: "RequestTooLarge", message: "The request body is too large (maximum: $MAX_SITE bytes)" }
         .Broken => fail bad("BadBody", "The request body is broken")
         .None => ()
     }
     let body: Option<Vec<u8>> = if r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS" { .None } else { .Some(r.body.clone()) }
     let call = HttpCall { conn: r.conn, request_id: new_request_id(), caller, method: r.method.clone(), url, headers: r.headers.clone(), body, from: origin_of(r) }
-    blod.exec.http_action(hub, mut k, mut c, d.id, call)?
+    opencvx.exec.http_action(hub, mut k, mut c, d.id, call)?
 }
 
 /// Who sent a request. Like the reference, this believes what a proxy says.
-priv fn origin_of(r: blod.net.Request) -> blod.Origin {
+priv fn origin_of(r: opencvx.net.Request) -> opencvx.Origin {
     let ip = match told(r, "x-forwarded-for") {
         .Some(h) => h[0..h.find(",") ?? h.len()].trim_view().to_owned()
         .None => r.peer.clone()
     }
-    blod.Origin { ip: if ip == "" && r.header("x-forwarded-for") is .None { .None } else { .Some(ip) }, user_agent: told(r, "user-agent") }
+    opencvx.Origin { ip: if ip == "" && r.header("x-forwarded-for") is .None { .None } else { .Some(ip) }, user_agent: told(r, "user-agent") }
 }
 
 /// A header that is plain text.
-priv fn told(r: blod.net.Request, name: str) -> Option<str> {
+priv fn told(r: opencvx.net.Request, name: str) -> Option<str> {
     let h = r.header(name) ?? return .None
     if std.bytes.of_str(h).all({ b => b == '\t' || b >= ' ' && b < 127 }) { .Some(h.to_owned()) } else { .None }
 }
 
 /// The URL of a request, as far as anybody behind a proxy can know it. `own` is ours, for
 /// clients that do not say whom they are talking to. `None` if there is no such URL.
-priv fn url_of(r: blod.net.Request, own: str) -> Option<str> {
+priv fn url_of(r: opencvx.net.Request, own: str) -> Option<str> {
     let scheme: str = match r.header("x-forwarded-proto") { .Some(p) => p.to_owned(), .None => forwarded(r, "proto") ?? "http" }
     let host = forwarded(r, "host")
     if host is .None && r.header("x-forwarded-host") is .Some(h) { host = .Some(h.to_owned()) }
@@ -71,7 +71,7 @@ priv fn url_of(r: blod.net.Request, own: str) -> Option<str> {
 }
 
 /// A pair of the first element of the `Forwarded` header.
-priv fn forwarded(r: blod.net.Request, key: str) -> Option<str> {
+priv fn forwarded(r: opencvx.net.Request, key: str) -> Option<str> {
     let all: str = match r.header("forwarded") { .Some(h) => h.to_owned(), .None => return .None }
     let first: str = all[0..all.find(",") ?? all.len()].clone()
     for pair in first.split(";") {

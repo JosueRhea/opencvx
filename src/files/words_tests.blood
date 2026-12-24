@@ -1,4 +1,4 @@
-namespace blod.files
+namespace opencvx.files
 
 priv fn mime(s: str) -> str { try { normal_mime(s)? } catch { e => e.why } }
 

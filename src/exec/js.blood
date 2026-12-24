@@ -1,5 +1,5 @@
 /// The V8 host (native/jsx.cpp) as Blood sees it.
-namespace blod.exec
+namespace opencvx.exec
 
 pub shareable extern service Jsx {
     fn init(allow_private: i32) = "jsx_init"
@@ -69,7 +69,7 @@ pub shareable extern service Jsx {
     fn node_close(id: i64) = "jsx_node_close"
 }
 
-pub bundle Env = { Jsx, blod.store.Io, std.sys.Stdio }
+pub bundle Env = { Jsx, opencvx.store.Io, std.sys.Stdio }
 
 // What jsx_begin, jsx_event and jsx_pump return.
 /// The run goes on, or nothing is pending outside: only a reply can move it.
@@ -94,8 +94,8 @@ priv fn take_out(h: i64) -> str needs { Jsx } {
 }
 
 /// The bytes that came with a message. They are gone once the run continues.
-priv fn blob(h: i64, m: blod.Val) -> Vec<u8> needs { Jsx } {
-    let i = blod.store.num_of(m, "blob")
+priv fn blob(h: i64, m: opencvx.Val) -> Vec<u8> needs { Jsx } {
+    let i = opencvx.store.num_of(m, "blob")
     let v: Vec<u8> = Vec.filled(Jsx.blob_len(h, i), 0u8)
     Jsx.blob_copy(h, i, mut v)
     v

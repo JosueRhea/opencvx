@@ -1,4 +1,4 @@
-namespace blod.streaming
+namespace opencvx.streaming
 
 /// The table names in a body like that of clear_tables, or the answer to a bad one.
 priv fn tables_from(body: str) -> str {

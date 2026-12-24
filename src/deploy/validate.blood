@@ -1,18 +1,18 @@
 /// Validators, in the JSON form that `v.object(..).json` has: printing, checking values against
 /// them, and comparing two of them.
-namespace blod.deploy
+namespace opencvx.deploy
 
-priv fn is_type(v: blod.Val, name: str) -> bool { text(v, "type") == name }
+priv fn is_type(v: opencvx.Val, name: str) -> bool { text(v, "type") == name }
 
 /// The variants of a validator: those of a union, or itself.
-priv fn cases(v: blod.Val) -> Vec<blod.Val> { if is_type(v, "union") { items(v, "value") } else { [v.clone()] } }
+priv fn cases(v: opencvx.Val) -> Vec<opencvx.Val> { if is_type(v, "union") { items(v, "value") } else { [v.clone()] } }
 
-priv fn is_optional(field: blod.Val) -> bool { blod.store.flag_of(field, "optional") }
+priv fn is_optional(field: opencvx.Val) -> bool { opencvx.store.flag_of(field, "optional") }
 
 // ---- Printing ---------------------------------------------------------------------------------
 
 /// A validator the way a developer writes it.
-pub fn show_validator(v: blod.Val) -> str {
+pub fn show_validator(v: opencvx.Val) -> str {
     match text(v, "type") {
         "id" => "v.id(\"${text(v, "tableName")}\")"
         "number" => "v.float64()"
@@ -46,7 +46,7 @@ pub fn show_validator(v: blod.Val) -> str {
     }
 }
 
-priv fn show_literal(v: blod.Val) -> str {
+priv fn show_literal(v: opencvx.Val) -> str {
     match v {
         .Int(_) => "<bigint>"
         .Num(_) => show_value(v)
@@ -55,7 +55,7 @@ priv fn show_literal(v: blod.Val) -> str {
 }
 
 /// A value the way error messages show it.
-priv fn show_value(v: blod.Val) -> str {
+priv fn show_value(v: opencvx.Val) -> str {
     match v {
         .Num(x) => {
             let out = ""
@@ -77,7 +77,7 @@ priv fn show_value(v: blod.Val) -> str {
         }
         .Obj(fs) => {
             let parts: Vec<str> = []
-            for f in fs { parts.push("${if is_identifier(f.key) { f.key.clone() } else { blod.sync.quote(f.key) }}: ${show_value(f.val)}") }
+            for f in fs { parts.push("${if is_identifier(f.key) { f.key.clone() } else { opencvx.sync.quote(f.key) }}: ${show_value(f.val)}") }
             "{${join(parts, ", ")}}"
         }
         other => other.json()
@@ -101,7 +101,7 @@ priv fn is_identifier(name: str) -> bool {
 
 /// Why `x` does not fit `v`, or nothing. `path` is where in the document `x` is. `tables` says
 /// which table the number inside an ID stands for.
-priv fn mismatch(v: blod.Val, x: blod.Val, path: str, tables: Option<view blod.store.Component>) -> Option<str> {
+priv fn mismatch(v: opencvx.Val, x: opencvx.Val, path: str, tables: Option<view opencvx.store.Component>) -> Option<str> {
     let place = if path == "" { "" } else { "Path: $path" }
     let fits = match text(v, "type") {
         "any" | "map" | "set" => true
@@ -176,17 +176,17 @@ priv fn mismatch(v: blod.Val, x: blod.Val, path: str, tables: Option<view blod.s
     .Some("Value does not match validator.\n$place\nValue: ${show_value(x)}\nValidator: ${show_validator(v)}")
 }
 
-priv fn table_named_by(x: blod.Val, tables: Option<view blod.store.Component>) -> Option<str> {
+priv fn table_named_by(x: opencvx.Val, tables: Option<view opencvx.store.Component>) -> Option<str> {
     let .Str(s) = x else { return .None }
-    let .Some(id) = blod.DocId.decode(s) else { return .None }
+    let .Some(id) = opencvx.DocId.decode(s) else { return .None }
     let .Some(c) = tables else { return .None }
     match c.table_of(id.table) { .Some(t) => .Some(t.name.clone()), .None => .None }
 }
 
 /// Why a stored document does not fit its table's validator. System fields are not part of it.
-pub fn document_mismatch(validator: blod.Val, doc: blod.Val, tables: Option<view blod.store.Component>) -> Option<str> {
+pub fn document_mismatch(validator: opencvx.Val, doc: opencvx.Val, tables: Option<view opencvx.store.Component>) -> Option<str> {
     if validator is .Null || is_type(validator, "any") { return .None }
-    let own: Vec<blod.Field> = []
+    let own: Vec<opencvx.Field> = []
     if doc is .Obj(fs) { for f in fs { if !f.key.starts_with("_") { own.push(f.clone()) } } }
     mismatch(validator, .Obj(own), "", tables)
 }
@@ -198,12 +198,12 @@ const MAX_COMPARED: u64 = 1_000_000
 
 /// Whether everything `a` accepts is accepted by `b`. It may say no when the answer is yes: then
 /// documents are checked that need not be.
-priv fn accepts_no_more(a: blod.Val, b: blod.Val) -> bool {
+priv fn accepts_no_more(a: opencvx.Val, b: opencvx.Val) -> bool {
     let left = MAX_COMPARED
     fits_in(a, b, mut left)
 }
 
-priv fn fits_in(a: blod.Val, b: blod.Val, mut left: u64) -> bool {
+priv fn fits_in(a: opencvx.Val, b: opencvx.Val, mut left: u64) -> bool {
     if a == b || is_type(b, "any") { return true }
     if left == 0 { return false }
     left -= 1
@@ -235,7 +235,7 @@ priv fn fits_in(a: blod.Val, b: blod.Val, mut left: u64) -> bool {
 // Matching what a parameter is does not copy it. Matching what `field` found copies all of it, so each
 // of these takes a parameter.
 
-priv fn fields_fit(old: blod.Val, new: blod.Val, mut left: u64) -> bool {
+priv fn fields_fit(old: opencvx.Val, new: opencvx.Val, mut left: u64) -> bool {
     match old {
         .Obj(all) => { for i in 0..all.len() { if new.field(all[i].key) is .None { return false } } }
         _ => ()
@@ -255,7 +255,7 @@ priv fn fields_fit(old: blod.Val, new: blod.Val, mut left: u64) -> bool {
     true
 }
 
-priv fn all_fit(list: blod.Val, b: blod.Val, mut left: u64) -> bool {
+priv fn all_fit(list: opencvx.Val, b: opencvx.Val, mut left: u64) -> bool {
     match list {
         .List(all) => { for i in 0..all.len() { if !fits_in(all[i], b, mut left) { return false } } }
         _ => ()
@@ -263,7 +263,7 @@ priv fn all_fit(list: blod.Val, b: blod.Val, mut left: u64) -> bool {
     true
 }
 
-priv fn fits_one(a: blod.Val, list: blod.Val, mut left: u64) -> bool {
+priv fn fits_one(a: opencvx.Val, list: opencvx.Val, mut left: u64) -> bool {
     match list {
         .List(all) => { for i in 0..all.len() { if fits_in(a, all[i], mut left) { return true } } }
         _ => ()
@@ -272,16 +272,16 @@ priv fn fits_one(a: blod.Val, list: blod.Val, mut left: u64) -> bool {
 }
 
 /// The same for what `a` and `b` have at `key`.
-priv fn inner_fits(a: blod.Val, b: blod.Val, key: str, mut left: u64) -> bool {
+priv fn inner_fits(a: opencvx.Val, b: opencvx.Val, key: str, mut left: u64) -> bool {
     let .Some(x) = a.field(key) else { return false }
     let .Some(y) = b.field(key) else { return false }
     fits_in(x, y, mut left)
 }
 
-priv fn boolean(b: bool) -> blod.Val { jo([("type", js("literal")), ("value", .Bool(b))]) }
+priv fn boolean(b: bool) -> opencvx.Val { jo([("type", js("literal")), ("value", .Bool(b))]) }
 
 /// Whether documents that fit can have something at this path.
-priv fn can_hold(v: blod.Val, path: [str]) -> bool {
+priv fn can_hold(v: opencvx.Val, path: [str]) -> bool {
     if path.len() == 0 { return true }
     match text(v, "type") {
         "any" | "map" | "set" => true
@@ -295,7 +295,7 @@ priv fn can_hold(v: blod.Val, path: [str]) -> bool {
 }
 
 /// Whether documents that fit can have an array of numbers at this path.
-priv fn can_hold_vector(v: blod.Val, path: [str]) -> bool {
+priv fn can_hold_vector(v: opencvx.Val, path: [str]) -> bool {
     if is_type(v, "any") { return true }
     if is_type(v, "union") {
         for x in items(v, "value") { if can_hold_vector(x, path) { return true } }
@@ -307,7 +307,7 @@ priv fn can_hold_vector(v: blod.Val, path: [str]) -> bool {
 }
 
 /// Whether environment variables, which are strings, can be declared with it.
-priv fn is_stringlike(v: blod.Val) -> bool {
+priv fn is_stringlike(v: opencvx.Val) -> bool {
     match text(v, "type") {
         "string" => true
         "literal" => at(v, ["value"]) is .Str(_)
@@ -322,7 +322,7 @@ priv fn is_stringlike(v: blod.Val) -> bool {
 // ---- Accepting validators ---------------------------------------------------------------------
 
 /// Checks that `v` is a validator and brings it into the form the server stores.
-priv fn read_validator(v: blod.Val) -> blod.Val fails { blod.ApiError } {
+priv fn read_validator(v: opencvx.Val) -> opencvx.Val fails { opencvx.ApiError } {
     let kind = text(v, "type")
     match kind {
         "null" | "number" | "bigint" | "commitTs" | "boolean" | "string" | "bytes" | "any" => jo([("type", js(kind))])
@@ -347,7 +347,7 @@ priv fn read_validator(v: blod.Val) -> blod.Val fails { blod.ApiError } {
             jo([("type", js(kind)), ("keys", keys), ("values", values)])
         }
         "object" => {
-            let out = blod.Val.empty_obj()
+            let out = opencvx.Val.empty_obj()
             if !(at(v, ["value"]) is .Obj(_)) { fail bad_json() }
             for f in fields(v, "value") {
                 check_field_name(f.key)?
@@ -356,7 +356,7 @@ priv fn read_validator(v: blod.Val) -> blod.Val fails { blod.ApiError } {
             jo([("type", js(kind)), ("value", out)])
         }
         "union" => {
-            let out: Vec<blod.Val> = []
+            let out: Vec<opencvx.Val> = []
             if !(at(v, ["value"]) is .List(_)) { fail bad_json() }
             for x in items(v, "value") { out.push(read_validator(x)?) }
             jo([("type", js(kind)), ("value", .List(out))])
@@ -372,14 +372,14 @@ priv fn read_validator(v: blod.Val) -> blod.Val fails { blod.ApiError } {
     }
 }
 
-priv fn read_field(v: blod.Val) -> blod.Val fails { blod.ApiError } {
+priv fn read_field(v: opencvx.Val) -> opencvx.Val fails { opencvx.ApiError } {
     let .Bool(optional) = at(v, ["optional"]) else { fail bad_json() }
     jo([("fieldType", read_validator(at(v, ["fieldType"]))?), ("optional", .Bool(optional))])
 }
 
-priv fn bad_json() -> blod.ApiError { bad("InvalidJson", "Invalid JSON") }
+priv fn bad_json() -> opencvx.ApiError { bad("InvalidJson", "Invalid JSON") }
 
-priv fn check_field_name(name: str) fails { blod.ApiError } {
+priv fn check_field_name(name: str) fails { opencvx.ApiError } {
     if name.starts_with("$$") { fail bad("InvalidSchema", "Field name $name starts with '$$', which is reserved.") }
     if name == "" { fail bad("InvalidSchema", "Field name cannot be empty") }
 }

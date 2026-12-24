@@ -5,27 +5,27 @@ the whole machine is gone. This page is for one machine; [machines.md](machines.
 
 ## Set it up
 
-1. **A place for messages.** Install [ntfy](https://ntfy.sh) on your phone and subscribe to a topic with a long random name, `blod-$(openssl rand -hex 12)`. Whoever
+1. **A place for messages.** Install [ntfy](https://ntfy.sh) on your phone and subscribe to a topic with a long random name, `opencvx-$(openssl rand -hex 12)`. Whoever
    knows the name can read the messages; they have names of machines and of rules, never data. An ntfy of your own works the same.
 2. **In `.env`:** `ALERT_URL=https://ntfy.sh/TOPIC` and `HEARTBEAT_URL`, from step 4. Then
    ```sh
    docker compose --profile monitoring up -d
    ```
 3. **Backups each day**, because a missing one is an alert: `deploy/backup.sh` in cron, and a copy elsewhere ([backup.md](backup.md)).
-4. **When the machine itself dies** nobody on it can say so. `*/10 * * * * /srv/blod/deploy/alive.sh` puts off a message that waits at ntfy; without it the message
-   arrives after 25 minutes. It needs `HEALTH_URL=https://NAME/_blod/health` in `.env`.
+4. **When the machine itself dies** nobody on it can say so. `*/10 * * * * /srv/opencvx/deploy/alive.sh` puts off a message that waits at ntfy; without it the message
+   arrives after 25 minutes. It needs `HEALTH_URL=https://NAME/_opencvx/health` in `.env`.
 5. **Sooner, within two minutes,** with a Cloudflare Worker, in `deploy/monitoring/outside`. It needs the token of a (free) ntfy account: ntfy.sh limits
    anonymous messages by address, and refused those of our Worker because others had used its address up.
    ```sh
    wrangler deploy
-   wrangler secret put HEALTH_URL     # https://NAME/_blod/health
+   wrangler secret put HEALTH_URL     # https://NAME/_opencvx/health
    wrangler secret put ALERT_URL      # the same topic
    wrangler secret put ALERT_TOKEN    # of the ntfy account
    wrangler secret put SECRET         # openssl rand -hex 24
    ```
-   `HEARTBEAT_URL` is `https://blod-watch.ACCOUNT.workers.dev/beat/SECRET`. Each minute it asks for `HEALTH_URL` through your domain, your certificate and Caddy, three
+   `HEARTBEAT_URL` is `https://opencvx-watch.ACCOUNT.workers.dev/beat/SECRET`. Each minute it asks for `HEALTH_URL` through your domain, your certificate and Caddy, three
    times before it believes that nobody answers. It also misses the sign of life that Alertmanager gives every five minutes, after 16.
-6. **Try it:** `docker compose stop blod-2` must reach the phone within half a minute, `docker compose stop caddy` within 25, or two with the Worker. Then start both again.
+6. **Try it:** `docker compose stop opencvx-2` must reach the phone within half a minute, `docker compose stop caddy` within 25, or two with the Worker. Then start both again.
 
 Prometheus itself is at `localhost:9090` of the server: `ssh -L 9090:localhost:9090 SERVER`.
 
@@ -33,12 +33,12 @@ Prometheus itself is at `localhost:9090` of the server: `ssh -L 9090:localhost:9
 
 | Alert | When | What to do |
 |---|---|---|
-| **AllNodesDown** | no node answers for 5 s | `docker compose ps`, `docker compose logs blod-1` |
+| **AllNodesDown** | no node answers for 5 s | `docker compose ps`, `docker compose logs opencvx-1` |
 | **DatabaseDown**, NodeWithoutDatabase | Postgres does not answer for 10 s | `docker compose logs postgres`; the disk |
 | NodeDown | one node does not answer for 10 s | nobody is hurt while the other one serves |
 | NodeRestarts | a node started twice within 15 minutes, beyond the first time | its log, `dmesg` |
-| NodeMemory, MachineMemory | over 80 % of `BLOD_MEMORY` in use, or under 10 % of the machine's free, for a minute | [capacity.md](capacity.md#memory) |
-| WorkWaits | functions wait over 2 s for a thread, for 30 s | more `BLOD_WORKERS`, or a slow function |
+| NodeMemory, MachineMemory | over 80 % of `OPENCVX_MEMORY` in use, or under 10 % of the machine's free, for a minute | [capacity.md](capacity.md#memory) |
+| WorkWaits | functions wait over 2 s for a thread, for 30 s | more `OPENCVX_WORKERS`, or a slow function |
 | ManyFailures | over 5 % of the runs of a kind fail, for 5 minutes | mostly the app; the dashboard has its log |
 | DiskFillsUp | under 20 % is free | large files, old backups |
 | ArchivingFails | Postgres cannot put its log into the backup | the backup's disk and rights |

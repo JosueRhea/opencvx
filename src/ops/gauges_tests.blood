@@ -1,4 +1,4 @@
-namespace blod.ops
+namespace opencvx.ops
 
 test "runs are counted by kind, and a mutation that starts again has not ended" {
     let b = Book.new()
@@ -21,6 +21,6 @@ test "what Linux says of memory and of the start of a process" {
     assert(number_in("", "") == .None)
     let own = "7 (a ) b) S 1 7 7 0 -1 4194560 9 0 0 0 1 2 0 0 20 0 50 0 12345 99 1 2"
     assert(began_at(own, "cpu 1 2\nbtime 1000\n") == .Some(1123.45))
-    assert(began_at("7 (blod) S 1", "btime 1000") == .None)
+    assert(began_at("7 (opencvx) S 1", "btime 1000") == .None)
     assert(began_at(own, "") == .None)
 }

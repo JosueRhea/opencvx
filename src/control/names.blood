@@ -1,11 +1,11 @@
 /// Names for what people make.
-namespace blod.control
+namespace opencvx.control
 
 const FIRST_WORDS: str = "able amber ample ancient artful awake balmy basic blissful bold brave bright brisk calm careful cheerful clean clever colorful cool cosmic curious dapper daring decisive determined diligent dusty eager earnest elated energetic exciting fabulous famous fast fearless festive flexible formal friendly gentle giddy glad gleaming good graceful grateful greedy handsome happy harmless hearty honest hushed impartial industrious jolly joyful judicious keen kind lively loyal lucky majestic mellow merry mild modest neat nimble notable optimistic original outgoing patient peaceful perfect polished precious quick quiet rapid resilient robust rosy savory scrupulous sensible shiny silent small spotted steady strong tidy tough trustworthy upbeat vibrant vivid warm watchful wandering wary whimsical wise witty zany"
 const LAST_WORDS: str = "aardvark albatross alligator alpaca ant antelope armadillo badger barracuda bat bear beaver bee bird bison boar bobcat buffalo butterfly camel canary capybara caribou cassowary cat caterpillar cheetah chicken clam cobra cod condor corgi cormorant cougar cow coyote crab crane cricket crocodile crow deer dinosaur dog dogfish dolphin donkey dove dragon duck eagle echidna eel egret elephant elk emu falcon ferret finch fish fly fox frog gazelle gecko giraffe gnat gnu goat goldfinch goose gopher grouse gull hamster hare hawk hedgehog heron herring hornet horse hound husky hyena ibex ibis iguana impala jackal jay kangaroo kiwi koala lark lemming lemur leopard lion lizard llama lobster loris lynx magpie malamute mallard manatee marlin marmot meerkat mink mole mongoose monitor moose mosquito mouse mule narwhal newt nightingale octopus okapi opossum orca oriole ostrich otter owl ox oyster panda panther parakeet parrot partridge peacock pelican penguin pheasant pig pigeon platypus poodle porcupine porpoise puffin puma quail rabbit raccoon ram raven reindeer retriever robin rook salamander salmon sandpiper seahorse seal shark sheep shrimp skunk sloth snail snake spaniel sparrow spider squid squirrel starfish stingray stork swan swift tapir tern terrier tiger toad toucan trout turtle viper vole vulture wallaby walrus warbler weasel whale wildcat wolf wolverine wombat woodpecker wren yak zebra"
 
 /// `happy-otter-123`. The CLI knows names of deployments by this form.
-priv fn new_name() -> str needs { std.sys.Random } fails { blod.StoreError } {
+priv fn new_name() -> str needs { std.sys.Random } fails { opencvx.StoreError } {
     let raw = secret_bytes()?
     "${word_of(FIRST_WORDS, std.bytes.load_u32_le(raw, 0).to_u64())}-${word_of(LAST_WORDS, std.bytes.load_u32_le(raw, 4).to_u64())}-${100 + std.bytes.load_u32_le(raw, 8).to_u64() % 900}"
 }
@@ -43,7 +43,7 @@ priv fn slug_of(name: str) -> str {
 const RESERVED: [str; 10] = ["prod", "dev", "cloud", "local", "default", "name", "new", "existing", "deployment", "preview"]
 
 /// Refuses what cannot refer to a deployment within its project.
-priv fn check_reference(s: str) fails { blod.ApiError } {
+priv fn check_reference(s: str) fails { opencvx.ApiError } {
     let ok = s.len() >= 3 && s.len() <= 100 && !looks_like_a_name(s) && !s.starts_with("local-")
     for b in std.bytes.of_str(s) { if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-' || b == '/') { ok = false } }
     for w in RESERVED { if s == w { ok = false } }
@@ -61,7 +61,7 @@ priv fn reference_of(start: str, text: str) -> str {
 }
 
 /// A name that people give: something to read, and not a book.
-priv fn check_title(what: str, s: str) -> str fails { blod.ApiError } {
+priv fn check_title(what: str, s: str) -> str fails { opencvx.ApiError } {
     let t = s.trim()
     if t.len() == 0 || t.len() > 200 { fail refuse(400, "InvalidName", "The name of a $what has 1 to 200 bytes") }
     for b in std.bytes.of_str(t) { if b < ' ' || b == 127 { fail refuse(400, "InvalidName", "The name of a $what cannot contain control characters") } }

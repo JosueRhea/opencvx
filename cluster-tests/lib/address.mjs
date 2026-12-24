@@ -21,7 +21,7 @@ if (process.send) {
 export async function address(port) {
   const p = fork(import.meta.filename);
   const answer = () => new Promise((r) => p.once("message", r));
-  const it = { url: `postgres://blod@127.0.0.1:${await answer()}`, async move(port) { const a = answer(); p.send(port); await a; }, stop: () => p.kill() };
+  const it = { url: `postgres://opencvx@127.0.0.1:${await answer()}`, async move(port) { const a = answer(); p.send(port); await a; }, stop: () => p.kill() };
   await it.move(port);
   return it;
 }

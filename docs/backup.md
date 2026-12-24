@@ -9,7 +9,7 @@ Postgres archives its log (WAL) all the time to the volume `backup`, a minute be
 daily:
 
 ```
-15 3 * * *  /srv/blod/deploy/backup.sh
+15 3 * * *  /srv/opencvx/deploy/backup.sh
 ```
 
 **Copy the volume to another machine or an object store after every backup and every few minutes in between**: `base/` first, then
@@ -26,8 +26,8 @@ With [two machines for Postgres](machines.md), both archive to `/srv/backup`, an
 after taking a base backup:
 
 ```
-*/5 * * * *  /srv/blod/deploy/machines/backup.sh /srv/backup-copy 10.0.0.21 10.0.0.22
-15 3 * * *   BASE=1 /srv/blod/deploy/machines/backup.sh /srv/backup-copy 10.0.0.21 10.0.0.22
+*/5 * * * *  /srv/opencvx/deploy/machines/backup.sh /srv/backup-copy 10.0.0.21 10.0.0.22
+15 3 * * *   BASE=1 /srv/opencvx/deploy/machines/backup.sh /srv/backup-copy 10.0.0.21 10.0.0.22
 ```
 
 ## Restore
@@ -35,7 +35,7 @@ after taking a base backup:
 Into a new cluster, never over the old one:
 
 ```sh
-export COMPOSE_PROJECT_NAME=blod-restored          # on a new machine this is not needed
+export COMPOSE_PROJECT_NAME=opencvx-restored          # on a new machine this is not needed
 deploy/restore.sh /path/to/backup                                # everything that was archived
 deploy/restore.sh /path/to/backup '2026-12-23 11:00:00+00'       # or a moment
 cd deploy && docker compose up -d
@@ -49,16 +49,16 @@ backups regularly.** What a restore brings with it:
   a newer commit; reloading the page helps at once.
 - Scheduled functions that were due after that moment run (again). Mutations are right, because their effects are gone too. E-mails and
   payments of actions happen twice. To look first, pause each deployment before any node starts:
-  `docker compose up -d --wait postgres && docker compose run --rm --no-deps blod-1 deployment pause NAME`.
+  `docker compose up -d --wait postgres && docker compose run --rm --no-deps opencvx-1 deployment pause NAME`.
 - Never let nodes that served the old state go on with the restored database. Their memory is of another past. Restart them.
 - The log of functions (`convex logs`) is not in backups.
 
 When both machines for Postgres are lost, on new ones that are set up as in [machines.md](machines.md) but have not started Patroni yet:
 
-1. Make etcd forget the old cluster: `docker exec etcd etcdctl --endpoints http://10.0.0.11:2379 del --prefix /service/blod`.
+1. Make etcd forget the old cluster: `docker exec etcd etcdctl --endpoints http://10.0.0.11:2379 del --prefix /service/opencvx`.
 2. Copy the backup to the first one and run `deploy/machines/restore.sh /srv/from`, with a time if you want a moment.
 3. Start the container `postgres` there. When `patronictl list` calls it the leader, start the other one, which copies everything by itself.
-4. Restart blod on all nodes.
+4. Restart opencvx on all nodes.
 
 ## Files in S3
 
@@ -84,12 +84,12 @@ The settings that make an acknowledged write safe:
 | `synchronous_standby_names = 'ANY 1 (a, b)'` | A commit is answered when a standby has it on its disk too. Without it, a failover loses what the standby had not yet received |
 | Two standbys or more | With only one, all writes stop while it is away. Patroni's `synchronous_mode` avoids that: it takes a standby that is away off the list |
 
-blod does not promote standbys. Use Patroni, for which [machines.md](machines.md) has everything, or a managed Postgres, and give the nodes **one address that always leads to the primary**
-(a virtual IP, HAProxy, a DNS name with a short lifetime): `BLOD_DB` takes a single host. Whatever does this must make sure that the old
+opencvx does not promote standbys. Use Patroni, for which [machines.md](machines.md) has everything, or a managed Postgres, and give the nodes **one address that always leads to the primary**
+(a virtual IP, HAProxy, a DNS name with a short lifetime): `OPENCVX_DB` takes a single host. Whatever does this must make sure that the old
 primary takes no more writes.
 
 What nodes do meanwhile: they connect again by themselves, and never to a server that is still a standby. Commits and queries wait up to 20 seconds. If the database is
-back by then, clients only notice a pause; otherwise they get errors, and `/_blod/health` says 503 from 5 seconds on. A commit whose
+back by then, clients only notice a pause; otherwise they get errors, and `/_opencvx/health` says 503 from 5 seconds on. A commit whose
 answer was lost is looked up, not repeated. With asynchronous replication a failover is like a restore: restart all nodes.
 
 `cluster-tests/tests/failover.mjs` kills the primary under load, promotes the standby and moves the address: with

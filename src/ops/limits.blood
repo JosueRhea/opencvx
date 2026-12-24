@@ -1,6 +1,6 @@
 /// Usage limits: what a deployment has used this day and this month (UTC), and the limits that somebody set
 /// for it. A limit only warns, or it stops the deployment until it is raised, removed or the time is over.
-namespace blod.ops
+namespace opencvx.ops
 
 /// How often a deployment with limits is compared with them.
 const LIMITS_NS: u64 = 5_000_000_000
@@ -56,12 +56,12 @@ fn Book.use_up(mut b: Book, dep: u64, x: Used) {
 }
 
 /// Counts what no function has used, such as a file that somebody loads.
-pub fn count_use(hub: blod.Hub, dep: u64, x: Used) { hub.book.with({ mut b => b.use_up(dep, x) }) }
+pub fn count_use(hub: opencvx.Hub, dep: u64, x: Used) { hub.book.with({ mut b => b.use_up(dep, x) }) }
 
 const PUT_USAGE: str = "INSERT INTO usage AS u SELECT d, clock_ns() / 86400000000000, a, i, e, f, x, o, p FROM unnest($$1::bigint[], $$2::bigint[], $$3::bigint[], $$4::bigint[], $$5::bigint[], $$6::bigint[], $$7::bigint[], $$8::bigint[]) AS t(d, a, i, e, f, x, o, p) ORDER BY d ON CONFLICT (dep, day) DO UPDATE SET calls = u.calls + excluded.calls, io = u.io + excluded.io, egress = u.egress + excluded.egress, function_ms = u.function_ms + excluded.function_ms, action_ms = u.action_ms + excluded.action_ms, node_ms = u.node_ms + excluded.node_ms, cpu_ms = u.cpu_ms + excluded.cpu_ms"
 
 /// Adds what the book has counted to the database.
-priv fn write_usage(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io } fails { blod.StoreError } {
+priv fn write_usage(hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let used: Map<u64, Used> = hub.book.with({ mut b => std.mem.replace(mut b.used, Map.new()) })
     if used.len() == 0 { return }
     let deps = used.keys()
@@ -69,9 +69,9 @@ priv fn write_usage(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io }
     for d in deps { if used.get_view(d) is .Some(u) {
         for x in [(0u64, u.calls), (1, u.io), (2, u.egress), (3, u.function_ms), (4, u.action_ms), (5, u.node_ms), (6, u.cpu_ms)] { all[x.0].push(x.1) }
     } }
-    let params: Vec<pg.Param> = [pg.Param.text(blod.store.ints_text(deps))]
-    for i in 0..7 { params.push(pg.Param.text(blod.store.ints_text(all[i]))) }
-    try { let _ = blod.store.query(mut c, PUT_USAGE, params)? } catch { e => {
+    let params: Vec<pg.Param> = [pg.Param.text(opencvx.store.ints_text(deps))]
+    for i in 0..7 { params.push(pg.Param.text(opencvx.store.ints_text(all[i]))) }
+    try { let _ = opencvx.store.query(mut c, PUT_USAGE, params)? } catch { e => {
         hub.book.with({ mut b => used.for_each({ d, u => b.use_up(d, u) }) })
         fail e
     } }
@@ -82,14 +82,14 @@ priv struct Windows { day: Used, month: Used, today: u64, first: u64 }
 
 const READ_USAGE: str = "SELECT t.today, t.first, (sum(calls) FILTER (WHERE day = today))::bigint, (sum(io) FILTER (WHERE day = today))::bigint, (sum(egress) FILTER (WHERE day = today))::bigint, (sum(function_ms) FILTER (WHERE day = today))::bigint, (sum(action_ms) FILTER (WHERE day = today))::bigint, (sum(node_ms) FILTER (WHERE day = today))::bigint, (sum(cpu_ms) FILTER (WHERE day = today))::bigint, sum(calls)::bigint, sum(io)::bigint, sum(egress)::bigint, sum(function_ms)::bigint, sum(action_ms)::bigint, sum(node_ms)::bigint, sum(cpu_ms)::bigint FROM (SELECT n / 86400 AS today, extract(epoch FROM date_trunc('month', to_timestamp(n) AT TIME ZONE 'UTC'))::bigint / 86400 AS first FROM (SELECT clock_ns() / 1000000000 AS n) x) t LEFT JOIN usage u ON u.dep = $$1 AND u.day >= t.first GROUP BY 1, 2"
 
-priv fn read_usage(mut c: blod.store.Db, dep: u64) -> Windows needs { blod.store.Io } fails { blod.StoreError } {
-    let r = blod.store.query(mut c, READ_USAGE, [blod.store.int(dep)])?
-    if r.rows.len() == 0 { fail blod.StoreError { why: "no usage", unknown: false } }
-    Windows { day: used_at(r, 2), month: used_at(r, 9), today: blod.store.num(r, 0, 0), first: blod.store.num(r, 0, 1) }
+priv fn read_usage(mut c: opencvx.store.Db, dep: u64) -> Windows needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, READ_USAGE, [opencvx.store.int(dep)])?
+    if r.rows.len() == 0 { fail opencvx.StoreError { why: "no usage", unknown: false } }
+    Windows { day: used_at(r, 2), month: used_at(r, 9), today: opencvx.store.num(r, 0, 0), first: opencvx.store.num(r, 0, 1) }
 }
 
 /// The same with what this node has not written down yet.
-priv fn usage_here(hub: blod.Hub, mut c: blod.store.Db, dep: u64) -> Windows needs { blod.store.Io } fails { blod.StoreError } {
+priv fn usage_here(hub: opencvx.Hub, mut c: opencvx.store.Db, dep: u64) -> Windows needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let w = read_usage(mut c, dep)?
     let more: Option<Used> = hub.book.with({ mut b => b.used.get_cloned(dep) })
     if more is .Some(u) {
@@ -100,7 +100,7 @@ priv fn usage_here(hub: blod.Hub, mut c: blod.store.Db, dep: u64) -> Windows nee
 }
 
 priv fn used_at(r: pg.QueryResult, i: u64) -> Used {
-    Used { calls: blod.store.num(r, 0, i), io: blod.store.num(r, 0, i + 1), egress: blod.store.num(r, 0, i + 2), function_ms: blod.store.num(r, 0, i + 3), action_ms: blod.store.num(r, 0, i + 4), node_ms: blod.store.num(r, 0, i + 5), cpu_ms: blod.store.num(r, 0, i + 6) }
+    Used { calls: opencvx.store.num(r, 0, i), io: opencvx.store.num(r, 0, i + 1), egress: opencvx.store.num(r, 0, i + 2), function_ms: opencvx.store.num(r, 0, i + 3), action_ms: opencvx.store.num(r, 0, i + 4), node_ms: opencvx.store.num(r, 0, i + 5), cpu_ms: opencvx.store.num(r, 0, i + 6) }
 }
 
 // ---- What can be limited -----------------------------------------------------------------------
@@ -126,95 +126,95 @@ fn Used.of(u: Used, metric: str) -> f64 {
 
 priv fn hours(ms: u64, mb: f64) -> f64 { ms.to_f64() * mb / 1024.0 / 3_600_000.0 }
 
-priv fn Windows.of(w: Windows, config: blod.Val) -> f64 {
-    if blod.store.text_of(config, "window") == "day" { w.day.of(blod.store.text_of(config, "metric")) } else { w.month.of(blod.store.text_of(config, "metric")) }
+priv fn Windows.of(w: Windows, config: opencvx.Val) -> f64 {
+    if opencvx.store.text_of(config, "window") == "day" { w.day.of(opencvx.store.text_of(config, "metric")) } else { w.month.of(opencvx.store.text_of(config, "metric")) }
 }
 
-priv fn limit_of(config: blod.Val) -> u64 { if part(config, "limit") is .Int(n) && n > 0 { n.to_u64() } else { 0 } }
+priv fn limit_of(config: opencvx.Val) -> u64 { if part(config, "limit") is .Int(n) && n > 0 { n.to_u64() } else { 0 } }
 
 /// Whether what was used has reached this limit.
-priv fn is_reached(w: Windows, config: blod.Val) -> bool { blod.store.flag_of(config, "enabled") && w.of(config) >= limit_of(config).to_f64() }
+priv fn is_reached(w: Windows, config: opencvx.Val) -> bool { opencvx.store.flag_of(config, "enabled") && w.of(config) >= limit_of(config).to_f64() }
 
-pub fn is_disabled(meta: blod.store.Meta) -> bool { blod.store.text_of(meta.raw, "usageLimit") == "disabled" }
+pub fn is_disabled(meta: opencvx.store.Meta) -> bool { opencvx.store.text_of(meta.raw, "usageLimit") == "disabled" }
 
 // ---- Requests ----------------------------------------------------------------------------------
 
 /// `/api/v1/get_current_usage`
-priv fn current_usage(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let d = blod.http.administered(hub, mut c, mut f, r)?
+priv fn current_usage(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
     let w = usage_here(hub, mut c, d.id)?
     let out: Vec<str> = []
     for i in 0..METRICS.len() {
         let m = METRICS[i]
-        out.push("\"${m.0}\":{\"unit\":\"${m.1}\",\"usage\":{\"current_day\":${blod.http.number_text(w.day.of(m.0))},\"current_month\":${blod.http.number_text(w.month.of(m.0))}}}")
+        out.push("\"${m.0}\":{\"unit\":\"${m.1}\",\"usage\":{\"current_day\":${opencvx.http.number_text(w.day.of(m.0))},\"current_month\":${opencvx.http.number_text(w.month.of(m.0))}}}")
     }
     out.sort()
     // What the reference would hear from Convex's cloud about the time before it was started.
-    blod.http.json_text("{\"metrics\":{${std.text.join(out, ",")}},\"seedStatus\":\"pending\"}")
+    opencvx.http.json_text("{\"metrics\":{${std.text.join(out, ",")}},\"seedStatus\":\"pending\"}")
 }
 
 /// A limit as clients see it.
-priv fn limit_json(doc: blod.Val) -> str {
+priv fn limit_json(doc: opencvx.Val) -> str {
     let out: Vec<str> = []
-    for x in [("id", "_id"), ("metric", "metric"), ("window", "window"), ("limitType", "limitType")] { out.push("\"${x.0}\":${blod.sync.quote(blod.store.text_of(doc, x.1))}") }
-    "{${std.text.join(out, ",")},\"limit\":${limit_of(doc)},\"enabled\":${blod.store.flag_of(doc, "enabled")}}"
+    for x in [("id", "_id"), ("metric", "metric"), ("window", "window"), ("limitType", "limitType")] { out.push("\"${x.0}\":${opencvx.sync.quote(opencvx.store.text_of(doc, x.1))}") }
+    "{${std.text.join(out, ",")},\"limit\":${limit_of(doc)},\"enabled\":${opencvx.store.flag_of(doc, "enabled")}}"
 }
 
 /// The limit in the body of a request.
-priv fn read_limit(r: blod.net.Request) -> blod.Val fails { blod.ApiError } {
+priv fn read_limit(r: opencvx.net.Request) -> opencvx.Val fails { opencvx.ApiError } {
     let names: Vec<str> = []
     for i in 0..METRICS.len() { names.push(METRICS[i].0.clone()) }
-    let got = blod.http.read_body(r, "UsageLimitConfigRequest", [
-        blod.http.need("metric", .Choice { names }), blod.http.need("window", .Choice { names: ["day", "month"] }), blod.http.need("limitType", .Choice { names: ["warning", "disable"] })
-        blod.http.need("limit", .Whole), blod.http.need("enabled", .Flag)
+    let got = opencvx.http.read_body(r, "UsageLimitConfigRequest", [
+        opencvx.http.need("metric", .Choice { names }), opencvx.http.need("window", .Choice { names: ["day", "month"] }), opencvx.http.need("limitType", .Choice { names: ["warning", "disable"] })
+        opencvx.http.need("limit", .Whole), opencvx.http.need("enabled", .Flag)
     ])?
-    let limit = blod.http.whole_at(got, 3) ?? 0
-    map_of([("metric", .Str(blod.http.text_at(got, 0))), ("window", .Str(blod.http.text_at(got, 1))), ("limitType", .Str(blod.http.text_at(got, 2))), ("limit", .Int(std.num.min(limit, std.i64.MAX.to_u64()).to_i64())), ("enabled", .Bool(blod.http.text_at(got, 4) == "true"))])
+    let limit = opencvx.http.whole_at(got, 3) ?? 0
+    map_of([("metric", .Str(opencvx.http.text_at(got, 0))), ("window", .Str(opencvx.http.text_at(got, 1))), ("limitType", .Str(opencvx.http.text_at(got, 2))), ("limit", .Int(std.num.min(limit, std.i64.MAX.to_u64()).to_i64())), ("enabled", .Bool(opencvx.http.text_at(got, 4) == "true"))])
 }
 
 /// Refuses a limit that is none, or that would be reached at once.
-priv fn check_limit(config: blod.Val, w: Windows) fails { blod.ApiError } {
+priv fn check_limit(config: opencvx.Val, w: Windows) fails { opencvx.ApiError } {
     let limit = limit_of(config)
-    if limit == 0 { fail blod.http.bad("InvalidUsageLimit", "Usage limits must have a positive limit.") }
+    if limit == 0 { fail opencvx.http.bad("InvalidUsageLimit", "Usage limits must have a positive limit.") }
     let used = w.of(config)
-    if blod.store.flag_of(config, "enabled") && limit.to_f64() < used {
-        let shown = blod.http.number_text(used)
+    if opencvx.store.flag_of(config, "enabled") && limit.to_f64() < used {
+        let shown = opencvx.http.number_text(used)
         if shown.ends_with(".0") { shown = shown[0..shown.len() - 2].clone() }
-        fail blod.http.bad("UsageLimitBelowCurrentUsage", "Usage limit of $limit is below the current ${blod.store.text_of(config, "window")} usage of $shown for ${blod.store.text_of(config, "metric")}. Set the limit at or above the current usage.")
+        fail opencvx.http.bad("UsageLimitBelowCurrentUsage", "Usage limit of $limit is below the current ${opencvx.store.text_of(config, "window")} usage of $shown for ${opencvx.store.text_of(config, "metric")}. Set the limit at or above the current usage.")
     }
 }
 
 /// `/api/v1/list_usage_limits`
-priv fn list_limits(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let d = blod.http.administered(hub, mut c, mut f, r)?
+priv fn list_limits(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
     let t = Turn.begin(mut k, mut c, d.id)?
     let out: Vec<str> = []
     for x in all_of(mut c, t.meta, LIMITS, t.tx.txn.begin)? { out.push(limit_json(x.doc)) }
-    blod.http.json_text("{\"usageLimits\":[${std.text.join(out, ",")}]}")
+    opencvx.http.json_text("{\"usageLimits\":[${std.text.join(out, ",")}]}")
 }
 
 /// The limit of a request that names one: its ID, and what it is now.
-priv fn named_limit(mut t: Turn, mut c: blod.store.Db, name: str) -> (blod.DocId, blod.Val) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
-    let unknown = blod.http.bad("InvalidId", "Invalid ID for table $LIMITS")
-    let .Some(id) = blod.DocId.decode(name) else { fail unknown }
-    if blod.data.system_table(id.table) != .Some(LIMITS) { fail unknown }
+priv fn named_limit(mut t: Turn, mut c: opencvx.store.Db, name: str) -> (opencvx.DocId, opencvx.Val) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    let unknown = opencvx.http.bad("InvalidId", "Invalid ID for table $LIMITS")
+    let .Some(id) = opencvx.DocId.decode(name) else { fail unknown }
+    if opencvx.data.system_table(id.table) != .Some(LIMITS) { fail unknown }
     let doc = t.read(mut c, id)?
-    (id, doc ?? fail blod.ApiError { status: 404, code: "UsageLimitNotFound", message: "The usage limit couldn't be found." })
+    (id, doc ?? fail opencvx.ApiError { status: 404, code: "UsageLimitNotFound", message: "The usage limit couldn't be found." })
 }
 
 /// `/api/v1/create_usage_limit`, or `update_usage_limit` if there is an `id`.
-priv fn put_limit(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, asked: Option<str>) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn put_limit(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request, asked: Option<str>) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let config = read_limit(r)?
-    let d = blod.http.administered(hub, mut c, mut f, r)?
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
     let w = usage_here(hub, mut c, d.id)?
     watch_limits(mut c, d.id)?
     for tries in 0..MAX_TURNS {
         let t = Turn.begin(mut k, mut c, d.id)?
-        let old: Option<(blod.DocId, blod.Val)> = match asked { .Some(id) => .Some(named_limit(mut t, mut c, id)?), .None => .None }
+        let old: Option<(opencvx.DocId, opencvx.Val)> = match asked { .Some(id) => .Some(named_limit(mut t, mut c, id)?), .None => .None }
         check_limit(config, w)?
         for x in t.all(mut c, LIMITS)? {
-            if old is .Some(o) && blod.store.text_of(x, "_id") == o.0.encode() { continue }
-            if ["metric", "window", "limitType"].all({ key => blod.store.text_of(x, key) == blod.store.text_of(config, key) }) { fail blod.http.bad("DuplicateUsageLimit", "A usage limit already exists for this metric, window, and limit type.") }
+            if old is .Some(o) && opencvx.store.text_of(x, "_id") == o.0.encode() { continue }
+            if ["metric", "window", "limitType"].all({ key => opencvx.store.text_of(x, key) == opencvx.store.text_of(config, key) }) { fail opencvx.http.bad("DuplicateUsageLimit", "A usage limit already exists for this metric, window, and limit type.") }
         }
         let (name, event) = match old {
             .Some(o) => {
@@ -232,14 +232,14 @@ priv fn put_limit(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, 
         compare(mut k, mut c, d.id)?
         let doc = config.clone()
         doc.set("_id", .Some(.Str(name)))
-        return blod.http.json_text("{\"usageLimit\":${limit_json(doc)}}")
+        return opencvx.http.json_text("{\"usageLimit\":${limit_json(doc)}}")
     }
     fail too_busy()
 }
 
 /// `/api/v1/delete_usage_limit`
-priv fn delete_limit(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, name: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let d = blod.http.administered(hub, mut c, mut f, r)?
+priv fn delete_limit(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request, name: str) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
     watch_limits(mut c, d.id)?
     for tries in 0..MAX_TURNS {
         let t = Turn.begin(mut k, mut c, d.id)?
@@ -248,7 +248,7 @@ priv fn delete_limit(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.D
         t.tell(Event.new(k.by, "delete_usage_limit", [("id", .Str(id.encode())), ("config", bare(old))]))?
         if !t.commit(mut c, tries)? { continue }
         compare(mut k, mut c, d.id)?
-        return blod.http.empty(200)
+        return opencvx.http.empty(200)
     }
     fail too_busy()
 }
@@ -257,44 +257,44 @@ priv fn delete_limit(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.D
 
 /// Has the deployment compared with its limits from now on. This comes before its limits change: if this
 /// node dies in between, another looks once in vain.
-priv fn watch_limits(mut c: blod.store.Db, dep: u64) needs { blod.store.Io } fails { blod.StoreError } {
-    let _ = blod.store.query(mut c, "INSERT INTO limited (dep, due) VALUES ($$1, clock_ns() + $$2) ON CONFLICT (dep) DO UPDATE SET due = excluded.due", [blod.store.int(dep), blod.store.int(LIMITS_NS)])?
+priv fn watch_limits(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let _ = opencvx.store.query(mut c, "INSERT INTO limited (dep, due) VALUES ($$1, clock_ns() + $$2) ON CONFLICT (dep) DO UPDATE SET due = excluded.due", [opencvx.store.int(dep), opencvx.store.int(LIMITS_NS)])?
 }
 
 /// Compares deployments whose time has come. False if there were none.
-pub fn compare_due(mut k: blod.exec.Caches, mut c: blod.store.Db) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
-    let r = blod.store.query(mut c, "UPDATE limited SET due = clock_ns() + $$1 WHERE dep IN (SELECT dep FROM limited WHERE due <= clock_ns() ORDER BY due LIMIT $$2 FOR UPDATE SKIP LOCKED) RETURNING dep", [blod.store.int(LIMITS_NS), blod.store.int(LIMITS_AT_ONCE)])?
+pub fn compare_due(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "UPDATE limited SET due = clock_ns() + $$1 WHERE dep IN (SELECT dep FROM limited WHERE due <= clock_ns() ORDER BY due LIMIT $$2 FOR UPDATE SKIP LOCKED) RETURNING dep", [opencvx.store.int(LIMITS_NS), opencvx.store.int(LIMITS_AT_ONCE)])?
     for i in 0..r.rows.len() {
-        let dep = blod.store.num(r, i, 0)
-        if (try compare(mut k, mut c, dep)) is .Err(e) { std.sys.Stdio.eprintln("blod: the usage limits of deployment $dep: ${e.why}") }
+        let dep = opencvx.store.num(r, i, 0)
+        if (try compare(mut k, mut c, dep)) is .Err(e) { std.sys.Stdio.eprintln("opencvx: the usage limits of deployment $dep: ${e.why}") }
     }
     r.rows.len() > 0
 }
 
 /// Compares what a deployment has used with its limits, stops it or lets it go on, and tells the audit log.
 /// A limit that is reached is told of once for its day or month, and again if it was raised since.
-priv fn compare(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn compare(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     for tries in 0..MAX_TURNS {
-        let row = blod.store.query(mut c, "SELECT due, told FROM limited WHERE dep = $$1", [blod.store.int(dep)])?
+        let row = opencvx.store.query(mut c, "SELECT due, told FROM limited WHERE dep = $$1", [opencvx.store.int(dep)])?
         if row.rows.len() == 0 { return }
-        let told: blod.Val = blod.Val.parse(blod.store.cell(row, 0, 1)) ?? blod.Val.empty_obj()
+        let told: opencvx.Val = opencvx.Val.parse(opencvx.store.cell(row, 0, 1)) ?? opencvx.Val.empty_obj()
         let w = read_usage(mut c, dep)?
         let t = Turn.begin(mut k, mut c, dep)?
         let stops = false
         let enabled = false
         let events: Vec<Event> = []
-        let next = blod.Val.empty_obj()
+        let next = opencvx.Val.empty_obj()
         for x in t.all(mut c, LIMITS)? {
-            if !blod.store.flag_of(x, "enabled") { continue }
+            if !opencvx.store.flag_of(x, "enabled") { continue }
             enabled = true
-            let id = blod.store.text_of(x, "_id")
-            let since = if blod.store.text_of(x, "window") == "day" { w.today } else { w.first }
+            let id = opencvx.store.text_of(x, "_id")
+            let since = if opencvx.store.text_of(x, "window") == "day" { w.today } else { w.first }
             let limit = limit_of(x)
             let before = part(told, id)
-            let reported = !(before is .Null) && blod.store.num_of(before, "since") == since
+            let reported = !(before is .Null) && opencvx.store.num_of(before, "since") == since
             if is_reached(w, x) {
-                if blod.store.text_of(x, "limitType") == "disable" { stops = true }
-                if !reported || limit > blod.store.num_of(before, "limit") {
+                if opencvx.store.text_of(x, "limitType") == "disable" { stops = true }
+                if !reported || limit > opencvx.store.num_of(before, "limit") {
                     events.push(Event.new(.System, "usage_limit_exceeded", [("id", .Str(id.clone())), ("config", bare(x))]))
                     before = map_of([("since", .Num(since.to_f64())), ("limit", .Num(limit.to_f64()))])
                     reported = true
@@ -313,9 +313,9 @@ priv fn compare(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) needs {
             for e in events { t.tell(e)? }
             if !(if state != was { t.commit_with(mut c, raw, tries)? } else { t.commit(mut c, tries)? }) { continue }
         }
-        if next != told { let _ = blod.store.query(mut c, "UPDATE limited SET told = $$2 WHERE dep = $$1", [blod.store.int(dep), pg.Param.text(next.json())])? }
+        if next != told { let _ = opencvx.store.query(mut c, "UPDATE limited SET told = $$2 WHERE dep = $$1", [opencvx.store.int(dep), pg.Param.text(next.json())])? }
         // Only if nobody has announced a change in the meantime.
-        if !enabled { let _ = blod.store.query(mut c, "DELETE FROM limited WHERE dep = $$1 AND due = $$2", [blod.store.int(dep), pg.Param.text(blod.store.cell(row, 0, 0))])? }
+        if !enabled { let _ = opencvx.store.query(mut c, "DELETE FROM limited WHERE dep = $$1 AND due = $$2", [opencvx.store.int(dep), pg.Param.text(opencvx.store.cell(row, 0, 0))])? }
         return
     }
     fail too_busy()

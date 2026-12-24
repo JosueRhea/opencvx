@@ -14,13 +14,13 @@ const pg = need("pg"), { ConvexHttpClient } = need("convex/browser");
 
 const ROWS = Number(process.argv[2] ?? 60_000), mode = process.argv[3] ?? "replace";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-const server = process.env.BLOD_PG ?? "postgres://blod@127.0.0.1:54329";
-const database = `blod_files_death_${process.pid}`, bin = path.resolve(ROOT, "../bin/blod");
+const server = process.env.OPENCVX_PG ?? "postgres://opencvx@127.0.0.1:54329";
+const database = `opencvx_files_death_${process.pid}`, bin = path.resolve(ROOT, "../bin/opencvx");
 const sql = async (db, text, args) => { const c = new pg.Client(`${server}/${db}`); await c.connect(); try { return (await c.query(text, args)).rows; } finally { await c.end(); } };
 await sql("postgres", `CREATE DATABASE ${database}`);
 const db = `${server}/${database}?sslmode=disable`;
 const key = execFileSync(bin, ["deployment", "create", "death", "--db", db]).toString().trim();
-const log = fs.openSync(path.join(os.tmpdir(), "blod-death.log"), "w");
+const log = fs.openSync(path.join(os.tmpdir(), "opencvx-death.log"), "w");
 const nodes = [];
 async function node() {
   const [port, site] = await freePorts(2);

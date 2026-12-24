@@ -1,30 +1,30 @@
-namespace blod.files
+namespace opencvx.files
 
 /// The last version that owns a content goes at the very moment at which somebody finds it owned.
-priv fn check_loose(mut c: blod.store.Db, dep: u64, url: str) needs { blod.exec.Env, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_loose(mut c: opencvx.store.Db, dep: u64, url: str) needs { opencvx.exec.Env, std.test.Asserts } fails { opencvx.StoreError } {
     let key = "0123456789abcdef0123456789abcdef"
-    let these = [blod.store.int(dep), pg.Param.text(key)]
-    let _ = blod.store.query(mut c, "INSERT INTO docs VALUES ($$1, 16, '\\x01', 1, '{\"$$file\":\"' || $$2 || '\"}')", these)?
-    let _ = blod.store.query(mut c, "INSERT INTO blobs VALUES ($$1, $$2, 0, '\\x01')", these)?
-    let _ = blod.store.query(mut c, "INSERT INTO loose_files VALUES ($$1, $$2, 0)", these)?
-    let other = blod.store.connect(url)?
-    let r: Result<(), blod.StoreError> = try {
-        let _ = blod.store.execute(mut other, "BEGIN", [])?
-        let _ = blod.store.query(mut other, "WITH d AS (DELETE FROM docs WHERE dep = $$1 AND tbl = 16 RETURNING body) ${blod.store.LET_GO}", [blod.store.int(dep)])?
+    let these = [opencvx.store.int(dep), pg.Param.text(key)]
+    let _ = opencvx.store.query(mut c, "INSERT INTO docs VALUES ($$1, 16, '\\x01', 1, '{\"$$file\":\"' || $$2 || '\"}')", these)?
+    let _ = opencvx.store.query(mut c, "INSERT INTO blobs VALUES ($$1, $$2, 0, '\\x01')", these)?
+    let _ = opencvx.store.query(mut c, "INSERT INTO loose_files VALUES ($$1, $$2, 0)", these)?
+    let other = opencvx.store.connect(url)?
+    let r: Result<(), opencvx.StoreError> = try {
+        let _ = opencvx.store.execute(mut other, "BEGIN", [])?
+        let _ = opencvx.store.query(mut other, "WITH d AS (DELETE FROM docs WHERE dep = $$1 AND tbl = 16 RETURNING body) ${opencvx.store.LET_GO}", [opencvx.store.int(dep)])?
         // It may wait for the other or leave the row alone, but it must not forget the content.
-        let _ = blod.store.execute(mut c, "SET lock_timeout = 200", [])?
-        let looked = try { sweep(mut c)?; "" } catch { blod.StoreError { why, .. } => why.clone() }
+        let _ = opencvx.store.execute(mut c, "SET lock_timeout = 200", [])?
+        let looked = try { sweep(mut c)?; "" } catch { opencvx.StoreError { why, .. } => why.clone() }
         assert looked == "" || looked.contains("lock timeout")
-        let _ = blod.store.execute(mut other, "COMMIT", [])?
+        let _ = opencvx.store.execute(mut other, "COMMIT", [])?
         .Ok(())
     } catch { e => .Err(e) }
     other.close()
     r?
     sweep(mut c)?
-    let left = blod.store.query(mut c, "SELECT (SELECT count(*) FROM blobs) + (SELECT count(*) FROM loose_files)", [])?
-    assert blod.store.num(left, 0, 0) == 0
+    let left = opencvx.store.query(mut c, "SELECT (SELECT count(*) FROM blobs) + (SELECT count(*) FROM loose_files)", [])?
+    assert opencvx.store.num(left, 0, 0) == 0
 }
 
 test "a content is not forgotten when its owner goes while somebody looks" {
-    provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Loose)? }
+    provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Loose)? }
 }

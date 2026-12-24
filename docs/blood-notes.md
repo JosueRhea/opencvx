@@ -2,7 +2,7 @@
 
 Read the official skill first. These are the things that cost us time.
 
-- No imports. Items of a parent namespace are written in full (`blod.Val`).
+- No imports. Items of a parent namespace are written in full (`opencvx.Val`).
 - A `linear struct` can never be borrowed across forks. A plain struct holding channels and mutexes can, and must then be
   consumed by hand (`Hub.close`).
 - `priv fn Type.method` is visible only in its own file; a free `priv fn` in the whole namespace.
@@ -19,7 +19,7 @@ Read the official skill first. These are the things that cost us time.
   `schema.sql`: run `native/build.sh` first. A stale native build shows up as "malformed JSON".
 - A test that needs the database runs in `provide { std.sys.Host, std.tasks.PoolTasks } { ... }`; see `src/store/rig_tests.blood`.
 - A thread blocked in C keeps its scheduler slot. Wait in Blood, not in C.
-- On macOS a killed Postgres connection may never be reported to the client. Use `blod.store.query`, which has a read limit.
+- On macOS a killed Postgres connection may never be reported to the client. Use `opencvx.store.query`, which has a read limit.
 - Matching `.List(x)` or `.Obj(x)` on what `Val.field` returns copies the whole value. Matching a parameter does not.
 - `priv fn Type.method` and the methods of a `priv struct` cannot be called from another file of the namespace.
 - A closure cannot be stored with `let`. `[..].contains` does not exist on fixed arrays.

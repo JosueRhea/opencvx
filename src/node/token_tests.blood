@@ -1,19 +1,19 @@
 /// Tokens with which actions in Node.js call back.
-namespace blod.node
+namespace opencvx.node
 
-priv fn a_deployment(id: u64, name: str, secret: str) -> blod.store.Deployment { blod.store.Deployment { id, name: name.clone(), secret: std.bytes.of_str(secret) } }
+priv fn a_deployment(id: u64, name: str, secret: str) -> opencvx.store.Deployment { opencvx.store.Deployment { id, name: name.clone(), secret: std.bytes.of_str(secret) } }
 
-priv fn a_call(caller: blod.Caller, job: Option<blod.JobRef>) -> blod.Call {
-    blod.Call {
+priv fn a_call(caller: opencvx.Caller, job: Option<opencvx.JobRef>) -> opencvx.Call {
+    opencvx.Call {
         dep: 7, component: "", path: "a.js:b", kind: .Action, args: .List([.Str("secret")]), caller: caller.clone(), request_id: "r1", allow_internal: true, journal: .None
-        from: blod.Origin { ip: .Some("1.2.3.4"), user_agent: .None }, job: job.clone()
+        from: opencvx.Origin { ip: .Some("1.2.3.4"), user_agent: .None }, job: job.clone()
     }
 }
 
 test "a token brings back who called" {
     let d = a_deployment(7, "one", "s1")
-    let job: Option<blod.JobRef> = .Some(blod.JobRef { component: "c", id: "j", cron: true })
-    for caller in [blod.Caller.Anonymous, .User("{\"subject\":\"ann\"}"), .Admin(.None), .Admin(.Some("{\"subject\":\"eve\"}")), .Unknown("why")] {
+    let job: Option<opencvx.JobRef> = .Some(opencvx.JobRef { component: "c", id: "j", cron: true })
+    for caller in [opencvx.Caller.Anonymous, .User("{\"subject\":\"ann\"}"), .Admin(.None), .Admin(.Some("{\"subject\":\"eve\"}")), .Unknown("why")] {
         let token = seal(d, a_call(caller, job), 3, 1000)
         assert name_in(token) == .Some("one")
         let .Some(back) = unseal(d, token, 1000) else { assert false; return }

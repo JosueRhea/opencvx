@@ -1,4 +1,4 @@
-// V8 embedding for blod. A small C ABI driven by Blood with a step protocol:
+// V8 embedding for opencvx. A small C ABI driven by Blood with a step protocol:
 //
 //   jsx_begin(h, init)          fresh context, runs the runtime prelude, hands it `init`. Runs with a name may share one
 //   jsx_pump(h)                 runs JS on what has arrived, until it posts messages or has nothing to do
@@ -155,7 +155,7 @@ enum Status : int32_t {
   kRefused = 6,   // the function did something that cannot be caught; jsx_out holds the message
 };
 
-// What `__blod.event` receives. The prelude knows the same numbers.
+// What `__opencvx.event` receives. The prelude knows the same numbers.
 enum Kind : int32_t { kReply = 0, kTimer = 1, kHead = 2, kBody = 3, kEnd = 4, kFail = 5, kDrain = 6, kInput = 7, kInputEnd = 8, kGone = 9 };
 
 struct Item {
@@ -590,7 +590,7 @@ bool run_program(Local<Context> ctx, Program& p, F finish) {
   }
   Local<String> text;
   if (!String::NewFromUtf8(iso, p.text.data(), NewStringType::kNormal, static_cast<int>(p.text.size())).ToLocal(&text)) return false;
-  ScriptCompiler::Source src(text, ScriptOrigin(v8s(iso, "blod:runtime")), cache ? new ScriptCompiler::CachedData(cache->data(), static_cast<int>(cache->size())) : nullptr);
+  ScriptCompiler::Source src(text, ScriptOrigin(v8s(iso, "opencvx:runtime")), cache ? new ScriptCompiler::CachedData(cache->data(), static_cast<int>(cache->size())) : nullptr);
   Local<Script> script;
   Local<Value> v;
   if (!ScriptCompiler::Compile(ctx, &src, cache ? ScriptCompiler::kConsumeCodeCache : ScriptCompiler::kNoCompileOptions).ToLocal(&script)) return false;

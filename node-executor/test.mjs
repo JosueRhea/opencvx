@@ -1,4 +1,4 @@
-// `node --test node-executor/test.mjs`: the keeper without blod. What an action can do inside its process is
+// `node --test node-executor/test.mjs`: the keeper without opencvx. What an action can do inside its process is
 // compared with the official backend in conformance/scenarios/node.mjs; this is about the walls around it.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -10,13 +10,13 @@ import os from "node:os";
 import path from "node:path";
 
 const base = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), "keeper-"));
-// As blod makes it: the users that deployments become may pass, not look.
+// As opencvx makes it: the users that deployments become may pass, not look.
 fs.chmodSync(base, 0o711);
 const here = import.meta.dirname;
 // What there is on this machine. On Linux say `WALLS=yes` as root or with bubblewrap, and `WALLS=network` as root
 // with `nft` and the right to use it (deploy/test-linux.sh runs it that way).
 const WALLS = process.env.WALLS ?? "", walled = process.platform === "darwin" || WALLS !== "";
-// Another server of this machine, and the one of blod, to which actions call back.
+// Another server of this machine, and the one of opencvx, to which actions call back.
 const server = http.createServer((q, r) => (q.url === "/bad.tgz" ? r.end(bad) : r.end("here")));
 let keeper, line = "", last = 0, bad, door;
 const tasks = new Map();
@@ -64,7 +64,7 @@ const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { retu
 before(async () => {
   door = await listening(http.createServer((q, r) => {
     const reply = { "/api/actions/storage_generate_upload_url": { url: "http://one.example:81/api/storage/upload?token=t" }, "/api/storage/upload?token=t": { storageId: `${q.headers.host} ${q.headers["content-type"]}` } }[q.url];
-    q.resume().on("end", () => r.end(reply ? JSON.stringify(reply) : "blod"));
+    q.resume().on("end", () => r.end(reply ? JSON.stringify(reply) : "opencvx"));
   }));
   await listening(server, "0.0.0.0");
   keeper = start({ open: !walled });
@@ -120,11 +120,11 @@ const OUT = (host, port) => `
     copy: await new Promise((r) => { let out = ""; const p = spawn(process.execPath, ["-e", tcp], { stdio: ["ignore", "pipe", "ignore"] }); p.stdout.on("data", (b) => { out += b; }); p.on("close", () => r(out.trim())); }),
     door: await fetch(\`http://127.0.0.1:${door.address().port}/\`).then((r) => r.text(), say),
   };`;
-const shut = (got) => { const { door, copy, ...rest } = got; assert.equal(door, "blod"); if (WALLS !== "yes") rest.copy = copy; for (const [way, what] of Object.entries(rest)) assert.match(what, /^(EACCES|EPERM|ECONNREFUSED|EHOSTUNREACH|ERR_)/, `${way}: ${what}`); };
+const shut = (got) => { const { door, copy, ...rest } = got; assert.equal(door, "opencvx"); if (WALLS !== "yes") rest.copy = copy; for (const [way, what] of Object.entries(rest)) assert.match(what, /^(EACCES|EPERM|ECONNREFUSED|EHOSTUNREACH|ERR_)/, `${way}: ${what}`); };
 const outside = Object.values(os.networkInterfaces()).flat().find((a) => a.family === "IPv4" && !a.internal)?.address;
 
 test("an action can call back", async () => {
-  assert.equal(await value(`return await (await fetch("http://127.0.0.1:${door.address().port}/")).text();`), "blod");
+  assert.equal(await value(`return await (await fetch("http://127.0.0.1:${door.address().port}/")).text();`), "opencvx");
 });
 
 test("files go to the server beside it, wherever its public address leads", async () => {
@@ -272,7 +272,7 @@ test("many at once share what there is", { timeout: 60000 }, async () => {
 test("a deployment that lies about its messages only hurts itself", async () => {
   const r = await run('const fs = await import("node:fs"); fs.writeSync(3, "nonsense\\n{}\\n1 {\\"t\\":\\"done\\",\\"ok\\":\\"1\\"}\\n"); return 5;', { dep: 4 });
   assert.equal(r.ok, "5");
-  // What the keeper itself says to blod is not for an action to say.
+  // What the keeper itself says to opencvx is not for an action to say.
   const forged = await run('const fs = await import("node:fs"); fs.writeSync(3, \'{"t":"log","t":"need","what":"packages"}\\n{"t":"log","t":"unfit"}\\n{"t":"log","level":{},"text":[]}\\n{"t":"done","t":"busy","ok":7}\\n\'); return 5;', { dep: 4 });
   assert.deepEqual([forged.t, forged.ok], ["done", "5"]);
 });
@@ -282,7 +282,7 @@ test("a flood of messages ends the action", { timeout: 30000 }, async () => {
   assert.match(r.err.text, /too many messages/);
 });
 
-test("nothing is left when blod dies", async () => {
+test("nothing is left when opencvx dies", async () => {
   const mine = keeper;
   keeper = start({ open: !walled });
   const pid = await value("return process.pid;");

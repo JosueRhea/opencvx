@@ -1,5 +1,5 @@
 /// Modules for Node.js in a push. These tests start Node.js.
-namespace blod.deploy
+namespace opencvx.deploy
 
 priv fn a_module(path: str, source: str, environment: str) -> Module { Module { path: path.clone(), source: source.clone(), map: "", environment: environment.clone() } }
 
@@ -23,7 +23,7 @@ test "only modules for Node.js go there" {
 test "packages are found again by their name" {
     let raw = std.crypto.sha256("x")[0..16].to_vec()
     let .Str(id) = packages_id(raw) else { assert false; return }
-    assert match blod.DocId.decode(id) { .Some(d) => d.table == PACKAGES_NUMBER && d.raw.to_vec() == raw, .None => false }
+    assert match opencvx.DocId.decode(id) { .Some(d) => d.table == PACKAGES_NUMBER && d.raw.to_vec() == raw, .None => false }
     assert packages_id([]) is .Null
 }
 
@@ -39,7 +39,7 @@ test "code packages are named after pushes, not after what is in them" {
 
 test "places that no file has do not stop the server" {
     for n in ["1e300", "-1e300", "-1", "1.5", "18446744073709551615", "null", "\"x\""] {
-        let f = blod.Val.parse("{\"name\":\"a\",\"pos\":{\"start_lineno\":$n,\"start_col\":$n}}") ?? .Null
+        let f = opencvx.Val.parse("{\"name\":\"a\",\"pos\":{\"start_lineno\":$n,\"start_col\":$n}}") ?? .Null
         assert place_in(f).0 >= 1
         assert by_position(f, f) is .Equal
         assert place_of(f) == place_of(f)

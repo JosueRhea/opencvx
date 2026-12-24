@@ -1,12 +1,12 @@
 /// `withSearchIndex`: a search becomes a stream of documents, the best match first.
-namespace blod.data
+namespace opencvx.data
 
-const SCANNED_TOO_MANY: str = "Search query scanned too many documents (fetched ${blod.search.MAX_HITS}). Consider using a smaller limit, paginating the query, or using a filter field to limit the number of documents pulled from the search index."
+const SCANNED_TOO_MANY: str = "Search query scanned too many documents (fetched ${opencvx.search.MAX_HITS}). Consider using a smaller limit, paginating the query, or using a filter field to limit the number of documents pulled from the search index."
 
 /// `q.search("text", "words")` or, with `text` absent, `q.eq("lang", "en")`.
-priv struct SearchStep { field: str, text: Option<str>, value: Option<blod.Val> }
+priv struct SearchStep { field: str, text: Option<str>, value: Option<opencvx.Val> }
 
-priv fn read_search_step(v: blod.Val) -> SearchStep fails { blod.BadValue } {
+priv fn read_search_step(v: opencvx.Val) -> SearchStep fails { opencvx.BadValue } {
     let kind = text_or(wanted(v, "type")?)?
     if kind != "Search" && kind != "Eq" { fail bad_value("unknown variant `$kind`, expected `Search` or `Eq`") }
     let field = text_or(wanted(v, "fieldPath")?)?
@@ -19,29 +19,29 @@ priv fn read_search_step(v: blod.Val) -> SearchStep fails { blod.BadValue } {
 /// A search that is being read.
 priv struct Finding {
     ix: u32
-    def: blod.search.Def
+    def: opencvx.search.Def
     tablet: u32
     number: u32
-    q: blod.search.TextQuery
+    q: opencvx.search.TextQuery
     /// What was found, once somebody asked, and how much of it was fetched.
-    hits: Option<Vec<blod.search.Hit>>
+    hits: Option<Vec<opencvx.search.Hit>>
     next: u64
     /// It names an index of the database. The reference has no message for that.
     absurd: bool
 }
 
 /// The transaction's own documents as a text index sees them. `todo` are writes made since.
-priv struct OwnText { ix: u32, index: blod.search.TextIndex, todo: Vec<u64>, seq: u64 }
+priv struct OwnText { ix: u32, index: opencvx.search.TextIndex, todo: Vec<u64>, seq: u64 }
 
 pub enum Lookup {
-    Ready { index: blod.store.SearchIndex, tablet: u32, number: u32 }
+    Ready { index: opencvx.store.SearchIndex, tablet: u32, number: u32 }
     NoTable
     /// A database index of that name.
     Other
 }
 
 /// Finds a text or vector index that queries may use.
-pub fn search_index(meta: blod.store.Meta, component: str, table: str, name: str, kind: blod.search.Kind) -> Lookup fails { blod.UdfError } {
+pub fn search_index(meta: opencvx.store.Meta, component: str, table: str, name: str, kind: opencvx.search.Kind) -> Lookup fails { opencvx.UdfError } {
     let full = "$table.$name"
     if name == "by_id" || name == "by_creation_time" || name.starts_with("_") {
         fail refuse("In table ${quoted(table)} cannot name an index ${quoted(name)} because the name is reserved. Indexes may not start with an underscore or be named \"by_id\" or \"by_creation_time\".")
@@ -50,7 +50,7 @@ pub fn search_index(meta: blod.store.Meta, component: str, table: str, name: str
     let .Some(t) = c.table(table) else { return .NoTable }
     for x in t.search {
         if x.name == name {
-            if x.def.kind != kind { fail refuse("Index $full is not a ${if kind == blod.search.Kind.Text { "search" } else { "vector" }} index") }
+            if x.def.kind != kind { fail refuse("Index $full is not a ${if kind == opencvx.search.Kind.Text { "search" } else { "vector" }} index") }
             if x.ready { return .Ready { index: x.clone(), tablet: t.tablet, number: t.number } }
             fail refuse("Index $full is currently backfilling and not available to query yet.")
         }
@@ -61,13 +61,13 @@ pub fn search_index(meta: blod.store.Meta, component: str, table: str, name: str
 }
 
 /// Opens the search in `s`, with the checks in the order in which the reference makes them.
-fn Tx.find_text(tx: Tx, meta: blod.store.Meta, q: Query, steps: [SearchStep], mut s: Stream) fails { blod.UdfError } {
+fn Tx.find_text(tx: Tx, meta: opencvx.store.Meta, q: Query, steps: [SearchStep], mut s: Stream) fails { opencvx.UdfError } {
     let full = "${q.table}.${q.index ?? ""}"
     let given: Option<str> = .None
     for x in steps { if given is .None { given = x.text.clone() } }
     let .Some(first) = given else { fail refuse("Search query against $full does not contain any search filters. You must include a search filter like `q.search(\"field\", searchText)`.") }
     if first == "" { return }
-    let finding = Finding { ix: 0, def: blod.search.Def { kind: .Text, field: "", filters: [] }, tablet: 0, number: 0, q: blod.search.TextQuery.new("", false, []), hits: .None, next: 0, absurd: false }
+    let finding = Finding { ix: 0, def: opencvx.search.Def { kind: .Text, field: "", filters: [] }, tablet: 0, number: 0, q: opencvx.search.TextQuery.new("", false, []), hits: .None, next: 0, absurd: false }
     let hidden = q.table.starts_with("_") && !is_shown_system_table(q.table)
     match search_index(meta, tx.component, if hidden { "" } else { q.table }, q.index ?? "", .Text)? {
         .NoTable => fail refuse("Index $full not found.")
@@ -87,7 +87,7 @@ fn Tx.find_text(tx: Tx, meta: blod.store.Meta, q: Query, steps: [SearchStep], mu
     s.search = .Some(finding)
 }
 
-priv fn text_query(full: str, def: blod.search.Def, steps: [SearchStep], prefixes: bool) -> blod.search.TextQuery fails { blod.UdfError } {
+priv fn text_query(full: str, def: opencvx.search.Def, steps: [SearchStep], prefixes: bool) -> opencvx.search.TextQuery fails { opencvx.UdfError } {
     let text: Option<str> = .None
     let filters: Vec<u64> = []
     for x in steps {
@@ -100,23 +100,23 @@ priv fn text_query(full: str, def: blod.search.Def, steps: [SearchStep], prefixe
         let at = def.filters.find_index({ f => f == x.field }) ?? fail refuse("Search query against $full contains an equality filter on ${quoted(x.field)} but that field isn't indexed for filtering in `filterFields`.")
         filters.push(value_hash(at, x.value))
     }
-    if filters.len() > blod.search.MAX_FILTERS { fail refuse("Search query against $full has too many filter conditions. Max: ${blod.search.MAX_FILTERS} Actual: ${filters.len()}") }
-    blod.search.TextQuery.new(text ?? "", prefixes, filters)
+    if filters.len() > opencvx.search.MAX_FILTERS { fail refuse("Search query against $full has too many filter conditions. Max: ${opencvx.search.MAX_FILTERS} Actual: ${filters.len()}") }
+    opencvx.search.TextQuery.new(text ?? "", prefixes, filters)
 }
 
-pub fn value_hash(field: u64, v: Option<blod.Val>) -> u64 { match v { .Some(x) => blod.search.filter_hash(field, .Some(x)), .None => blod.search.filter_hash(field, .None) } }
+pub fn value_hash(field: u64, v: Option<opencvx.Val>) -> u64 { match v { .Some(x) => opencvx.search.filter_hash(field, .Some(x)), .None => opencvx.search.filter_hash(field, .None) } }
 
 /// Runs the search. What it depends on is noted first.
-priv fn Tx.find_now(mut tx: Tx, mut c: blod.store.Db, mut f: Finding) needs { blod.store.Io } fails { blod.StoreError } {
-    if f.absurd { fail blod.StoreError { why: "a search in an index of the database", unknown: false } }
-    for r in f.q.ranges() { tx.note_read(f.ix | blod.store.WORDS, r.0, r.1) }
-    let changed: Vec<blod.search.Id> = []
-    for w in tx.txn.writes { if w.tablet == f.tablet { changed.push(blod.search.Id.of(w.id.raw)) } }
-    let own = if changed.len() > 0 { tx.take_own_text(f) } else { OwnText { ix: f.ix, index: blod.search.TextIndex.new(.None), todo: [], seq: 0 } }
+priv fn Tx.find_now(mut tx: Tx, mut c: opencvx.store.Db, mut f: Finding) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    if f.absurd { fail opencvx.StoreError { why: "a search in an index of the database", unknown: false } }
+    for r in f.q.ranges() { tx.note_read(f.ix | opencvx.store.WORDS, r.0, r.1) }
+    let changed: Vec<opencvx.search.Id> = []
+    for w in tx.txn.writes { if w.tablet == f.tablet { changed.push(opencvx.search.Id.of(w.id.raw)) } }
+    let own = if changed.len() > 0 { tx.take_own_text(f) } else { OwnText { ix: f.ix, index: opencvx.search.TextIndex.new(.None), todo: [], seq: 0 } }
     let OwnText { ix, index, todo, seq } = own
-    let s = blod.store.Search { dep: tx.txn.dep, ix, at: tx.txn.begin, what: .Text { q: f.q.clone(), own: index, changed } }
-    let found = blod.store.search(mut c, s)?
-    let blod.store.Search { what, .. } = s
+    let s = opencvx.store.Search { dep: tx.txn.dep, ix, at: tx.txn.begin, what: .Text { q: f.q.clone(), own: index, changed } }
+    let found = opencvx.store.search(mut c, s)?
+    let opencvx.store.Search { what, .. } = s
     if seq > 0 && move what is .Text { own: back, .. } { tx.own_text.push(OwnText { ix, index: back, todo, seq }) }
     f.hits = .Some(found.hits)
 }
@@ -124,13 +124,13 @@ priv fn Tx.find_now(mut tx: Tx, mut c: blod.store.Db, mut f: Finding) needs { bl
 /// This transaction's documents for one index, brought up to date and taken out of `tx`.
 priv fn Tx.take_own_text(mut tx: Tx, f: Finding) -> OwnText {
     let at = tx.own_text.find_index({ o => o.ix == f.ix }) ?? tx.own_text.len()
-    let own = OwnText { ix: f.ix, index: blod.search.TextIndex.new(.None), todo: [], seq: 1 }
+    let own = OwnText { ix: f.ix, index: opencvx.search.TextIndex.new(.None), todo: [], seq: 1 }
     if at < tx.own_text.len() { own = tx.own_text.swap_remove(at) ?? own } else { for i in 0..tx.txn.writes.len() { own.todo.push(i) } }
     for slot in own.todo {
         let .Some(w) = tx.txn.writes.get_view(slot) else { continue }
         if w.tablet != f.tablet { continue }
         own.seq += 1
-        own.index.add(blod.search.Id.of(w.id.raw), own.seq, match w.new { .Some(d) => f.def.body(d), .None => .None })
+        own.index.add(opencvx.search.Id.of(w.id.raw), own.seq, match w.new { .Some(d) => f.def.body(d), .None => .None })
     }
     own.todo = []
     own.index.compact(own.seq)
@@ -138,7 +138,7 @@ priv fn Tx.take_own_text(mut tx: Tx, f: Finding) -> OwnText {
 }
 
 /// The next document of a search, before any filter.
-fn Tx.pull_found(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, hint: u64) -> Option<blod.Val> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError, Stop } {
+fn Tx.pull_found(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, hint: u64) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError, Stop } {
     let taken = std.mem.replace(mut s.search, .None)
     if move taken is .Some(finding) {
         let f = finding
@@ -149,66 +149,66 @@ fn Tx.pull_found(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, hint: u64) -> 
     if s.ready.try_pop() is .Some(row) {
         let size = row.doc.size()
         tx.charge_read(row.tablet, size)?
-        tx.saw(blod.store.IX_BY_ID, blod.store.id_key(row.tablet, row.id.encode()), past(blod.store.id_key(row.tablet, row.id.encode())))?
+        tx.saw(opencvx.store.IX_BY_ID, opencvx.store.id_key(row.tablet, row.id.encode()), past(opencvx.store.id_key(row.tablet, row.id.encode())))?
         s.position = .Some(.After(row.key.clone()))
         s.rows += 1
         s.bytes += size
         return .Some(row.doc)
     }
-    if s.rows >= blod.search.MAX_HITS { fail refuse(SCANNED_TOO_MANY) }
+    if s.rows >= opencvx.search.MAX_HITS { fail refuse(SCANNED_TOO_MANY) }
     s.fetched = true
     s.position = .Some(match s.page { .Some(p) => p.end.clone() ?? .End, .None => .End })
     .None
 }
 
 /// Where a hit stands: by score, then by age, then by ID.
-priv fn hit_key(h: blod.search.Hit) -> Vec<u8> {
+priv fn hit_key(h: opencvx.search.Hit) -> Vec<u8> {
     let out = std.bytes.Bytes.new()
-    blod.push_key(mut out, .Some(blod.Val.Num(-h.score.to_f64())))
-    blod.push_key(mut out, .Some(blod.Val.Num(-h.created)))
+    opencvx.push_key(mut out, .Some(opencvx.Val.Num(-h.score.to_f64())))
+    opencvx.push_key(mut out, .Some(opencvx.Val.Num(-h.created)))
     out.push_bytes(h.id.raw())
     out.into_vec()
 }
 
 /// Leaves what lies between two cursors.
 priv fn keep_range(mut f: Finding, from: [u8], to: [u8]) {
-    let kept: Vec<blod.search.Hit> = []
+    let kept: Vec<opencvx.search.Hit> = []
     let hits = f.hits ?? []
     for h in hits {
         let key = hit_key(h)
-        if !(blod.cmp_bytes(key, from) is .Less) && blod.cmp_bytes(key, to) is .Less { kept.push(h) }
+        if !(opencvx.cmp_bytes(key, from) is .Less) && opencvx.cmp_bytes(key, to) is .Less { kept.push(h) }
     }
     f.hits = .Some(kept)
 }
 
 /// Fetches the documents of the next hits.
-priv fn Tx.fetch_found(mut tx: Tx, mut c: blod.store.Db, mut s: Stream, mut f: Finding, hint: u64) needs { blod.store.Io } fails { blod.StoreError } {
+priv fn Tx.fetch_found(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, mut f: Finding, hint: u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let .Some(hits) = f.hits else { return }
     let some = hits[f.next..std.num.min(hits.len(), f.next + std.num.max(std.num.min(hint, s.batch), 1))]
     f.next += some.len()
-    let wanted_docs: Vec<(u32, blod.DocId)> = []
-    let mine: Vec<Option<blod.Val>> = []
+    let wanted_docs: Vec<(u32, opencvx.DocId)> = []
+    let mine: Vec<Option<opencvx.Val>> = []
     for h in some {
-        let id = blod.DocId { table: f.number, raw: h.id.raw() }
+        let id = opencvx.DocId { table: f.number, raw: h.id.raw() }
         mine.push(tx.own_doc(f.tablet, id))
         if mine[mine.len() - 1] is .None { wanted_docs.push((f.tablet, id)) }
     }
-    let theirs = blod.store.get_many(mut c, tx.txn.dep, wanted_docs, tx.txn.begin)?
+    let theirs = opencvx.store.get_many(mut c, tx.txn.dep, wanted_docs, tx.txn.begin)?
     theirs.reverse()
     let bytes = 0u64
     for i in 0..some.len() {
-        let id = blod.DocId { table: f.number, raw: some[i].id.raw() }
-        let doc = mine[i].clone() ?? (theirs.try_pop() ?? .None) ?? fail blod.StoreError { why: "the search index names a document that is not there", unknown: false }
+        let id = opencvx.DocId { table: f.number, raw: some[i].id.raw() }
+        let doc = mine[i].clone() ?? (theirs.try_pop() ?? .None) ?? fail opencvx.StoreError { why: "the search index names a document that is not there", unknown: false }
         bytes += doc.size()
-        s.ready.push(blod.store.Row { key: hit_key(some[i]), tablet: f.tablet, id, doc })
+        s.ready.push(opencvx.store.Row { key: hit_key(some[i]), tablet: f.tablet, id, doc })
     }
     s.ready.reverse()
     s.batch = std.num.min(std.num.min(s.batch * 2, LARGEST_FETCH), std.num.max(FETCH_BYTES / (bytes / std.num.max(some.len(), 1) + 1), 1))
 }
 
 /// A document as this transaction left it, if it wrote it.
-priv fn Tx.own_doc(tx: Tx, tablet: u32, id: blod.DocId) -> Option<blod.Val> {
-    let .Some(o) = tx.own_of(blod.store.IX_BY_ID) else { return .None }
-    let .Some(x) = o.keys.get_cloned(blod.store.id_key(tablet, id.encode())) else { return .None }
+priv fn Tx.own_doc(tx: Tx, tablet: u32, id: opencvx.DocId) -> Option<opencvx.Val> {
+    let .Some(o) = tx.own_of(opencvx.store.IX_BY_ID) else { return .None }
+    let .Some(x) = o.keys.get_cloned(opencvx.store.id_key(tablet, id.encode())) else { return .None }
     match tx.txn.writes.get_view(x.slot) { .Some(w) => w.new.clone(), .None => .None }
 }

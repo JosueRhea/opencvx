@@ -9,7 +9,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import WebSocket from "ws";
-import { startBlod } from "./blod.mjs";
+import { startOpencvx } from "./opencvx.mjs";
 import { freePorts } from "./proxy.mjs";
 import { ROOT, waitFor } from "./targets.mjs";
 
@@ -41,9 +41,9 @@ async function open(url, session = randomUUID(), more = {}) {
 }
 
 const [port, sitePort, port2, sitePort2] = await freePorts(4);
-const a = await startBlod({ port, sitePort, log: `sync-nodes-${process.pid}` });
-const bin = process.env.BLOD_BIN ?? path.join(ROOT, "../bin/blod");
-const db = `${process.env.BLOD_PG ?? "postgres://blod@127.0.0.1:54329"}/blod_conf_${process.pid}_${port}?sslmode=disable`;
+const a = await startOpencvx({ port, sitePort, log: `sync-nodes-${process.pid}` });
+const bin = process.env.OPENCVX_BIN ?? path.join(ROOT, "../bin/opencvx");
+const db = `${process.env.OPENCVX_PG ?? "postgres://opencvx@127.0.0.1:54329"}/opencvx_conf_${process.pid}_${port}?sslmode=disable`;
 const node2 = spawn(bin, ["serve", "--db", db, "--port", `${port2}`, "--site-port", `${sitePort2}`, "--deployment", "conformance"], { stdio: "ignore" });
 const b = { url: `http://127.0.0.1:${port2}` };
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "sync-nodes-"));

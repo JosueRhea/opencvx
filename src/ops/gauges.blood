@@ -1,6 +1,6 @@
-/// How a node is, for whoever watches the machines: `GET /_blod/metrics` in the format of Prometheus. Only sums of all
+/// How a node is, for whoever watches the machines: `GET /_opencvx/metrics` in the format of Prometheus. Only sums of all
 /// deployments, so it names nobody. What a deployment may know of itself is in `metrics.blood`.
-namespace blod.ops
+namespace opencvx.ops
 
 /// Runs of one kind of function. `within[i]` took up to `STEPS_MS[i]`.
 struct Ran { ok: u64 = 0, failed: u64 = 0, cached: u64 = 0, again: u64 = 0, took: u64 = 0, within: [u64; 9] = [0u64; 9] }
@@ -36,7 +36,7 @@ priv fn push_value(mut out: std.bytes.Bytes, name: str, labels: str, value: f64)
     out.push_str(name)
     out.push_str(labels)
     out.push_byte(' ')
-    blod.push_num(mut out, value)
+    opencvx.push_num(mut out, value)
     out.push_byte('\n')
 }
 
@@ -71,15 +71,15 @@ fn began_at(own: str, machine: str) -> Option<f64> {
 /// Only Linux has these files.
 priv fn told(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
 
-pub fn gauges(hub: blod.Hub) -> str needs { std.sys.Clock, std.sys.Fs } {
+pub fn gauges(hub: opencvx.Hub) -> str needs { std.sys.Clock, std.sys.Fs } {
     let out = std.bytes.Bytes.new()
     let silent = std.sys.Clock.now().saturating_sub(hub.database_seen.load(.SeqCst))
-    push_kind(mut out, "blod_database_silent_seconds", "gauge", "How long ago the database last answered. From 5 on the node is not well.")
-    push_value(mut out, "blod_database_silent_seconds", "", silent.to_f64() / 1_000_000_000.0)
-    push_kind(mut out, "blod_stopping", "gauge", "1 when the node has been told to stop.")
-    push_value(mut out, "blod_stopping", "", if hub.stopping.load(.SeqCst) { 1.0 } else { 0.0 })
-    push_kind(mut out, "blod_sessions", "gauge", "Open WebSockets.")
-    push_value(mut out, "blod_sessions", "", hub.slots.with({ s => s.len() }).to_f64())
+    push_kind(mut out, "opencvx_database_silent_seconds", "gauge", "How long ago the database last answered. From 5 on the node is not well.")
+    push_value(mut out, "opencvx_database_silent_seconds", "", silent.to_f64() / 1_000_000_000.0)
+    push_kind(mut out, "opencvx_stopping", "gauge", "1 when the node has been told to stop.")
+    push_value(mut out, "opencvx_stopping", "", if hub.stopping.load(.SeqCst) { 1.0 } else { 0.0 })
+    push_kind(mut out, "opencvx_sessions", "gauge", "Open WebSockets.")
+    push_value(mut out, "opencvx_sessions", "", hub.slots.with({ s => s.len() }).to_f64())
     if number_in(told("/proc/self/statm").split(" ").get(1) ?? "", "") is .Some(pages) {
         push_kind(mut out, "process_resident_memory_bytes", "gauge", "Memory that the node holds.")
         push_value(mut out, "process_resident_memory_bytes", "", pages.to_f64() * 4096.0)
@@ -92,42 +92,42 @@ pub fn gauges(hub: blod.Hub) -> str needs { std.sys.Clock, std.sys.Fs } {
     // What it only keeps of files to read them faster does not.
     if number_in(told("/sys/fs/cgroup/memory.current"), "") is .Some(all) {
         let spare = number_in(told("/sys/fs/cgroup/memory.stat"), "inactive_file") ?? 0
-        push_kind(mut out, "blod_memory_bytes", "gauge", "Memory that the node's container holds.")
-        push_value(mut out, "blod_memory_bytes", "", all.saturating_sub(spare).to_f64())
+        push_kind(mut out, "opencvx_memory_bytes", "gauge", "Memory that the node's container holds.")
+        push_value(mut out, "opencvx_memory_bytes", "", all.saturating_sub(spare).to_f64())
     }
     if number_in(told("/sys/fs/cgroup/memory.max"), "") is .Some(most) {
-        push_kind(mut out, "blod_memory_limit_bytes", "gauge", "Memory that it may hold.")
-        push_value(mut out, "blod_memory_limit_bytes", "", most.to_f64())
+        push_kind(mut out, "opencvx_memory_limit_bytes", "gauge", "Memory that it may hold.")
+        push_value(mut out, "opencvx_memory_limit_bytes", "", most.to_f64())
     }
     let loads = [("functions", hub.jobs.load()), ("actions", hub.actions.load()), ("transfers", hub.transfers.load())]
-    push_kind(mut out, "blod_threads", "gauge", "Threads for this kind of work.")
-    for (line, l) in loads { push_value(mut out, "blod_threads", "{line=\"$line\"}", l.threads.to_f64()) }
-    push_kind(mut out, "blod_running", "gauge", "Threads that work.")
-    for (line, l) in loads { push_value(mut out, "blod_running", "{line=\"$line\"}", l.running.to_f64()) }
-    push_kind(mut out, "blod_waiting", "gauge", "Work that waits for a thread.")
-    for (line, l) in loads { push_value(mut out, "blod_waiting", "{line=\"$line\"}", l.waiting.to_f64()) }
-    push_kind(mut out, "blod_oldest_wait_seconds", "gauge", "How long the oldest of it has waited. From 5 on clients are told to come back later.")
-    for (line, l) in loads { push_value(mut out, "blod_oldest_wait_seconds", "{line=\"$line\"}", l.oldest_ns.to_f64() / 1_000_000_000.0) }
+    push_kind(mut out, "opencvx_threads", "gauge", "Threads for this kind of work.")
+    for (line, l) in loads { push_value(mut out, "opencvx_threads", "{line=\"$line\"}", l.threads.to_f64()) }
+    push_kind(mut out, "opencvx_running", "gauge", "Threads that work.")
+    for (line, l) in loads { push_value(mut out, "opencvx_running", "{line=\"$line\"}", l.running.to_f64()) }
+    push_kind(mut out, "opencvx_waiting", "gauge", "Work that waits for a thread.")
+    for (line, l) in loads { push_value(mut out, "opencvx_waiting", "{line=\"$line\"}", l.waiting.to_f64()) }
+    push_kind(mut out, "opencvx_oldest_wait_seconds", "gauge", "How long the oldest of it has waited. From 5 on clients are told to come back later.")
+    for (line, l) in loads { push_value(mut out, "opencvx_oldest_wait_seconds", "{line=\"$line\"}", l.oldest_ns.to_f64() / 1_000_000_000.0) }
     let ran: Vec<(str, Ran)> = hub.book.with({ mut b => {
         let all: Vec<(str, Ran)> = []
         for k in KINDS { all.push((k.clone(), b.ran.get_cloned(k) ?? Ran {})) }
         all
     } })
-    push_kind(mut out, "blod_runs_total", "counter", "Functions that have ended.")
+    push_kind(mut out, "opencvx_runs_total", "counter", "Functions that have ended.")
     for (k, r) in ran {
-        push_value(mut out, "blod_runs_total", "{kind=\"$k\",result=\"ok\"}", r.ok.to_f64())
-        push_value(mut out, "blod_runs_total", "{kind=\"$k\",result=\"failed\"}", r.failed.to_f64())
+        push_value(mut out, "opencvx_runs_total", "{kind=\"$k\",result=\"ok\"}", r.ok.to_f64())
+        push_value(mut out, "opencvx_runs_total", "{kind=\"$k\",result=\"failed\"}", r.failed.to_f64())
     }
-    push_kind(mut out, "blod_cached_total", "counter", "Those that were answered from memory.")
-    for (k, r) in ran { push_value(mut out, "blod_cached_total", "{kind=\"$k\"}", r.cached.to_f64()) }
-    push_kind(mut out, "blod_conflicts_total", "counter", "Runs that began again because others had changed what they had read.")
-    for (k, r) in ran { push_value(mut out, "blod_conflicts_total", "{kind=\"$k\"}", r.again.to_f64()) }
-    push_kind(mut out, "blod_run_seconds", "histogram", "How long they took.")
+    push_kind(mut out, "opencvx_cached_total", "counter", "Those that were answered from memory.")
+    for (k, r) in ran { push_value(mut out, "opencvx_cached_total", "{kind=\"$k\"}", r.cached.to_f64()) }
+    push_kind(mut out, "opencvx_conflicts_total", "counter", "Runs that began again because others had changed what they had read.")
+    for (k, r) in ran { push_value(mut out, "opencvx_conflicts_total", "{kind=\"$k\"}", r.again.to_f64()) }
+    push_kind(mut out, "opencvx_run_seconds", "histogram", "How long they took.")
     for (k, r) in ran {
-        for i in 0..STEPS_MS.len() { push_value(mut out, "blod_run_seconds_bucket", "{kind=\"$k\",le=\"${STEPS_MS[i].to_f64() / 1000.0}\"}", r.within[i].to_f64()) }
-        push_value(mut out, "blod_run_seconds_bucket", "{kind=\"$k\",le=\"+Inf\"}", (r.ok + r.failed).to_f64())
-        push_value(mut out, "blod_run_seconds_sum", "{kind=\"$k\"}", r.took.to_f64() / 1_000_000_000.0)
-        push_value(mut out, "blod_run_seconds_count", "{kind=\"$k\"}", (r.ok + r.failed).to_f64())
+        for i in 0..STEPS_MS.len() { push_value(mut out, "opencvx_run_seconds_bucket", "{kind=\"$k\",le=\"${STEPS_MS[i].to_f64() / 1000.0}\"}", r.within[i].to_f64()) }
+        push_value(mut out, "opencvx_run_seconds_bucket", "{kind=\"$k\",le=\"+Inf\"}", (r.ok + r.failed).to_f64())
+        push_value(mut out, "opencvx_run_seconds_sum", "{kind=\"$k\"}", r.took.to_f64() / 1_000_000_000.0)
+        push_value(mut out, "opencvx_run_seconds_count", "{kind=\"$k\"}", (r.ok + r.failed).to_f64())
     }
     out.into_str_lossy()
 }

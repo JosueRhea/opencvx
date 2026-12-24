@@ -1,7 +1,7 @@
 // How fast are the functions of a large app? Its code is made up: each function imports 3 MB of libraries
 // and calls another one. Half a minute for one backend.
 //
-//   node lib/large-load.mjs             blod
+//   node lib/large-load.mjs             opencvx
 //   node lib/large-load.mjs --reference the official backend, for comparison
 //   --reuse     the modules ask for `experimental_reuseContext`
 //   --flat      no function calls another one
@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
 import { ROOT, startOracle } from "./targets.mjs";
-import { startBlod } from "./blod.mjs";
+import { startOpencvx } from "./opencvx.mjs";
 import { freePorts } from "./proxy.mjs";
 
 const AT_ONCE = 8, SECONDS = 6;
@@ -43,7 +43,7 @@ ${process.argv.includes("--reuse") ? "export const experimental_reuseContext = t
 const reference = process.argv.includes("--reference");
 const [port, sitePort] = await freePorts(2);
 const at = process.argv.indexOf("--url"), cluster = at > 0;
-const target = cluster ? { url: process.argv[at + 1], adminKey: process.argv[at + 2], stop() {} } : await (reference ? startOracle : startBlod)({ port, sitePort, log: `large-load-${process.pid}` });
+const target = cluster ? { url: process.argv[at + 1], adminKey: process.argv[at + 2], stop() {} } : await (reference ? startOracle : startOpencvx)({ port, sitePort, log: `large-load-${process.pid}` });
 try {
   const env = { ...process.env, CONVEX_SELF_HOSTED_URL: target.url, CONVEX_SELF_HOSTED_ADMIN_KEY: target.adminKey, CI: "1" };
   let said = "";

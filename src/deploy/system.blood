@@ -1,25 +1,25 @@
 /// System functions: what the CLI and the dashboard ask through `/api/query` and sync as
 /// `_system/..`. They are written in Blood and run inside an ordinary transaction, so their
 /// answers can be subscribed to.
-namespace blod.deploy
+namespace opencvx.deploy
 
 /// Arguments of a system function are written as names with types: `string`, `string?` for null
 /// or absent, `string|null`.
 const COMPONENT_ARG: str = "componentId:string?"
 
-/// The modules that are here or in `described` of blod.data and blod.files. What is here of them are queries.
+/// The modules that are here or in `described` of opencvx.data and opencvx.files. What is here of them are queries.
 const MODULES: str = "cli/convexUrl.js cli/exports.js cli/modules.js cli/queryEnvironmentVariables.js cli/queryImport.js cli/queryTable.js cli/tableData.js cli/tableSize.js cli/tables.js frontend/addDocument.js frontend/backendState.js frontend/clearTablePage.js frontend/components.js frontend/convexCloudUrl.js frontend/convexSiteUrl.js frontend/createTable.js frontend/deleteDocuments.js frontend/deploymentState.js frontend/fileStorageV2.js frontend/getById.js frontend/getSchemas.js frontend/getTableMapping.js frontend/getVersion.js frontend/indexes.js frontend/latestExport.js frontend/listAuthProviders.js frontend/listById.js frontend/listCronJobRuns.js frontend/listCronJobs.js frontend/listEnvironmentVariables.js frontend/listTableScan.js frontend/modules.js frontend/node.js frontend/paginatedScheduledJobs.js frontend/paginatedTableDocuments.js frontend/patchDocumentsFields.js frontend/replaceDocument.js frontend/scheduler.js frontend/snapshotImport.js frontend/tableSize.js"
 
 /// Runs the system function `call` names. Another package adds its own with one line in the match.
-pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, call: blod.Call) -> Result<blod.Val, blod.UdfError> needs { blod.store.Io } fails { blod.StoreError } {
+pub fn system(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, call: opencvx.Call) -> Result<opencvx.Val, opencvx.UdfError> needs { opencvx.store.Io } fails { opencvx.StoreError } {
     if !(call.caller is .Admin(_)) { return .Err(refusal("You don't have permission to perform this operation.")) }
-    let (module, name) = blod.exec.split_path(call.path)
+    let (module, name) = opencvx.exec.split_path(call.path)
     let own: str = module["_system/".len()..].clone()
     let known = MODULES.split(" ").contains(own)
     let mistaken = known && !(call.kind is .Query)
     let other_kind = refusal("Function $module:$name is registered as a query but is being run as a mutation.")
-    let args = match call.args { .List(xs) => if xs.len() > 0 { xs[0].clone() } else { blod.Val.empty_obj() }, _ => blod.Val.empty_obj() }
-    let answer: Option<blod.Val> = try {
+    let args = match call.args { .List(xs) => if xs.len() > 0 { xs[0].clone() } else { opencvx.Val.empty_obj() }, _ => opencvx.Val.empty_obj() }
+    let answer: Option<opencvx.Val> = try {
         app_only(tx.component, "$module:$name")?
         match "$module:$name" {
             "_system/cli/convexUrl.js:cloudUrl" => { expect(args, "")?; .Some(js(address(meta.raw, "cloud"))) }
@@ -28,10 +28,10 @@ pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
             "_system/frontend/getVersion.js:default" => { expect(args, "")?; .Some(at(component_named(meta, "", .Null)?.val, ["serverVersion"])) }
             // The reference tells nobody, even when the app asks for a version.
             "_system/frontend/node.js:version" => { expect(args, "")?; .Some(.Null) }
-            "_system/frontend/listAuthProviders.js:default" => { expect(args, "")?; .Some(blod.auth.list_providers(meta.raw)) }
+            "_system/frontend/listAuthProviders.js:default" => { expect(args, "")?; .Some(opencvx.auth.list_providers(meta.raw)) }
             "_system/frontend/backendState.js:backendState" => {
                 expect(args, "")?
-                .Some(jo([("system", js("none")), ("usage_limit", js(if blod.ops.is_disabled(meta) { "disabled" } else { "none" })), ("user", js(if is_paused(meta) { "paused" } else { "none" }))]))
+                .Some(jo([("system", js("none")), ("usage_limit", js(if opencvx.ops.is_disabled(meta) { "disabled" } else { "none" })), ("user", js(if is_paused(meta) { "paused" } else { "none" }))]))
             }
             "_system/frontend/deploymentState.js:deploymentState" => { expect(args, "")?; .Some(jo([("state", js(if is_paused(meta) { "paused" } else { "running" }))])) }
             "_system/cli/queryEnvironmentVariables.js:default" => { expect(args, "")?; .Some(variable_documents(meta, true)) }
@@ -42,7 +42,7 @@ pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
             "_system/frontend/modules.js:list" => { expect(args, COMPONENT_ARG)?; .Some(module_list(component_named(meta, tx.component, at(args, ["componentId"]))?.val)) }
             "_system/frontend/modules.js:listForAllComponents" => {
                 expect(args, "")?
-                let out: Vec<blod.Val> = []
+                let out: Vec<opencvx.Val> = []
                 for x in fields(meta.raw, "components") { if text(x.val, "state") != "new" { out.push(.List([if x.key == "" { .Null } else { at(x.val, ["id"]) }, module_list(x.val)])) } }
                 .Some(.List(out))
             }
@@ -58,12 +58,12 @@ pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
             "_system/frontend/getSchemas.js:schemaValidationProgress" => { expect(args, COMPONENT_ARG)?; .Some(check_progress(mut tx, mut c, component_named(meta, tx.component, at(args, ["componentId"]))?.val, false)?) }
             "_system/frontend/getSchemas.js:schemaValidationProgressByTable" => { expect(args, COMPONENT_ARG)?; .Some(check_progress(mut tx, mut c, component_named(meta, tx.component, at(args, ["componentId"]))?.val, true)?) }
             "_system/frontend/getSchemas.js:stagedSchemaValidationProgress" => { expect(args, COMPONENT_ARG)?; .Some(staged_progress(mut tx, mut c, component_named(meta, tx.component, at(args, ["componentId"]))?.val)?) }
-            "_system/frontend/indexes.js:default" => { expect(args, "tableName:string?,tableNamespace:string|null")?; .Some(table_indexes(meta, args, blod.store.fillings(mut c, meta.dep)?, blod.store.table_sizes(mut c, meta.dep)?)?) }
-            "_system/frontend/indexes.js:backfilling" => { expect(args, "")?; .Some(filling_indexes(component_named(meta, "", .Null)?.val, blod.store.fillings(mut c, meta.dep)?, blod.store.table_sizes(mut c, meta.dep)?)) }
+            "_system/frontend/indexes.js:default" => { expect(args, "tableName:string?,tableNamespace:string|null")?; .Some(table_indexes(meta, args, opencvx.store.fillings(mut c, meta.dep)?, opencvx.store.table_sizes(mut c, meta.dep)?)?) }
+            "_system/frontend/indexes.js:backfilling" => { expect(args, "")?; .Some(filling_indexes(component_named(meta, "", .Null)?.val, opencvx.store.fillings(mut c, meta.dep)?, opencvx.store.table_sizes(mut c, meta.dep)?)) }
             _ => .None
         }
     } catch {
-        blod.UdfError { message, data } => return .Err(if mistaken { other_kind } else { blod.UdfError { message, data } })
+        opencvx.UdfError { message, data } => return .Err(if mistaken { other_kind } else { opencvx.UdfError { message, data } })
         _ => ?
     }
     match answer {
@@ -75,7 +75,7 @@ pub fn system(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db,
 }
 
 /// Refuses what reads tables that only the app has.
-priv fn app_only(component: str, function: str) fails { blod.UdfError } {
+priv fn app_only(component: str, function: str) fails { opencvx.UdfError } {
     if component == "" { return }
     let index = match function {
         "_system/frontend/indexes.js:default" => "_tables.by_name"
@@ -86,11 +86,11 @@ priv fn app_only(component: str, function: str) fails { blod.UdfError } {
     fail refusal("Uncaught Error: Index $index not found.")
 }
 
-priv fn refusal(message: str) -> blod.UdfError { blod.UdfError { message: message.clone(), data: .None } }
+priv fn refusal(message: str) -> opencvx.UdfError { opencvx.UdfError { message: message.clone(), data: .None } }
 
 /// Checks the arguments of a system function.
-priv fn expect(args: blod.Val, shape: str) fails { blod.UdfError } {
-    let wanted = blod.Val.empty_obj()
+priv fn expect(args: opencvx.Val, shape: str) fails { opencvx.UdfError } {
+    let wanted = opencvx.Val.empty_obj()
     if shape != "" {
         for part in shape.split(",") {
             let colon = (try part.find(":")).ok() ?? part.len()
@@ -105,24 +105,24 @@ priv fn expect(args: blod.Val, shape: str) fails { blod.UdfError } {
 
 /// The component whose ID the dashboard gave. Without one it is `asked`: the CLI names a component by
 /// its path, and the function runs in there.
-priv fn component_named(meta: blod.store.Meta, asked: str, id: blod.Val) -> blod.Field fails { blod.UdfError } {
+priv fn component_named(meta: opencvx.store.Meta, asked: str, id: opencvx.Val) -> opencvx.Field fails { opencvx.UdfError } {
     let wanted = match id { .Str(s) => s.clone(), _ => "" }
     for x in fields(meta.raw, "components") { if (wanted == "" && x.key == asked) || (wanted != "" && text(x.val, "id") == wanted) { return x.clone() } }
-    if wanted == "" { return blod.Field { key: asked.clone(), val: blod.Val.empty_obj() } }
-    let _ = try { blod.data.decode_id(wanted)? } catch { e => fail refusal("Uncaught Error: Invalid arguments for `runUdf`: ${e.why}") }
+    if wanted == "" { return opencvx.Field { key: asked.clone(), val: opencvx.Val.empty_obj() } }
+    let _ = try { opencvx.data.decode_id(wanted)? } catch { e => fail refusal("Uncaught Error: Invalid arguments for `runUdf`: ${e.why}") }
     fail refusal("Component $wanted not found")
 }
 
 /// The path of the component with this ID.
-pub fn component_with_id(meta: blod.store.Meta, id: str) -> Option<str> {
+pub fn component_with_id(meta: opencvx.store.Meta, id: str) -> Option<str> {
     for x in fields(meta.raw, "components") { if id != "" && text(x.val, "id") == id { return .Some(x.key.clone()) } }
     .None
 }
 
 // ---- Variables --------------------------------------------------------------------------------
 
-priv fn variable_documents(meta: blod.store.Meta, cli: bool) -> blod.Val {
-    let out: Vec<blod.Val> = []
+priv fn variable_documents(meta: opencvx.store.Meta, cli: bool) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
     for v in fields(meta.raw, "env") {
         let info = at(meta.raw, ["envInfo", v.key.clone()])
         let secret = at(info, ["secret"])
@@ -133,10 +133,10 @@ priv fn variable_documents(meta: blod.store.Meta, cli: bool) -> blod.Val {
     .List(out)
 }
 
-priv fn one_variable(meta: blod.store.Meta, name: str) -> blod.Val fails { blod.UdfError } {
+priv fn one_variable(meta: opencvx.store.Meta, name: str) -> opencvx.Val fails { opencvx.UdfError } {
     if is_secret(meta.raw, name) {
         let why = "$name is a secret: its value can be overwritten but not read."
-        fail blod.UdfError { message: "Uncaught ConvexError: $why", data: .Some(jo([("code", js("EnvironmentVariableIsSecret")), ("message", js(why))])) }
+        fail opencvx.UdfError { message: "Uncaught ConvexError: $why", data: .Some(jo([("code", js("EnvironmentVariableIsSecret")), ("message", js(why))])) }
     }
     let value = at(environment(meta, ""), [name.clone()])
     if value is .Null { .Null } else { jo([("name", js(name)), ("value", value)]) }
@@ -145,23 +145,23 @@ priv fn one_variable(meta: blod.store.Meta, name: str) -> blod.Val fails { blod.
 // ---- Modules and functions --------------------------------------------------------------------
 
 /// An object without the fields that are null.
-priv fn jo_some(all: [(str, blod.Val)]) -> blod.Val {
-    let out = blod.Val.empty_obj()
+priv fn jo_some(all: [(str, opencvx.Val)]) -> opencvx.Val {
+    let out = opencvx.Val.empty_obj()
     for f in all { if !(f.1 is .Null) { out.set(f.0, .Some(f.1.clone())) } }
     out
 }
 
 /// The first line has the number 0, and the official backend takes that for none.
-priv fn line_of(x: blod.Val) -> blod.Val { if blod.store.num_of(at(x, ["pos"]), "start_lineno") == 0 { .Null } else { at(x, ["pos", "start_lineno"]) } }
+priv fn line_of(x: opencvx.Val) -> opencvx.Val { if opencvx.store.num_of(at(x, ["pos"]), "start_lineno") == 0 { .Null } else { at(x, ["pos", "start_lineno"]) } }
 
 /// What to sort by. What has no place comes first.
-priv fn place_of(f: blod.Val) -> u64 {
+priv fn place_of(f: opencvx.Val) -> u64 {
     let pos = at(f, ["pos"])
-    if pos is .Null { 0 } else { ((std.num.min(blod.store.num_of(pos, "start_lineno"), 0xffff_fffe) + 1) << 32) + std.num.min(blod.store.num_of(pos, "start_col"), 0xffff_ffff) }
+    if pos is .Null { 0 } else { ((std.num.min(opencvx.store.num_of(pos, "start_lineno"), 0xffff_fffe) + 1) << 32) + std.num.min(opencvx.store.num_of(pos, "start_col"), 0xffff_ffff) }
 }
 
 /// The functions of a component in the order of their places in the source.
-priv fn functions_of(comp: blod.Val, module: str) -> Vec<blod.Field> {
+priv fn functions_of(comp: opencvx.Val, module: str) -> Vec<opencvx.Field> {
     let all = match comp.field("functions") { .Some(xs) => xs.starting("$module:"), .None => [] }
     all.sort_by({ a, b =>
         let (x, y) = (place_of(a.val), place_of(b.val))
@@ -171,8 +171,8 @@ priv fn functions_of(comp: blod.Val, module: str) -> Vec<blod.Field> {
 }
 
 /// Every function and route of the module `path`, or of all modules.
-priv fn api_entries(comp: blod.Val, path: str, parse: bool) -> Vec<blod.Val> {
-    let out: Vec<blod.Val> = []
+priv fn api_entries(comp: opencvx.Val, path: str, parse: bool) -> Vec<opencvx.Val> {
+    let out: Vec<opencvx.Val> = []
     for f in functions_of(comp, path) {
         let args = or_any(at(f.val, ["args"]))
         let returns = or_any(at(f.val, ["returns"]))
@@ -187,25 +187,25 @@ priv fn api_entries(comp: blod.Val, path: str, parse: bool) -> Vec<blod.Val> {
     out
 }
 
-priv fn or_any(v: blod.Val) -> blod.Val { if v is .Str(_) { v.clone() } else { js("{ \"type\": \"any\" }") } }
-priv fn visibility(f: blod.Val) -> blod.Val { jo([("kind", js(if blod.store.flag_of(f, "public") { "public" } else { "internal" }))]) }
+priv fn or_any(v: opencvx.Val) -> opencvx.Val { if v is .Str(_) { v.clone() } else { js("{ \"type\": \"any\" }") } }
+priv fn visibility(f: opencvx.Val) -> opencvx.Val { jo([("kind", js(if opencvx.store.flag_of(f, "public") { "public" } else { "internal" }))]) }
 
 /// The modules that were analysed, by path.
-priv fn listed_modules(comp: blod.Val) -> Vec<str> {
+priv fn listed_modules(comp: opencvx.Val) -> Vec<str> {
     let out: Vec<str> = []
-    for m in blod.store.strings(comp, "modules") { if !m.starts_with("_deps/") && m != "auth.config.js" { out.push(m.clone()) } }
+    for m in opencvx.store.strings(comp, "modules") { if !m.starts_with("_deps/") && m != "auth.config.js" { out.push(m.clone()) } }
     out.sort()
     out
 }
 
-priv fn api_spec(comp: blod.Field, parse: bool) -> blod.Val {
-    let out: Vec<blod.Val> = []
+priv fn api_spec(comp: opencvx.Field, parse: bool) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
     for m in listed_modules(comp.val) { out.append_move(api_entries(comp.val, m, parse)) }
     .List(out)
 }
 
 /// Pages of `numItems` modules. The cursor is the last module's path.
-priv fn api_spec_page(meta: blod.store.Meta, asked: str, args: blod.Val) -> blod.Val fails { blod.UdfError } {
+priv fn api_spec_page(meta: opencvx.store.Meta, asked: str, args: opencvx.Val) -> opencvx.Val fails { opencvx.UdfError } {
     let opts = at(args, ["paginationOpts"])
     let .Num(want) = at(opts, ["numItems"]) else { fail refusal("Uncaught Error: paginationOpts.numItems must be a number\n") }
     let comp = component_named(meta, asked, at(args, ["componentId"]))?
@@ -213,7 +213,7 @@ priv fn api_spec_page(meta: blod.store.Meta, asked: str, args: blod.Val) -> blod
     let left: Vec<str> = []
     for m in listed_modules(comp.val) { if m > after { left.push(m.clone()) } }
     let n = std.num.min(std.num.max(want, 1.0).to_u64(), left.len())
-    let page: Vec<blod.Val> = []
+    let page: Vec<opencvx.Val> = []
     for m in left[0..n] { page.append_move(api_entries(comp.val, m, false)) }
     let done = n == left.len()
     let bundle = text(comp.val, "bundle")
@@ -224,11 +224,11 @@ priv fn api_spec_page(meta: blod.store.Meta, asked: str, args: blod.Val) -> blod
     ])
 }
 
-priv fn module_list(comp: blod.Val) -> blod.Val {
-    let out: Vec<blod.Val> = []
-    let in_node = blod.store.strings(at(comp, ["node"]), "modules")
+priv fn module_list(comp: opencvx.Val) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
+    let in_node = opencvx.store.strings(at(comp, ["node"]), "modules")
     for m in listed_modules(comp) {
-        let functions: Vec<blod.Val> = []
+        let functions: Vec<opencvx.Val> = []
         for f in functions_of(comp, m) {
             functions.push(jo_some([("name", js(f.key[m.len() + 1..].clone())), ("lineno", line_of(f.val)), ("udfType", at(f.val, ["kind"])), ("visibility", visibility(f.val))]))
         }
@@ -238,12 +238,12 @@ priv fn module_list(comp: blod.Val) -> blod.Val {
             }
         }
         let came = at(comp, ["came"])
-        let package = "${if is_set(came, m) { blod.store.num_of(came, m) } else { blod.store.num_of(comp, "pushes") }}"
+        let package = "${if is_set(came, m) { opencvx.store.num_of(came, m) } else { opencvx.store.num_of(comp, "pushes") }}"
         // Those for Node.js are a package of their own.
         if has_str(in_node, m) { package = "node $package" }
         let entry = jo([("functions", .List(functions)), ("sourcePackageId", js(package_id(text(comp, "id"), package)))])
         if m == "crons.js" {
-            let specs: Vec<blod.Val> = []
+            let specs: Vec<opencvx.Val> = []
             for x in items(comp, "crons") { specs.push(.List([at(x, ["identifier"]), shown_cron(at(x, ["spec"]))])) }
             entry.set("cronSpecs", .Some(.List(specs)))
         }
@@ -257,47 +257,47 @@ priv fn package_id(component: str, package: str) -> str {
     let digest = std.crypto.sha256("package:$component:$package")
     let raw = [0u8; 16]
     for i in 0..16 { raw[i] = digest[i] }
-    blod.DocId { table: PACKAGES_NUMBER, raw }.encode()
+    opencvx.DocId { table: PACKAGES_NUMBER, raw }.encode()
 }
 
 /// A cron as the dashboard reads it: whole numbers are 64 bit integers, arguments are bytes.
-pub fn shown_cron(spec: blod.Val) -> blod.Val {
+pub fn shown_cron(spec: opencvx.Val) -> opencvx.Val {
     let bytes: Vec<u8> = []
     for b in items(spec, "udfArgs") { if b is .Num(n) { bytes.push(n.to_u8()) } }
-    let schedule = blod.Val.empty_obj()
+    let schedule = opencvx.Val.empty_obj()
     for f in fields(spec, "cronSchedule") { schedule.set(f.key, .Some(match f.val { .Num(n) => .Int(n.to_i64()), other => other.clone() })) }
     jo([("udfPath", at(spec, ["udfPath"])), ("udfArgs", .Bin(bytes)), ("cronSchedule", schedule)])
 }
 
-priv fn component_list(meta: blod.store.Meta) -> blod.Val {
-    let out: Vec<blod.Val> = []
+priv fn component_list(meta: opencvx.store.Meta) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
     for x in fields(meta.raw, "components") {
         let state = text(x.val, "state")
         if state == "new" { continue }
-        out.push(jo([("id", at(x.val, ["id"])), ("name", at(x.val, ["name"])), ("path", js(x.key)), ("args", blod.Val.empty_obj()), ("state", js(state)), ("httpPrefix", at(x.val, ["httpPrefix"]))]))
+        out.push(jo([("id", at(x.val, ["id"])), ("name", at(x.val, ["name"])), ("path", js(x.key)), ("args", opencvx.Val.empty_obj()), ("state", js(state)), ("httpPrefix", at(x.val, ["httpPrefix"]))]))
     }
     .List(out)
 }
 
 // ---- Schemas and indexes ----------------------------------------------------------------------
 
-priv fn schema_texts(comp: blod.Val) -> blod.Val {
-    let out = blod.Val.empty_obj()
+priv fn schema_texts(comp: opencvx.Val) -> opencvx.Val {
+    let out = opencvx.Val.empty_obj()
     if is_set(comp, "schema") { out.set("active", .Some(schema_text(at(comp, ["schema"])))) }
     if is_set(comp, "pending") { out.set("inProgress", .Some(schema_text(at(comp, ["pending", "schema"])))) }
     out
 }
 
 /// The checks that `run` makes, one for each table, as the dashboard lists them.
-priv fn run_rows(mut tx: blod.data.Tx, mut c: blod.store.Db, run: str, staged: bool) -> Vec<blod.Val> needs { blod.store.Io } fails { blod.StoreError } {
-    tx.look(blod.store.run_range(run))
+priv fn run_rows(mut tx: opencvx.data.Tx, mut c: opencvx.store.Db, run: str, staged: bool) -> Vec<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    tx.look(opencvx.store.run_range(run))
     let r = run_of(mut c, tx.txn.dep, run, tx.txn.begin)?
-    let out: Vec<blod.Val> = []
+    let out: Vec<opencvx.Val> = []
     for name in r.tables {
         let total = at(r.totals, [name.clone()])
         let row = jo([("tableName", js(name)), ("staged", .Bool(staged)), ("state", js(if r.state == "failed" { "failed" } else if has_str(r.todo, name) { "pending" } else { "valid" }))])
         if r.state == "failed" { row.set("error", .Some(js(r.error))) }
-        row.set("numDocsValidated", .Some(jn(blod.store.num_of(r.checked, name))))
+        row.set("numDocsValidated", .Some(jn(opencvx.store.num_of(r.checked, name))))
         row.set("totalDocs", .Some(total))
         out.push(row)
     }
@@ -305,8 +305,8 @@ priv fn run_rows(mut tx: blod.data.Tx, mut c: blod.store.Db, run: str, staged: b
 }
 
 /// The staged validators of the active schema.
-priv fn staged_progress(mut tx: blod.data.Tx, mut c: blod.store.Db, comp: blod.Val) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
-    let out: Vec<blod.Val> = []
+priv fn staged_progress(mut tx: opencvx.data.Tx, mut c: opencvx.store.Db, comp: opencvx.Val) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let out: Vec<opencvx.Val> = []
     for x in fields(comp, "staged") {
         let .Str(run) = x.val else { continue }
         for row in run_rows(mut tx, mut c, run, true)? {
@@ -320,9 +320,9 @@ priv fn staged_progress(mut tx: blod.data.Tx, mut c: blod.store.Db, comp: blod.V
 }
 
 /// How far the checks of existing documents are, null when none is under way.
-priv fn check_progress(mut tx: blod.data.Tx, mut c: blod.store.Db, comp: blod.Val, by_table: bool) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
+priv fn check_progress(mut tx: opencvx.data.Tx, mut c: opencvx.store.Db, comp: opencvx.Val, by_table: bool) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let pending = at(comp, ["pending"])
-    let rows: Vec<blod.Val> = []
+    let rows: Vec<opencvx.Val> = []
     let enforced = text(pending, "run")
     if enforced != "" { rows = run_rows(mut tx, mut c, enforced, false)? }
     // Once they are through, the schema is no longer pending, though its staged validators may be.
@@ -331,7 +331,7 @@ priv fn check_progress(mut tx: blod.data.Tx, mut c: blod.store.Db, comp: blod.Va
     }
     if by_table {
         for x in fields(comp, "staged") {
-            if x.val is .Str(run) && !(rows.any({ r => text(r, "tableName") == x.key && blod.store.flag_of(r, "staged") })) { rows.append_move(run_rows(mut tx, mut c, run, true)?) }
+            if x.val is .Str(run) && !(rows.any({ r => text(r, "tableName") == x.key && opencvx.store.flag_of(r, "staged") })) { rows.append_move(run_rows(mut tx, mut c, run, true)?) }
         }
         if !(rows.any({ x => text(x, "state") == "pending" })) { return .Null }
     }
@@ -340,24 +340,24 @@ priv fn check_progress(mut tx: blod.data.Tx, mut c: blod.store.Db, comp: blod.Va
     let total = 0u64
     let known = true
     for x in rows {
-        sum += blod.store.num_of(x, "numDocsValidated")
-        total += blod.store.num_of(x, "totalDocs")
+        sum += opencvx.store.num_of(x, "numDocsValidated")
+        total += opencvx.store.num_of(x, "totalDocs")
         if at(x, ["totalDocs"]) is .Null { known = false }
     }
     let out = jo([("numDocsValidated", jn(sum)), ("totalDocs", if known && total > 0 { jn(total) } else { .Null })])
     if by_table {
-        rows.sort_by({ a, b => match by_text("tableName", a, b) { .Equal => (if blod.store.flag_of(a, "staged") { 1u64 } else { 0 }).cmp(if blod.store.flag_of(b, "staged") { 1u64 } else { 0 }), other => other } })
+        rows.sort_by({ a, b => match by_text("tableName", a, b) { .Equal => (if opencvx.store.flag_of(a, "staged") { 1u64 } else { 0 }).cmp(if opencvx.store.flag_of(b, "staged") { 1u64 } else { 0 }), other => other } })
         out.set("tables", .Some(.List(rows)))
     }
     out
 }
 
 /// The indexes of one table as the dashboard lists them, null when there is no such table.
-priv fn table_indexes(meta: blod.store.Meta, args: blod.Val, filled: [(u64, u64)], sizes: [blod.store.TableSize]) -> blod.Val fails { blod.UdfError } {
+priv fn table_indexes(meta: opencvx.store.Meta, args: opencvx.Val, filled: [(u64, u64)], sizes: [opencvx.store.TableSize]) -> opencvx.Val fails { opencvx.UdfError } {
     let name = text(args, "tableName")
     let comp = component_named(meta, "", at(args, ["tableNamespace"]))?.val
     if name == "" || at(comp, ["tables", name.clone()]) is .Null { return .Null }
-    let out: Vec<blod.Val> = []
+    let out: Vec<opencvx.Val> = []
     for x in installed(comp) {
         if x.table != name { continue }
         let state = if x.filling { "backfilling" } else if x.key != x.name { "backfilled" } else { "done" }
@@ -370,16 +370,16 @@ priv fn table_indexes(meta: blod.store.Meta, args: blod.Val, filled: [(u64, u64)
 }
 
 /// How far the filling of an index is, as of now and not as of the query's snapshot.
-priv fn fill_stats(comp: blod.Val, x: Ix, filled: [(u64, u64)], sizes: [blod.store.TableSize]) -> blod.Val {
+priv fn fill_stats(comp: opencvx.Val, x: Ix, filled: [(u64, u64)], sizes: [opencvx.store.TableSize]) -> opencvx.Val {
     let i = filled.find_index({ f => f.0 == x.ix }) ?? return .Null
-    let tablet = blod.store.num_of(at(comp, ["tables", x.table.clone()]), "tablet")
-    let total: blod.Val = .Null
+    let tablet = opencvx.store.num_of(at(comp, ["tables", x.table.clone()]), "tablet")
+    let total: opencvx.Val = .Null
     for s in sizes { if s.tablet.to_u64() == tablet && s.docs > 0 { total = jn(s.docs) } }
     jo([("numDocsIndexed", jn(filled[i].1)), ("totalDocs", total)])
 }
 
-priv fn filling_indexes(comp: blod.Val, filled: [(u64, u64)], sizes: [blod.store.TableSize]) -> blod.Val {
-    let out: Vec<blod.Val> = []
+priv fn filling_indexes(comp: opencvx.Val, filled: [(u64, u64)], sizes: [opencvx.store.TableSize]) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
     for x in installed(comp) {
         if x.filling { out.push(jo([("tableName", js(x.table)), ("name", js(x.name)), ("kind", at(x.def, ["type"])), ("staged", .Bool(x.staged)), ("stats", fill_stats(comp, x, filled, sizes))])) }
     }

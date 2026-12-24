@@ -1,5 +1,5 @@
 /// How an action answers an HTTP request by itself.
-namespace blod.exec
+namespace opencvx.exec
 
 @derive(Copy)
 enum Fate {
@@ -13,7 +13,7 @@ enum Fate {
 
 /// Sends what there is of the answer, as far as the client takes it. The head waits for the first
 /// piece of the body: as long as that may still fail, the client can be told properly.
-fn Act.flush(mut a: Act, hub: blod.Hub, conn: u64) -> Fate {
+fn Act.flush(mut a: Act, hub: opencvx.Hub, conn: u64) -> Fate {
     let s = std.mem.replace(mut a.sending, Sending { parts: std.VecDeque.new() })
     let fate: Fate = .Fine
     if !s.begun && (s.parts.len() > 0 || s.ended) && s.head is .Some(o) {

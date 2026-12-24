@@ -1,6 +1,6 @@
 /// What clients say over the WebSocket, and how the server refuses what makes no sense. Clients show
 /// these texts to people and tests compare them, so they are the official backend's, word for word.
-namespace blod.sync
+namespace opencvx.sync
 
 pub enum Message {
     Connect { session: str, observed: Option<u64>, client_ts: Option<i64> }
@@ -21,8 +21,8 @@ pub struct Ask {
     pub id: u64
     pub path: str
     pub component: str
-    /// See `blod.Call.args`.
-    pub args: blod.Val
+    /// See `opencvx.Call.args`.
+    pub args: opencvx.Val
     pub journal: Option<str>
 }
 
@@ -120,7 +120,7 @@ priv fn token(v: std.json.Value) -> Token fails { Nonsense } {
     let .Some(a) = v.get_view(key) else { return .Admin { value, acting_as: .None } }
     if a.is_null() { return .Admin { value, acting_as: .None } }
     let named = a.get_view("tokenIdentifier") is .Some(_) || (a.get_view("issuer") is .Some(_) && a.get_view("subject") is .Some(_))
-    let .Some(who) = blod.auth.assumed(a.encode()) else { fail Nonsense { why: if named { "invalid identity" } else { "Either \"tokenIdentifier\" or \"issuer\" and \"subject\" must be set" } } }
+    let .Some(who) = opencvx.auth.assumed(a.encode()) else { fail Nonsense { why: if named { "invalid identity" } else { "Either \"tokenIdentifier\" or \"issuer\" and \"subject\" must be set" } } }
     .Admin { value, acting_as: .Some(who) }
 }
 
@@ -194,12 +194,12 @@ priv fn count_at(v: std.json.Value, key: str) -> u64 {
     match v.get_view(key) { .Some(x) => x.as_u64() ?? 0, .None => 0 }
 }
 
-priv fn args_at(v: std.json.Value) -> Option<blod.Val> {
+priv fn args_at(v: std.json.Value) -> Option<opencvx.Val> {
     let .Some(a) = v.get_view("args") else { return .None }
     if a.is_null() { return .None }
     let text = a.encode()
     if !a.is_array() { return .Some(.Str(text)) }
-    .Some(try { blod.http.read_args(text)? } catch { blod.BadValue { .. } => .Str(text) })
+    .Some(try { opencvx.http.read_args(text)? } catch { opencvx.BadValue { .. } => .Str(text) })
 }
 
 priv fn uuid(s: str) -> str fails { Nonsense } {
@@ -437,7 +437,7 @@ pub fn b64_u64(n: u64) -> str {
 }
 
 pub fn quote(s: str) -> str {
-    let v: blod.Val = .Str(s.clone())
+    let v: opencvx.Val = .Str(s.clone())
     v.json()
 }
 
@@ -465,7 +465,7 @@ pub fn Version.json(v: Version) -> str { "{\"querySet\":${v.query_set},\"identit
 priv fn fatal(why: str) -> str { "{\"type\":\"FatalError\",\"error\":${quote(why)}}" }
 
 /// The answer to a mutation or an action.
-priv fn response_text(kind: str, request_id: u64, o: blod.Outcome) -> str {
+priv fn response_text(kind: str, request_id: u64, o: opencvx.Outcome) -> str {
     let logs = quote_all(o.logs)
     let good = o.result is .Ok(_)
     let ts = if kind != "Mutation" { "" } else if good { ",\"ts\":\"${b64_u64(o.ts)}\"" } else { ",\"ts\":null" }

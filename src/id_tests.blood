@@ -1,4 +1,4 @@
-namespace blod
+namespace opencvx
 
 /// Produced by Convex's own encoder, with raw byte i = (i * 37 + table) mod 256.
 priv fn vector(table: u32) -> DocId {

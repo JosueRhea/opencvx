@@ -3,7 +3,7 @@
 /// A session never waits. Queries, mutations and actions run as jobs of their own and come back as
 /// events, so one of them being slow keeps nothing else waiting. A new picture is put together in a
 /// `Step`, one at a time, and sent when all its answers are there.
-namespace blod.sync
+namespace opencvx.sync
 
 pub struct Session {
     pub conn: u64
@@ -12,8 +12,8 @@ pub struct Session {
     id: str
     /// Large transitions may be sent in pieces: older clients do not know how to join them.
     chunked: bool
-    from: blod.Origin
-    caller: blod.Caller
+    from: opencvx.Origin
+    caller: opencvx.Caller
     /// How long `caller` is that.
     proof: Proof
     /// Messages that came after a token which cannot be judged yet, and the one with the token.
@@ -49,7 +49,7 @@ pub struct Session {
     spoke: u64
     /// The node goes away.
     stopping: bool
-    unpacker: blod.net.Unpacker
+    unpacker: opencvx.net.Unpacker
     /// What compressed messages have become in this turn.
     unpacked: u64 = 0
 }
@@ -79,11 +79,11 @@ struct Step {
     missing: Map<u64, u64>
 }
 
-struct Mutation { request_id: u64, call: blod.Call }
+struct Mutation { request_id: u64, call: opencvx.Call }
 
 /// The mutation that is running. It had not committed by `since`.
 @derive(Copy)
-struct Current { once: blod.DocId, since: u64 }
+struct Current { once: opencvx.DocId, since: u64 }
 
 /// The connection is over. `text` is the last thing the client hears; code 0 closes without a code.
 pub struct End {
@@ -103,12 +103,12 @@ const MAX_UNPACKED: u64 = 134_217_728
 const SILENCE: u64 = 15_000_000_000
 
 /// `id` is a random UUID, for clients that never say who they are.
-pub fn Session.new(conn: u64, dep: u64, id: str, chunked: bool, from: blod.Origin) -> Session {
+pub fn Session.new(conn: u64, dep: u64, id: str, chunked: bool, from: opencvx.Origin) -> Session {
     Session {
         conn, dep, id: id.clone(), chunked, from: from.clone(), caller: .Anonymous, proof: .None, held: [], held_size: 0, query_set: 0, identity: 0
         sent: Version { query_set: 0, identity: 0, ts: 0 }, known: Map.new(), pending: [], queries: Map.new(), recast: false
         owed: false, fresh: false, floor: 0, stirred: false, step: .None, mutations: std.VecDeque.new(), current: .None, actions: 0
-        skew: .None, full: false, spoke: 0, stopping: false, unpacker: blod.net.Unpacker.new()
+        skew: .None, full: false, spoke: 0, stopping: false, unpacker: opencvx.net.Unpacker.new()
     }
 }
 
@@ -118,14 +118,14 @@ priv fn broken() -> End { End { text: "", code: 1011, reason: "InternalServerErr
 // ---- Turns ------------------------------------------------------------------------------------
 
 /// Handles everything waiting for the session on `conn`. Only one thread does so at a time.
-pub fn work(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, conn: u64) needs { blod.exec.Env } fails { blod.StoreError } {
+pub fn work(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, conn: u64) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     loop {
         let turn = hub.slots.with({ mut slots => take_turn(mut slots, conn) })
         let .Some(t) = move turn else { return }
         let Turn { session, events } = move t
         let s = move session
         let gone = false
-        let lost: Option<blod.StoreError> = .None
+        let lost: Option<opencvx.StoreError> = .None
         s.unpacked = 0
         try {
             for e in move events { if s.hear(hub, mut k, mut c, move e)? { gone = true } }
@@ -138,8 +138,8 @@ pub fn work(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, conn: 
                 hub.send(.Close { conn, code, reason })
                 gone = true
             }
-            blod.StoreError { why, unknown } => {
-                lost = .Some(blod.StoreError { why, unknown })
+            opencvx.StoreError { why, unknown } => {
+                lost = .Some(opencvx.StoreError { why, unknown })
                 gone = true
             }
         }
@@ -154,11 +154,11 @@ pub fn work(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, conn: 
 
 struct Turn {
     session: Session
-    events: Vec<blod.Event>
+    events: Vec<opencvx.Event>
 }
 
 /// Takes the session and its events, or marks it idle when there are none.
-priv fn take_turn(mut slots: Map<u64, blod.Slot>, conn: u64) -> Option<Turn> {
+priv fn take_turn(mut slots: Map<u64, opencvx.Slot>, conn: u64) -> Option<Turn> {
     let out: Option<Turn> = .None
     let _ = slots.modify(conn, { mut slot => {
         if slot.inbox.len() == 0 { slot.busy = false } else {
@@ -170,7 +170,7 @@ priv fn take_turn(mut slots: Map<u64, blod.Slot>, conn: u64) -> Option<Turn> {
     out
 }
 
-priv fn end_turn(mut slots: Map<u64, blod.Slot>, move s: Session) {
+priv fn end_turn(mut slots: Map<u64, opencvx.Slot>, move s: Session) {
     let held = slots.remove(s.conn)
     let .Some(slot) = move held else { return }
     let conn = s.conn
@@ -179,18 +179,18 @@ priv fn end_turn(mut slots: Map<u64, blod.Slot>, move s: Session) {
     slots.insert(conn, move slot)
 }
 
-priv fn Session.say(mut s: Session, hub: blod.Hub, text: str) needs { std.sys.Clock } {
+priv fn Session.say(mut s: Session, hub: opencvx.Hub, text: str) needs { std.sys.Clock } {
     s.spoke = std.sys.Clock.now()
     hub.send(.Text { conn: s.conn, text: text.clone() })
 }
 
 /// Stops watching everything.
-priv fn Session.leave(s: Session, hub: blod.Hub) {
+priv fn Session.leave(s: Session, hub: opencvx.Hub) {
     hub.live.with({ mut l => for w in s.queries.values_view() { l.unwatch(s.dep, s.conn, w.entry) } })
 }
 
 /// Lets those that were put off go on, once there is room. True if there is none yet.
-pub fn wake_late(hub: blod.Hub) -> bool needs { std.sys.Clock } {
+pub fn wake_late(hub: opencvx.Hub) -> bool needs { std.sys.Clock } {
     if hub.outs.len() > MAX_UNWRITTEN / 2 { return true }
     let none: Vec<u64> = []
     let late = hub.late.with({ mut late => std.mem.replace(mut late, none.clone()) })
@@ -200,7 +200,7 @@ pub fn wake_late(hub: blod.Hub) -> bool needs { std.sys.Clock } {
 
 /// Sends a sign of life to everyone who has heard nothing for a while. Clients give up on a silent
 /// server.
-pub fn ping_all(hub: blod.Hub, now: u64) {
+pub fn ping_all(hub: opencvx.Hub, now: u64) {
     let quiet: Vec<u64> = []
     hub.slots.with({ mut slots => slots.for_each_mut({ conn, mut slot => {
         // A connection starts its silence when it is first seen here.
@@ -226,7 +226,7 @@ fn Session.mutation_ended(mut s: Session, ts: Option<u64>) {
 }
 
 /// Takes in one event. True when the connection is gone.
-priv fn Session.hear(mut s: Session, hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, move e: blod.Event) -> bool needs { blod.exec.Env } fails { End, blod.StoreError } {
+priv fn Session.hear(mut s: Session, hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, move e: opencvx.Event) -> bool needs { opencvx.exec.Env } fails { End, opencvx.StoreError } {
     match move e {
         .Text(text) => s.on_message(hub, mut k, mut c, text)?
         .Packed(data) => {
@@ -262,7 +262,7 @@ priv fn Session.hear(mut s: Session, hub: blod.Hub, mut k: blod.exec.Caches, mut
     false
 }
 
-priv fn Session.on_message(mut s: Session, hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, text: str) needs { blod.exec.Env } fails { End, blod.StoreError } {
+priv fn Session.on_message(mut s: Session, hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, text: str) needs { opencvx.exec.Env } fails { End, opencvx.StoreError } {
     if s.held.len() > 0 { return s.hold(text)? }
     let m = try { parse_message(text)? } catch { Nonsense { why } => fail refused("Received Invalid JSON on websocket: $why") }
     match m {
@@ -294,7 +294,7 @@ priv fn Session.on_message(mut s: Session, hub: blod.Hub, mut k: blod.exec.Cache
         .Authenticate { base, token } => {
             if base != s.identity { fail broken() }
             let found = try { s.caller_of(hub, mut k, mut c, token)? } catch {
-                blod.ApiError { status, code, message } => {
+                opencvx.ApiError { status, code, message } => {
                     // It is not the client's fault: it may try the same again.
                     if status == 429 || status == 503 { fail End { text: "", code: 1013, reason: code } }
                     if status == 500 { fail broken() }
@@ -315,12 +315,12 @@ priv fn Session.on_message(mut s: Session, hub: blod.Hub, mut k: blod.exec.Cache
     }
 }
 
-priv fn Session.call_of(s: Session, a: Ask, kind: blod.UdfKind) -> blod.Call fails { End } {
+priv fn Session.call_of(s: Session, a: Ask, kind: opencvx.UdfKind) -> opencvx.Call fails { End } {
     // Only the root component is public.
     if a.component != "" && !(s.caller is .Admin) { fail broken() }
-    blod.Call {
+    opencvx.Call {
         dep: s.dep, component: a.component.clone(), path: a.path.clone(), kind, args: a.args.clone(), caller: s.caller.clone(), request_id: ""
-        allow_internal: s.caller is .Admin, journal: a.journal.clone(), from: s.from.clone(), via: blod.Via { by: "SyncWorker", root: "${s.id}:${a.id}" }
+        allow_internal: s.caller is .Admin, journal: a.journal.clone(), from: s.from.clone(), via: opencvx.Via { by: "SyncWorker", root: "${s.id}:${a.id}" }
     }
 }
 
@@ -355,30 +355,30 @@ priv fn Session.hold(mut s: Session, text: str) fails { End } {
 }
 
 /// Whom a token speaks for. `None` if that takes keys that are on their way.
-priv fn Session.caller_of(s: Session, hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, t: Token) -> Option<(blod.Caller, Proof)> needs { blod.exec.Env } fails { blod.ApiError, blod.StoreError } {
+priv fn Session.caller_of(s: Session, hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, t: Token) -> Option<(opencvx.Caller, Proof)> needs { opencvx.exec.Env } fails { opencvx.ApiError, opencvx.StoreError } {
     match t {
         .None => .Some((.Anonymous, .None))
         .Admin { value, acting_as } => {
-            blod.http.check_key_of(mut c, s.dep, value)?
+            opencvx.http.check_key_of(mut c, s.dep, value)?
             .Some((.Admin(acting_as.clone()), .Key { key: value.clone(), seen: std.sys.Clock.now() }))
         }
         .User(jwt) => {
-            let .Some(v) = blod.auth.judge(hub, s.dep, blod.exec.auth_providers(mut c, s.dep)?, jwt, .Session(s.conn))? else { return .None }
+            let .Some(v) = opencvx.auth.judge(hub, s.dep, opencvx.exec.auth_providers(mut c, s.dep)?, jwt, .Session(s.conn))? else { return .None }
             .Some((.User(v.claims), .Until(v.until)))
         }
     }
 }
 
 /// Ends the session if its caller is not that any more.
-priv fn Session.still_good(mut s: Session, mut c: blod.store.Db) needs { blod.exec.Env } fails { End, blod.StoreError } {
+priv fn Session.still_good(mut s: Session, mut c: opencvx.store.Db) needs { opencvx.exec.Env } fails { End, opencvx.StoreError } {
     match s.proof {
         .None => ()
-        .Until(end) => if blod.auth.wall() >= end { fail unauthenticated("Convex token identity expired", s.sent.identity, false) }
+        .Until(end) => if opencvx.auth.wall() >= end { fail unauthenticated("Convex token identity expired", s.sent.identity, false) }
         .Key { key, seen } => {
             let now = std.sys.Clock.now()
             if now < seen + TRUST { return }
-            try { blod.http.check_key_of(mut c, s.dep, key)? } catch {
-                blod.ApiError { message, .. } => fail unauthenticated(message, s.sent.identity, true)
+            try { opencvx.http.check_key_of(mut c, s.dep, key)? } catch {
+                opencvx.ApiError { message, .. } => fail unauthenticated(message, s.sent.identity, true)
                 _ => ?
             }
             s.proof = .Key { key: key.clone(), seen: now }
@@ -387,14 +387,14 @@ priv fn Session.still_good(mut s: Session, mut c: blod.store.Db) needs { blod.ex
 }
 
 /// Starts the next mutation if none is running: a client's mutations happen in the order it sent them.
-priv fn Session.next_mutation(mut s: Session, hub: blod.Hub) needs { std.sys.Clock } {
+priv fn Session.next_mutation(mut s: Session, hub: opencvx.Hub) needs { std.sys.Clock } {
     if s.current is .Some(_) || s.stopping { return }
     let .Some(m) = s.mutations.pop_front() else { return }
     s.current = .Some(Current { once: once_id(m.call.once), since: hub.live.with({ mut l => l.through(s.dep) }) ?? 0 })
     hub.jobs.send(.SessionMutation { conn: s.conn, request_id: m.request_id, call: m.call.clone() })
 }
 
-priv fn Session.on_answer(mut s: Session, hub: blod.Hub, r: Reply) needs { std.sys.Clock } {
+priv fn Session.on_answer(mut s: Session, hub: opencvx.Hub, r: Reply) needs { std.sys.Clock } {
     let held = std.mem.replace(mut s.step, .None)
     let .Some(p) = move held else { return }
     if r.at == p.to {
@@ -414,7 +414,7 @@ priv fn Session.on_answer(mut s: Session, hub: blod.Hub, r: Reply) needs { std.s
 
 /// The function of query `q` has just begun to ask who is calling, and the answer was somebody
 /// else's. Asks for our own and returns the entry it will come from.
-priv fn Session.insist(mut s: Session, hub: blod.Hub, q: u64, me: str, to: u64) -> u64 needs { std.sys.Clock } {
+priv fn Session.insist(mut s: Session, hub: opencvx.Hub, q: u64, me: str, to: u64) -> u64 needs { std.sys.Clock } {
     let now = std.sys.Clock.now()
     let held = s.queries.remove(q)
     let .Some(w) = move held else { return 0 }
@@ -428,7 +428,7 @@ priv fn Session.insist(mut s: Session, hub: blod.Hub, q: u64, me: str, to: u64) 
 // ---- Steps ------------------------------------------------------------------------------------
 
 /// Goes as far as possible without waiting.
-priv fn Session.advance(mut s: Session, hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } fails { End, blod.StoreError } {
+priv fn Session.advance(mut s: Session, hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.exec.Env } fails { End, opencvx.StoreError } {
     loop {
         if s.step is .None {
             if s.full || !(s.owed || s.stirred) { return }
@@ -445,7 +445,7 @@ priv fn Session.advance(mut s: Session, hub: blod.Hub, mut c: blod.store.Db) nee
     }
 }
 
-priv fn Session.begin(mut s: Session, hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } fails { End, blod.StoreError } {
+priv fn Session.begin(mut s: Session, hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.exec.Env } fails { End, opencvx.StoreError } {
     s.still_good(mut c)?
     if s.fresh { catch_up(hub, mut c, s.dep)? }
     let me = who_is(s.caller)
@@ -481,9 +481,9 @@ priv fn Session.apply(mut s: Session, mut l: Live, me: str, now: u64) -> Vec<u64
                 removed.insert(id, true)
             }
             .Add(ask) => {
-                let call = blod.Call {
+                let call = opencvx.Call {
                     dep: s.dep, component: ask.component.clone(), path: ask.path.clone(), kind: .Query, args: ask.args.clone(), caller: s.caller.clone(), request_id: ""
-                    allow_internal: s.caller is .Admin, journal: ask.journal.clone(), via: blod.Via { by: "SyncWorker" }
+                    allow_internal: s.caller is .Admin, journal: ask.journal.clone(), via: opencvx.Via { by: "SyncWorker" }
                 }
                 let entry = l.watch(s.conn, call, me, now)
                 s.queries.insert(ask.id, Watched { call, entry, told: "" })
@@ -509,7 +509,7 @@ priv fn Session.apply(mut s: Session, mut l: Live, me: str, now: u64) -> Vec<u64
 }
 
 /// Sends the step if it is complete. False if it is not, or if there is none.
-priv fn Session.finish(mut s: Session, hub: blod.Hub) -> bool needs { std.sys.Clock } {
+priv fn Session.finish(mut s: Session, hub: opencvx.Hub) -> bool needs { std.sys.Clock } {
     let .Some(to) = (match s.step { .Some(p) => if p.missing.len() == 0 { .Some(p.to) } else { .None }, .None => .None }) else { return false }
     // The client drops its optimistic update when it sees the mutation's own effect, and by then it
     // must have the answer. So a picture that shows the running mutation waits for the mutation to end.
@@ -545,8 +545,8 @@ priv fn updated(id: u64, a: Answer) -> str {
 
 // ---- Jobs -------------------------------------------------------------------------------------
 
-pub fn run_mutation(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, conn: u64, request_id: u64, call: blod.Call) needs { blod.exec.Env } fails { blod.StoreError } {
-    let o = blod.exec.run(mut k, mut c, call, .None)?
+pub fn run_mutation(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, conn: u64, request_id: u64, call: opencvx.Call) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let o = opencvx.exec.run(mut k, mut c, call, .None)?
     let ts: Option<u64> = if o.result is .Ok(_) { .Some(o.ts) } else { .None }
     // The next picture must show this commit, so it has to be known here first.
     if ts is .Some(_) { catch_up(hub, mut c, call.dep)? }
@@ -554,14 +554,14 @@ pub fn run_mutation(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
 }
 
 /// An action of this session has ended.
-pub fn acted(hub: blod.Hub, conn: u64, request_id: u64, o: blod.Outcome) needs { std.sys.Clock } {
+pub fn acted(hub: opencvx.Hub, conn: u64, request_id: u64, o: opencvx.Outcome) needs { std.sys.Clock } {
     hub.deliver(conn, .Acted(response_text("Action", request_id, o)))
 }
 
 /// Runs a watched query, once for everyone who watches it.
-pub fn run_query(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, j: Job) needs { blod.exec.Env } fails { blod.StoreError } {
+pub fn run_query(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, j: Job) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let .Some(s) = hub.live.with({ mut l => l.start(j) }) else { return }
-    let o = try { blod.exec.run(mut k, mut c, s.call, .Some(s.at))? } catch { e => {
+    let o = try { opencvx.exec.run(mut k, mut c, s.call, .Some(s.at))? } catch { e => {
         for conn in hub.live.with({ mut l => l.give_up(j) }) { hub.send(.Close { conn, code: 1011, reason: "InternalServerError" }) }
         fail e
     } }
@@ -569,7 +569,7 @@ pub fn run_query(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, j
     perform(hub, hub.live.with({ mut l => l.finish(j, f) }))
 }
 
-pub fn finished_run(o: blod.Outcome, at: u64, who: str, move note: Option<blod.ops.Note>) -> Finished needs { std.sys.Clock } {
+pub fn finished_run(o: opencvx.Outcome, at: u64, who: str, move note: Option<opencvx.ops.Note>) -> Finished needs { std.sys.Clock } {
     Finished { at, answer: answer_of(o, who), ranges: merge(o.reads), timed: if o.saw_time { .Some(std.sys.Clock.now()) } else { .None }, note, now: std.sys.Clock.now() }
 }
 
@@ -577,15 +577,15 @@ pub enum Asked {
     /// The text that was kept for this format.
     Written(str)
     /// The caller writes it. With `kept`, `keep` takes the text for the next one.
-    Fresh { outcome: blod.Outcome, kept: Option<Kept> }
+    Fresh { outcome: opencvx.Outcome, kept: Option<Kept> }
 }
 
 /// Keeps what a caller made of a result in the format `form`.
-pub fn keep(hub: blod.Hub, k: Kept, form: u64, text: str) { hub.live.with({ mut l => l.keep_text(k, form, text) }) }
+pub fn keep(hub: opencvx.Hub, k: Kept, form: u64, text: str) { hub.live.with({ mut l => l.keep_text(k, form, text) }) }
 
 /// The result of a query for a caller that asks once, at `since`: from memory if it is still right. It
 /// sees every commit that happened before `since`, on any node.
-pub fn query(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, call: blod.Call, since: u64, form: u64) -> Asked needs { blod.exec.Env } fails { blod.StoreError } {
+pub fn query(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, call: opencvx.Call, since: u64, form: u64) -> Asked needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let who = who_is(call.caller)
     loop {
         if !hub.live.with({ mut l => l.knows(call.dep, since) }) { catch_up(hub, mut c, call.dep)? }
@@ -596,7 +596,7 @@ pub fn query(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, call:
             // Another thread has just stopped following it.
             .Strange => catch_up(hub, mut c, call.dep)?
             .Run { job, at, meta_ts } => {
-                let o = try { blod.exec.run_at(mut k, mut c, call, at, meta_ts)? } catch { e => {
+                let o = try { opencvx.exec.run_at(mut k, mut c, call, at, meta_ts)? } catch { e => {
                     let _ = hub.live.with({ mut l => l.give_up(job) })
                     fail e
                 } }
@@ -609,15 +609,15 @@ pub fn query(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, call:
 }
 
 /// What a successful run said, read back from what is kept of it.
-pub fn outcome_of(a: Answer, at: u64) -> blod.Outcome fails { blod.StoreError } {
-    let whole = blod.Val.parse("{${a.body}}") ?? fail blod.StoreError { why: "a kept result cannot be read", unknown: false }
+pub fn outcome_of(a: Answer, at: u64) -> opencvx.Outcome fails { opencvx.StoreError } {
+    let whole = opencvx.Val.parse("{${a.body}}") ?? fail opencvx.StoreError { why: "a kept result cannot be read", unknown: false }
     let logs: Vec<str> = []
     if whole.field("logLines") is .Some(.List(lines)) { for x in lines { if x is .Str(s) { logs.push(s.clone()) } } }
-    let value: blod.Val = match whole.field("value") { .Some(v) => v.to_owned(), .None => .Null }
-    blod.Outcome { result: .Ok(value), logs, ts: at, reads: [], journal: .None }
+    let value: opencvx.Val = match whole.field("value") { .Some(v) => v.to_owned(), .None => .Null }
+    opencvx.Outcome { result: .Ok(value), logs, ts: at, reads: [], journal: .None }
 }
 
-pub fn perform(hub: blod.Hub, todo: Todo) needs { std.sys.Clock } {
+pub fn perform(hub: opencvx.Hub, todo: Todo) needs { std.sys.Clock } {
     for j in todo.runs { hub.jobs.send(.Query(j)) }
     for r in todo.answers { hub.deliver(r.conn, .Answered(r.clone())) }
     hub.wake_all(todo.wake)
@@ -627,14 +627,14 @@ pub fn perform(hub: blod.Hub, todo: Todo) needs { std.sys.Clock } {
 
 /// The commits after `after`, or `None` when the log no longer reaches back that far. This is the
 /// only place where sync reads the log.
-priv fn news(mut c: blod.store.Db, dep: u64, after: u64) -> Option<Vec<blod.store.LogEntry>> needs { blod.store.Io } fails { blod.StoreError } {
-    try { .Some(blod.store.log_since(mut c, dep, after)?) } catch { blod.StoreError { why, unknown } => {
-        if why.starts_with("the log no longer reaches back") { .None } else { fail blod.StoreError { why, unknown } }
+priv fn news(mut c: opencvx.store.Db, dep: u64, after: u64) -> Option<Vec<opencvx.store.LogEntry>> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    try { .Some(opencvx.store.log_since(mut c, dep, after)?) } catch { opencvx.StoreError { why, unknown } => {
+        if why.starts_with("the log no longer reaches back") { .None } else { fail opencvx.StoreError { why, unknown } }
     } }
 }
 
 /// Makes this node know every commit of `dep` that has happened so far, on any node.
-pub fn catch_up(hub: blod.Hub, mut c: blod.store.Db, dep: u64) needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+pub fn catch_up(hub: opencvx.Hub, mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.sys.Clock } fails { opencvx.StoreError } {
     let began = std.sys.Clock.now()
     let known = hub.live.with({ mut l => l.through(dep) })
     if known is .Some(after) && news(mut c, dep, after)? is .Some(commits) {
@@ -646,7 +646,7 @@ pub fn catch_up(hub: blod.Hub, mut c: blod.store.Db, dep: u64) needs { blod.stor
         perform(hub, todo)
         return
     }
-    let (last, meta_ts) = blod.store.latest(mut c, dep)?
+    let (last, meta_ts) = opencvx.store.latest(mut c, dep)?
     let now = std.sys.Clock.now()
     let todo = hub.live.with({ mut l => {
         let todo = l.skip_to(dep, last, meta_ts, now)
@@ -657,12 +657,12 @@ pub fn catch_up(hub: blod.Hub, mut c: blod.store.Db, dep: u64) needs { blod.stor
 }
 
 /// Looks for commits to every deployment that is being watched here.
-pub fn follow_all(hub: blod.Hub, mut c: blod.store.Db) needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+pub fn follow_all(hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.store.Io, std.sys.Clock } fails { opencvx.StoreError } {
     let now = std.sys.Clock.now()
     // One question for all of them: most have nothing new.
     let watched = hub.live.with({ mut l => l.followed(now) })
     let there: Map<u64, bool> = Map.new()
-    for (dep, last) in blod.store.follow(mut c, watched)? {
+    for (dep, last) in opencvx.store.follow(mut c, watched)? {
         there.insert(dep, true)
         if last > (hub.live.with({ mut l => l.through(dep) }) ?? 0) { catch_up(hub, mut c, dep)? }
     }

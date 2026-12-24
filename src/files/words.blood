@@ -1,9 +1,9 @@
 /// Content types and other small formats, with the errors of the libraries the reference uses.
-namespace blod.files
+namespace opencvx.files
 
 /// Why a text is not a content type.
-priv fn bad_mime(why: str) -> blod.BadValue { blod.BadValue { why: "mime parse error: $why" } }
-priv fn odd_byte(c: u8, at: u64) -> blod.BadValue { bad_mime("an invalid token was encountered, ${std.enc.hex_str_in([c], .Upper)} at position $at") }
+priv fn bad_mime(why: str) -> opencvx.BadValue { opencvx.BadValue { why: "mime parse error: $why" } }
+priv fn odd_byte(c: u8, at: u64) -> opencvx.BadValue { bad_mime("an invalid token was encountered, ${std.enc.hex_str_in([c], .Upper)} at position $at") }
 
 priv fn is_token(c: u8) -> bool {
     std.text.is_ascii_alnum(c) || c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\'' || c == '+' || c == '-' || c == '.' || c == '^' || c == '_' || c == '`' || c == '|' || c == '~'
@@ -12,7 +12,7 @@ priv fn is_quotable(c: u8) -> bool { c > 31 && c != 127 }
 
 /// A content type as it is stored: names in lower case, and so is the value of `charset`; the rest
 /// stays as it was written.
-pub fn normal_mime(s: str) -> str fails { blod.BadValue } {
+pub fn normal_mime(s: str) -> str fails { opencvx.BadValue } {
     if s == "*/*" { return s.clone() }
     let n = s.len()
     let i = 0u64
@@ -93,17 +93,17 @@ priv fn put_parameter(mut out: str, s: str, copied: u64, name: u64, key: str, fr
 }
 
 /// Decodes base64, whose padding may be missing.
-pub fn base64(text: str) -> Vec<u8> fails { blod.BadValue } {
+pub fn base64(text: str) -> Vec<u8> fails { opencvx.BadValue } {
     let n = text.len()
     while n > 0 && text.byte(n - 1) == '=' { n -= 1 }
     for i in 0..n {
         let c = text.byte(i)
-        if !(std.text.is_ascii_alnum(c) || c == '+' || c == '/') { fail blod.BadValue { why: "Invalid byte $c, offset $i." } }
+        if !(std.text.is_ascii_alnum(c) || c == '+' || c == '/') { fail opencvx.BadValue { why: "Invalid byte $c, offset $i." } }
     }
-    if n % 4 == 1 { fail blod.BadValue { why: "Encoded text cannot have a 6-bit remainder." } }
+    if n % 4 == 1 { fail opencvx.BadValue { why: "Encoded text cannot have a 6-bit remainder." } }
     let full: str = text[0..n].clone()
     while full.len() % 4 != 0 { full.push("=") }
-    std.enc.base64_decode_vec(std.bytes.of_str(full), .Standard) ?? fail blod.BadValue { why: "Invalid last symbol ${text.byte(n - 1)}, offset ${n - 1}." }
+    std.enc.base64_decode_vec(std.bytes.of_str(full), .Standard) ?? fail opencvx.BadValue { why: "Invalid last symbol ${text.byte(n - 1)}, offset ${n - 1}." }
 }
 
 /// The hash in a `digest` header.

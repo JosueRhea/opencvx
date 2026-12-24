@@ -1,7 +1,7 @@
 /// The arguments of `Convex.asyncSyscall` and the values inside them. The text comes from user code,
 /// which can bypass the `convex` package, so everything is checked here and refused in the
 /// reference's words.
-namespace blod.data
+namespace opencvx.data
 
 const MAX_ARRAY: u64 = 8192
 const MAX_FIELDS: u64 = 1024
@@ -10,7 +10,7 @@ const MAX_VALUE_NESTING: u64 = 64
 const MAX_JSON_DEPTH: u64 = 127
 
 /// JSON as it is written: `{"$integer":..}` stays an object with that field.
-pub fn raw_json(text: str) -> blod.Val fails { blod.BadValue } {
+pub fn raw_json(text: str) -> opencvx.Val fails { opencvx.BadValue } {
     let p = std.json.Pull.new(text)
     try {
         let v = raw_value(mut p, 0)?
@@ -18,11 +18,11 @@ pub fn raw_json(text: str) -> blod.Val fails { blod.BadValue } {
         v
     } catch {
         std.json.Bad { .. } => fail bad_value("malformed JSON")
-        blod.BadValue { why } => fail blod.BadValue { why }
+        opencvx.BadValue { why } => fail opencvx.BadValue { why }
     }
 }
 
-priv fn raw_value(mut p: std.json.Pull, depth: u64) -> blod.Val fails { blod.BadValue, std.json.Bad } {
+priv fn raw_value(mut p: std.json.Pull, depth: u64) -> opencvx.Val fails { opencvx.BadValue, std.json.Bad } {
     if depth > MAX_JSON_DEPTH { fail bad_value("recursion limit exceeded") }
     match p.peek_kind()? {
         .Null => { p.read_null()?; .Null }
@@ -30,22 +30,22 @@ priv fn raw_value(mut p: std.json.Pull, depth: u64) -> blod.Val fails { blod.Bad
         .Number => .Num(p.read_f64()?)
         .Str => .Str(p.read_str()?)
         .Array => {
-            let items: Vec<blod.Val> = []
+            let items: Vec<opencvx.Val> = []
             p.enter_array()?
             while p.next_elem_kind()? is .Some(_) { items.push(raw_value(mut p, depth + 1)?) }
             .List(items)
         }
         .Object => {
-            let fields: Vec<blod.Field> = []
+            let fields: Vec<opencvx.Field> = []
             let sorted = true
             p.enter_object()?
             while p.next_field_key()? is .Some(raw) {
                 let key = std.json.key_str(raw)?
                 let val = raw_value(mut p, depth + 1)?
                 if fields.len() > 0 && !(fields[fields.len() - 1].key.cmp(key) is .Less) { sorted = false }
-                fields.push(blod.Field { key, val })
+                fields.push(opencvx.Field { key, val })
             }
-            if !sorted { fields = blod.http.sorted(fields) }
+            if !sorted { fields = opencvx.http.sorted(fields) }
             .Obj(fields)
         }
     }
@@ -53,21 +53,21 @@ priv fn raw_value(mut p: std.json.Pull, depth: u64) -> blod.Val fails { blod.Bad
 
 /// `{"$commitTs":null}` stands for the timestamp of the commit that will write it. No other value
 /// has a field whose name starts with a dollar sign, so it cannot be mistaken.
-pub fn is_commit_ts(v: blod.Val) -> bool { v.is_commit_ts() }
+pub fn is_commit_ts(v: opencvx.Val) -> bool { v.is_commit_ts() }
 
-priv fn is_undefined(v: blod.Val) -> bool {
+priv fn is_undefined(v: opencvx.Val) -> bool {
     match v { .Obj(fields) => fields.len() == 1 && fields[0].key == "$$undefined", _ => false }
 }
 
 /// Turns raw JSON into a Convex value.
-pub fn to_value(move raw: blod.Val) -> blod.Val fails { blod.BadValue } {
+pub fn to_value(move raw: opencvx.Val) -> opencvx.Val fails { opencvx.BadValue } {
     let v = raw
     let _ = settle(mut v)?
     v
 }
 
 /// Decodes the special objects inside `v`, checks everything, and returns how deep it is.
-priv fn settle(mut v: blod.Val) -> u64 fails { blod.BadValue } {
+priv fn settle(mut v: opencvx.Val) -> u64 fails { opencvx.BadValue } {
     let taken = std.mem.replace(mut v, .Null)
     let deepest = 0u64
     match move taken {
@@ -102,7 +102,7 @@ priv fn settle(mut v: blod.Val) -> u64 fails { blod.BadValue } {
 priv fn too_many_fields(n: u64) -> str { "Object has too many fields ($n > maximum number $MAX_FIELDS)" }
 
 /// How many arrays and objects lie around the deepest part of `v`.
-priv fn nesting(v: blod.Val) -> u64 {
+priv fn nesting(v: opencvx.Val) -> u64 {
     let deepest = 0u64
     match v {
         .List(items) => for x in items { deepest = std.num.max(deepest, nesting(x)) }
@@ -115,8 +115,8 @@ priv fn nesting(v: blod.Val) -> u64 {
     deepest + 1
 }
 
-priv fn special(key: str, body: blod.Val) -> blod.Val fails { blod.BadValue } {
-    if key == "$$commitTs" { return .Obj([blod.Field { key: key.clone(), val: .Null }]) }
+priv fn special(key: str, body: opencvx.Val) -> opencvx.Val fails { opencvx.BadValue } {
+    if key == "$$commitTs" { return .Obj([opencvx.Field { key: key.clone(), val: .Null }]) }
     if key != "$$integer" && key != "$$float" && key != "$$bytes" { fail bad_value(field_name_error(key) ?? "Field name $key starts with '$$', which is reserved.") }
     let .Str(text) = body else { fail bad_value("$key must have string value") }
     let bytes = base64(text)?
@@ -132,11 +132,11 @@ priv fn special(key: str, body: blod.Val) -> blod.Val fails { blod.BadValue } {
 /// A float as `1` or `1.5`.
 priv fn js_num(x: f64) -> str {
     let out = std.bytes.Bytes.new()
-    blod.push_num(mut out, x)
+    opencvx.push_num(mut out, x)
     out.into_str_lossy()
 }
 
-priv fn base64(text: str) -> Vec<u8> fails { blod.BadValue } {
+priv fn base64(text: str) -> Vec<u8> fails { opencvx.BadValue } {
     if (try std.enc.base64_decode_vec(text, .Standard)) is .Ok(bytes) { return bytes }
     let n = text.len()
     while n > 0 && text.byte(n - 1) == '=' { n -= 1 }
@@ -153,7 +153,7 @@ priv fn base64(text: str) -> Vec<u8> fails { blod.BadValue } {
 /// One call's arguments. `name` is what messages call the operation.
 pub struct Args {
     name: str
-    raw: blod.Val
+    raw: opencvx.Val
 }
 
 /// Why JSON is not of the type that was expected.
@@ -161,17 +161,17 @@ priv struct Mistyped { why: str }
 
 priv fn mistyped(why: str) -> Mistyped { Mistyped { why: why.clone() } }
 
-pub fn Args.new(name: str, text: str) -> Args fails { blod.UdfError } {
-    let raw = try { raw_json(text)? } catch { blod.BadValue { why } => fail refuse("Invalid arguments for `$name`: $why") }
+pub fn Args.new(name: str, text: str) -> Args fails { opencvx.UdfError } {
+    let raw = try { raw_json(text)? } catch { opencvx.BadValue { why } => fail refuse("Invalid arguments for `$name`: $why") }
     Args { name: name.clone(), raw }
 }
 
-fn Args.wrong(a: Args, why: str) -> blod.UdfError { refuse("Invalid arguments for `${a.name}`: $why") }
+fn Args.wrong(a: Args, why: str) -> opencvx.UdfError { refuse("Invalid arguments for `${a.name}`: $why") }
 /// `field` had the right type but not an acceptable value.
-fn Args.bad(a: Args, field: str, why: str) -> blod.UdfError { refuse("Invalid argument `$field` for `${a.name}`: $why") }
+fn Args.bad(a: Args, field: str, why: str) -> opencvx.UdfError { refuse("Invalid argument `$field` for `${a.name}`: $why") }
 
 /// What JSON value `v` is, as messages about types say it.
-pub fn describe(v: blod.Val) -> str {
+pub fn describe(v: opencvx.Val) -> str {
     match v {
         .Null => "null"
         .Bool(b) => "boolean `$b`"
@@ -184,12 +184,12 @@ pub fn describe(v: blod.Val) -> str {
 
 priv fn is_whole(x: f64) -> bool { x > -1e16 && x < 1e16 && std.f64.trunc(x) == x }
 
-priv fn json_str(v: blod.Val) -> str fails { Mistyped } {
+priv fn json_str(v: opencvx.Val) -> str fails { Mistyped } {
     let .Str(s) = v else { fail mistyped("invalid type: ${describe(v)}, expected a string") }
     s.clone()
 }
 
-priv fn json_count(v: blod.Val) -> u64 fails { Mistyped } {
+priv fn json_count(v: opencvx.Val) -> u64 fails { Mistyped } {
     if v is .Num(x) && is_whole(x) {
         if x < 0.0 { fail mistyped("invalid value: ${describe(v)}, expected usize") }
         return x.to_u64()
@@ -198,29 +198,29 @@ priv fn json_count(v: blod.Val) -> u64 fails { Mistyped } {
 }
 
 /// The field `key`, which must be there.
-fn Args.need(a: Args, key: str) -> view blod.Val from { a } fails { blod.UdfError } {
+fn Args.need(a: Args, key: str) -> view opencvx.Val from { a } fails { opencvx.UdfError } {
     let .Some(v) = a.raw.field(key) else { fail a.wrong("missing field `$key`") }
     v
 }
 
-fn Args.text(a: Args, key: str) -> str fails { blod.UdfError } {
+fn Args.text(a: Args, key: str) -> str fails { opencvx.UdfError } {
     let v = a.need(key)?
     try { json_str(v)? } catch { Mistyped { why } => fail a.wrong(why) }
 }
 
 /// A field that may be missing or null.
-fn Args.opt_text(a: Args, key: str) -> Option<str> fails { blod.UdfError } {
+fn Args.opt_text(a: Args, key: str) -> Option<str> fails { opencvx.UdfError } {
     let .Some(v) = a.raw.field(key) else { return .None }
     if v is .Null { return .None }
     try { .Some(json_str(v)?) } catch { Mistyped { why } => fail a.wrong(why) }
 }
 
-fn Args.count(a: Args, key: str) -> u64 fails { blod.UdfError } {
+fn Args.count(a: Args, key: str) -> u64 fails { opencvx.UdfError } {
     let v = a.need(key)?
     try { json_count(v)? } catch { Mistyped { why } => fail a.wrong(why) }
 }
 
-fn Args.opt_count(a: Args, key: str) -> Option<u64> fails { blod.UdfError } {
+fn Args.opt_count(a: Args, key: str) -> Option<u64> fails { opencvx.UdfError } {
     let .Some(v) = a.raw.field(key) else { return .None }
     if v is .Null { return .None }
     try { .Some(json_count(v)?) } catch { Mistyped { why } => fail a.wrong(why) }
@@ -228,10 +228,10 @@ fn Args.opt_count(a: Args, key: str) -> Option<u64> fails { blod.UdfError } {
 
 /// The document or fields in `key`. When `unset` is given, top level fields may be undefined, and
 /// their names go there.
-fn Args.object(mut a: Args, key: str, unset: bool) -> (blod.Val, Vec<str>) fails { blod.UdfError } {
+fn Args.object(mut a: Args, key: str, unset: bool) -> (opencvx.Val, Vec<str>) fails { opencvx.UdfError } {
     let gone: Vec<str> = []
     let v = std.mem.replace(mut a.raw, .Null)
-    let taken: Option<blod.Val> = .None
+    let taken: Option<opencvx.Val> = .None
     if v is .Obj(fields) {
         let i = fields.find_index({ f => f.key == key }) ?? fail a.wrong("missing field `$key`")
         taken = .Some(fields[i].val.clone())
@@ -242,13 +242,13 @@ fn Args.object(mut a: Args, key: str, unset: bool) -> (blod.Val, Vec<str>) fails
         for name in gone { value.set(name, .None) }
         for name in gone { if field_name_error(name) is .Some(why) { fail a.bad(key, why) } }
     }
-    let out = try { to_value(value)? } catch { blod.BadValue { why } => fail a.bad(key, why) }
+    let out = try { to_value(value)? } catch { opencvx.BadValue { why } => fail a.bad(key, why) }
     if !(out is .Obj(_)) || is_commit_ts(out) { fail a.bad(key, "Value must be an Object") }
     (out, gone)
 }
 
 /// `X.Y.Z`, as the `convex` package names its version.
-fn Args.check_version(a: Args) fails { blod.UdfError } {
+fn Args.check_version(a: Args) fails { opencvx.UdfError } {
     let .Some(v) = a.opt_text("version")? else { return }
     let parts = v.split(".")
     let good = parts.len() == 3
@@ -257,7 +257,7 @@ fn Args.check_version(a: Args) fails { blod.UdfError } {
 }
 
 /// Whether the client's version is at least 1.6.1000, from which on searches complete their last word.
-fn Args.prefixes(a: Args) -> bool fails { blod.UdfError } {
+fn Args.prefixes(a: Args) -> bool fails { opencvx.UdfError } {
     let .Some(v) = a.opt_text("version")? else { return false }
     let parts = v.split(".")
     let major = std.num.parse_u64(parts.get(0) ?? "") ?? 0
@@ -266,8 +266,8 @@ fn Args.prefixes(a: Args) -> bool fails { blod.UdfError } {
 }
 
 /// Decodes a document ID.
-pub fn decode_id(text: str) -> blod.DocId fails { blod.BadValue } {
-    if blod.DocId.decode(text) is .Some(id) { return id }
+pub fn decode_id(text: str) -> opencvx.DocId fails { opencvx.BadValue } {
+    if opencvx.DocId.decode(text) is .Some(id) { return id }
     fail bad_value("Unable to decode ID: ${id_trouble(text)}")
 }
 

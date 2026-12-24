@@ -1,5 +1,5 @@
 /// Filter expressions: `q.eq(q.field("a"), 1)` and the rest of the language.
-namespace blod.data
+namespace opencvx.data
 
 @derive(Copy, Eq, Show)
 priv enum FilterOp { Eq, Neq, Lt, Lte, Gt, Gte, Add, Sub, Mul, Div, Mod, Neg, And, Or, Not }
@@ -7,7 +7,7 @@ priv enum FilterOp { Eq, Neq, Lt, Lte, Gt, Gte, Add, Sub, Mul, Div, Mod, Neg, An
 priv enum Expr {
     Op { op: FilterOp, args: Vec<Expr> }
     Field(str)
-    Literal(Option<blod.Val>)
+    Literal(Option<opencvx.Val>)
 }
 
 const OPERATORS: str = "`$$eq`, `$$neq`, `$$lt`, `$$lte`, `$$gt`, `$$gte`, `$$add`, `$$sub`, `$$mul`, `$$div`, `$$mod`, `$$neg`, `$$and`, `$$or`, `$$not`, `$$field`, `$$literal`"
@@ -34,7 +34,7 @@ priv fn op_named(name: str) -> Option<FilterOp> {
 }
 
 /// Reads an expression from raw JSON. The JSON reader has bounded its depth.
-priv fn read_expr(v: blod.Val) -> Expr fails { blod.BadValue } {
+priv fn read_expr(v: opencvx.Val) -> Expr fails { opencvx.BadValue } {
     let .Obj(fields) = v else { fail bad_value("invalid type: ${describe(v)}, expected string or map") }
     if fields.len() != 1 { fail bad_value("invalid value: map, expected map with a single key") }
     let name = fields[0].key
@@ -54,17 +54,17 @@ priv fn read_expr(v: blod.Val) -> Expr fails { blod.BadValue } {
     .Op { op, args }
 }
 
-priv fn text_or(v: blod.Val) -> str fails { blod.BadValue } {
-    try { json_str(v)? } catch { Mistyped { why } => fail blod.BadValue { why } }
+priv fn text_or(v: opencvx.Val) -> str fails { opencvx.BadValue } {
+    try { json_str(v)? } catch { Mistyped { why } => fail opencvx.BadValue { why } }
 }
 
 /// A value that may be `{"$undefined":null}`.
-priv fn read_literal(v: blod.Val) -> Option<blod.Val> fails { blod.BadValue } {
+priv fn read_literal(v: opencvx.Val) -> Option<opencvx.Val> fails { opencvx.BadValue } {
     if is_undefined(v) { return .None }
     .Some(to_value(v.clone())?)
 }
 
-priv fn type_name(v: Option<blod.Val>) -> str {
+priv fn type_name(v: Option<opencvx.Val>) -> str {
     let .Some(x) = v else { return "undefined" }
     match x {
         .Null => "Null"
@@ -78,10 +78,10 @@ priv fn type_name(v: Option<blod.Val>) -> str {
     }
 }
 
-priv fn typed(v: Option<blod.Val>) -> str { "${show_opt(v)} (type ${type_name(v)})" }
+priv fn typed(v: Option<opencvx.Val>) -> str { "${show_opt(v)} (type ${type_name(v)})" }
 
 /// The value of `e` for `doc`; `None` is undefined.
-priv fn eval(e: Expr, doc: blod.Val) -> Option<blod.Val> fails { blod.UdfError } {
+priv fn eval(e: Expr, doc: opencvx.Val) -> Option<opencvx.Val> fails { opencvx.UdfError } {
     match e {
         .Literal(v) => v.clone()
         .Field(path) => match doc.path(path) { .Some(v) => .Some(v.to_owned()), .None => .None }
@@ -114,21 +114,21 @@ priv fn eval(e: Expr, doc: blod.Val) -> Option<blod.Val> fails { blod.UdfError }
     }
 }
 
-priv fn compared(a: Option<blod.Val>, b: Option<blod.Val>) -> std.Ordering {
+priv fn compared(a: Option<opencvx.Val>, b: Option<opencvx.Val>) -> std.Ordering {
     let x = std.bytes.Bytes.new()
     let y = std.bytes.Bytes.new()
-    match a { .Some(v) => blod.push_key(mut x, .Some(v)), .None => blod.push_key(mut x, .None) }
-    match b { .Some(v) => blod.push_key(mut y, .Some(v)), .None => blod.push_key(mut y, .None) }
-    blod.cmp_bytes(x, y)
+    match a { .Some(v) => opencvx.push_key(mut x, .Some(v)), .None => opencvx.push_key(mut x, .None) }
+    match b { .Some(v) => opencvx.push_key(mut y, .Some(v)), .None => opencvx.push_key(mut y, .None) }
+    opencvx.cmp_bytes(x, y)
 }
 
 /// Whether a filter's result lets the document through.
-priv fn truth(v: Option<blod.Val>) -> bool fails { blod.UdfError } {
+priv fn truth(v: Option<opencvx.Val>) -> bool fails { opencvx.UdfError } {
     if v is .Some(x) && x is .Bool(b) { return b }
     fail refuse("Cannot use value ${typed(v)} as a Boolean")
 }
 
-priv fn negated(v: Option<blod.Val>) -> blod.Val fails { blod.UdfError } {
+priv fn negated(v: Option<opencvx.Val>) -> opencvx.Val fails { opencvx.UdfError } {
     if v is .Some(x) {
         if x is .Num(n) { return .Num(-n) }
         if x is .Int(n) {
@@ -143,7 +143,7 @@ priv fn verb(op: FilterOp) -> str {
     match op { .Add => "add", .Sub => "subtract", .Mul => "multiply", .Div => "divide", _ => "mod" }
 }
 
-priv fn calculated(op: FilterOp, a: Option<blod.Val>, b: Option<blod.Val>) -> blod.Val fails { blod.UdfError } {
+priv fn calculated(op: FilterOp, a: Option<opencvx.Val>, b: Option<opencvx.Val>) -> opencvx.Val fails { opencvx.UdfError } {
     if a is .Some(x) && b is .Some(y) {
         if x is .Num(m) && y is .Num(n) {
             return .Num(match op { .Add => m + n, .Sub => m - n, .Mul => m * n, .Div => m / n, _ => m % n })

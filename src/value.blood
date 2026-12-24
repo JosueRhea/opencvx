@@ -1,6 +1,6 @@
 /// Convex values: the wire JSON (`$integer`, `$float`, `$bytes`), the total order, and the
 /// order-preserving byte encoding that index keys use.
-namespace blod
+namespace opencvx
 
 /// A Convex value. Object fields are kept sorted by name, as the order over objects needs.
 @derive(Eq, Show)

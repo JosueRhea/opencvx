@@ -89,7 +89,7 @@ export async function startS3({ bucket = "files", region = "eu-test-1", id = "TE
   const endpoint = `http://127.0.0.1:${server.address().port}`;
   return {
     objects, uploads, counts, refused,
-    env: { BLOD_S3_BUCKET: bucket, BLOD_S3_REGION: region, BLOD_S3_ENDPOINT: endpoint, BLOD_S3_PREFIX: "some prefix/ü+", AWS_ACCESS_KEY_ID: id, AWS_SECRET_ACCESS_KEY: secret, AWS_SESSION_TOKEN: "" },
+    env: { OPENCVX_S3_BUCKET: bucket, OPENCVX_S3_REGION: region, OPENCVX_S3_ENDPOINT: endpoint, OPENCVX_S3_PREFIX: "some prefix/ü+", AWS_ACCESS_KEY_ID: id, AWS_SECRET_ACCESS_KEY: secret, AWS_SESSION_TOKEN: "" },
     stop: () => (server.close(), server.closeAllConnections()),
   };
 }

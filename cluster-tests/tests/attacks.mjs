@@ -6,7 +6,7 @@ import { startCluster, deploy, call, sleep } from "../lib/cluster.mjs";
 const within = (ms, p) => Promise.race([p.then((x) => x ?? true, (e) => `${e}`), sleep(ms).then(() => "too late")]);
 
 export default async (t) => {
-  const c = await startCluster({ nodes: 1, workers: 4, deployments: ["good", "bad"], env: { BLOD_ALLOW_PRIVATE_FETCH: "1" } });
+  const c = await startCluster({ nodes: 1, workers: 4, deployments: ["good", "bad"], env: { OPENCVX_ALLOW_PRIVATE_FETCH: "1" } });
   const sinks = [];
   try {
     const [n] = c.nodes, good = c.of("good", n.port), bad = c.of("bad", n.port);

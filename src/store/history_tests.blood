@@ -1,16 +1,16 @@
-namespace blod.store
+namespace opencvx.store
 
 /// One write of the test: of document `k` in one of two tables, or its deletion.
-priv fn past_write(mut c: Db, meta: Meta, begin: u64, k: u64, value: Option<u64>) -> blod.DocWrite needs { Io } fails { blod.StoreError } {
+priv fn past_write(mut c: Db, meta: Meta, begin: u64, k: u64, value: Option<u64>) -> opencvx.DocWrite needs { Io } fails { opencvx.StoreError } {
     let tablet = T + (k % 2).to_u32()
     let old = get(mut c, meta.dep, tablet, doc_id(k).raw, begin)?
-    blod.DocWrite { tablet, id: doc_id(k), old, new: match value { .Some(n) => .Some(a_doc(k, k % 7, n)), .None => .None } }
+    opencvx.DocWrite { tablet, id: doc_id(k), old, new: match value { .Some(n) => .Some(a_doc(k, k % 7, n)), .None => .None } }
 }
 
 priv fn told(v: Version) -> str { "${v.ts} ${v.tablet} ${v.id.encode()} ${match v.doc { .Some(d) => d.json(), .None => "gone" }}" }
 
 /// Follows the log in stretches of `most` documents or `bytes`.
-priv fn followed(mut c: Db, dep: u64, from: u64, most: u64, bytes: u64) -> Vec<str> needs { Io, std.test.Asserts } fails { blod.StoreError, Gone } {
+priv fn followed(mut c: Db, dep: u64, from: u64, most: u64, bytes: u64) -> Vec<str> needs { Io, std.test.Asserts } fails { opencvx.StoreError, Gone } {
     let out: Vec<str> = []
     let at = from
     let upto = latest(mut c, dep)?.0
@@ -30,7 +30,7 @@ priv fn followed(mut c: Db, dep: u64, from: u64, most: u64, bytes: u64) -> Vec<s
     out
 }
 
-priv fn check_past(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError, Gone } {
+priv fn check_past(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { opencvx.StoreError, Gone } {
     let _ = push_meta(mut c, dep, meta_text(PLAIN))?
     let meta = current(mut c, dep)?
     // The second table is not in the metadata, but its rows are in the log as well.
@@ -45,7 +45,7 @@ priv fn check_past(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { b
     let then: std.BTreeMap<u64, u64> = std.BTreeMap.new()
     for round in 0..60u64 {
         let begin = latest(mut c, dep)?.0
-        let writes: Vec<blod.DocWrite> = []
+        let writes: Vec<opencvx.DocWrite> = []
         let n = if round % 9 == 0 { 40 } else { round % 5 + 1 }
         for i in 0..n {
             let k = (round * 13 + i * 3) % 101
@@ -56,10 +56,10 @@ priv fn check_past(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { b
             writes.push(w)
             if k % 2 == 0 { if value is .Some(v) { alive.insert(k, v) } else { let _ = alive.remove(k) } }
         }
-        let ts = try { put_all(mut c, meta, begin, [meta_range()], writes)? } catch { blod.Conflict { .. } => fail blod.StoreError { why: "a conflict", unknown: false }, _ => ? }
+        let ts = try { put_all(mut c, meta, begin, [meta_range()], writes)? } catch { opencvx.Conflict { .. } => fail opencvx.StoreError { why: "a conflict", unknown: false }, _ => ? }
         let rows: Vec<Version> = []
         for w in writes { if w.tablet == T { rows.push(Version { ts, tablet: T, id: w.id, doc: w.new.clone() }) } }
-        rows.sort_by({ a, b => blod.cmp_bytes(a.id.raw, b.id.raw) })
+        rows.sort_by({ a, b => opencvx.cmp_bytes(a.id.raw, b.id.raw) })
         want.push([])
         for v in rows { want[want.len() - 1].push(told(v)) }
         if round == 30 {
@@ -76,7 +76,7 @@ priv fn check_past(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { b
     for limit in [(1u64, 1_000_000u64), (3, 1_000_000), (1000, 1_000_000), (1000, 1), (1000, 200)] {
         for when in [(middle, true), (latest(mut c, dep)?.0, false)] {
             let seen: Vec<u64> = []
-            let after: Option<blod.DocId> = .None
+            let after: Option<opencvx.DocId> = .None
             loop {
                 let (rows, more) = table_page(mut c, dep, T, 10001, after, when.0, limit.0, limit.1)?
                 for v in rows {
@@ -110,7 +110,7 @@ test "the log and old tables are read without gaps, in pages of any size" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
         let url = rig()?
         let c = connect(url)?
-        let r: Result<(), blod.StoreError> = try { .Ok(check_past(mut c, create_deployment(mut c, "d", [1], first_meta())?.id)?) } catch { Gone {} => .Err(blod.StoreError { why: "gone", unknown: false }), blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown }) }
+        let r: Result<(), opencvx.StoreError> = try { .Ok(check_past(mut c, create_deployment(mut c, "d", [1], first_meta())?.id)?) } catch { Gone {} => .Err(opencvx.StoreError { why: "gone", unknown: false }), opencvx.StoreError { why, unknown } => .Err(opencvx.StoreError { why, unknown }) }
         c.close()
         drop_rig(url)?
         r?

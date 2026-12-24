@@ -1,6 +1,6 @@
 /// Document IDs: base32 of `varint table number ++ 16 random bytes ++ fletcher16 checksum`, the
 /// format Convex uses, so IDs in imported data stay valid.
-namespace blod
+namespace opencvx
 
 const ALPHABET: str = "0123456789abcdefghjkmnpqrstvwxyz"
 

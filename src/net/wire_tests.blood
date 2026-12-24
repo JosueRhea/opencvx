@@ -1,4 +1,4 @@
-namespace blod.net
+namespace opencvx.net
 
 /// Everything a reader makes of `input` when it comes in pieces ending at `cuts`, as one string.
 priv fn read_all(input: [u8], cuts: Vec<u64>) -> str {

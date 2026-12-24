@@ -1,9 +1,9 @@
 #!/bin/sh
 # Prepares a fresh checkout or worktree. Safe to run again.
-# The references are downloaded once per machine, to ~/.cache/blod/ref (or $BLOD_REF).
+# The references are downloaded once per machine, to ~/.cache/opencvx/ref (or $OPENCVX_REF).
 set -eu
 cd "$(dirname "$0")/.."
-ref=${BLOD_REF:-$HOME/.cache/blod/ref}
+ref=${OPENCVX_REF:-$HOME/.cache/opencvx/ref}
 mkdir -p .ref "$ref"
 fetch() { # name url commit
   if [ ! -e "$ref/$1" ]; then

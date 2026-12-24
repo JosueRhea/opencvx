@@ -14,8 +14,8 @@ done
 blood check >"$out/check" 2>&1; check=$?
 blood lint >"$out/lint" 2>&1
 # Our own code only: dependencies have their own lints. Tested-but-unused is fine between packages.
-grep -E '^(blod\.|src/)' "$out/lint" | grep -v 'unwired_export' >"$out/ours"
-blood build -o bin/blod >"$out/build" 2>&1; build=$?
+grep -E '^(opencvx\.|src/)' "$out/lint" | grep -v 'unwired_export' >"$out/ours"
+blood build -o bin/opencvx >"$out/build" 2>&1; build=$?
 if [ $check -ne 0 ] || [ $build -ne 0 ]; then cat "$out/check" "$out/build"; echo "GATE FAILED: does not compile"; exit 1; fi
 blood test --timeout=60 >"$out/test" 2>&1 &
 t=$!

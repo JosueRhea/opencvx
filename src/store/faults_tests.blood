@@ -1,5 +1,5 @@
 /// Breaks the connection at every single point of a commit.
-namespace blod.store
+namespace opencvx.store
 
 /// Lets `left` socket calls through, then fails the next one, once. Zero means never.
 priv layer Cut(move left: std.sync.Shared<std.sync.Atomic<u64>>, move sending: bool): std.sys.Net needs { std.sys.Net } {
@@ -29,7 +29,7 @@ priv fn fires(left: std.sync.Shared<std.sync.Atomic<u64>>) -> bool {
 }
 
 /// Adds one to a counter document, once for every point where the connection can break.
-priv fn count_up(url: str, left: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn count_up(url: str, left: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     let c = connect(url)?
     let ran = try {
         let d = create_deployment(mut c, "d", [1], first_meta())?
@@ -50,11 +50,11 @@ priv fn count_up(url: str, left: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 n
             if !fired { break }
             points += 1
         }
-        Result<u64, blod.StoreError>.Ok(points)
+        Result<u64, opencvx.StoreError>.Ok(points)
     } catch {
-        blod.StoreError { why, unknown } => .Err(blod.StoreError { why, unknown })
-        blod.Conflict { table, .. } => .Err(blod.StoreError { why: "conflict on $table", unknown: false })
-        blod.BadValue { why } => .Err(blod.StoreError { why, unknown: false })
+        opencvx.StoreError { why, unknown } => .Err(opencvx.StoreError { why, unknown })
+        opencvx.Conflict { table, .. } => .Err(opencvx.StoreError { why: "conflict on $table", unknown: false })
+        opencvx.BadValue { why } => .Err(opencvx.StoreError { why, unknown: false })
     }
     c.close()
     ran?
@@ -86,11 +86,11 @@ test "a server that falls silent counts as lost" {
         let c = connect(url)?
         c.reply_ns = 200_000_000
         let start = std.sys.Clock.now()
-        let r: Option<blod.StoreError> = try { let _ = execute(mut c, "SELECT pg_sleep(3)", [])?; .None } catch { e => .Some(e) }
+        let r: Option<opencvx.StoreError> = try { let _ = execute(mut c, "SELECT pg_sleep(3)", [])?; .None } catch { e => .Some(e) }
         let took = std.sys.Clock.now() - start
         let unknown = match r { .Some(e) => e.unknown, .None => false }
         // The next statement gets a new connection.
-        let after = try { num(query(mut c, "SELECT 7", [])?, 0, 0) } catch { blod.StoreError { .. } => 0 }
+        let after = try { num(query(mut c, "SELECT 7", [])?, 0, 0) } catch { opencvx.StoreError { .. } => 0 }
         c.close()
         assert unknown
         assert took < 2_000_000_000

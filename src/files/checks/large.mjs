@@ -9,15 +9,15 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
-import { startBlod } from "../../../conformance/lib/blod.mjs";
+import { startOpencvx } from "../../../conformance/lib/opencvx.mjs";
 import { freePorts } from "../../../conformance/lib/proxy.mjs";
 import { ROOT } from "../../../conformance/lib/targets.mjs";
 const pg = createRequire(path.join(ROOT, "package.json"))("pg");
 
 const MB = Number(process.argv[2] ?? 1024), MOST = 250;
 const [port, sitePort] = await freePorts(2);
-const t = await startBlod({ port, sitePort, log: `large-${process.pid}` });
-const c = new pg.Client(`${process.env.BLOD_PG ?? "postgres://blod@127.0.0.1:54329"}/postgres`);
+const t = await startOpencvx({ port, sitePort, log: `large-${process.pid}` });
+const c = new pg.Client(`${process.env.OPENCVX_PG ?? "postgres://opencvx@127.0.0.1:54329"}/postgres`);
 await c.connect();
 const pid = execFileSync("pgrep", ["-f", `serve --db .*--port ${port} `]).toString().trim().split("\n")[0];
 const memory = () => Number(execFileSync("ps", ["-o", "rss=", "-p", pid]).toString()) / 1024;
@@ -33,7 +33,7 @@ const auth = { authorization: `Convex ${t.adminKey}` };
 const sys = async (kind, name, args) => (await (await fetch(`${t.url}/api/${kind}`, { method: "POST", headers: { ...auth, "content-type": "application/json" }, body: JSON.stringify({ path: `_system/${name}`, args, format: "json" }) })).json()).value;
 const digest = async (stream, slow) => { const h = createHash("sha256"); let n = 0, rest = slow; for await (const b of stream) { h.update(b); n += b.length; if (rest && n > (2 - rest) * (30 << 20)) { rest--; await new Promise((r) => setTimeout(r, 4000)); } } return [h.digest("base64"), n]; };
 let failed = false;
-const zip = path.join(os.tmpdir(), `blod-large-${process.pid}.zip`);
+const zip = path.join(os.tmpdir(), `opencvx-large-${process.pid}.zip`);
 try {
   const one = randomBytes(1 << 20), h = createHash("sha256");
   for (let i = 0; i < MB; i++) h.update(one);

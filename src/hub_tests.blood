@@ -1,4 +1,4 @@
-namespace blod
+namespace opencvx
 
 test "a session's inbox is bounded, and wakes a thread once" {
     let s = Slot { inbox: [], busy: false, dep: 1, session: .None }

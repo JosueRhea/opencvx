@@ -1,6 +1,6 @@
 /// HTTP/1.1 as bytes: a reader that takes a request in pieces of any size, and the writing of
 /// response heads. Nothing here does I/O.
-namespace blod.net
+namespace opencvx.net
 
 /// The reference takes heads of several hundred kilobytes, and some clients send them.
 const MAX_HEAD: u64 = 524_288

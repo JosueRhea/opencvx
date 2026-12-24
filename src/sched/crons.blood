@@ -1,70 +1,70 @@
 /// Crons as documents: `_cron_jobs` says what runs and how often, `_cron_next_run`, whose document has
 /// the same random part in its ID, when it runs next, and `_cron_job_logs` how the last runs went.
-namespace blod.sched
+namespace opencvx.sched
 
 /// How many runs of a cron are remembered, and how much of each.
 const KEPT_LOGS: u64 = 5
 const MAX_CRON_LOG: u64 = 1000
 const MAX_CRON_RESULT: u64 = 1000
 
-struct Timer { raw: [u8; 16], cron: blod.Val, next: blod.Val }
+struct Timer { raw: [u8; 16], cron: opencvx.Val, next: opencvx.Val }
 
-fn Timer.name(t: Timer) -> str { blod.store.text_of(t.cron, "name") }
-fn Timer.path(t: Timer) -> str { blod.store.text_of(part(t.cron, "cronSpec"), "udfPath") }
-fn Timer.is_running(t: Timer) -> bool { blod.store.text_of(part(t.next, "state"), "type") == "inProgress" }
+fn Timer.name(t: Timer) -> str { opencvx.store.text_of(t.cron, "name") }
+fn Timer.path(t: Timer) -> str { opencvx.store.text_of(part(t.cron, "cronSpec"), "udfPath") }
+fn Timer.is_running(t: Timer) -> bool { opencvx.store.text_of(part(t.next, "state"), "type") == "inProgress" }
 
 /// The arguments of the function, as a list.
-fn Timer.args(t: Timer) -> blod.Val {
+fn Timer.args(t: Timer) -> opencvx.Val {
     let .Bin(bytes) = part(part(t.cron, "cronSpec"), "udfArgs") else { return .List([]) }
-    try { blod.data.to_value(blod.data.raw_json(std.text.from_utf8_lossy(bytes))?)? } catch { blod.BadValue { .. } => .List([]) }
+    try { opencvx.data.to_value(opencvx.data.raw_json(std.text.from_utf8_lossy(bytes))?)? } catch { opencvx.BadValue { .. } => .List([]) }
 }
 
-priv fn load_timer(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, raw: [u8; 16]) -> Option<Timer> needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn load_timer(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, raw: [u8; 16]) -> Option<Timer> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let .Some(a) = tx.number_of(meta, CRONS) else { return .None }
     let .Some(b) = tx.number_of(meta, NEXT_RUNS) else { return .None }
-    let .Some(cron) = tx.read(meta, mut c, blod.DocId { table: a, raw })? else { return .None }
-    let .Some(next) = tx.read(meta, mut c, blod.DocId { table: b, raw })? else { return .None }
+    let .Some(cron) = tx.read(meta, mut c, opencvx.DocId { table: a, raw })? else { return .None }
+    let .Some(next) = tx.read(meta, mut c, opencvx.DocId { table: b, raw })? else { return .None }
     .Some(Timer { raw, cron, next })
 }
 
-priv fn save_next(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, t: Timer) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn save_next(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, t: Timer) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let .Some(n) = tx.number_of(meta, NEXT_RUNS) else { return }
-    let _ = tx.write(meta, mut c, blod.DocId { table: n, raw: t.raw }, .Some(t.next.clone()))?
+    let _ = tx.write(meta, mut c, opencvx.DocId { table: n, raw: t.raw }, .Some(t.next.clone()))?
 }
 
-priv fn remove(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, table: str, raw: [u8; 16]) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn remove(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, table: str, raw: [u8; 16]) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let .Some(n) = tx.number_of(meta, table) else { return }
-    let _ = tx.write(meta, mut c, blod.DocId { table: n, raw }, .None)?
+    let _ = tx.write(meta, mut c, opencvx.DocId { table: n, raw }, .None)?
 }
 
-priv fn raw_of(doc: blod.Val) -> Option<[u8; 16]> { .Some(blod.DocId.decode(blod.store.text_of(doc, "_id"))?.raw) }
+priv fn raw_of(doc: opencvx.Val) -> Option<[u8; 16]> { .Some(opencvx.DocId.decode(opencvx.store.text_of(doc, "_id"))?.raw) }
 
-priv fn lot() -> u64 needs { std.sys.Random } fails { blod.StoreError } {
-    let b = std.sys.Random.bytes(8) ?? fail blod.StoreError { why: "no entropy", unknown: false }
+priv fn lot() -> u64 needs { std.sys.Random } fails { opencvx.StoreError } {
+    let b = std.sys.Random.bytes(8) ?? fail opencvx.StoreError { why: "no entropy", unknown: false }
     std.bytes.load_u32_le(b, 0).to_u64()
 }
 
 /// Makes the crons of a component what a push says: `[{identifier, spec}]`. A cron that stays the
 /// same goes on as if nothing had happened. False when one of them can never run.
-pub fn apply_crons(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, component: str, crons: [blod.Val]) -> bool needs { blod.store.Io } fails { blod.StoreError } {
+pub fn apply_crons(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, component: str, crons: [opencvx.Val]) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError } {
     if crons.len() == 0 && !(meta.component(component) is .Some(x) && x.table(CRONS) is .Some(_)) { return true }
     let outside = tx.step_aside(component)
     let good = try { compare_crons(mut tx, meta, mut c, crons)? } catch {
-        blod.UdfError { message, data } => fail trouble(blod.UdfError { message, data })
+        opencvx.UdfError { message, data } => fail trouble(opencvx.UdfError { message, data })
         _ => ?
     }
     tx.step_back(move outside)
     good
 }
 
-priv fn compare_crons(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, crons: [blod.Val]) -> bool needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn compare_crons(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, crons: [opencvx.Val]) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let old = tx.look_up(meta, mut c, CRONS, "by_name", [], [], "asc", 10_000)?
     let now = std.time.wall_ns()
     for x in crons {
-        let name = blod.store.text_of(x, "identifier")
-        let spec = blod.deploy.shown_cron(part(x, "spec"))
+        let name = opencvx.store.text_of(x, "identifier")
+        let spec = opencvx.deploy.shown_cron(part(x, "spec"))
         let schedule = part(spec, "cronSchedule")
-        let i = old.find_index({ o => blod.store.text_of(o, "name") == name }) ?? old.len()
+        let i = old.find_index({ o => opencvx.store.text_of(o, "name") == name }) ?? old.len()
         if i == old.len() {
             let .Some(next) = next_run(schedule, .None, now, lot()?) else { return false }
             let id = tx.insert_system(meta, CRONS, record([("name", text(name)), ("cronSpec", spec)]))?
@@ -89,11 +89,11 @@ priv fn compare_crons(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.s
         }
         let doc = old[i].clone()
         doc.set("cronSpec", .Some(spec))
-        if tx.number_of(meta, CRONS) is .Some(n) { let _ = tx.write(meta, mut c, blod.DocId { table: n, raw }, .Some(doc))? }
+        if tx.number_of(meta, CRONS) is .Some(n) { let _ = tx.write(meta, mut c, opencvx.DocId { table: n, raw }, .Some(doc))? }
     }
     for o in old {
-        let name = blod.store.text_of(o, "name")
-        if crons.any({ x => blod.store.text_of(x, "identifier") == name }) { continue }
+        let name = opencvx.store.text_of(o, "name")
+        if crons.any({ x => opencvx.store.text_of(x, "identifier") == name }) { continue }
         let .Some(raw) = raw_of(o) else { continue }
         remove(mut tx, meta, mut c, CRONS, raw)?
         remove(mut tx, meta, mut c, NEXT_RUNS, raw)?
@@ -103,22 +103,22 @@ priv fn compare_crons(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.s
 }
 
 /// Keeps the newest `most` logs of a cron.
-priv fn forget_logs(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, name: str, most: u64) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let logs = tx.look_up(meta, mut c, LOGS, "by_name", [blod.data.condition("Eq", "name", text(name))], [], "desc", 100)?
+priv fn forget_logs(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, name: str, most: u64) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let logs = tx.look_up(meta, mut c, LOGS, "by_name", [opencvx.data.condition("Eq", "name", text(name))], [], "desc", 100)?
     for i in most..logs.len() { if raw_of(logs[i]) is .Some(raw) { remove(mut tx, meta, mut c, LOGS, raw)? } }
 }
 
 /// How a run ended: its result or its error, what it printed, and how many seconds it took.
-struct Ending { result: Result<blod.Val, str>, lines: Vec<str>, seconds: f64 }
+struct Ending { result: Result<opencvx.Val, str>, lines: Vec<str>, seconds: f64 }
 
 /// Notes how a run ended, and when the next one is.
-priv fn conclude_run(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, move timer: Timer, e: Ending) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
+priv fn conclude_run(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, move timer: Timer, e: Ending) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let t = timer
     let due = whole_of(t.next, "nextTs") ?? 0
     let status = match e.result {
         .Ok(v) => {
-            let whole = blod.data.show(v)
-            let result = if whole.len() <= MAX_CRON_RESULT { record([("type", text("default")), ("value", text(blod.exec.float_json(v)))]) } else { record([("type", text("truncated")), ("truncated_log", text(whole[0..whole.floor_char_boundary(MAX_CRON_RESULT)].clone()))]) }
+            let whole = opencvx.data.show(v)
+            let result = if whole.len() <= MAX_CRON_RESULT { record([("type", text("default")), ("value", text(opencvx.exec.float_json(v)))]) } else { record([("type", text("truncated")), ("truncated_log", text(whole[0..whole.floor_char_boundary(MAX_CRON_RESULT)].clone()))]) }
             record([("type", text("success")), ("result", result)])
         }
         .Err(why) => record([("type", text("err")), ("error", text(why))])
@@ -142,8 +142,8 @@ priv fn conclude_run(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.st
     save_next(mut tx, meta, mut c, t)?
 }
 
-priv fn write_log(mut tx: blod.data.Tx, meta: blod.store.Meta, mut c: blod.store.Db, t: Timer, ts: i64, status: blod.Val, lines: [str], seconds: f64) needs { blod.store.Io } fails { blod.StoreError, blod.UdfError } {
-    let kept: Vec<blod.Val> = []
+priv fn write_log(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, t: Timer, ts: i64, status: opencvx.Val, lines: [str], seconds: f64) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let kept: Vec<opencvx.Val> = []
     let size = 0u64
     for l in lines {
         if size + l.len() > MAX_CRON_LOG { break }

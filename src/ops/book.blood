@@ -1,7 +1,7 @@
 /// Notes on their way to the database, and requests that wait for the next ones. Each node has one book.
 /// `keep` in `flush.blood` empties it many times a second. What does not fit is counted for the metrics and
 /// left out of the logs, so a deployment that runs more than anybody could read costs what others cost.
-namespace blod.ops
+namespace opencvx.ops
 
 /// What one deployment may bring between two times the book is emptied.
 const MAX_LOUD: u64 = 1000
@@ -17,7 +17,7 @@ const PATIENCE: u64 = 60_000_000_000
 struct Page { notes: Vec<Note> = [], size: u64 = 0, loud: u64 = 0, quiet: u64 = 0 }
 
 /// A request that wants what comes after `after`, in microseconds.
-struct Wait { dep: u64, after: u64, until: u64, request: blod.net.Request }
+struct Wait { dep: u64, after: u64, until: u64, request: opencvx.net.Request }
 
 pub struct Book {
     pages: Map<u64, Page>
@@ -41,7 +41,7 @@ pub struct Book {
 pub fn Book.new() -> Book { Book { pages: Map.new(), size: 0, waits: [], counts: Map.new(), past: [], busy: Map.new(), connected: [], used: Map.new(), newest: 0, ran: Map.new() } }
 
 /// Notes runs that have happened here.
-pub fn add(hub: blod.Hub, notes: [Note]) needs { std.sys.Clock } {
+pub fn add(hub: opencvx.Hub, notes: [Note]) needs { std.sys.Clock } {
     if notes.len() == 0 { return }
     let minute = std.time.wall_ns().to_u64() / MINUTE
     hub.book.with({ mut b => for n in notes {
@@ -62,13 +62,13 @@ pub fn add(hub: blod.Hub, notes: [Note]) needs { std.sys.Clock } {
 }
 
 /// Notes for log streams that somebody has loaded a file by its address.
-pub fn note_file(hub: blod.Hub, dep: u64, id: str, bytes: u64) needs { std.sys.Clock } {
+pub fn note_file(hub: opencvx.Hub, dep: u64, id: str, bytes: u64) needs { std.sys.Clock } {
     let n = Note { dep, progress: true, udf: .Action, component: "", shown: "", name: "", by: "", request: "", began: std.time.wall_ns(), file: id.clone(), cost: Cost { file_bytes_read: bytes } }
     hub.book.with({ mut b => b.write(n) })
 }
 
 /// The same for what a thread has collected during one job.
-pub fn take(hub: blod.Hub, mut k: blod.exec.Caches) needs { std.sys.Clock } {
+pub fn take(hub: opencvx.Hub, mut k: opencvx.exec.Caches) needs { std.sys.Clock } {
     k.by = .System
     if k.used is .Some(u) {
         count_use(hub, u.0, u.1)
@@ -94,7 +94,7 @@ fn Book.write(mut b: Book, n: Note) {
 }
 
 /// Lets a request wait for the log of `dep` to go on after `after`. False if too many wait already.
-priv fn wait_for_more(hub: blod.Hub, dep: u64, after: u64, r: blod.net.Request) -> bool {
+priv fn wait_for_more(hub: opencvx.Hub, dep: u64, after: u64, r: opencvx.net.Request) -> bool {
     hub.book.with({ mut b => {
         let own = 0u64
         for w in b.waits { if w.dep == dep { own += 1 } }

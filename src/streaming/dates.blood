@@ -1,12 +1,12 @@
 /// Dates in requests. The reference reads more than RFC 3339 allows: spaces between the parts, short
 /// numbers, years of any length after a sign, and offsets without a colon.
-namespace blod.streaming
+namespace opencvx.streaming
 
 const SHORT: str = "premature end of input"
 const ODD: str = "input contains invalid characters"
 const FAR: str = "input is out of range"
 
-priv fn undated(why: str) -> blod.BadValue { blod.BadValue { why: why.clone() } }
+priv fn undated(why: str) -> opencvx.BadValue { opencvx.BadValue { why: why.clone() } }
 
 /// The text of a date that is being read.
 struct Dated { b: Vec<u8>, at: u64 = 0 }
@@ -16,7 +16,7 @@ fn Dated.now(d: Dated) -> u8 { d.b.get_cloned(d.at) ?? 0 }
 fn Dated.space(mut d: Dated) { while std.text.is_ascii_space(d.now()) { d.at += 1 } }
 
 /// A number of up to `most` digits and at least `least`.
-fn Dated.number(mut d: Dated, least: u64, most: u64, limit: i64) -> i64 fails { blod.BadValue } {
+fn Dated.number(mut d: Dated, least: u64, most: u64, limit: i64) -> i64 fails { opencvx.BadValue } {
     let n = 0i64
     let from = d.at
     while d.at < d.b.len() && d.at - from < most && std.text.is_ascii_digit(d.now()) {
@@ -30,7 +30,7 @@ fn Dated.number(mut d: Dated, least: u64, most: u64, limit: i64) -> i64 fails { 
 }
 
 /// Goes past `x`, with spaces around it.
-fn Dated.sign(mut d: Dated, x: u8) fails { blod.BadValue } {
+fn Dated.sign(mut d: Dated, x: u8) fails { opencvx.BadValue } {
     d.space()
     if d.at >= d.b.len() { fail undated(SHORT) }
     if d.now() != x { fail undated(ODD) }
@@ -47,7 +47,7 @@ fn Dated.word(mut d: Dated, word: str) -> bool {
 }
 
 /// The minutes that a clock is ahead of UTC.
-fn Dated.offset(mut d: Dated) -> i64 fails { blod.BadValue } {
+fn Dated.offset(mut d: Dated) -> i64 fails { opencvx.BadValue } {
     d.space()
     if d.word("utc") || d.word("z") { return 0 }
     if d.at >= d.b.len() { fail undated(SHORT) }
@@ -63,7 +63,7 @@ fn Dated.offset(mut d: Dated) -> i64 fails { blod.BadValue } {
 }
 
 /// The time that a text names, in milliseconds since 1970.
-priv fn date_ms(text: str) -> i64 fails { blod.BadValue } {
+priv fn date_ms(text: str) -> i64 fails { opencvx.BadValue } {
     let d = Dated { b: std.bytes.of_str(text) }
     d.space()
     let before = d.now() == '-'

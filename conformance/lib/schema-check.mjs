@@ -5,7 +5,7 @@ import pg from "pg";
 const url = new URL(process.argv[2]);
 const admin = new pg.Client({ connectionString: url.href });
 await admin.connect();
-const name = `blod_check_${process.pid}`;
+const name = `opencvx_check_${process.pid}`;
 await admin.query(`CREATE DATABASE ${name}`);
 url.pathname = "/" + name;
 const db = new pg.Client({ connectionString: url.href });

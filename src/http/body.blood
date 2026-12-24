@@ -1,7 +1,7 @@
 /// Request bodies as JSON of a known shape. The texts of the errors, and the positions in them,
 /// are what clients of the reference see, so the reader checks shape and syntax in one pass and in
 /// the same order.
-namespace blod.http
+namespace opencvx.http
 
 /// What a field of a body must hold.
 pub enum Want {
@@ -55,7 +55,7 @@ pub fn opt_text_at(got: Vec<Got>, i: u64) -> Option<str> {
 pub fn whole_at(got: Vec<Got>, i: u64) -> Option<u64> { (try std.num.parse_u64(opt_text_at(got, i)?)).ok() }
 
 /// Reads the body of `r` as the object `name`.
-pub fn read_body(r: blod.net.Request, name: str, fields: Vec<Slot>) -> Vec<Got> fails { blod.ApiError } {
+pub fn read_body(r: opencvx.net.Request, name: str, fields: Vec<Slot>) -> Vec<Got> fails { opencvx.ApiError } {
     if !is_json(r.header("content-type") ?? "") { fail bad_body("Expected request with `Content-Type: application/json`") }
     match r.fault {
         .TooLarge => fail bad_body("Failed to buffer the request body: length limit exceeded")
@@ -65,12 +65,12 @@ pub fn read_body(r: blod.net.Request, name: str, fields: Vec<Slot>) -> Vec<Got> 
     read_json(r.body, name, fields)?
 }
 
-pub fn read_json(b: [u8], name: str, fields: Vec<Slot>) -> Vec<Got> fails { blod.ApiError } { read_object(b, name, fields, false)? }
+pub fn read_json(b: [u8], name: str, fields: Vec<Slot>) -> Vec<Got> fails { opencvx.ApiError } { read_object(b, name, fields, false)? }
 
 /// The same, but other fields are errors.
-pub fn read_strictly(b: [u8], name: str, fields: Vec<Slot>) -> Vec<Got> fails { blod.ApiError } { read_object(b, name, fields, true)? }
+pub fn read_strictly(b: [u8], name: str, fields: Vec<Slot>) -> Vec<Got> fails { opencvx.ApiError } { read_object(b, name, fields, true)? }
 
-priv fn read_object(b: [u8], name: str, fields: Vec<Slot>, strict: bool) -> Vec<Got> fails { blod.ApiError } {
+priv fn read_object(b: [u8], name: str, fields: Vec<Slot>, strict: bool) -> Vec<Got> fails { opencvx.ApiError } {
     let at = 0u64
     let path: Vec<str> = []
     try {
@@ -108,17 +108,17 @@ pub const MAX_DEPTH: u64 = 127
 /// Reads any JSON as it is written: nothing in it is special. A number without point and exponent is
 /// an `Int` if it fits. Fields stay in the order in which they are written, even several with the same
 /// name: `in_order_once` puts that right.
-pub fn parse_json(b: [u8]) -> blod.Val fails { blod.BadValue } {
+pub fn parse_json(b: [u8]) -> opencvx.Val fails { opencvx.BadValue } {
     let at = 0u64
     try {
         let v = any(b, mut at, 0)?
         skip_space(b, mut at)
         if at < b.len() { fail ahead(b, at, "trailing characters") }
         v
-    } catch { Wrong { why, at, .. } => fail blod.BadValue { why: "$why${line_and_column(b, at)}" } }
+    } catch { Wrong { why, at, .. } => fail opencvx.BadValue { why: "$why${line_and_column(b, at)}" } }
 }
 
-priv fn any(b: [u8], mut at: u64, depth: u64) -> blod.Val fails { Wrong } {
+priv fn any(b: [u8], mut at: u64, depth: u64) -> opencvx.Val fails { Wrong } {
     let c = peek(b, mut at, "a value")?
     match c {
         '"' => .Str(string(b, mut at)?)
@@ -128,7 +128,7 @@ priv fn any(b: [u8], mut at: u64, depth: u64) -> blod.Val fails { Wrong } {
         '[' => {
             if depth >= MAX_DEPTH { fail ahead(b, at, "recursion limit exceeded") }
             at += 1
-            let items: Vec<blod.Val> = []
+            let items: Vec<opencvx.Val> = []
             loop {
                 let c = peek(b, mut at, "a list")?
                 if c == ']' { break }
@@ -145,7 +145,7 @@ priv fn any(b: [u8], mut at: u64, depth: u64) -> blod.Val fails { Wrong } {
         '{' => {
             if depth >= MAX_DEPTH { fail ahead(b, at, "recursion limit exceeded") }
             at += 1
-            let fields: Vec<blod.Field> = []
+            let fields: Vec<opencvx.Field> = []
             loop {
                 let c = peek(b, mut at, "an object")?
                 if c == '}' { break }
@@ -159,7 +159,7 @@ priv fn any(b: [u8], mut at: u64, depth: u64) -> blod.Val fails { Wrong } {
                 if peek(b, mut at, "an object")? != ':' { fail ahead(b, at, "expected `:`") }
                 at += 1
                 let val = any(b, mut at, depth + 1)?
-                fields.push(blod.Field { key, val })
+                fields.push(opencvx.Field { key, val })
             }
             at += 1
             .Obj(fields)
@@ -179,18 +179,18 @@ priv fn any(b: [u8], mut at: u64, depth: u64) -> blod.Val fails { Wrong } {
 }
 
 /// Fields by name, the last of those with the same one.
-pub fn in_order_once(move fields: Vec<blod.Field>) -> Vec<blod.Field> {
+pub fn in_order_once(move fields: Vec<opencvx.Field>) -> Vec<opencvx.Field> {
     let sorted = true
     for n in 1..std.num.max(fields.len(), 1) { if !(fields[n - 1].key.cmp(fields[n].key) is .Less) { sorted = false } }
     if sorted { return fields }
-    let all: Vec<(u64, blod.Field)> = []
+    let all: Vec<(u64, opencvx.Field)> = []
     let i = 0u64
     for f in move fields {
         all.push((i, f))
         i += 1
     }
     all.sort_by({ a, b => match a.1.key.cmp(b.1.key) { .Equal => b.0.cmp(a.0), o => o } })
-    let out: Vec<blod.Field> = []
+    let out: Vec<opencvx.Field> = []
     for x in move all {
         if out.len() > 0 && out[out.len() - 1].key == x.1.key { continue }
         out.push(x.1)
@@ -198,7 +198,7 @@ pub fn in_order_once(move fields: Vec<blod.Field>) -> Vec<blod.Field> {
     out
 }
 
-fn bad_body(message: str) -> blod.ApiError { blod.ApiError { status: 400, code: "BadJsonBody", message: message.clone() } }
+fn bad_body(message: str) -> opencvx.ApiError { opencvx.ApiError { status: 400, code: "BadJsonBody", message: message.clone() } }
 
 /// `application/json` and `application/ANYTHING+json`, with or without parameters.
 pub fn is_json(content_type: str) -> bool {

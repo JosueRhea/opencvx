@@ -1,9 +1,9 @@
 /// Not a check of speed, which would be flaky, but the place to measure it:
-///   BLOD_BENCH=1 blood test -k "commit throughput" --show-output
-namespace blod.store
+///   OPENCVX_BENCH=1 blood test -k "commit throughput" --show-output
+namespace opencvx.store
 
 priv fn hammer(url: str, node: Option<view Node>, meta: Meta, k0: u64, n: u64) -> u64 needs { Io } {
-    let opened: Option<Db> = try { match node { .Some(x) => .Some(x.connect(url)?), .None => .Some(connect(url)?) } } catch { blod.StoreError { .. } => .None }
+    let opened: Option<Db> = try { match node { .Some(x) => .Some(x.connect(url)?), .None => .Some(connect(url)?) } } catch { opencvx.StoreError { .. } => .None }
     let .Some(c) = move opened else { return 0 }
     let done = 0u64
     for i in 0..n {
@@ -12,7 +12,7 @@ priv fn hammer(url: str, node: Option<view Node>, meta: Meta, k0: u64, n: u64) -
             let k = k0 * 200 + i % 200
             let _ = put_all(mut c, meta, begin, [meta_range(), point(k)], [put_doc(k, .None, .Some(a_doc(k, 1, i)))])?
             true
-        } catch { blod.Conflict { .. } => false, blod.StoreError { .. } => false }
+        } catch { opencvx.Conflict { .. } => false, opencvx.StoreError { .. } => false }
         if ok { done += 1 }
     }
     c.close()
@@ -35,7 +35,7 @@ priv fn rate(url: str, meta: Meta, threads: u64, grouped: bool) -> (u64, u64) ne
 
 test "commit throughput" {
     provide { std.sys.Host, std.tasks.PoolTasks } {
-        if std.sys.Env.var("BLOD_BENCH") is .Some(_) {
+        if std.sys.Env.var("OPENCVX_BENCH") is .Some(_) {
             let url = rig()?
             for threads in [1u64, 4, 16] {
                 for grouped in [false, true] {

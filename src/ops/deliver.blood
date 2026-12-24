@@ -2,7 +2,7 @@
 /// node does it and until when, and how far everything has been sent. A node that dies leaves a row whose
 /// lease runs out, and another node sends the same events again: an event may come twice, but none is lost
 /// as long as it is kept in the log. One thread of each node has many requests on their way at a time.
-namespace blod.ops
+namespace opencvx.ops
 
 const LOOK_MS: i64 = 250
 const FLYING_MS: i64 = 20
@@ -60,7 +60,7 @@ fn Claim.now(x: Claim) -> u64 { x.lease - LEASE_NS }
 /// A request on its way.
 priv struct Flight {
     claim: Claim
-    config: blod.Val
+    config: opencvx.Val
     request: i64
     url: str
     size: u64
@@ -75,14 +75,14 @@ priv struct Flight {
 }
 
 /// Does what is due, for any deployment, until the node stops.
-pub fn attend(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
-    let k = blod.exec.Caches.new()
+pub fn attend(hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.exec.Env } {
+    let k = opencvx.exec.Caches.new()
     let node = std.enc.hex_str(std.sys.Random.bytes(8) ?? [0u8])
     let flights: Vec<Flight> = []
     let looked = 0u64
     while !hub.stopping.load(.SeqCst) {
         let busy = false
-        let failed: Option<blod.StoreError> = try {
+        let failed: Option<opencvx.StoreError> = try {
             let (still, landed) = sort_out(move std.mem.replace(mut flights, []))
             flights = still
             // What goes wrong for one stream is left to its lease, so that the others go on.
@@ -103,33 +103,33 @@ pub fn attend(hub: blod.Hub, mut c: blod.store.Db) needs { blod.exec.Env } {
             .None
         } catch { e => .Some(e) }
         if failed is .Some(e) {
-            std.sys.Stdio.eprintln("blod: log streams and usage limits: ${e.why}")
+            std.sys.Stdio.eprintln("opencvx: log streams and usage limits: ${e.why}")
             std.sys.Clock.sleep(std.time.millis(LOOK_MS))
         } else if flights.len() > 0 { std.sys.Clock.sleep(std.time.millis(FLYING_MS)) } else if looked != 0 { std.sys.Clock.sleep(std.time.millis(LOOK_MS)) }
     }
-    for f in flights { blod.exec.Jsx.get_close(f.request) }
+    for f in flights { opencvx.exec.Jsx.get_close(f.request) }
     // Others need not wait for the leases of a node that stops in peace.
-    if (try blod.store.query(mut c, "UPDATE sinks SET lease_until = 0, due = 0 WHERE holder = $$1", [pg.Param.text(node)])) is .Err(e) { std.sys.Stdio.eprintln("blod: log streams: ${e.why}") }
+    if (try opencvx.store.query(mut c, "UPDATE sinks SET lease_until = 0, due = 0 WHERE holder = $$1", [pg.Param.text(node)])) is .Err(e) { std.sys.Stdio.eprintln("opencvx: log streams: ${e.why}") }
 }
 
-priv fn complain(x: Claim, e: blod.StoreError) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("blod: a log stream of deployment ${x.dep}: ${e.why}") }
+priv fn complain(x: Claim, e: opencvx.StoreError) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("opencvx: a log stream of deployment ${x.dep}: ${e.why}") }
 
 /// Has a log stream looked after from `delay` nanoseconds from now on at the latest.
-priv fn announce(mut c: blod.store.Db, dep: u64, id: str, delay: u64) needs { blod.store.Io } fails { blod.StoreError } {
-    let _ = blod.store.query(mut c, "INSERT INTO sinks AS s (dep, id, due) VALUES ($$1, $$2, clock_ns() + $$3) ON CONFLICT (dep, id) DO UPDATE SET due = least(s.due, excluded.due), tries = 0, began = 0", [blod.store.int(dep), pg.Param.text(id), blod.store.int(delay)])?
+priv fn announce(mut c: opencvx.store.Db, dep: u64, id: str, delay: u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let _ = opencvx.store.query(mut c, "INSERT INTO sinks AS s (dep, id, due) VALUES ($$1, $$2, clock_ns() + $$3) ON CONFLICT (dep, id) DO UPDATE SET due = least(s.due, excluded.due), tries = 0, began = 0", [opencvx.store.int(dep), pg.Param.text(id), opencvx.store.int(delay)])?
 }
 
 const CLAIM: str = "UPDATE sinks s SET lease_until = x.until, due = x.until, holder = $$1 FROM (SELECT dep, id, clock_ns() + $$2 AS until FROM sinks w WHERE due <= clock_ns() AND lease_until <= clock_ns() AND (SELECT count(*) FROM sinks o WHERE o.dep = w.dep AND (o.lease_until > clock_ns() OR (o.due, o.id) < (w.due, w.id))) < $$4 ORDER BY due LIMIT $$3 FOR UPDATE SKIP LOCKED) x WHERE s.dep = x.dep AND s.id = x.id RETURNING s.dep, s.id, s.lease_until, s.seq, s.skip, s.audit_ts, s.audit_key, s.tries, s.began, s.egress, s.told_at, s.told"
 
-priv fn claim(mut c: blod.store.Db, node: str, most: u64) -> Vec<Claim> needs { blod.store.Io } fails { blod.StoreError } {
+priv fn claim(mut c: opencvx.store.Db, node: str, most: u64) -> Vec<Claim> needs { opencvx.store.Io } fails { opencvx.StoreError } {
     if most == 0 { return [] }
-    let r = blod.store.query(mut c, CLAIM, [pg.Param.text(node), blod.store.int(LEASE_NS), blod.store.int(most), blod.store.int(AT_ONCE)])?
+    let r = opencvx.store.query(mut c, CLAIM, [pg.Param.text(node), opencvx.store.int(LEASE_NS), opencvx.store.int(most), opencvx.store.int(AT_ONCE)])?
     let out: Vec<Claim> = []
     for i in 0..r.rows.len() {
         out.push(Claim {
-            dep: blod.store.num(r, i, 0), id: blod.store.cell(r, i, 1), lease: blod.store.num(r, i, 2)
-            place: Place { seq: blod.store.num(r, i, 3), skip: blod.store.num(r, i, 4), ts: blod.store.num(r, i, 5), key: blod.store.bytes_of(r, i, 6) }
-            tries: blod.store.num(r, i, 7), began: blod.store.num(r, i, 8), egress: blod.store.num(r, i, 9), told_at: blod.store.num(r, i, 10), told: blod.store.cell(r, i, 11)
+            dep: opencvx.store.num(r, i, 0), id: opencvx.store.cell(r, i, 1), lease: opencvx.store.num(r, i, 2)
+            place: Place { seq: opencvx.store.num(r, i, 3), skip: opencvx.store.num(r, i, 4), ts: opencvx.store.num(r, i, 5), key: opencvx.store.bytes_of(r, i, 6) }
+            tries: opencvx.store.num(r, i, 7), began: opencvx.store.num(r, i, 8), egress: opencvx.store.num(r, i, 9), told_at: opencvx.store.num(r, i, 10), told: opencvx.store.cell(r, i, 11)
         })
     }
     out
@@ -138,48 +138,48 @@ priv fn claim(mut c: blod.store.Db, node: str, most: u64) -> Vec<Claim> needs { 
 /// Every change of a taken row is for its holder only: whoever was too slow finds that it is not theirs.
 const OURS: str = "dep = $$1 AND id = $$2 AND holder = $$3 AND lease_until = $$4"
 
-fn Claim.keys(x: Claim, node: str) -> Vec<pg.Param> { [blod.store.int(x.dep), pg.Param.text(x.id), pg.Param.text(node), blod.store.int(x.lease)] }
+fn Claim.keys(x: Claim, node: str) -> Vec<pg.Param> { [opencvx.store.int(x.dep), pg.Param.text(x.id), pg.Param.text(node), opencvx.store.int(x.lease)] }
 
 /// Whether nobody has announced a change since the row was taken.
 const UNHEARD: str = "due = lease_until"
 
 /// Nothing is left to do for this stream, unless somebody has announced a change: then its row is free again.
-fn Claim.drop_it(x: Claim, mut c: blod.store.Db, node: str) needs { blod.store.Io } fails { blod.StoreError } {
-    let gone = blod.store.query(mut c, "DELETE FROM sinks WHERE $OURS AND $UNHEARD RETURNING 1", x.keys(node))?
-    if gone.rows.len() == 0 { let _ = blod.store.query(mut c, "UPDATE sinks SET lease_until = 0, holder = '' WHERE $OURS", x.keys(node))? }
+fn Claim.drop_it(x: Claim, mut c: opencvx.store.Db, node: str) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let gone = opencvx.store.query(mut c, "DELETE FROM sinks WHERE $OURS AND $UNHEARD RETURNING 1", x.keys(node))?
+    if gone.rows.len() == 0 { let _ = opencvx.store.query(mut c, "UPDATE sinks SET lease_until = 0, holder = '' WHERE $OURS", x.keys(node))? }
 }
 
 /// Gives the row back. It is due again after `delay` nanoseconds, or when somebody has announced a change, for
 /// which earlier failures do not count.
-fn Claim.put_back(x: Claim, mut c: blod.store.Db, node: str, delay: u64) needs { blod.store.Io } fails { blod.StoreError } {
+fn Claim.put_back(x: Claim, mut c: opencvx.store.Db, node: str, delay: u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let params = x.keys(node)
     for p in [
-        blod.store.int(x.place.seq), blod.store.int(x.place.skip), blod.store.int(x.place.ts), blod.store.bytea(x.place.key), blod.store.int(x.tries), blod.store.int(x.began), blod.store.int(x.egress)
-        blod.store.int(x.told_at), pg.Param.text(x.told), blod.store.int(delay)
+        opencvx.store.int(x.place.seq), opencvx.store.int(x.place.skip), opencvx.store.int(x.place.ts), opencvx.store.bytea(x.place.key), opencvx.store.int(x.tries), opencvx.store.int(x.began), opencvx.store.int(x.egress)
+        opencvx.store.int(x.told_at), pg.Param.text(x.told), opencvx.store.int(delay)
     ] { params.push(p.clone()) }
-    let _ = blod.store.query(mut c, "UPDATE sinks SET lease_until = 0, holder = '', seq = $$5, skip = $$6, audit_ts = $$7, audit_key = $$8, tries = CASE WHEN $UNHEARD THEN $$9::bigint ELSE 0 END, began = CASE WHEN $UNHEARD THEN $$10::bigint ELSE 0 END, egress = $$11, told_at = $$12, told = $$13, due = CASE WHEN $UNHEARD THEN clock_ns() + $$14 ELSE least(due, clock_ns() + $$14) END WHERE $OURS", params)?
+    let _ = opencvx.store.query(mut c, "UPDATE sinks SET lease_until = 0, holder = '', seq = $$5, skip = $$6, audit_ts = $$7, audit_key = $$8, tries = CASE WHEN $UNHEARD THEN $$9::bigint ELSE 0 END, began = CASE WHEN $UNHEARD THEN $$10::bigint ELSE 0 END, egress = $$11, told_at = $$12, told = $$13, due = CASE WHEN $UNHEARD THEN clock_ns() + $$14 ELSE least(due, clock_ns() + $$14) END WHERE $OURS", params)?
 }
 
 /// Starts what a claimed stream needs.
-priv fn begin(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, taken: Claim) -> Option<Flight> needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn begin(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, node: str, taken: Claim) -> Option<Flight> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let x = taken.clone()
-    let named = blod.store.query(mut c, "SELECT name FROM deployments WHERE id = $$1", [blod.store.int(x.dep)])?
+    let named = opencvx.store.query(mut c, "SELECT name FROM deployments WHERE id = $$1", [opencvx.store.int(x.dep)])?
     if named.rows.len() == 0 {
         x.drop_it(mut c, node)?
         return .None
     }
     let t = Turn.begin(mut k, mut c, x.dep)?
-    let doc: Option<blod.Val> = match blod.DocId.decode(x.id) { .Some(id) => t.read(mut c, id)?, .None => .None }
+    let doc: Option<opencvx.Val> = match opencvx.DocId.decode(x.id) { .Some(id) => t.read(mut c, id)?, .None => .None }
     let .Some(doc) = doc else {
         x.drop_it(mut c, node)?
         return .None
     }
-    let version = match t.meta.raw_component("") { .Some(root) => blod.store.text_of(root, "serverVersion"), .None => "" }
-    let from = Sender { name: blod.store.cell(named, 0, 0), version: if version == "" { "unknown" } else { version } }
+    let version = match t.meta.raw_component("") { .Some(root) => opencvx.store.text_of(root, "serverVersion"), .None => "" }
+    let from = Sender { name: opencvx.store.cell(named, 0, 0), version: if version == "" { "unknown" } else { version } }
     let config = config_of(doc)
-    let sort = blod.store.text_of(config, "type")
+    let sort = opencvx.store.text_of(config, "type")
     let ms = x.now() / 1_000_000
-    match blod.store.text_of(part(doc, "status"), "type") {
+    match opencvx.store.text_of(part(doc, "status"), "type") {
         "pending" => {
             // Whether an export or Sentry listens shows only when there is something to send.
             if sort == "s3Export" || sort == "sentry" {
@@ -217,8 +217,8 @@ priv fn begin(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, taken: C
     }
 }
 
-priv fn send(x: Claim, config: blod.Val, post: Post, patience: u64, check: bool, next: Place, more: bool) -> Flight needs { blod.exec.Jsx, std.sys.Clock } {
-    let request = blod.exec.Jsx.send_open(std.bytes.of_str(post.url), std.bytes.of_str(std.text.join(post.headers, "\n")), std.bytes.of_str(post.body), MAX_REPLY)
+priv fn send(x: Claim, config: opencvx.Val, post: Post, patience: u64, check: bool, next: Place, more: bool) -> Flight needs { opencvx.exec.Jsx, std.sys.Clock } {
+    let request = opencvx.exec.Jsx.send_open(std.bytes.of_str(post.url), std.bytes.of_str(std.text.join(post.headers, "\n")), std.bytes.of_str(post.body), MAX_REPLY)
     Flight { claim: x.clone(), config: config.clone(), request, url: post.url.clone(), size: post.body.len(), until: std.sys.Clock.now() + patience, check, next: next.clone(), more, told_at: x.told_at, told: x.told.clone() }
 }
 
@@ -227,19 +227,19 @@ priv fn send(x: Claim, config: blod.Val, post: Post, patience: u64, check: bool,
 priv enum Landing { Status { code: u64 }, Nothing, Late }
 
 /// Separates the requests that are still on their way from those that have ended.
-priv fn sort_out(move flights: Vec<Flight>) -> (Vec<Flight>, Vec<(Flight, Landing)>) needs { blod.exec.Jsx, std.sys.Clock } {
+priv fn sort_out(move flights: Vec<Flight>) -> (Vec<Flight>, Vec<(Flight, Landing)>) needs { opencvx.exec.Jsx, std.sys.Clock } {
     let (still, landed): (Vec<Flight>, Vec<(Flight, Landing)>) = ([], [])
     let now = std.sys.Clock.now()
     for f in move flights {
-        let state = blod.exec.Jsx.get_poll(f.request)
+        let state = opencvx.exec.Jsx.get_poll(f.request)
         if state == 0 && now < f.until {
             still.push(f)
             continue
         }
         // The body does not matter, not even if it breaks off.
-        let head: Vec<u8> = Vec.filled(blod.exec.Jsx.get_len(f.request, 0), 0u8)
-        blod.exec.Jsx.get_copy(f.request, 0, mut head)
-        blod.exec.Jsx.get_close(f.request)
+        let head: Vec<u8> = Vec.filled(opencvx.exec.Jsx.get_len(f.request, 0), 0u8)
+        opencvx.exec.Jsx.get_copy(f.request, 0, mut head)
+        opencvx.exec.Jsx.get_close(f.request)
         let code: Option<u64> = (try std.num.parse_u64(std.text.from_utf8_lossy(head).split("\n").get_cloned(0) ?? "")).ok()
         landed.push((f, match code { .Some(code) => .Status { code }, .None => if state == 0 { .Late } else { .Nothing } }))
     }
@@ -247,9 +247,9 @@ priv fn sort_out(move flights: Vec<Flight>) -> (Vec<Flight>, Vec<(Flight, Landin
 }
 
 /// Draws the consequences of how a request has ended.
-priv fn conclude(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, f: Flight, how: Landing) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn conclude(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, node: str, f: Flight, how: Landing) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let x = f.claim.clone()
-    let sort = blod.store.text_of(f.config, "type")
+    let sort = opencvx.store.text_of(f.config, "type")
     let manner = manner_of(sort)
     let again = match how { .Status { code } => code >= 500 || code == 408 || code == 421 || code == 425 || code == 429, _ => true }
     let good = how is .Status { code } && code < 400
@@ -258,7 +258,7 @@ priv fn conclude(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, f: Fl
         x.tries += 1
         if again && !(how is .Late) && x.tries < manner.checks { return x.put_back(mut c, node, pause_after(manner, x.tries))? }
         let last = match how {
-            .Status { code } => if again { "endpoint returned $code ${blod.auth.reason_of(code)}" } else { "endpoint rejected the request with $code ${blod.auth.reason_of(code)}" }
+            .Status { code } => if again { "endpoint returned $code ${opencvx.auth.reason_of(code)}" } else { "endpoint rejected the request with $code ${opencvx.auth.reason_of(code)}" }
             _ => "error sending request for url (${f.url})"
         }
         let why = if how is .Late { "Timed out verifying the log stream endpoint" } else if sort.starts_with("postHog") { "Failed to verify PostHog project token: $last" } else if again { "gave up after ${x.tries} attempts, last failure: $last" } else { last }
@@ -270,7 +270,7 @@ priv fn conclude(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, f: Fl
         return x.put_back(mut c, node, pause_after(manner, x.tries))?
     }
     // Sent, or refused so often or so firmly that the stream goes on without it.
-    if !good { std.sys.Stdio.eprintln("blod: a log stream ($sort) of deployment ${x.dep} did not take a batch") }
+    if !good { std.sys.Stdio.eprintln("opencvx: a log stream ($sort) of deployment ${x.dep} did not take a batch") }
     x.place = f.next.clone()
     if f.told_at != x.told_at { x.egress = f.size }
     x.tries = 0
@@ -287,26 +287,26 @@ priv fn pause_after(m: Manner, tries: u64) -> u64 needs { std.sys.Random } {
 }
 
 /// Notes whether a service listens, unless its configuration is another one by now.
-priv fn settle(mut k: blod.exec.Caches, mut c: blod.store.Db, node: str, taken: Claim, config: blod.Val, trouble: Option<str>) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn settle(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, node: str, taken: Claim, config: opencvx.Val, trouble: Option<str>) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let x = taken.clone()
     x.tries = 0
     x.began = 0
     for tries in 0..MAX_TURNS {
         let t = Turn.begin(mut k, mut c, x.dep)?
-        let .Some(id) = blod.DocId.decode(x.id) else { return x.drop_it(mut c, node)? }
+        let .Some(id) = opencvx.DocId.decode(x.id) else { return x.drop_it(mut c, node)? }
         let .Some(doc) = t.read(mut c, id)? else { return x.drop_it(mut c, node)? }
         // Whoever has changed it has made it due again.
-        if config_of(doc) != config || blod.store.text_of(part(doc, "status"), "type") != "pending" { return x.put_back(mut c, node, 0)? }
+        if config_of(doc) != config || opencvx.store.text_of(part(doc, "status"), "type") != "pending" { return x.put_back(mut c, node, 0)? }
         let doc = bare(doc)
         doc.set("status", .Some(match trouble { .Some(why) => map_of([("type", .Str("failed")), ("reason", .Str(why.clone()))]), .None => map_of([("type", .Str("active"))]) }))
         if trouble is .None && x.place.seq == 0 {
             // What happens from now on is sent. This is written down first: once the stream is active, people rely on it.
-            let last = blod.store.query(mut c, "SELECT coalesce((SELECT last FROM log_heads WHERE dep = $$1), clock_ns() / 1000)", [blod.store.int(x.dep)])?
-            x.place = Place { seq: blod.store.num(last, 0, 0), skip: 0, ts: t.tx.txn.begin, key: [] }
+            let last = opencvx.store.query(mut c, "SELECT coalesce((SELECT last FROM log_heads WHERE dep = $$1), clock_ns() / 1000)", [opencvx.store.int(x.dep)])?
+            x.place = Place { seq: opencvx.store.num(last, 0, 0), skip: 0, ts: t.tx.txn.begin, key: [] }
             x.told_at = x.now()
             let params = x.keys(node)
-            for n in [x.place.seq, x.place.ts, x.told_at] { params.push(blod.store.int(n)) }
-            let kept = blod.store.query(mut c, "UPDATE sinks SET seq = $$5, audit_ts = $$6, told_at = $$7 WHERE $OURS RETURNING 1", params)?
+            for n in [x.place.seq, x.place.ts, x.told_at] { params.push(opencvx.store.int(n)) }
+            let kept = opencvx.store.query(mut c, "UPDATE sinks SET seq = $$5, audit_ts = $$6, told_at = $$7 WHERE $OURS RETURNING 1", params)?
             if kept.rows.len() == 0 { return }
         }
         t.write(mut c, id, .Some(doc))?
@@ -324,8 +324,8 @@ struct Batch { events: Vec<Told>, next: Place, more: bool, told_at: u64, told: s
 const ROWS_AFTER: str = "SELECT seq, kind, head, lines, more FROM (SELECT *, row_number() OVER w AS n, sum(octet_length(head) + octet_length(lines)) OVER w AS size FROM (SELECT * FROM fnlogs WHERE dep = $$1 AND seq > $$2 ORDER BY seq LIMIT 500) x WINDOW w AS (ORDER BY seq)) y WHERE n = 1 OR size <= 4000000 ORDER BY seq"
 
 /// Collects what comes next in a stream, as much as goes into one request.
-priv fn collect(mut c: blod.store.Db, meta: blod.store.Meta, x: Claim, config: blod.Val, at: u64) -> Batch needs { blod.exec.Env } fails { blod.StoreError } {
-    let manner = manner_of(blod.store.text_of(config, "type"))
+priv fn collect(mut c: opencvx.store.Db, meta: opencvx.store.Meta, x: Claim, config: opencvx.Val, at: u64) -> Batch needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let manner = manner_of(opencvx.store.text_of(config, "type"))
     let wish = wish_of(config)
     let b = Batch { events: [], next: x.place.clone(), more: false, told_at: x.told_at, told: x.told.clone() }
     let size = 0u64
@@ -339,16 +339,16 @@ priv fn collect(mut c: blod.store.Db, meta: blod.store.Meta, x: Claim, config: b
             break
         }
         pages += 1
-        let r = blod.store.query(mut c, ROWS_AFTER, [blod.store.int(x.dep), blod.store.int(b.next.seq)])?
+        let r = opencvx.store.query(mut c, ROWS_AFTER, [opencvx.store.int(x.dep), opencvx.store.int(b.next.seq)])?
         if r.rows.len() == 0 { break }
         for i in 0..r.rows.len() {
-            let events = events_of(LogRow { kind: blod.store.cell(r, i, 1), head: blod.store.cell(r, i, 2), lines: blod.store.cell(r, i, 3), more: blod.store.cell(r, i, 4) }, wish)
+            let events = events_of(LogRow { kind: opencvx.store.cell(r, i, 1), head: opencvx.store.cell(r, i, 2), lines: opencvx.store.cell(r, i, 3), more: opencvx.store.cell(r, i, 4) }, wish)
             for j in b.next.skip..events.len() {
                 if !b.take_in(events[j], manner, own, mut size) { break }
                 b.next.skip = j + 1
             }
             if b.more { break }
-            b.next.seq = blod.store.num(r, i, 0)
+            b.next.seq = opencvx.store.num(r, i, 0)
             b.next.skip = 0
         }
     }
@@ -384,36 +384,36 @@ priv fn Told.weight(e: Told) -> u64 {
 /// on the time of creation only spares us the index entries of old ones.
 const ENTRIES_AFTER: str = "SELECT i.ts, i.key, d.body FROM (SELECT ts, key, tbl, id FROM idx WHERE dep = $$1 AND ix = $$2 AND key >= $$3 AND ts <= $$4 AND (ts, key) > ($$5, $$6) AND id IS NOT NULL ORDER BY ts, key LIMIT $$7) i JOIN docs d ON d.dep = $$1 AND d.tbl = i.tbl AND d.id = i.id AND d.ts = i.ts ORDER BY i.ts, i.key"
 
-priv fn collect_audit(mut c: blod.store.Db, meta: blod.store.Meta, mut b: Batch, manner: Manner, mut size: u64, own: u64, at: u64) needs { blod.store.Io } fails { blod.StoreError } {
+priv fn collect_audit(mut c: opencvx.store.Db, meta: opencvx.store.Meta, mut b: Batch, manner: Manner, mut size: u64, own: u64, at: u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let .Some(t) = table_of(meta, AUDIT) else { return }
     let i = t.indexes.find_index({ x => x.name == "by_creation_time" }) ?? return
     let oldest = map_of([("_creationTime", .Num(b.next.ts.to_f64() / 1_000_000.0 - SLOWEST_MS))])
     let from = std.bytes.Bytes.new()
-    blod.push_key(mut from, oldest.field("_creationTime"))
+    opencvx.push_key(mut from, oldest.field("_creationTime"))
     let most = std.num.min(manner.most - b.events.len(), 200)
     if most == 0 {
         b.more = true
         return
     }
-    let r = blod.store.query(mut c, ENTRIES_AFTER, [blod.store.int(meta.dep), blod.store.int(t.indexes[i].ix.to_u64()), blod.store.bytea(from.into_vec()), blod.store.int(at), blod.store.int(b.next.ts), blod.store.bytea(b.next.key), blod.store.int(most)])?
+    let r = opencvx.store.query(mut c, ENTRIES_AFTER, [opencvx.store.int(meta.dep), opencvx.store.int(t.indexes[i].ix.to_u64()), opencvx.store.bytea(from.into_vec()), opencvx.store.int(at), opencvx.store.int(b.next.ts), opencvx.store.bytea(b.next.key), opencvx.store.int(most)])?
     for i in 0..r.rows.len() {
-        let e = audit_event(blod.Val.parse(blod.store.cell(r, i, 2)) ?? .Null)
+        let e = audit_event(opencvx.Val.parse(opencvx.store.cell(r, i, 2)) ?? .Null)
         if !b.take_in(e, manner, own, mut size) { return }
-        b.next.ts = blod.store.num(r, i, 0)
-        b.next.key = blod.store.bytes_of(r, i, 1)
+        b.next.ts = opencvx.store.num(r, i, 0)
+        b.next.key = opencvx.store.bytes_of(r, i, 1)
     }
     if r.rows.len() == most { b.more = true }
 }
 
 /// Once a minute, what is going on in the deployment.
-priv fn collect_state(mut c: blod.store.Db, meta: blod.store.Meta, x: Claim, wish: Wish, mut b: Batch) needs { blod.store.Io } fails { blod.StoreError } {
+priv fn collect_state(mut c: opencvx.store.Db, meta: opencvx.store.Meta, x: Claim, wish: Wish, mut b: Batch) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let ms = x.now() / 1_000_000
     b.told_at = x.now()
     let since = (x.now() / MINUTE).saturating_sub(1)
     // What each node has seen at its busiest, together.
-    let r = blod.store.query(mut c, "SELECT name, sum(n)::bigint FROM (SELECT name, node, max(n) AS n FROM stats WHERE dep = $$1 AND what = 'gauge' AND minute >= $$2 GROUP BY 1, 2) g GROUP BY 1", [blod.store.int(x.dep), blod.store.int(since)])?
+    let r = opencvx.store.query(mut c, "SELECT name, sum(n)::bigint FROM (SELECT name, node, max(n) AS n FROM stats WHERE dep = $$1 AND what = 'gauge' AND minute >= $$2 GROUP BY 1, 2) g GROUP BY 1", [opencvx.store.int(x.dep), opencvx.store.int(since)])?
     let seen: Map<str, u64> = Map.new()
-    for i in 0..r.rows.len() { seen.insert(blod.store.cell(r, i, 0), blod.store.num(r, i, 1)) }
+    for i in 0..r.rows.len() { seen.insert(opencvx.store.cell(r, i, 0), opencvx.store.num(r, i, 1)) }
     if wish.has("concurrency_stats") {
         let fields: Vec<(str, str)> = []
         for f in [("query", "isolate:Query"), ("mutation", "isolate:Mutation"), ("action", "isolate:Action"), ("node_action", "node"), ("http_action", "isolate:HttpAction")] {
@@ -424,11 +424,11 @@ priv fn collect_state(mut c: blod.store.Db, meta: blod.store.Meta, x: Claim, wis
         if what != x.told { b.events.push(e) }
         b.told = what
     }
-    let jobs = blod.store.query(mut c, "SELECT coalesce(max(clock_ns() - due), 0)::bigint FROM wakes WHERE dep = $$1 AND pool = 0 AND due < clock_ns()", [blod.store.int(x.dep)])?
-    let lag = blod.store.num(jobs, 0, 0) / 1_000_000_000
+    let jobs = opencvx.store.query(mut c, "SELECT coalesce(max(clock_ns() - due), 0)::bigint FROM wakes WHERE dep = $$1 AND pool = 0 AND due < clock_ns()", [opencvx.store.int(x.dep)])?
+    let lag = opencvx.store.num(jobs, 0, 0) / 1_000_000_000
     if lag > 0 && wish.has("scheduled_job_lag") { b.events.push(plain_event("scheduled_job_lag", ms, [("lag_seconds", "$lag")])) }
-    let leased = blod.store.query(mut c, "SELECT count(*) FROM jobs WHERE dep = $$1 AND lease_until > clock_ns()", [blod.store.int(x.dep)])?
-    let running = blod.store.num(leased, 0, 0)
+    let leased = opencvx.store.query(mut c, "SELECT count(*) FROM jobs WHERE dep = $$1 AND lease_until > clock_ns()", [opencvx.store.int(x.dep)])?
+    let running = opencvx.store.num(leased, 0, 0)
     if (lag > 0 || running > 0) && wish.has("scheduler_stats") { b.events.push(plain_event("scheduler_stats", ms, [("lag_seconds", "$lag"), ("num_running_jobs", "$running")])) }
     if x.egress > 0 && wish.has("log_stream_egress") { b.events.push(plain_event("log_stream_egress", ms, [("egress_bytes", "${x.egress}")])) }
 }

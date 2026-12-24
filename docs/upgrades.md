@@ -4,17 +4,17 @@
 git pull && deploy/upgrade.sh        # builds, then replaces one node after the other
 ```
 
-On several machines: load the new image everywhere, then replace node after node, and wait each time until `/_blod/health` says 200.
+On several machines: load the new image everywhere, then replace node after node, and wait each time until `/_opencvx/health` says 200.
 Take a backup before (`deploy/backup.sh`). To watch whether anybody notices: `node deploy/load.mjs URL ADMIN_KEY --steady 120` on a
 deployment made for it.
 
 Go back by starting the old image. That works as long as the old version can live with the schema, which it
-checks itself. If it cannot, it says `this blod is too old for the database`.
+checks itself. If it cannot, it says `this opencvx is too old for the database`.
 
 ## How the schema changes
 
 The database knows its version (`schema_version`). A node that starts brings it to its own version first, and nodes that
-start together take turns. `blod deployment ...` does the same, so do not run a new image against the database "just to list" before
+start together take turns. `opencvx deployment ...` does the same, so do not run a new image against the database "just to list" before
 you want the upgrade. Nodes of the version before go on serving meanwhile, and may even restart. A node that can no longer work
 with the database ends within about a second, and does not start again.
 

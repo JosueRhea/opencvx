@@ -5,7 +5,7 @@
 /// and from the one in progress those up to some ID. A page either reads on in that table as of the same
 /// time, or moves the time forward along the log and tells of changes to what the consumer has. Nothing
 /// about a sync is kept here except a note of how far it is, for people to look at.
-namespace blod.streaming
+namespace opencvx.streaming
 
 /// The documents and bytes of one page. The commit that goes over them is still whole.
 const PAGE: u64 = 20000
@@ -22,7 +22,7 @@ struct Progress {
     done: std.BTreeMap<u32, bool>
     /// The table in progress, if any, and up to which document the consumer has it.
     tablet: Option<u32> = .None
-    id: Option<blod.DocId> = .None
+    id: Option<opencvx.DocId> = .None
     /// How many documents of that table it has been told of, and of all.
     here: u64 = 0
     count: u64 = 0
@@ -65,7 +65,7 @@ priv fn progress_of(secret: [u8], token: str) -> Option<Progress> {
     let out = Progress { ts: std.num.parse_u64(parts[1]) ?? return .None, done: std.BTreeMap.new(), here: std.num.parse_u64(parts[5]) ?? return .None, count: std.num.parse_u64(parts[6]) ?? return .None, name: parts[7].clone() }
     if parts[2] != "" { for t in parts[2].split(",") { out.done.insert(tablet_in(t)?, true) } }
     if parts[3] != "" { out.tablet = .Some(tablet_in(parts[3])?) }
-    if parts[4] != "" { out.id = .Some(blod.DocId.decode(parts[4])?) }
+    if parts[4] != "" { out.id = .Some(opencvx.DocId.decode(parts[4])?) }
     .Some(out)
 }
 
@@ -92,17 +92,17 @@ fn Progress.reconcile(mut p: Progress, targets: [Target]) {
 }
 
 /// Whether the consumer has been told of this document, or that it is not there.
-fn Progress.has(p: Progress, tablet: u32, id: blod.DocId) -> bool {
+fn Progress.has(p: Progress, tablet: u32, id: opencvx.DocId) -> bool {
     if p.done.get_cloned(tablet) is .Some(_) { return true }
     let is_current = p.tablet is .Some(t) && t == tablet
-    is_current && p.id is .Some(last) && !(blod.cmp_bytes(last.raw, id.raw) is .Less)
+    is_current && p.id is .Some(last) && !(opencvx.cmp_bytes(last.raw, id.raw) is .Less)
 }
 
 // ---- The page ---------------------------------------------------------------------------------
 
 struct SyncAsk { cursor: Option<str> = .None, selection: Selection }
 
-priv fn sync_ask(q: blod.net.Request) -> SyncAsk fails { blod.ApiError } {
+priv fn sync_ask(q: opencvx.net.Request) -> SyncAsk fails { opencvx.ApiError } {
     check_json(q)?
     let out = SyncAsk { selection: everything() }
     let r = Reader { b: q.body }
@@ -113,25 +113,25 @@ priv fn sync_ask(q: blod.net.Request) -> SyncAsk fails { blod.ApiError } {
     out
 }
 
-priv fn check_selection(s: Selection) fails { blod.ApiError } {
-    if s.trouble() is .Some(why) { fail blod.http.bad("InvalidDataSyncSelection", "Invalid selection: $why") }
+priv fn check_selection(s: Selection) fails { opencvx.ApiError } {
+    if s.trouble() is .Some(why) { fail opencvx.http.bad("InvalidDataSyncSelection", "Invalid selection: $why") }
 }
 
-priv fn expired() -> blod.ApiError { blod.http.bad("DataSyncCursorExpired", "The cursor is outside the deployment's data retention window and can no longer be resumed. Restart the sync from scratch by calling /data/sync without a cursor.") }
+priv fn expired() -> opencvx.ApiError { opencvx.http.bad("DataSyncCursorExpired", "The cursor is outside the deployment's data retention window and can no longer be resumed. Restart the sync from scratch by calling /data/sync without a cursor.") }
 
 /// The name of a new sync, which tells whose it is.
-priv fn new_name(client: str) -> str needs { std.sys.Random } fails { blod.StoreError } {
+priv fn new_name(client: str) -> str needs { std.sys.Random } fails { opencvx.StoreError } {
     let front = match client { "fivetran-export" | "fivetran-import" => "fivetran-", "airbyte-export" => "airbyte-", _ => "" }
-    let id = std.Uuid.v4() ?? fail blod.StoreError { why: "no entropy", unknown: false }
+    let id = std.Uuid.v4() ?? fail opencvx.StoreError { why: "no entropy", unknown: false }
     "$front${id.text()}"
 }
 
 /// `POST /api/v1/data/sync`, with up to `most` documents in the page.
-priv fn data_sync(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ask: SyncAsk, client: str, most: u64) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let secret = blod.store.secret(mut c, dep)?
-    let given: Option<Progress> = match ask.cursor { .Some(token) => .Some(progress_of(secret, token) ?? fail blod.http.bad("InvalidDataSyncCursor", "Could not parse the data sync cursor")), .None => .None }
+priv fn data_sync(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, ask: SyncAsk, client: str, most: u64) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let secret = opencvx.store.secret(mut c, dep)?
+    let given: Option<Progress> = match ask.cursor { .Some(token) => .Some(progress_of(secret, token) ?? fail opencvx.http.bad("InvalidDataSyncCursor", "Could not parse the data sync cursor")), .None => .None }
     check_selection(ask.selection)?
-    let (last, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
+    let (last, meta) = opencvx.deploy.snapshot(mut k, mut c, dep)?
     let targets = ask.selection.targets(meta)
     let (_, places) = placed(targets)
     let known: std.BTreeMap<u32, bool> = std.BTreeMap.new()
@@ -144,7 +144,7 @@ priv fn data_sync(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ask: 
         }
         .None => p.name = new_name(client)?
     }
-    if p.ts > last { fail blod.http.bad("InvalidDataSyncCursor", "data sync cursor is ahead of the deployment's latest timestamp") }
+    if p.ts > last { fail opencvx.http.bad("InvalidDataSyncCursor", "data sync cursor is ahead of the deployment's latest timestamp") }
     p.reconcile(targets)
     let out = std.bytes.Bytes.new()
     let is_read = p.tablet is .Some(_) && last - p.ts < FRESH_NS
@@ -153,7 +153,7 @@ priv fn data_sync(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ask: 
     if !is_read {
         if targets.len() == 0 { p.ts = last } else { move_on(mut c, dep, mut p, last, targets, places, most, mut out)? }
     }
-    blod.store.follow_from(mut c, dep, p.ts)?
+    opencvx.store.follow_from(mut c, dep, p.ts)?
     let state = state_of(mut c, meta, p, last, targets)?
     note_progress(mut k, mut c, dep, p.name, state)?
     let body = std.bytes.Bytes.new()
@@ -169,11 +169,11 @@ priv fn data_sync(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ask: 
         push_place(mut body, t)
         body.push_byte('}')
     }
-    body.push_str("],\"syncId\":\"${p.name}\",\"status\":{\"type\":\"${blod.store.text_of(state, "type")}\"")
+    body.push_str("],\"syncId\":\"${p.name}\",\"status\":{\"type\":\"${opencvx.store.text_of(state, "type")}\"")
     if state.field("syncedTs") is .Some(_) { body.push_str(",\"snapshotTs\":${p.ts}") }
     // There is always a next page: that of later changes.
     body.push_str("},\"pagination\":{\"hasMore\":true,\"nextCursor\":\"${p.cursor(secret)}\"}}")
-    blod.http.json_text(body.into_str_lossy())
+    opencvx.http.json_text(body.into_str_lossy())
 }
 
 priv fn push_place(mut out: std.bytes.Bytes, t: Target) {
@@ -182,7 +182,7 @@ priv fn push_place(mut out: std.bytes.Bytes, t: Target) {
     out.push_str(",\"table\":\"${t.table}\"")
 }
 
-priv fn push_change(mut out: std.bytes.Bytes, t: Target, v: blod.store.Version) {
+priv fn push_change(mut out: std.bytes.Bytes, t: Target, v: opencvx.store.Version) {
     if out.len() > 0 { out.push_byte(',') }
     push_place(mut out, t)
     out.push_str(",\"ts\":${v.ts},\"deleted\":${v.doc is .None},\"value\":{")
@@ -191,14 +191,14 @@ priv fn push_change(mut out: std.bytes.Bytes, t: Target, v: blod.store.Version) 
 }
 
 /// Reads on in the table in progress. False, with nothing changed, if its old versions are gone.
-priv fn read_on(mut c: blod.store.Db, dep: u64, mut p: Progress, targets: [Target], most: u64, mut out: std.bytes.Bytes) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn read_on(mut c: opencvx.store.Db, dep: u64, mut p: Progress, targets: [Target], most: u64, mut out: std.bytes.Bytes) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let at = targets.find_index({ t => p.tablet is .Some(x) && x == t.tablet }) ?? return false
     let t = targets[at]
     let n = 0u64
     let id = p.id
     let more = true
     while more && n < most && out.len() < PAGE_BYTES {
-        let page: Option<(Vec<blod.store.Version>, bool)> = try { .Some(blod.store.table_page(mut c, dep, t.tablet, t.number, id, p.ts, std.num.min(PIECE, most - n), PAGE_BYTES - out.len())?) } catch { blod.store.Gone {} => .None, _ => ? }
+        let page: Option<(Vec<opencvx.store.Version>, bool)> = try { .Some(opencvx.store.table_page(mut c, dep, t.tablet, t.number, id, p.ts, std.num.min(PIECE, most - n), PAGE_BYTES - out.len())?) } catch { opencvx.store.Gone {} => .None, _ => ? }
         let .Some(page) = page else {
             out.clear()
             return false
@@ -221,12 +221,12 @@ priv fn read_on(mut c: blod.store.Db, dep: u64, mut p: Progress, targets: [Targe
 }
 
 /// Moves the time forward and tells of the changes to what the consumer has.
-priv fn move_on(mut c: blod.store.Db, dep: u64, mut p: Progress, last: u64, targets: [Target], places: Map<u32, u64>, most: u64, mut out: std.bytes.Bytes) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn move_on(mut c: opencvx.store.Db, dep: u64, mut p: Progress, last: u64, targets: [Target], places: Map<u32, u64>, most: u64, mut out: std.bytes.Bytes) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     if p.ts == last { return }
     let tablets: Set<u32> = Set.new()
     for t in p.done.keys_cloned() { let _ = tablets.insert(t) }
     if p.tablet is .Some(t) && p.id is .Some(_) { let _ = tablets.insert(t) }
-    let found = try { blod.store.changes(mut c, dep, p.ts, last, tablets, most, DELTA_BYTES)? } catch { blod.store.Gone {} => fail expired(), _ => ? }
+    let found = try { opencvx.store.changes(mut c, dep, p.ts, last, tablets, most, DELTA_BYTES)? } catch { opencvx.store.Gone {} => fail expired(), _ => ? }
     for v in found.rows {
         if !p.has(v.tablet, v.id) { continue }
         let at = places.get_cloned(v.tablet) ?? continue
@@ -239,15 +239,15 @@ priv fn move_on(mut c: blod.store.Db, dep: u64, mut p: Progress, last: u64, targ
 // ---- How far it is ----------------------------------------------------------------------------
 
 /// The state of a sync after a page, as it is noted and shown.
-priv fn state_of(mut c: blod.store.Db, meta: blod.store.Meta, p: Progress, last: u64, targets: [Target]) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn state_of(mut c: opencvx.store.Db, meta: opencvx.store.Meta, p: Progress, last: u64, targets: [Target]) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let done = p.done.keys_cloned().len()
     if p.tablet is .None && !changed_since(mut c, meta, p.ts, targets)? {
         return object([("type", text(if p.ts == last { "upToDate" } else { "stale" })), ("totalTables", .Num(done.to_f64())), ("numDocumentsSynced", .Num(p.count.to_f64())), ("syncedTs", .Int(p.ts.to_i64()))])
     }
     let sizes: Map<u32, u64> = Map.new()
-    for s in blod.store.table_sizes(mut c, meta.dep)? { sizes.insert(s.tablet, s.docs) }
+    for s in opencvx.store.table_sizes(mut c, meta.dep)? { sizes.insert(s.tablet, s.docs) }
     let at = targets.find_index({ t => p.tablet is .Some(x) && x == t.tablet }) ?? 0
-    if at >= targets.len() { fail blod.StoreError { why: "a data sync has no table to go on with", unknown: false } }
+    if at >= targets.len() { fail opencvx.StoreError { why: "a data sync has no table to go on with", unknown: false } }
     let current = targets[at]
     let here = sizes.get_cloned(current.tablet) ?? 0
     let total = 0u64
@@ -265,7 +265,7 @@ priv fn state_of(mut c: blod.store.Db, meta: blod.store.Meta, p: Progress, last:
 
 /// Whether other tables were selected at `ts` than now. Then what the consumer has is not how things
 /// were at that time, even though no table is left to read.
-priv fn changed_since(mut c: blod.store.Db, meta: blod.store.Meta, ts: u64, targets: [Target]) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn changed_since(mut c: opencvx.store.Db, meta: opencvx.store.Meta, ts: u64, targets: [Target]) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     if targets.len() == 0 || ts >= meta.ts { return false }
     let .Some(old) = meta_at(mut c, meta.dep, ts)? else { return true }
     for t in targets {
@@ -284,11 +284,11 @@ const ACTIVE_MS: u64 = 259_200_000
 priv fn wall_ms() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1_000_000).to_u64() }
 
 /// Notes how far a sync is. The first note must be made; later ones may fail, as they are only for show.
-priv fn note_progress(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, name: str, state: blod.Val) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn note_progress(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, name: str, state: opencvx.Val) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     for tries in 0..TRIES {
         let is_new = true
         let done = try {
-            let s = blod.files.Step.begin(mut k, mut c, dep, "")?
+            let s = opencvx.files.Step.begin(mut k, mut c, dep, "")?
             let found = s.tx.select(s.meta, mut c, SYNCS, "by_sync_id$HIDDEN", .Some(text(name)), false, 1)?
             let old = found.try_pop()
             let row = object([("syncId", text(name)), ("lastUpdatedMs", .Num(wall_ms().to_f64())), ("state", state.clone())])
@@ -297,20 +297,20 @@ priv fn note_progress(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, n
                 .Some(o) => {
                     is_new = false
                     let was = part(o, "state")
-                    let kind = blod.store.text_of(state, "type")
-                    let counted = blod.store.num_of(state, "numDocumentsSynced") != blod.store.num_of(was, "numDocumentsSynced")
-                    let is_due = wall_ms() >= blod.store.num_of(o, "lastUpdatedMs") + NOTE_MS
-                    if !is_due && kind == blod.store.text_of(was, "type") && !(kind == "upToDate" && counted) { return }
-                    let id = blod.DocId.decode(blod.store.text_of(o, "_id")) ?? return
+                    let kind = opencvx.store.text_of(state, "type")
+                    let counted = opencvx.store.num_of(state, "numDocumentsSynced") != opencvx.store.num_of(was, "numDocumentsSynced")
+                    let is_due = wall_ms() >= opencvx.store.num_of(o, "lastUpdatedMs") + NOTE_MS
+                    if !is_due && kind == opencvx.store.text_of(was, "type") && !(kind == "upToDate" && counted) { return }
+                    let id = opencvx.DocId.decode(opencvx.store.text_of(o, "_id")) ?? return
                     let _ = s.tx.write(s.meta, mut c, id, .Some(row))?
                 }
             }
             s.commit(mut c, tries)?
         } catch {
-            blod.UdfError { message, .. } => fail blod.StoreError { why: message, unknown: false }
-            blod.StoreError { why, unknown } => {
-                if is_new { fail blod.StoreError { why, unknown } }
-                std.sys.Stdio.eprintln("blod: the progress of a data sync was not noted: $why")
+            opencvx.UdfError { message, .. } => fail opencvx.StoreError { why: message, unknown: false }
+            opencvx.StoreError { why, unknown } => {
+                if is_new { fail opencvx.StoreError { why, unknown } }
+                std.sys.Stdio.eprintln("opencvx: the progress of a data sync was not noted: $why")
                 true
             }
         }
@@ -320,11 +320,11 @@ priv fn note_progress(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, n
 }
 
 /// A noted sync as the API shows it.
-priv fn shown_sync(row: blod.Val) -> str {
+priv fn shown_sync(row: opencvx.Val) -> str {
     let out = std.bytes.Bytes.new()
     out.push_str("{\"syncId\":")
-    std.json.push_str(mut out, blod.store.text_of(row, "syncId"))
-    out.push_str(",\"lastUpdated\":${blod.store.num_of(row, "lastUpdatedMs")},\"status\":")
+    std.json.push_str(mut out, opencvx.store.text_of(row, "syncId"))
+    out.push_str(",\"lastUpdated\":${opencvx.store.num_of(row, "lastUpdatedMs")},\"status\":")
     let state = part(row, "state")
     let ts = part(state, "syncedTs")
     state.set("syncedTs", .None)
@@ -338,30 +338,30 @@ priv fn shown_sync(row: blod.Val) -> str {
 }
 
 /// `GET /api/v1/data/sync/ID`.
-priv fn one_sync(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, name: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let s = blod.files.Step.begin(mut k, mut c, dep, "")?
-    let found = try { s.tx.select(s.meta, mut c, SYNCS, "by_sync_id$HIDDEN", .Some(text(name)), false, 1)? } catch { blod.UdfError { message, .. } => fail refusal(message), _ => ? }
-    if found.try_pop() is .Some(r) && blod.store.num_of(r, "lastUpdatedMs") + ACTIVE_MS >= wall_ms() { return blod.http.json_text(shown_sync(r)) }
-    fail blod.ApiError { status: 404, code: "DataSyncNotFound", message: "No active data sync with id $name. A data sync is active for 3 days after its most recent page." }
+priv fn one_sync(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, name: str) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let s = opencvx.files.Step.begin(mut k, mut c, dep, "")?
+    let found = try { s.tx.select(s.meta, mut c, SYNCS, "by_sync_id$HIDDEN", .Some(text(name)), false, 1)? } catch { opencvx.UdfError { message, .. } => fail refusal(message), _ => ? }
+    if found.try_pop() is .Some(r) && opencvx.store.num_of(r, "lastUpdatedMs") + ACTIVE_MS >= wall_ms() { return opencvx.http.json_text(shown_sync(r)) }
+    fail opencvx.ApiError { status: 404, code: "DataSyncNotFound", message: "No active data sync with id $name. A data sync is active for 3 days after its most recent page." }
 }
 
 /// `GET /api/v1/data/list_active_syncs`: the syncs that are active, the latest first.
-priv fn list_syncs(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, limit: u64, cursor: Option<str>) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    if limit == 0 || limit > 100 { fail blod.http.bad("LimitOutOfRange", "The limit for listing active syncs must be between 1 and 100") }
-    let secret = blod.store.secret(mut c, dep)?
-    let after: Option<blod.Val> = match cursor {
-        .Some(token) => .Some(blod.Val.parse(verified(secret, LIST_CURSOR, token) ?? fail bad_cursor()) ?? fail bad_cursor())
+priv fn list_syncs(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, limit: u64, cursor: Option<str>) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    if limit == 0 || limit > 100 { fail opencvx.http.bad("LimitOutOfRange", "The limit for listing active syncs must be between 1 and 100") }
+    let secret = opencvx.store.secret(mut c, dep)?
+    let after: Option<opencvx.Val> = match cursor {
+        .Some(token) => .Some(opencvx.Val.parse(verified(secret, LIST_CURSOR, token) ?? fail bad_cursor()) ?? fail bad_cursor())
         .None => .None
     }
-    let s = blod.files.Step.begin(mut k, mut c, dep, "")?
-    let rows: Vec<blod.Val> = []
+    let s = opencvx.files.Step.begin(mut k, mut c, dep, "")?
+    let rows: Vec<opencvx.Val> = []
     if s.meta.component("") is .Some(root) && root.table(SYNCS) is .Some(_) {
-        rows = try { s.tx.matching(s.meta, mut c, SYNCS, "by_last_updated$HIDDEN", [], .None, after, true, limit)? } catch { blod.UdfError { message, .. } => fail refusal(message), _ => ? }
+        rows = try { s.tx.matching(s.meta, mut c, SYNCS, "by_last_updated$HIDDEN", [], .None, after, true, limit)? } catch { opencvx.UdfError { message, .. } => fail refusal(message), _ => ? }
     }
     let full = rows.len() == limit
     let shown: Vec<str> = []
     for r in rows {
-        if blod.store.num_of(r, "lastUpdatedMs") + ACTIVE_MS < wall_ms() { full = false; break }
+        if opencvx.store.num_of(r, "lastUpdatedMs") + ACTIVE_MS < wall_ms() { full = false; break }
         shown.push(shown_sync(r))
     }
     let next = "null"
@@ -369,16 +369,16 @@ priv fn list_syncs(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, limi
         let r = rows[rows.len() - 1]
         next = "\"${signed(secret, LIST_CURSOR, object([("lastUpdatedMs", part(r, "lastUpdatedMs")), ("_id", part(r, "_id"))]).json())}\""
     }
-    blod.http.json_text("{\"syncs\":[${std.text.join(shown, ",")}],\"pagination\":{\"hasMore\":$full,\"nextCursor\":$next}}")
+    opencvx.http.json_text("{\"syncs\":[${std.text.join(shown, ",")}],\"pagination\":{\"hasMore\":$full,\"nextCursor\":$next}}")
 }
 
-priv fn bad_cursor() -> blod.ApiError { blod.http.bad("InvalidCursor", "Failed to parse cursor") }
+priv fn bad_cursor() -> opencvx.ApiError { opencvx.http.bad("InvalidCursor", "Failed to parse cursor") }
 
 // ---- From the older protocol ------------------------------------------------------------------
 
 /// `POST /api/data_sync_cursor_from_deltas`: a consumer that has followed `document_deltas` up to a time
 /// has all tables as of then, except those that did not exist yet.
-priv fn cursor_from_deltas(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blod.net.Request, who: Result<blod.store.Deployment, blod.ApiError>, client: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn cursor_from_deltas(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, q: opencvx.net.Request, who: Result<opencvx.store.Deployment, opencvx.ApiError>, client: str) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     check_json(q)?
     let ts = 0i64
     let selection = everything()
@@ -389,17 +389,17 @@ priv fn cursor_from_deltas(mut k: blod.exec.Caches, mut c: blod.store.Db, q: blo
         r.need(o, 0)?
     } catch { w => fail misread(r, w) }
     let dep = key_of(who)?
-    if ts < 0 { fail blod.http.bad("InvalidDataSyncCursor", "The document_deltas cursor is not a valid timestamp") }
+    if ts < 0 { fail opencvx.http.bad("InvalidDataSyncCursor", "The document_deltas cursor is not a valid timestamp") }
     check_selection(selection)?
     let at = ts.to_u64()
-    let (last, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
-    if at > last { fail blod.http.bad("InvalidDataSyncCursor", "document_deltas cursor is ahead of the deployment's latest timestamp") }
+    let (last, meta) = opencvx.deploy.snapshot(mut k, mut c, dep)?
+    if at > last { fail opencvx.http.bad("InvalidDataSyncCursor", "document_deltas cursor is ahead of the deployment's latest timestamp") }
     let old = if at >= meta.ts { meta } else { meta_at(mut c, dep, at)? ?? fail expired() }
-    if at < blod.store.floor(mut c, dep)? { fail expired() }
+    if at < opencvx.store.floor(mut c, dep)? { fail expired() }
     let p = Progress { ts: at, done: std.BTreeMap.new(), name: new_name(client)? }
     let then = selection.targets(old)
     for t in selection.targets(meta) { if then.any({ o => o.tablet == t.tablet }) { p.done.insert(t.tablet, true) } }
-    blod.store.follow_from(mut c, dep, at)?
-    let secret = blod.store.secret(mut c, dep)?
-    blod.http.json_text("{\"cursor\":\"${p.cursor(secret)}\"}")
+    opencvx.store.follow_from(mut c, dep, at)?
+    let secret = opencvx.store.secret(mut c, dep)?
+    opencvx.http.json_text("{\"cursor\":\"${p.cursor(secret)}\"}")
 }

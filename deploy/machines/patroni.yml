@@ -1,5 +1,5 @@
 # The same on both machines. What differs, and the passwords, comes from the environment: docs/machines.md.
-scope: blod
+scope: opencvx
 bootstrap:
   dcs:
     # A primary that is dead or cut off is replaced after `ttl` seconds at the latest.

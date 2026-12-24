@@ -16,7 +16,7 @@ const [first, second] = at.databases, copy = "/srv/backup-copy";
 
 const dep = `r${Date.now().toString(36)}`, url = `http://${dep}.${at.domain}`;
 fs.appendFileSync("/etc/hosts", `127.0.0.1 ${dep}.${at.domain}\n`);
-await deploy(url, await on(at.nodes[0], `docker exec blod blod deployment create ${dep}`));
+await deploy(url, await on(at.nodes[0], `docker exec opencvx opencvx deployment create ${dep}`));
 let going = true;
 const acked = []; // [number, sent, answered]
 const writers = Array.from({ length: 6 }, async (_, w) => { for (let n = w; going; n += 6) { const sent = Date.now(); await call(url, "mutation", "work:put", { box: "b", body: n }); acked.push([n, sent, Date.now()]); await sleep(15); } });
@@ -40,13 +40,13 @@ console.log(`copy of the log: ${await sh(`./backup.sh ${copy} ${first} ${second}
 for (const [what, time] of [["everything", ""], ["a moment", text]]) {
   t0 = Date.now();
   await Promise.all(at.databases.map((d) => on(d, "docker rm -f postgres; rm -rf /srv/data/data /srv/backup/wal/* /srv/backup/base/*")));
-  await on(at.nodes[0], `docker exec etcd etcdctl --endpoints http://${at.nodes[0]}:2379 del --prefix /service/blod`);
-  check(`${what}: with both databases gone no node is well`, await until(async () => !(await Promise.all(at.nodes.map((n) => well(`http://${n}:3210/_blod/health`)))).some(Boolean), 20000, 200));
+  await on(at.nodes[0], `docker exec etcd etcdctl --endpoints http://${at.nodes[0]}:2379 del --prefix /service/opencvx`);
+  check(`${what}: with both databases gone no node is well`, await until(async () => !(await Promise.all(at.nodes.map((n) => well(`http://${n}:3210/_opencvx/health`)))).some(Boolean), 20000, 200));
   await sh(`rsync -a --delete ${copy}/ ${first}:/srv/from/`);
   console.log(`     ${(await on(first, `/srv/pg/restore.sh /srv/from ${time && `'${time}'`}`)).split("\n").join("\n     ")}`);
-  for (const d of at.databases) await on(d, "docker run -d --name postgres --restart unless-stopped --stop-timeout 60 --network host --shm-size 1g --env-file /etc/patroni.env -v /srv/data:/var/lib/postgresql -v /srv/backup:/backup blod-postgres"), await until(() => well(`http://${d}:8008/health`), 60000, 200);
+  for (const d of at.databases) await on(d, "docker run -d --name postgres --restart unless-stopped --stop-timeout 60 --network host --shm-size 1g --env-file /etc/patroni.env -v /srv/data:/var/lib/postgresql -v /srv/backup:/backup opencvx-postgres"), await until(() => well(`http://${d}:8008/health`), 60000, 200);
   check(`${what}: there is a primary`, await until(() => well(`http://${first}:8008/primary`), 60000, 200));
-  await Promise.all(at.nodes.map((n) => on(n, "docker restart -t 1 blod")));
+  await Promise.all(at.nodes.map((n) => on(n, "docker restart -t 1 opencvx")));
   let have;
   check(`${what}: the cluster serves`, await until(async () => { try { return (have = await call(url, "query", "work:list", { box: "b" })); } catch { return false; } }, 60000, 200), `${secs(t0)} after the loss`);
   const is = new Set(have), upto = time ? moment : Infinity;

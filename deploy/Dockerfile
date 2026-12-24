@@ -1,4 +1,4 @@
-# Builds blod for linux/arm64 and linux/amd64:  docker build -f deploy/Dockerfile -t blod .
+# Builds opencvx for linux/arm64 and linux/amd64:  docker build -f deploy/Dockerfile -t opencvx .
 # Everything comes from a fixed place: images by digest, packages from Debian's archive of one day,
 # Blood and V8 by checksum (toolchain.sh), Blood's packages by package.lock. To take security fixes, move
 # DAY and the digest of Debian forward together.
@@ -19,10 +19,10 @@ ENV PATH=/opt/blood:$PATH
 # What the tests need as well. deploy/test-linux.sh uses it.
 FROM tools AS test
 # libnss-myhostname finds deployments at NAME.localhost, as macOS does.
-RUN apt-get update -qq && apt-get install -y -qq libatomic1 libnss-myhostname locales nftables procps unzip && rm -rf /var/lib/apt/lists/* && useradd -m -u 1000 blod
+RUN apt-get update -qq && apt-get install -y -qq libatomic1 libnss-myhostname locales nftables procps unzip && rm -rf /var/lib/apt/lists/* && useradd -m -u 1000 opencvx
 COPY --from=node /usr/local/ /usr/local/
-USER blod
-WORKDIR /home/blod/src
+USER opencvx
+WORKDIR /home/opencvx/src
 CMD ["sleep", "infinity"]
 
 FROM tools AS build
@@ -30,14 +30,14 @@ WORKDIR /src
 COPY package.blood package.lock ./
 RUN blood pkg fetch
 COPY . .
-RUN JSX_INSTALL_DIR=/usr/local/lib/blod native/build.sh && blood build -o bin/blod
+RUN JSX_INSTALL_DIR=/usr/local/lib/opencvx native/build.sh && blood build -o bin/opencvx
 
 FROM base
 RUN apt-get update -qq && apt-get install -y -qq ca-certificates libatomic1 libcurl4t64 libssl3t64 libstdc++6 nftables zlib1g && rm -rf /var/lib/apt/lists/* /var/cache/* /var/log/*
 COPY --from=build /opt/v8/lib/ /opt/v8/lib/
 COPY --from=build /opt/v8/icudtl.dat /opt/v8/LICENSE* /opt/v8/
-COPY --from=build /src/native/build/libjsx.so /usr/local/lib/blod/
-COPY --from=build /src/bin/blod /usr/local/bin/
+COPY --from=build /src/native/build/libjsx.so /usr/local/lib/opencvx/
+COPY --from=build /src/bin/opencvx /usr/local/bin/
 COPY --from=node /usr/local/bin/node /usr/local/bin/
 COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
 RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
@@ -45,6 +45,6 @@ RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
 # server's secrets. docs/deploy.md says which rights it needs. As another user, everything but these actions works.
 EXPOSE 3210 3211
 # The base has no HTTP client, but its bash can speak enough of it.
-HEALTHCHECK --interval=2s --timeout=4s --start-period=30s --retries=3 CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3210 && printf 'GET /_blod/health HTTP/1.1\\r\\nhost: x\\r\\nconnection: close\\r\\n\\r\\n' >&3 && read -r _ code _ <&3 && [ $code = 200 ]"]
-ENTRYPOINT ["blod"]
+HEALTHCHECK --interval=2s --timeout=4s --start-period=30s --retries=3 CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/3210 && printf 'GET /_opencvx/health HTTP/1.1\\r\\nhost: x\\r\\nconnection: close\\r\\n\\r\\n' >&3 && read -r _ code _ <&3 && [ $code = 200 ]"]
+ENTRYPOINT ["opencvx"]
 CMD ["serve", "--host", "0.0.0.0"]

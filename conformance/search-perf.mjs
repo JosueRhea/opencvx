@@ -1,16 +1,16 @@
 // How fast searches are: node conformance/search-perf.mjs [PORT] [TEXTS] [VECTORS]
 // The defaults take about a minute. docs/search.md has the results.
-import { startBlod } from "./lib/blod.mjs";
+import { startOpencvx } from "./lib/opencvx.mjs";
 import { execFileSync, execSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 const [port, texts, vectors] = [27810, 100_000, 20_000].map((d, i) => +(process.argv[2 + i] ?? d));
-const modules = path.join(import.meta.dirname, "node_modules"), dir = fs.mkdtempSync(path.join(os.tmpdir(), "blod-perf-"));
+const modules = path.join(import.meta.dirname, "node_modules"), dir = fs.mkdtempSync(path.join(os.tmpdir(), "opencvx-perf-"));
 fs.cpSync(path.join(import.meta.dirname, "apps/main"), dir, { recursive: true, filter: (p) => !p.includes("node_modules") && !p.endsWith(".env.local") });
 fs.symlinkSync(modules, path.join(dir, "node_modules"));
-const b = await startBlod({ port, sitePort: port + 1, log: `perf${port}` });
+const b = await startOpencvx({ port, sitePort: port + 1, log: `perf${port}` });
 const agent = new http.Agent({ keepAlive: true, maxSockets: 32 });
 const post = (kind, path, args) => new Promise((ok, no) => {
   const r = http.request(`${b.url}/api/${kind}`, { agent, method: "POST", headers: { "content-type": "application/json" } }, (res) => { let s = ""; res.on("data", (d) => (s += d)); res.on("end", () => { const v = JSON.parse(s); v.status === "success" ? ok(v.value) : no(new Error(s.slice(0, 500))); }); });

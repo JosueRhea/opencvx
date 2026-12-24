@@ -55,9 +55,9 @@ bool write_file(const std::string& path, const char* text, size_t n) {
 // A new directory for a keeper, named after this process so that a later one can tell when it is abandoned.
 std::string node_root() {
   const char *cache = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
-  std::string base = "/var/tmp/blod/node";
-  if (cache && *cache == '/') base = std::string(cache) + "/blod/node";
-  else if (home && *home == '/' && getuid() != 0) base = std::string(home) + "/.cache/blod/node";
+  std::string base = "/var/tmp/opencvx/node";
+  if (cache && *cache == '/') base = std::string(cache) + "/opencvx/node";
+  else if (home && *home == '/' && getuid() != 0) base = std::string(home) + "/.cache/opencvx/node";
   if (!make_dirs(base)) return "";
   char real[PATH_MAX];
   if (!realpath(base.c_str(), real)) return "";
@@ -121,7 +121,7 @@ bool start_keeper() {
   std::string root = node_root();
   if (root.empty()) {
     // The answer to the app says that there is no Node.js, so the operator has to hear the rest.
-    fprintf(stderr, "blod: no directory for actions in Node.js can be made (%s): see docs/deploy.md\n", strerror(errno));
+    fprintf(stderr, "opencvx: no directory for actions in Node.js can be made (%s): see docs/deploy.md\n", strerror(errno));
     return false;
   }
   int pair[2];

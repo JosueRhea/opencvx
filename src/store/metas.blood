@@ -1,6 +1,6 @@
 /// The metadata of deployments, which all threads of a node share. Every function reads it, and that of a
 /// large app takes 50 MB once it is parsed: too much for each thread to have its own.
-namespace blod.store
+namespace opencvx.store
 
 const GATES: u64 = 16
 /// How much is kept of what was not used lately, counted as text. In memory it is about six times that.
@@ -70,12 +70,12 @@ priv fn drop_at(mut all: Vec<Kept>, i: u64) {
     match move k { .Ok(k) => k.drop(), .Err(_) => {} }
 }
 
-priv fn read_meta(mut c: Db, dep: u64, at: u64, ts: u64) -> Meta needs { Io } fails { blod.StoreError } {
-    Meta.read(dep, get(mut c, dep, META_TABLET, meta_id().raw, at)? ?? blod.Val.empty_obj(), ts)
+priv fn read_meta(mut c: Db, dep: u64, at: u64, ts: u64) -> Meta needs { Io } fails { opencvx.StoreError } {
+    Meta.read(dep, get(mut c, dep, META_TABLET, meta_id().raw, at)? ?? opencvx.Val.empty_obj(), ts)
 }
 
 /// The metadata as of `at`. `meta_ts` is when it last changed. Whoever gets it has to release it.
-pub fn meta_at(mut c: Db, dep: u64, at: u64, meta_ts: u64) -> std.sync.Shared<Meta> needs { Io } fails { blod.StoreError } {
+pub fn meta_at(mut c: Db, dep: u64, at: u64, meta_ts: u64) -> std.sync.Shared<Meta> needs { Io } fails { opencvx.StoreError } {
     // It has changed since, so hardly anybody else will ask for this one.
     if meta_ts > at { return std.sync.Shared.new<Meta>(read_meta(mut c, dep, at, 0)?) }
     let node = c.node.share()
@@ -84,7 +84,7 @@ pub fn meta_at(mut c: Db, dep: u64, at: u64, meta_ts: u64) -> std.sync.Shared<Me
     match move r { .Ok(m) => m, .Err(e) => fail e }
 }
 
-priv fn find_or_read(mut c: Db, m: Metas, dep: u64, at: u64, ts: u64) -> Result<std.sync.Shared<Meta>, blod.StoreError> needs { Io } {
+priv fn find_or_read(mut c: Db, m: Metas, dep: u64, at: u64, ts: u64) -> Result<std.sync.Shared<Meta>, opencvx.StoreError> needs { Io } {
     let now = std.sys.Clock.now()
     match m.find(dep, ts, now) { .Some(s) => return .Ok(s), .None => {} }
     m.gates[dep % GATES].with({ mut _g => match m.find(dep, ts, now) {
@@ -97,7 +97,7 @@ priv fn find_or_read(mut c: Db, m: Metas, dep: u64, at: u64, ts: u64) -> Result<
 }
 
 /// The newest metadata, and the newest commit of its deployment.
-pub fn meta_now(mut c: Db, dep: u64) -> (u64, std.sync.Shared<Meta>) needs { Io } fails { blod.StoreError } {
+pub fn meta_now(mut c: Db, dep: u64) -> (u64, std.sync.Shared<Meta>) needs { Io } fails { opencvx.StoreError } {
     let (last, meta_ts) = latest(mut c, dep)?
     (last, meta_at(mut c, dep, last, meta_ts)?)
 }

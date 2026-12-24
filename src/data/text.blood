@@ -1,24 +1,24 @@
 /// Values and names as the reference prints them in its messages, and its rules for names.
-namespace blod.data
+namespace opencvx.data
 
 const MAX_FIELD_NAME: u64 = 1024
 const MAX_IDENTIFIER: u64 = 64
 
-priv fn refuse(message: str) -> blod.UdfError { blod.UdfError { message: message.clone(), data: .None } }
+priv fn refuse(message: str) -> opencvx.UdfError { opencvx.UdfError { message: message.clone(), data: .None } }
 
-priv fn bad_value(why: str) -> blod.BadValue { blod.BadValue { why: why.clone() } }
+priv fn bad_value(why: str) -> opencvx.BadValue { opencvx.BadValue { why: why.clone() } }
 
 /// `v` as messages show it: `{a: 1.0, b: [2, "x"]}`.
-pub fn show(v: blod.Val) -> str {
+pub fn show(v: opencvx.Val) -> str {
     let out = std.bytes.Bytes.new()
     push_shown(mut out, v)
     out.into_str_lossy()
 }
 
 /// The same for a value that may be missing.
-priv fn show_opt(v: Option<blod.Val>) -> str { match v { .Some(x) => show(x), .None => "undefined" } }
+priv fn show_opt(v: Option<opencvx.Val>) -> str { match v { .Some(x) => show(x), .None => "undefined" } }
 
-priv fn push_shown(mut out: std.bytes.Bytes, v: blod.Val) {
+priv fn push_shown(mut out: std.bytes.Bytes, v: opencvx.Val) {
     match v {
         .Null => out.push_str("null")
         .Bool(b) => out.push_str(if b { "true" } else { "false" })

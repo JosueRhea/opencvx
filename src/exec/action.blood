@@ -5,7 +5,7 @@
 /// something for it to do: a reply, or, as `watch` notices, a timer or a piece of an answer to a
 /// `fetch`. What it calls is work of its own in the same queue. No work waits for other work, so
 /// actions that call each other cannot use up the threads.
-namespace blod.exec
+namespace opencvx.exec
 
 /// Time inside V8, and time altogether.
 const ACTION_CPU_MS: u64 = 600_000
@@ -25,13 +25,13 @@ const SLOW_CLIENT_NS: u64 = 5_000_000
 /// Who waits for an action.
 pub enum Then {
     /// An HTTP request that is answered with the outcome.
-    Http { request: blod.net.Request }
+    Http { request: opencvx.net.Request }
     Session { conn: u64, request_id: u64 }
     /// The action answers this connection by itself.
     Site { conn: u64 }
     Act { act: u64, call: u64 }
     /// A scheduled function.
-    Job { run: blod.sched.Run }
+    Job { run: opencvx.sched.Run }
 }
 
 /// Something for a function thread to do.
@@ -39,7 +39,7 @@ pub enum Work {
     /// Let an action go on.
     Step { act: u64, dep: u64 }
     /// Answer a call of an action.
-    Answer { act: u64, ask: Ask, call: blod.Call, depth: u64 }
+    Answer { act: u64, ask: Ask, call: opencvx.Call, depth: u64 }
     /// There is a place now for an action that waited for one.
     Start { parked: Parked }
 }
@@ -67,12 +67,12 @@ struct Poke {
 const BROKEN: i32 = -1
 
 struct Act {
-    call: blod.Call
+    call: opencvx.Call
     t: Target
     /// The isolate, or 0 once JavaScript is done and only its answer is still on the way.
     h: i64
     /// It runs in Node.js instead.
-    node: Option<blod.node.Task> = .None
+    node: Option<opencvx.node.Task> = .None
     depth: u64
     logs: Vec<str> = []
     /// Calls without a reply.
@@ -126,7 +126,7 @@ struct Seat {
 }
 
 /// An action that waits for a place until `until`.
-pub struct Parked { until: u64, call: blod.Call, then: Then, depth: u64, more: str, body: Vec<u8> }
+pub struct Parked { until: u64, call: opencvx.Call, then: Then, depth: u64, more: str, body: Vec<u8> }
 
 /// The actions running on this node. If it is lost, so are they, and their callers are told.
 pub struct Acts {
@@ -158,7 +158,7 @@ pub fn Acts.outstanding(a: Acts) -> Vec<(u64, u64, u64)> {
 }
 
 /// Whether another action of `dep` could begin here now.
-pub fn has_room(hub: blod.Hub, dep: u64) -> bool needs { Jsx } {
+pub fn has_room(hub: opencvx.Hub, dep: u64) -> bool needs { Jsx } {
     if Jsx.room() == 0 { return false }
     hub.acts.with({ mut h => {
         let own = 0u64
@@ -188,7 +188,7 @@ priv fn reserve(a: std.sync.Mutex<Acts>, dep: u64, end: u64, full: bool) -> Opti
 }
 
 /// Gives up a place, to whoever has waited longest for one of this deployment.
-priv fn leave(hub: blod.Hub, id: u64) needs { std.sys.Clock } {
+priv fn leave(hub: opencvx.Hub, id: u64) needs { std.sys.Clock } {
     let next: Option<Parked> = hub.acts.with({ mut h => {
         let out: Option<Parked> = .None
         if h.seats.remove(id) is .Some(s) {
@@ -260,9 +260,9 @@ priv fn nudge(a: std.sync.Mutex<Acts>, id: u64, move p: Option<Poke>) -> Option<
     } })
 }
 
-priv fn poke(hub: blod.Hub, id: u64, move p: Option<Poke>) needs { std.sys.Clock } { if nudge(hub.acts, id, p) is .Some(dep) { queue(hub, .Step { act: id, dep }) } }
+priv fn poke(hub: opencvx.Hub, id: u64, move p: Option<Poke>) needs { std.sys.Clock } { if nudge(hub.acts, id, p) is .Some(dep) { queue(hub, .Step { act: id, dep }) } }
 
-priv fn queue(hub: blod.Hub, move w: Work) needs { std.sys.Clock } { hub.actions.send(.Work(w)) }
+priv fn queue(hub: opencvx.Hub, move w: Work) needs { std.sys.Clock } { hub.actions.send(.Work(w)) }
 
 /// What there is to do for an action.
 struct Turn {
@@ -345,13 +345,13 @@ fn Act.go_on(mut a: Act, move pokes: Vec<Poke>, late: bool) -> Said needs { Jsx,
         let ms = messages(a.h)
         said.over = ending(ms)
         for m in ms {
-            match blod.store.text_of(m, "t") {
+            match opencvx.store.text_of(m, "t") {
                 "log" => {
                     a.write_down(m)
                 }
                 "sys" => if said.over is .None {
                     a.open += 1
-                    said.asks.push(Ask { id: blod.store.num_of(m, "id"), op: blod.store.text_of(m, "op"), args: blod.store.text_of(m, "args"), bytes: if m.field("blob") is .Some(_) { blob(a.h, m) } else { [] } })
+                    said.asks.push(Ask { id: opencvx.store.num_of(m, "id"), op: opencvx.store.text_of(m, "op"), args: opencvx.store.text_of(m, "args"), bytes: if m.field("blob") is .Some(_) { blob(a.h, m) } else { [] } })
                 }
                 "head" => {
                     let o = opening(m)
@@ -373,24 +373,24 @@ fn Act.go_on(mut a: Act, move pokes: Vec<Poke>, late: bool) -> Said needs { Jsx,
 }
 
 /// Keeps a line that the action has printed.
-fn Act.write_down(mut a: Act, m: blod.Val) needs { std.sys.Clock } {
+fn Act.write_down(mut a: Act, m: opencvx.Val) needs { std.sys.Clock } {
     push_log(mut a.logs, log_line(m), MAX_ACTION_LOG_LINES)
     if a.lines.len() + 1 < MAX_ACTION_LOG_LINES { a.lines.push(structured(m)) } else if a.lines.len() < MAX_ACTION_LOG_LINES { a.lines.push(own_line("ERROR", overflow(MAX_ACTION_LOG_LINES))) }
 }
 
 /// Takes what an action in Node.js has said since the last time. Its calls do not come this way: they are
 /// requests of its own.
-fn Act.hear(mut a: Act, mut c: blod.store.Db, task: blod.node.Task, late: bool) -> Said needs { Jsx, blod.store.Io, std.sys.Stdio } {
+fn Act.hear(mut a: Act, mut c: opencvx.store.Db, task: opencvx.node.Task, late: bool) -> Said needs { Jsx, opencvx.store.Io, std.sys.Stdio } {
     let said = Said {}
     while said.over is .None {
-        match blod.node.hear(task.id) {
+        match opencvx.node.hear(task.id) {
             .Silence => {
-                if late { said.over = .Some(.Err(Fault { text: "Function execution timed out (maximum duration: ${blod.node.MAX_ACTION_S}s)", ran: true })) }
+                if late { said.over = .Some(.Err(Fault { text: "Function execution timed out (maximum duration: ${opencvx.node.MAX_ACTION_S}s)", ran: true })) }
                 return said
             }
             .Log(line) => a.write_down(line)
-            .Need(what) => try { blod.node.feed(mut c, task, what, [])? } catch { blod.StoreError { why, .. } => {
-                std.sys.Stdio.eprintln("blod: $why")
+            .Need(what) => try { opencvx.node.feed(mut c, task, what, [])? } catch { opencvx.StoreError { why, .. } => {
+                std.sys.Stdio.eprintln("opencvx: $why")
                 said.over = .Some(.Err(refused(SERVER_ERROR)))
             } }
             .Done(m) => said.over = .Some(finish(m))
@@ -404,22 +404,22 @@ fn Act.hear(mut a: Act, mut c: blod.store.Db, task: blod.node.Task, late: bool) 
     said
 }
 
-priv fn opening(m: blod.Val) -> Opening {
+priv fn opening(m: opencvx.Val) -> Opening {
     let headers: Vec<(str, str)> = []
     if m.field("headers") is .Some(hs) && hs is .List(hs) {
         for h in hs { if h is .List(pair) && pair.len() == 2 { headers.push(((pair[0].as_str() ?? "").to_owned(), (pair[1].as_str() ?? "").to_owned())) } }
     }
     let size: Option<u64> = match m.field("size") { .Some(n) => if n is .Num(x) { .Some(x.to_u64()) } else { .None }, .None => .None }
-    Opening { status: std.num.min(blod.store.num_of(m, "status"), 999).to_u16(), headers, size }
+    Opening { status: std.num.min(opencvx.store.num_of(m, "status"), 999).to_u16(), headers, size }
 }
 
 /// Adds the lines about limits that the action came close to. The reference has none for Node.js.
 fn Act.warn(mut a: Act, mut ran: Ran) needs { std.sys.Clock } {
     if a.node is .Some(_) { return }
     let all: Vec<str> = []
-    if a.call.kind is .Action && blod.data.nearly("Large size of the action arguments", a.call.args.size(), MAX_RESULT, " bytes", "") is .Some(line) { all.push(line) }
+    if a.call.kind is .Action && opencvx.data.nearly("Large size of the action arguments", a.call.args.size(), MAX_RESULT, " bytes", "") is .Some(line) { all.push(line) }
     if slow(a.user, ACTION_CPU_MS) is .Some(line) { all.push(line) }
-    if a.call.kind is .Action && ran.result is .Ok(v) && blod.data.nearly("Large size of the action return value", v.size(), MAX_RESULT, " bytes", "") is .Some(line) { all.push(line) }
+    if a.call.kind is .Action && ran.result is .Ok(v) && opencvx.data.nearly("Large size of the action return value", v.size(), MAX_RESULT, " bytes", "") is .Some(line) { all.push(line) }
     for w in all {
         push_log(mut ran.logs, w, MAX_ACTION_LOG_LINES)
         if a.lines.len() < MAX_ACTION_LOG_LINES { a.lines.push(own_line("WARN", w["[WARN] ".len()..].clone())) }
@@ -427,7 +427,7 @@ fn Act.warn(mut a: Act, mut ran: Ran) needs { std.sys.Clock } {
 }
 
 /// The result of an action, once JavaScript has ended with `over`.
-fn Act.result(a: Act, meta: blod.store.Meta, over: Result<str, Fault>) -> Ran {
+fn Act.result(a: Act, meta: opencvx.store.Meta, over: Result<str, Fault>) -> Ran {
     let ran = Ran { result: .Err(refused("")), logs: a.logs.clone() }
     ran.take(a.t, over)
     if ran.result is .Ok(v) && a.call.kind is .Action {
@@ -439,15 +439,15 @@ fn Act.result(a: Act, meta: blod.store.Meta, over: Result<str, Fault>) -> Ran {
 }
 
 /// The same, by what its return value has to be now.
-priv fn Act.result_of(a: Act, mut c: blod.store.Db, over: Result<str, Fault>) -> Ran needs { Env } fails { blod.StoreError } {
-    let (_, m) = blod.store.meta_now(mut c, a.call.dep)?
+priv fn Act.result_of(a: Act, mut c: opencvx.store.Db, over: Result<str, Fault>) -> Ran needs { Env } fails { opencvx.StoreError } {
+    let (_, m) = opencvx.store.meta_now(mut c, a.call.dep)?
     let ran = m.with({ meta => a.result(meta, over) })
     std.sync.Shared.release(move m)
     ran
 }
 
 /// What the action has said since the last time, for the log, which shows it while the action runs.
-priv fn Act.progress(mut a: Act) -> Option<blod.ops.Note> needs { std.sys.Clock } {
+priv fn Act.progress(mut a: Act) -> Option<opencvx.ops.Note> needs { std.sys.Clock } {
     if a.lines.len() == a.told { return .None }
     let .Some(n) = plain_note(a.call, Ran { result: .Ok(.Null), lines: a.lines[a.told..].to_vec() }, a.began, std.sys.Clock.now() - a.entered) else { return .None }
     a.told = a.lines.len()
@@ -458,7 +458,7 @@ priv fn Act.progress(mut a: Act) -> Option<blod.ops.Note> needs { std.sys.Clock 
 }
 
 /// How it ended, for the log.
-priv fn Act.end_note(a: Act, ran: Ran) -> Option<blod.ops.Note> needs { std.sys.Clock } {
+priv fn Act.end_note(a: Act, ran: Ran) -> Option<opencvx.ops.Note> needs { std.sys.Clock } {
     let .Some(n) = plain_note(a.call, ran, a.began, std.sys.Clock.now() - a.entered) else { return .None }
     n.lines = a.lines.clone()
     n.user = if a.node is .Some(_) { .None } else { .Some(a.user) }
@@ -469,7 +469,7 @@ priv fn Act.end_note(a: Act, ran: Ran) -> Option<blod.ops.Note> needs { std.sys.
 }
 
 /// The note of an action that was refused.
-priv fn refused_note(call: blod.Call, e: Fault) -> Option<blod.ops.Note> needs { std.sys.Clock } {
+priv fn refused_note(call: opencvx.Call, e: Fault) -> Option<opencvx.ops.Note> needs { std.sys.Clock } {
     let .Some(n) = plain_note(call, Ran { result: .Err(e.clone()) }, std.time.wall_ns(), 0) else { return .None }
     n.user = .None
     n.nowhere = true
@@ -477,23 +477,23 @@ priv fn refused_note(call: blod.Call, e: Fault) -> Option<blod.ops.Note> needs {
 }
 
 /// Finds the action `call` names and starts it. Refusals are results like any other.
-priv fn open_act(mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then: Then, depth: u64, tag: u64, more: str) -> Result<Act, Fault> needs { Env } fails { blod.StoreError } {
-    let (last, m) = blod.store.meta_now(mut c, call.dep)?
-    let r: Result<Result<Act, Fault>, blod.StoreError> = m.with({ meta => try open_with(mut k, mut c, meta, last, call, then, depth, tag, more) })
+priv fn open_act(mut k: Caches, mut c: opencvx.store.Db, call: opencvx.Call, move then: Then, depth: u64, tag: u64, more: str) -> Result<Act, Fault> needs { Env } fails { opencvx.StoreError } {
+    let (last, m) = opencvx.store.meta_now(mut c, call.dep)?
+    let r: Result<Result<Act, Fault>, opencvx.StoreError> = m.with({ meta => try open_with(mut k, mut c, meta, last, call, then, depth, tag, more) })
     std.sync.Shared.release(move m)
     match move r { .Ok(a) => a, .Err(e) => fail e }
 }
 
-priv fn open_with(mut k: Caches, mut c: blod.store.Db, meta: blod.store.Meta, last: u64, call: blod.Call, then: Then, depth: u64, tag: u64, more: str) -> Result<Act, Fault> needs { Env } fails { blod.StoreError } {
+priv fn open_with(mut k: Caches, mut c: opencvx.store.Db, meta: opencvx.store.Meta, last: u64, call: opencvx.Call, then: Then, depth: u64, tag: u64, more: str) -> Result<Act, Fault> needs { Env } fails { opencvx.StoreError } {
     let t = try { resolve(meta, call)? } catch { e => return .Err(e) }
     if call.kind is .Action {
         let tx = new_tx(call, last, wall_ms())
         try { check_args(tx, meta, t.about, call.args)? } catch { e => return .Err(refused_by(e)) }
     }
-    if blod.store.flag_of(t.about, "node") {
-        let setup = blod.node.setup_of(meta, call.component, t.bundle, t.env)
+    if opencvx.store.flag_of(t.about, "node") {
+        let setup = opencvx.node.setup_of(meta, call.component, t.bundle, t.env)
         let about = node_about(meta, call, t)
-        return match blod.node.start(mut c, setup, call, about, depth, tag)? {
+        return match opencvx.node.start(mut c, setup, call, about, depth, tag)? {
             .Ok(task) => .Ok(Act { call: call.clone(), t, h: 0, node: .Some(task), depth, then: then.clone(), begun: .None, sending: Sending { parts: std.VecDeque.new() }, began: std.time.wall_ns(), entered: std.sys.Clock.now() })
             .Err(why) => .Err(refused(why))
         }
@@ -507,28 +507,28 @@ priv fn open_with(mut k: Caches, mut c: blod.store.Db, meta: blod.store.Meta, la
 // ---- On the threads ------------------------------------------------------------------------------
 
 /// Starts the action `call`. `then` hears of its end.
-pub fn act(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, asked: blod.Call, move then: Then) needs { Env } fails { blod.StoreError } {
+pub fn act(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, asked: opencvx.Call, move then: Then) needs { Env } fails { opencvx.StoreError } {
     begin(hub, mut k, mut c, with_request_id(asked)?, then, 0, "", [])?
 }
 
 /// The same for an action that is `depth` calls below the first one.
-pub fn act_below(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then: Then, depth: u64) needs { Env } fails { blod.StoreError } {
+pub fn act_below(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, call: opencvx.Call, move then: Then, depth: u64) needs { Env } fails { opencvx.StoreError } {
     begin(hub, mut k, mut c, call, then, depth, "", [])?
 }
 
-priv fn begin(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Call, move then: Then, depth: u64, more: str, move body: Vec<u8>) needs { Env } fails { blod.StoreError } {
+priv fn begin(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, call: opencvx.Call, move then: Then, depth: u64, more: str, move body: Vec<u8>) needs { Env } fails { opencvx.StoreError } {
     start(hub, mut k, mut c, Parked { until: std.sys.Clock.now() + PATIENCE, call: named(call)?, then, depth, more: more.clone(), body })?
 }
 
 /// What an action calls has to name it, so it gets its name first.
-priv fn named(asked: blod.Call) -> blod.Call needs { std.sys.Random } fails { blod.StoreError } {
-    let id = std.Uuid.v4() ?? fail blod.StoreError { why: "no entropy", unknown: false }
+priv fn named(asked: opencvx.Call) -> opencvx.Call needs { std.sys.Random } fails { opencvx.StoreError } {
+    let id = std.Uuid.v4() ?? fail opencvx.StoreError { why: "no entropy", unknown: false }
     let call = asked.clone()
     call.via.execution = std.Uuid.text(id)
     call
 }
 
-priv fn start(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, move p: Parked) needs { Env } fails { blod.StoreError } {
+priv fn start(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, move p: Parked) needs { Env } fails { opencvx.StoreError } {
     let now = std.sys.Clock.now()
     let place: Option<u64> = if Jsx.room() == 0 { .None } else { reserve(hub.acts, p.call.dep, now + MAX_ACTION_S * 1_000_000_000, Jsx.held(0) != 0) }
     let .Some(id) = place else {
@@ -545,7 +545,7 @@ priv fn start(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, move p: Parked
         .Ok(a) => {
             let a = a
             a.body = body
-            if a.node is .Some(_) { hub.acts.with({ mut h => { let _ = h.seats.modify(id, { mut s => s.end = now + (blod.node.MAX_ACTION_S + blod.node.PATIENCE_S) * 1_000_000_000 }) } }) }
+            if a.node is .Some(_) { hub.acts.with({ mut h => { let _ = h.seats.modify(id, { mut s => s.end = now + (opencvx.node.MAX_ACTION_S + opencvx.node.PATIENCE_S) * 1_000_000_000 }) } }) }
             let _ = put_down(hub.acts, id, a, false)
             // This thread goes on with it: what it needs is warm here.
             let _ = nudge(hub.acts, id, .None)
@@ -560,29 +560,29 @@ priv fn start(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, move p: Parked
 }
 
 /// There was no place for this one in time.
-priv fn refuse_act(hub: blod.Hub, move p: Parked) needs { std.sys.Clock } {
+priv fn refuse_act(hub: opencvx.Hub, move p: Parked) needs { std.sys.Clock } {
     let Parked { call, then, .. } = move p
     match move then {
-        .Http(r) => blod.http.refuse_busy(hub, r, MAX_ACTS_OF_ONE)
-        .Site(conn) => blod.http.refuse_site(hub, conn, MAX_ACTS_OF_ONE)
+        .Http(r) => opencvx.http.refuse_busy(hub, r, MAX_ACTS_OF_ONE)
+        .Site(conn) => opencvx.http.refuse_site(hub, conn, MAX_ACTS_OF_ONE)
         other => {
             let e = refused("Too many actions are running at once. Try again later.")
-            if refused_note(call, e) is .Some(n) { blod.ops.add(hub, [n]) }
+            if refused_note(call, e) is .Some(n) { opencvx.ops.add(hub, [n]) }
             finish_act(hub, call, other, Ran { result: .Err(e) }, false)
         }
     }
 }
 
 /// Does one piece of work.
-pub fn work(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, move w: Work) needs { Env } fails { blod.StoreError } {
+pub fn work(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, move w: Work) needs { Env } fails { opencvx.StoreError } {
     match move w {
         .Step { act: id, .. } => step(hub, mut k, mut c, id)?
         .Start(p) => start(hub, mut k, mut c, p)?
         .Answer { act, ask, call, depth } => {
             let logs: Vec<str> = []
             let bytes: Vec<u8> = []
-            let r: Option<Result<str, blod.UdfError>> = try { answer(hub, mut k, mut c, call, mut logs, mut bytes, act, ask, depth)? } catch { blod.StoreError { why, .. } => {
-                std.sys.Stdio.eprintln("blod: $why")
+            let r: Option<Result<str, opencvx.UdfError>> = try { answer(hub, mut k, mut c, call, mut logs, mut bytes, act, ask, depth)? } catch { opencvx.StoreError { why, .. } => {
+                std.sys.Stdio.eprintln("opencvx: $why")
                 poke(hub, act, .Some(Poke { kind: BROKEN, id: 0, text: SERVER_ERROR }))
                 return
             } }
@@ -593,7 +593,7 @@ pub fn work(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, move w: Work) ne
 
 const SERVER_ERROR: str = "Your request couldn't be completed. Try again later."
 
-priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs { Env } fails { blod.StoreError } {
+priv fn step(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, id: u64) needs { Env } fails { opencvx.StoreError } {
     loop {
         let .Some(turn) = pick_up(hub.acts, id) else { return }
         let Turn { act, pokes, late } = move turn
@@ -667,10 +667,10 @@ priv fn step(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, id: u64) needs 
 
 /// Tells whoever waits for an action how it ended.
 /// `in_node`: whoever calls an action in Node.js does not get its log.
-priv fn finish_act(hub: blod.Hub, call: blod.Call, move then: Then, ran: Ran, in_node: bool) needs { std.sys.Clock } {
+priv fn finish_act(hub: opencvx.Hub, call: opencvx.Call, move then: Then, ran: Ran, in_node: bool) needs { std.sys.Clock } {
     match move then {
         .Act { act, call: id } => {
-            let r: Result<str, blod.UdfError> = match ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(true)) }
+            let r: Result<str, opencvx.UdfError> = match ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(true)) }
             poke(hub, act, .Some(Poke { kind: REPLY, id, text: reply_text(r), logs: if in_node { [] } else { ran.logs.clone() } }))
         }
         .Site(conn) => { if ran.result is .Err(e) { site_failure(hub, conn, call.request_id, e) } }
@@ -680,7 +680,7 @@ priv fn finish_act(hub: blod.Hub, call: blod.Call, move then: Then, ran: Ran, in
 }
 
 /// Answers a call of an action. `None` if somebody else will.
-priv fn answer(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Call, mut logs: Vec<str>, mut bytes: Vec<u8>, act: u64, ask: Ask, depth: u64) -> Option<Result<str, blod.UdfError>> needs { Env } fails { blod.StoreError } {
+priv fn answer(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, call: opencvx.Call, mut logs: Vec<str>, mut bytes: Vec<u8>, act: u64, ask: Ask, depth: u64) -> Option<Result<str, opencvx.UdfError>> needs { Env } fails { opencvx.StoreError } {
     if is_about_files(ask.op) { return .Some(file_call(mut k, mut c, call, ask, mut bytes)?) }
     match action_call(mut k, mut c, call, ask, depth)? {
         .Now(r) => .Some(r)
@@ -690,7 +690,7 @@ priv fn answer(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Ca
                 return .None
             }
             let ran = if inner.kind is .Query && !inner.path.starts_with("_system/") { ask_for(hub, mut k, mut c, inner)? } else {
-                try { settle(mut k, mut c, inner, .None, .None)?.ran } catch { e => if e.why == blod.store.TOO_MANY_WRITES { return .Some(.Err(refusal(blod.store.write_less(c)))) } else { fail e } }
+                try { settle(mut k, mut c, inner, .None, .None)?.ran } catch { e => if e.why == opencvx.store.TOO_MANY_WRITES { return .Some(.Err(refusal(opencvx.store.write_less(c)))) } else { fail e } }
             }
             for l in ran.logs { logs.push(l.clone()) }
             .Some(match ran.result { .Ok(v) => .Ok(v.json()), .Err(e) => .Err(e.inner(!inner.path.starts_with("_system/"))) })
@@ -700,32 +700,32 @@ priv fn answer(hub: blod.Hub, mut k: Caches, mut c: blod.store.Db, call: blod.Ca
 
 /// What a call of an action comes to: a reply, or a function to run.
 enum Meant {
-    Now { r: Result<str, blod.UdfError> }
-    Run { call: blod.Call }
+    Now { r: Result<str, opencvx.UdfError> }
+    Run { call: opencvx.Call }
 }
 
-priv fn action_call(mut k: Caches, mut c: blod.store.Db, call: blod.Call, ask: Ask, depth: u64) -> Meant needs { Env } fails { blod.StoreError } {
+priv fn action_call(mut k: Caches, mut c: opencvx.store.Db, call: opencvx.Call, ask: Ask, depth: u64) -> Meant needs { Env } fails { opencvx.StoreError } {
     if schedule_in_action(mut k, mut c, call, ask.op, ask.args)? is .Some(r) { return .Now(r) }
-    let (last, m) = blod.store.meta_now(mut c, call.dep)?
-    let r: Result<Meant, blod.StoreError> = m.with({ meta => try meant(mut c, meta, last, call, ask, depth) })
+    let (last, m) = opencvx.store.meta_now(mut c, call.dep)?
+    let r: Result<Meant, opencvx.StoreError> = m.with({ meta => try meant(mut c, meta, last, call, ask, depth) })
     std.sync.Shared.release(move m)
     match move r { .Ok(x) => x, .Err(e) => fail e }
 }
 
-priv fn meant(mut c: blod.store.Db, meta: blod.store.Meta, last: u64, call: blod.Call, ask: Ask, depth: u64) -> Meant needs { Env } fails { blod.StoreError } {
+priv fn meant(mut c: opencvx.store.Db, meta: opencvx.store.Meta, last: u64, call: opencvx.Call, ask: Ask, depth: u64) -> Meant needs { Env } fails { opencvx.StoreError } {
     if file_step(call, ask) is .Some(inner) { return .Run(inner) }
-    let (kind, what): (blod.UdfKind, str) = match ask.op {
+    let (kind, what): (opencvx.UdfKind, str) = match ask.op {
         "1.0/actions/query" => (.Query, "runQuery")
         "1.0/actions/mutation" => (.Mutation, "runMutation")
         "1.0/actions/action" => (.Action, "runAction")
         "1.0/actions/vectorSearch" => return .Now(vector_search(mut c, meta, call, last, ask.args)?)
         "1.0/getUserIdentity" => return .Now(if call.caller is .Unknown(why) { .Err(refusal(why)) } else { .Ok(identity_json(call.caller)) })
-        "1.0/signJwt" | "1.0/getDeploymentJwks" | "1.0/createServiceToken" | "1.0/getServiceUrl" => return .Now(try { .Ok(blod.auth.syscall(mut c, meta, call, ask.op, ask.args)? ?? "") } catch {
-            blod.UdfError { message, data } => .Err(blod.UdfError { message, data })
+        "1.0/signJwt" | "1.0/getDeploymentJwks" | "1.0/createServiceToken" | "1.0/getServiceUrl" => return .Now(try { .Ok(opencvx.auth.syscall(mut c, meta, call, ask.op, ask.args)? ?? "") } catch {
+            opencvx.UdfError { message, data } => .Err(opencvx.UdfError { message, data })
             _ => ?
         })
         "1.0/auditLog" => return .Now(.Err(refusal("Audit logging is not yet supported in actions")))
-        "1.0/actions/analyticsQuery" => return .Now(blod.ops.analytics(mut c, meta, call, last, ask.args)?)
+        "1.0/actions/analyticsQuery" => return .Now(opencvx.ops.analytics(mut c, meta, call, last, ask.args)?)
         "1.0/getRequestMetadata" => return .Now(.Ok(request_json(call)))
         _ => return .Now(try { about_call(meta, call, ask.op, ask.args)?.ok_or(refusal("Unknown async operation ${ask.op}")) } catch { e => .Err(e) })
     }
@@ -733,15 +733,15 @@ priv fn meant(mut c: blod.store.Db, meta: blod.store.Meta, last: u64, call: blod
     try { .Run(action_target(meta, call, kind, ask.args, what)?) } catch { e => .Now(.Err(e)) }
 }
 
-priv fn action_target(meta: blod.store.Meta, call: blod.Call, kind: blod.UdfKind, args: str, what: str) -> blod.Call fails { blod.UdfError } {
+priv fn action_target(meta: opencvx.store.Meta, call: opencvx.Call, kind: opencvx.UdfKind, args: str, what: str) -> opencvx.Call fails { opencvx.UdfError } {
     let inner = inner_call(meta, call, kind, read_call(args, what)?, what)?
-    inner.caller = blod.auth.across(call.caller, call.component, inner.component)
+    inner.caller = opencvx.auth.across(call.caller, call.component, inner.component)
     inner
 }
 
 /// Notices what happens outside, and gives the actions concerned a thread. One thread of the node
 /// does nothing else.
-pub fn watch(hub: blod.Hub) needs { Jsx, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+pub fn watch(hub: opencvx.Hub) needs { Jsx, std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
     Jsx.node_init(hub.config.port.to_i32())
     let p = std.sys.Poll.open()?
     let fd = Jsx.ready_fd()
@@ -770,7 +770,7 @@ pub fn watch(hub: blod.Hub) needs { Jsx, std.sys.Poll, std.sys.Clock } fails { s
 
 /// Runs an action to its end on this thread, one of its calls at a time. For callers that cannot
 /// wait for `Then`.
-priv fn action(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, depth: u64) -> Ran needs { Env } fails { blod.StoreError } {
+priv fn action(mut k: Caches, mut c: opencvx.store.Db, asked: opencvx.Call, depth: u64) -> Ran needs { Env } fails { opencvx.StoreError } {
     let end = std.sys.Clock.now() + MAX_ACTION_S * 1_000_000_000
     let call = named(asked)?
     let opened = open_act(mut k, mut c, call, .Act { act: 0, call: 0 }, depth, 0, "")?
@@ -794,7 +794,7 @@ priv fn action(mut k: Caches, mut c: blod.store.Db, asked: blod.Call, depth: u64
         for ask in said.asks {
             let logs: Vec<str> = []
             let bytes: Vec<u8> = []
-            let r: Result<str, blod.UdfError> = if is_about_files(ask.op) { file_call(mut k, mut c, call, ask, mut bytes)? } else { match action_call(mut k, mut c, call, ask, depth)? {
+            let r: Result<str, opencvx.UdfError> = if is_about_files(ask.op) { file_call(mut k, mut c, call, ask, mut bytes)? } else { match action_call(mut k, mut c, call, ask, depth)? {
                 .Now(r) => r
                 .Run(inner) => {
                     let ran = if inner.kind is .Action { action(mut k, mut c, inner, depth + 1)? } else { settle(mut k, mut c, inner, .None, .None)?.ran }

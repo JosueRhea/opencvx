@@ -1,15 +1,15 @@
-namespace blod.sync
+namespace opencvx.sync
 
-priv fn call_to(path: str, caller: blod.Caller) -> blod.Call {
-    blod.Call { dep: 7, component: "", path: path.clone(), kind: .Query, args: .List([]), caller: caller.clone(), request_id: "", allow_internal: false, journal: .None }
+priv fn call_to(path: str, caller: opencvx.Caller) -> opencvx.Call {
+    opencvx.Call { dep: 7, component: "", path: path.clone(), kind: .Query, args: .List([]), caller: caller.clone(), request_id: "", allow_internal: false, journal: .None }
 }
 
 /// The pretended function `path` reads the keys from its number to four above.
 priv fn first_key(path: str) -> u64 { std.num.parse_u64(path) ?? 0 }
 
-priv fn span(path: str) -> Vec<blod.KeyRange> {
+priv fn span(path: str) -> Vec<opencvx.KeyRange> {
     let a = first_key(path)
-    [blod.KeyRange { ix: 20, lo: [a.to_u8()], hi: .Some([(a + 4).to_u8()]) }]
+    [opencvx.KeyRange { ix: 20, lo: [a.to_u8()], hi: .Some([(a + 4).to_u8()]) }]
 }
 
 /// Its result as of `at`: when one of its keys was last written.
@@ -69,7 +69,7 @@ test "whatever the order of commits and runs, every session sees one true snapsh
                 now += 1 + next(mut seed, 3)
                 let key = next(mut seed, 25)
                 log.push((now, key))
-                let todo = l.absorb(7, [blod.store.LogEntry { ts: now, keys: packed(20, [key.to_u8()]) }])
+                let todo = l.absorb(7, [opencvx.store.LogEntry { ts: now, keys: packed(20, [key.to_u8()]) }])
                 deliver_all(mut sessions, todo, mut waiting)
             }
             1 | 2 => if waiting.len() > 0 {
@@ -130,7 +130,7 @@ test "callers share a query until it asks who they are" {
     let _ = l.finish(job, result(l, "x", false))
     let b = l.watch(2, call_to("0", .User("b")), "user b", 0)
     assert a == b
-    let _ = l.absorb(7, [blod.store.LogEntry { ts: 11, keys: packed(20, [1]) }])
+    let _ = l.absorb(7, [opencvx.store.LogEntry { ts: 11, keys: packed(20, [1]) }])
     let .Run { job, .. } = l.look(call_to("0", .User("a")), "user a", 0, 0, .None) else { assert false; return }
     let _ = l.finish(job, result(l, "for a", true))
     let queries: Map<u64, Watched> = Map.new()
@@ -160,7 +160,7 @@ test "a journal is for those who have it, and for newcomers while the page stays
     f.answer.journal = .Some("j")
     let _ = l.finish(job, f)
     assert l.watch(2, call_to("0", .Anonymous), "", 0) == a
-    let _ = l.absorb(7, [blod.store.LogEntry { ts: 11, keys: packed(20, [1]) }])
+    let _ = l.absorb(7, [opencvx.store.LogEntry { ts: 11, keys: packed(20, [1]) }])
     let with = call_to("0", .Anonymous)
     with.journal = .Some("j")
     assert l.watch(3, with, "", 0) == a
@@ -209,7 +209,7 @@ test "a mutation is found in the log by its name" {
     let l = Live.new()
     let _ = l.skip_to(7, 10, 1, 0)
     let id = once_id("a:1")
-    let _ = l.absorb(7, [blod.store.LogEntry { ts: 20, keys: packed(blod.store.IX_ONCE, id.raw) }])
+    let _ = l.absorb(7, [opencvx.store.LogEntry { ts: 20, keys: packed(opencvx.store.IX_ONCE, id.raw) }])
     assert l.once_by(7, id, 10, 19) == .Some(false)
     assert l.once_by(7, id, 10, 20) == .Some(true)
 }
@@ -234,7 +234,7 @@ test "commits to other things are no news, and results given up are run again fo
     let _ = watched.modify(0, { mut w => w.told = "0" })
     // Key 20 is not one of the query's.
     log.push((11, 20))
-    assert l.absorb(7, [blod.store.LogEntry { ts: 11, keys: packed(20, [20]) }]).runs.len() == 0
+    assert l.absorb(7, [opencvx.store.LogEntry { ts: 11, keys: packed(20, [20]) }]).runs.len() == 0
     let second = l.plan(7, 1, "", mut watched, 0, false, 0)
     assert (match second { .Some(m) => m.to == 11 && m.is_empty(), .None => false })
     // Without its body, the result still says that this client has it.
@@ -265,7 +265,7 @@ test "the text of a result is kept for those who ask in the same format, until a
     l.keep_text(kept, 0, "as text")
     assert (l.look(call_to("0", .Anonymous), "", 0, 0, .None) is .Written(t) && t == "as text")
     assert l.look(call_to("0", .Anonymous), "", 1, 0, .None) is .Known { .. }
-    let _ = l.absorb(7, [blod.store.LogEntry { ts: 11, keys: packed(20, [1]) }])
+    let _ = l.absorb(7, [opencvx.store.LogEntry { ts: 11, keys: packed(20, [1]) }])
     let .Run { job, at, .. } = l.look(call_to("0", .Anonymous), "", 0, 0, .None) else { assert false; return }
     assert at == 11
     let _ = l.finish(job, result(l, "y", false))
@@ -296,7 +296,7 @@ test "only what had happened before the log was read counts as known" {
 test "a commit to the metadata is noticed" {
     let l = Live.new()
     let _ = l.skip_to(7, 10, 1, 0)
-    let _ = l.absorb(7, [blod.store.LogEntry { ts: 11, keys: packed(blod.store.IX_META, [0]) }, blod.store.LogEntry { ts: 12, keys: packed(20, [1]) }])
+    let _ = l.absorb(7, [opencvx.store.LogEntry { ts: 11, keys: packed(opencvx.store.IX_META, [0]) }, opencvx.store.LogEntry { ts: 12, keys: packed(20, [1]) }])
     assert (l.look(call_to("0", .Anonymous), "", 0, 0, .None) is .Run { at, meta_ts, .. } && at == 12 && meta_ts == 11)
 }
 

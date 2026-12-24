@@ -1,32 +1,32 @@
 /// A database for the tests of this package that need one.
-namespace blod.files
+namespace opencvx.files
 
-const SERVER: str = "postgres://blod@127.0.0.1:54329/"
+const SERVER: str = "postgres://opencvx@127.0.0.1:54329/"
 
 @derive(Copy)
 priv enum Case { Zips, Imports, Takeover, Loose }
 
 /// Runs a check with a fresh database and deployment, which it drops afterwards.
-priv fn in_rig(what: Case) needs { blod.exec.Env, std.sys.Fs, std.test.Asserts } fails { blod.StoreError } {
-    let name = "blod_files_test_${std.bytes.load_u32_le(blod.store.new_token()?, 0)}"
+priv fn in_rig(what: Case) needs { opencvx.exec.Env, std.sys.Fs, std.test.Asserts } fails { opencvx.StoreError } {
+    let name = "opencvx_files_test_${std.bytes.load_u32_le(opencvx.store.new_token()?, 0)}"
     let _ = tell("postgres", "CREATE DATABASE $name")?
-    let r: Result<(), blod.StoreError> = try { .Ok(check_in(name, what)?) } catch { e => .Err(e) }
+    let r: Result<(), opencvx.StoreError> = try { .Ok(check_in(name, what)?) } catch { e => .Err(e) }
     tell("postgres", "DROP DATABASE IF EXISTS $name WITH (FORCE)")?
     r?
 }
 
-priv fn tell(name: str, sql: str) needs { blod.store.Io } fails { blod.StoreError } {
-    let c = blod.store.connect("$SERVER$name")?
-    let r: Result<(), blod.StoreError> = try { let _ = blod.store.execute(mut c, sql, [])?; .Ok(()) } catch { e => .Err(e) }
+priv fn tell(name: str, sql: str) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let c = opencvx.store.connect("$SERVER$name")?
+    let r: Result<(), opencvx.StoreError> = try { let _ = opencvx.store.execute(mut c, sql, [])?; .Ok(()) } catch { e => .Err(e) }
     c.close()
     r?
 }
 
-priv fn check_in(name: str, what: Case) needs { blod.exec.Env, std.sys.Fs, std.test.Asserts } fails { blod.StoreError } {
-    let c = blod.store.connect("$SERVER$name")?
-    let r: Result<(), blod.StoreError> = try {
-        blod.store.prepare(mut c, std.sys.Fs.read_text("sql/schema.sql") ?? "")?
-        let d = blod.store.create_deployment(mut c, "d", [1], blod.store.first_meta())?
+priv fn check_in(name: str, what: Case) needs { opencvx.exec.Env, std.sys.Fs, std.test.Asserts } fails { opencvx.StoreError } {
+    let c = opencvx.store.connect("$SERVER$name")?
+    let r: Result<(), opencvx.StoreError> = try {
+        opencvx.store.prepare(mut c, std.sys.Fs.read_text("sql/schema.sql") ?? "")?
+        let d = opencvx.store.create_deployment(mut c, "d", [1], opencvx.store.first_meta())?
         .Ok(match what {
             .Zips => check_zips(mut c, d.id)?
             .Imports => check_imports(mut c, d.id)?

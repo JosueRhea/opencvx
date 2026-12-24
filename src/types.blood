@@ -1,6 +1,6 @@
 /// Types shared between modules. Owned by the lead: change one only through a contract request
 /// (AGENTS.md, "Contracts").
-namespace blod
+namespace opencvx
 
 /// Half-open range of encoded index keys: `lo` is included, `hi` is not, `.None` means no bound.
 @derive(Eq)

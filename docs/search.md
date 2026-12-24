@@ -1,7 +1,7 @@
 # Text and vector search
 
 What decides the results of the reference (its behaviour, found by reading and by the scenarios in
-`conformance/scenarios/search.mjs`), how blod gets the same ones, and where the limits are.
+`conformance/scenarios/search.mjs`), how opencvx gets the same ones, and where the limits are.
 
 ## Text search in the reference
 
@@ -38,7 +38,7 @@ Documents whose vector is missing, has other dimensions or holds anything but fl
 The checks come in this order: malformed request, names, table (a missing one has no results), index, more than 4096 numbers,
 limit, filter fields, number of filter values, dimensions.
 
-## How blod does it
+## How opencvx does it
 
 **Storage.** The table `search` has one row for each change of a document in each text or vector index:
 `(dep, ix, ts, id)` and a body. The body is all that the index needs: for a text its different words with their counts, for a
@@ -80,17 +80,17 @@ any node. Commits write to an index from the moment it exists; it answers once i
 ## What cannot be the same
 
 - **Statistics after compaction.** The reference counts exactly in memory. Once it has moved an index to
-  segments on disk it estimates the effect of deleted documents. Blod always counts exactly.
+  segments on disk it estimates the effect of deleted documents. Opencvx always counts exactly.
 - **Dead words in the 64 terms.** The reference's words of deleted documents keep taking places among the 64 until
   compaction. `lower case` in `searchCharacters` once searched for `zi̇z`, whose last word is `z`: among the same documents, the reference
-  found document 317 when that scenario ran almost alone and did not when others had run before. Blod counts only words in use. The
+  found document 317 when that scenario ran almost alone and did not when others had run before. Opencvx counts only words in use. The
   scenario now avoids it.
-- **Large vector indexes.** The reference searches segments approximately. Blod is exact, so it can find neighbours that
+- **Large vector indexes.** The reference searches segments approximately. Opencvx is exact, so it can find neighbours that
   the reference misses.
 - **The last bits of a score.** On other processors the reference adds in another number of lanes. For
   texts it adds the terms in the order of internal numbers; two orders can differ in the last bit, which matters only
   between results that are equal otherwise.
-- **Speed of writes.** The reference refuses more than about 4 MiB/s. Blod does not.
+- **Speed of writes.** The reference refuses more than about 4 MiB/s. Opencvx does not.
 - **Unicode.** Blood knows Unicode 18, the reference 17. `words.blood` lists what is new and treats it as the reference
   does. The list has to go when the reference moves on.
 

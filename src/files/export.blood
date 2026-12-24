@@ -2,7 +2,7 @@
 ///
 /// The documents of `_exports` say what became of each. A job (see `jobs.blood`) writes the file from
 /// a snapshot that is kept readable for as long. If its node dies, another one starts over.
-namespace blod.files
+namespace opencvx.files
 
 const DAY_NS: u64 = 86_400_000_000_000
 /// How long an export can be downloaded, unless somebody says otherwise.
@@ -20,10 +20,10 @@ const README: str = "# Welcome to your Convex snapshot export!\n\nThis ZIP file 
 
 /// Changes the document `id` of `_exports` or `_snapshot_imports`, or deletes it if `edit` returns
 /// `Gone`. False if there is no such document or `edit` leaves it alone.
-priv fn change(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, edit: blod.Val -> Edit) -> bool needs { blod.exec.Env } fails { blod.StoreError } { change_as(mut k, mut c, dep, id, "", [], edit)? }
+priv fn change(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: opencvx.DocId, edit: opencvx.Val -> Edit) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } { change_as(mut k, mut c, dep, id, "", [], edit)? }
 
 /// The same for an administrator: the audit log has it as `action`.
-priv fn change_as(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, action: str, more: [(str, blod.Val)], edit: blod.Val -> Edit) -> bool needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn change_as(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: opencvx.DocId, action: str, more: [(str, opencvx.Val)], edit: opencvx.Val -> Edit) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, dep, "")?
         let .Some(doc) = s.doc(mut c, id)? else { return false }
@@ -33,7 +33,7 @@ priv fn change_as(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: b
             .To(new) => s.put(mut c, id, .Some(new))?
         }
         if action != "" {
-            let all: Vec<(str, blod.Val)> = [("id", .Str(id.encode()))]
+            let all: Vec<(str, opencvx.Val)> = [("id", .Str(id.encode()))]
             for m in more { all.push(m.clone()) }
             s.tell(k.by, action, all)?
         }
@@ -42,33 +42,33 @@ priv fn change_as(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: b
     fail too_busy()
 }
 
-enum Edit { Keep, Gone, To { doc: blod.Val } }
+enum Edit { Keep, Gone, To { doc: opencvx.Val } }
 
 /// The whole document `id`.
-fn Step.doc(mut s: Step, mut c: blod.store.Db, id: blod.DocId) -> Option<blod.Val> needs { blod.exec.Env } fails { blod.StoreError } {
-    try { s.tx.read(s.meta, mut c, id)? } catch { blod.UdfError { message, .. } => fail trouble(message), _ => ? }
+fn Step.doc(mut s: Step, mut c: opencvx.store.Db, id: opencvx.DocId) -> Option<opencvx.Val> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    try { s.tx.read(s.meta, mut c, id)? } catch { opencvx.UdfError { message, .. } => fail trouble(message), _ => ? }
 }
 
-fn Step.put(mut s: Step, mut c: blod.store.Db, id: blod.DocId, move new: Option<blod.Val>) needs { blod.exec.Env } fails { blod.StoreError } {
-    let _ = try { s.tx.write(s.meta, mut c, id, new)? } catch { blod.UdfError { message, .. } => fail trouble(message), _ => ? }
+fn Step.put(mut s: Step, mut c: opencvx.store.Db, id: opencvx.DocId, move new: Option<opencvx.Val>) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let _ = try { s.tx.write(s.meta, mut c, id, new)? } catch { opencvx.UdfError { message, .. } => fail trouble(message), _ => ? }
 }
 
-fn Step.list(mut s: Step, mut c: blod.store.Db, table: str, index: str, value: Option<blod.Val>, most: u64) -> Vec<blod.Val> needs { blod.exec.Env } fails { blod.StoreError } {
-    try { s.tx.select(s.meta, mut c, table, index, value, true, most)? } catch { blod.UdfError { message, .. } => fail trouble(message), _ => ? }
+fn Step.list(mut s: Step, mut c: opencvx.store.Db, table: str, index: str, value: Option<opencvx.Val>, most: u64) -> Vec<opencvx.Val> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    try { s.tx.select(s.meta, mut c, table, index, value, true, most)? } catch { opencvx.UdfError { message, .. } => fail trouble(message), _ => ? }
 }
 
-fn Step.add(mut s: Step, table: str, move doc: blod.Val) -> blod.DocId needs { blod.exec.Env } fails { blod.StoreError } {
-    try { s.tx.insert_system(s.meta, table, doc)? } catch { blod.UdfError { message, .. } => fail trouble(message), _ => ? }
+fn Step.add(mut s: Step, table: str, move doc: opencvx.Val) -> opencvx.DocId needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    try { s.tx.insert_system(s.meta, table, doc)? } catch { opencvx.UdfError { message, .. } => fail trouble(message), _ => ? }
 }
 
 priv fn now_ns() -> u64 needs { std.sys.Clock } { std.time.wall_ns().to_u64() }
-priv fn time_of(doc: blod.Val, field: str) -> u64 { match doc.field(field) { .Some(.Int(n)) => std.num.max(n, 0).to_u64(), _ => 0 } }
-priv fn time_val(ns: u64) -> blod.Val { .Int(std.num.min(ns, 0x7fff_ffff_ffff_ffff).to_i64()) }
-priv fn state_of(doc: blod.Val) -> str { blod.store.text_of(doc, "state") }
+priv fn time_of(doc: opencvx.Val, field: str) -> u64 { match doc.field(field) { .Some(.Int(n)) => std.num.max(n, 0).to_u64(), _ => 0 } }
+priv fn time_val(ns: u64) -> opencvx.Val { .Int(std.num.min(ns, 0x7fff_ffff_ffff_ffff).to_i64()) }
+priv fn state_of(doc: opencvx.Val) -> str { opencvx.store.text_of(doc, "state") }
 
 /// An export in a new state, which decides what fields it has.
-priv fn in_state(doc: blod.Val, state: str, more: [(str, blod.Val)]) -> blod.Val {
-    let out = blod.Val.empty_obj()
+priv fn in_state(doc: opencvx.Val, state: str, more: [(str, opencvx.Val)]) -> opencvx.Val {
+    let out = opencvx.Val.empty_obj()
     for f in ["_id", "_creationTime", "component", "format", "requestor"] { out.set(f, .Some(field(doc, f))) }
     out.set("state", .Some(.Str(state.clone())))
     for m in more { out.set(m.0, .Some(m.1.clone())) }
@@ -84,18 +84,18 @@ struct Halt { failed: bool }
 /// An export that is being written.
 struct Exporter {
     dep: u64
-    id: blod.DocId
+    id: opencvx.DocId
     /// The snapshot.
     at: u64
-    meta: blod.store.Meta
-    sizes: Vec<blod.store.TableSize>
+    meta: opencvx.store.Meta
+    sizes: Vec<opencvx.store.TableSize>
     z: Zipper
     files_size: u64
     told: u64
     pinned: u64
 }
 
-priv fn work_on_export(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) -> Next needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn work_on_export(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job) -> Next needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let s = Step.begin(mut k, mut c, j.dep, "")?
     let .Some(doc) = s.doc(mut c, j.id)? else { return .Missing }
     let over = match state_of(doc) {
@@ -115,19 +115,19 @@ priv fn work_on_export(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job
 }
 
 /// Writes the ZIP file of the snapshot `at`, and says so in the document.
-priv fn export(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job, at: u64) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn export(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job, at: u64) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let dep = j.dep
     let _ = change(mut k, mut c, dep, j.id, { d => match state_of(d) {
         "requested" => .To(in_state(d, "in_progress", [("start_ts", time_val(at)), ("expiration_ts", field(d, "expiration_ts")), ("progress_message", .Null)]))
         _ => .Keep
     } })?
     let x = begin_export(mut c, dep, j.id, at)?
-    let halted: Result<Option<Halt>, blod.StoreError> = try { .Ok(write_export(mut x, mut k, mut c, mut j)?) } catch { e => .Err(e) }
+    let halted: Result<Option<Halt>, opencvx.StoreError> = try { .Ok(write_export(mut x, mut k, mut c, mut j)?) } catch { e => .Err(e) }
     x.z.release()
-    blod.store.unpin(mut c, dep, pin_name(j.id))?
+    opencvx.store.unpin(mut c, dep, pin_name(j.id))?
     match move halted {
         .Ok(.None) => ()
-        .Err(e) => { discard(mut c, dep, x.z.w.key)?; fail blod.StoreError { why: e.why.clone(), unknown: e.unknown } }
+        .Err(e) => { discard(mut c, dep, x.z.w.key)?; fail opencvx.StoreError { why: e.why.clone(), unknown: e.unknown } }
         .Ok(.Some(h)) => {
             discard(mut c, dep, x.z.w.key)?
             let now = now_ns()
@@ -138,21 +138,21 @@ priv fn export(mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job, at: u6
     }
 }
 
-priv fn pin_name(id: blod.DocId) -> str { "export ${id.encode()}" }
+priv fn pin_name(id: opencvx.DocId) -> str { "export ${id.encode()}" }
 
-priv fn begin_export(mut c: blod.store.Db, dep: u64, id: blod.DocId, at: u64) -> Exporter needs { blod.exec.Env } fails { blod.StoreError } {
-    if !blod.store.pin(mut c, dep, pin_name(id), at, PIN_SECONDS)? { fail trouble("the snapshot of an export is gone") }
-    let .Some((ts, raw)) = blod.store.get_version(mut c, dep, blod.store.META_TABLET, blod.store.meta_id().raw, at)? else { fail trouble("a deployment without metadata") }
-    Exporter { dep, id, at, meta: blod.store.Meta.read(dep, raw, ts), sizes: blod.store.table_sizes(mut c, dep)?, z: Zipper.new(Writer.open(mut c, dep)?), files_size: 0, told: 0, pinned: std.sys.Clock.now() }
+priv fn begin_export(mut c: opencvx.store.Db, dep: u64, id: opencvx.DocId, at: u64) -> Exporter needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    if !opencvx.store.pin(mut c, dep, pin_name(id), at, PIN_SECONDS)? { fail trouble("the snapshot of an export is gone") }
+    let .Some((ts, raw)) = opencvx.store.get_version(mut c, dep, opencvx.store.META_TABLET, opencvx.store.meta_id().raw, at)? else { fail trouble("a deployment without metadata") }
+    Exporter { dep, id, at, meta: opencvx.store.Meta.read(dep, raw, ts), sizes: opencvx.store.table_sizes(mut c, dep)?, z: Zipper.new(Writer.open(mut c, dep)?), files_size: 0, told: 0, pinned: std.sys.Clock.now() }
 }
 
 /// Everything that must happen again and again meanwhile. `text` says how far the export is; it is
 /// only told now and then unless `now`.
-fn Exporter.tell(mut x: Exporter, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job, text: str, now: bool) needs { blod.exec.Env } fails { blod.StoreError, Halt } {
+fn Exporter.tell(mut x: Exporter, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job, text: str, now: bool) needs { opencvx.exec.Env } fails { opencvx.StoreError, Halt } {
     j.renew(mut c)?
     let t = std.sys.Clock.now()
     if t - x.pinned > PIN_AGAIN_NS {
-        if !blod.store.pin(mut c, x.dep, pin_name(x.id), x.at, PIN_SECONDS)? { fail trouble("the snapshot of an export is gone") }
+        if !opencvx.store.pin(mut c, x.dep, pin_name(x.id), x.at, PIN_SECONDS)? { fail trouble("the snapshot of an export is gone") }
         x.pinned = t
     }
     if !now && t - x.told < TELL_NS { return }
@@ -166,7 +166,7 @@ fn Exporter.tell(mut x: Exporter, mut k: blod.exec.Caches, mut c: blod.store.Db,
     if !going { fail Halt { failed: false } }
 }
 
-priv fn write_export(mut x: Exporter, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job) -> Option<Halt> needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn write_export(mut x: Exporter, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job) -> Option<Halt> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     try {
         x.tell(mut k, mut c, mut j, "Beginning backup", true)?
         x.whole(mut c, "README.md", README)?
@@ -182,12 +182,12 @@ priv fn write_export(mut x: Exporter, mut k: blod.exec.Caches, mut c: blod.store
         for a in all { x.table(mut k, mut c, mut j, a.1, a.2)? }
         let doc = look_at(mut k, mut c, x.dep, x.id)? ?? fail Halt { failed: false }
         let format = field(doc, "format")
-        if blod.store.flag_of(format, "include_storage") {
+        if opencvx.store.flag_of(format, "include_storage") {
             for i in 0..x.meta.components.len() { x.files(mut k, mut c, mut j, i)? }
         }
         let content = x.z.finish(mut c)?
         // The snapshot was readable to the end, or something may be missing.
-        if blod.store.floor(mut c, x.dep)? > x.at { fail trouble("the snapshot of an export is gone") }
+        if opencvx.store.floor(mut c, x.dep)? > x.at { fail trouble("the snapshot of an export is gone") }
         let (at, now) = (x.at, now_ns())
         let done = change(mut k, mut c, x.dep, x.id, { d => {
             if state_of(d) != "in_progress" { return .Keep }
@@ -203,18 +203,18 @@ priv fn write_export(mut x: Exporter, mut k: blod.exec.Caches, mut c: blod.store
     }
 }
 
-priv fn look_at(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId) -> Option<blod.Val> needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn look_at(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: opencvx.DocId) -> Option<opencvx.Val> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let s = Step.begin(mut k, mut c, dep, "")?
     s.doc(mut c, id)?
 }
 
-fn Exporter.size_of(x: Exporter, tablet: u32) -> blod.store.TableSize {
+fn Exporter.size_of(x: Exporter, tablet: u32) -> opencvx.store.TableSize {
     for s in x.sizes { if s.tablet == tablet { return s } }
-    blod.store.TableSize { tablet, docs: 0, bytes: 0 }
+    opencvx.store.TableSize { tablet, docs: 0, bytes: 0 }
 }
 
 /// Writes a small file.
-fn Exporter.whole(mut x: Exporter, mut c: blod.store.Db, name: str, text: str) needs { blod.exec.Env } fails { blod.StoreError } {
+fn Exporter.whole(mut x: Exporter, mut c: opencvx.store.Db, name: str, text: str) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     x.z.begin(mut c, name)?
     x.z.write(mut c, std.bytes.of_str(text))?
     x.z.end(mut c)?
@@ -230,7 +230,7 @@ priv fn folder_of(component: str) -> str {
 priv fn in_component(component: str) -> str { if component == "" { "" } else { " in '$component'" } }
 
 /// Names and numbers of the tables of a component.
-fn Exporter.table_list(mut x: Exporter, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job, i: u64) needs { blod.exec.Env } fails { blod.StoreError, Halt } {
+fn Exporter.table_list(mut x: Exporter, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job, i: u64) needs { opencvx.exec.Env } fails { opencvx.StoreError, Halt } {
     let path = x.meta.components[i].path.clone()
     x.tell(mut k, mut c, mut j, "Backing up _tables${in_component(path)}", true)?
     let all: Vec<(u32, str)> = []
@@ -251,13 +251,13 @@ struct Pages {
 /// About as many bytes are read at once.
 const PAGE_BYTES: u64 = 4_194_304
 
-fn Pages.new(tablet: u32) -> Pages { Pages { lo: blod.store.id_prefix(tablet).into_vec(), hi: blod.store.id_prefix(tablet + 1).into_vec(), limit: 64 } }
+fn Pages.new(tablet: u32) -> Pages { Pages { lo: opencvx.store.id_prefix(tablet).into_vec(), hi: opencvx.store.id_prefix(tablet + 1).into_vec(), limit: 64 } }
 
 /// The next documents, or none at the end.
-fn Pages.next(mut p: Pages, mut c: blod.store.Db, dep: u64, at: u64) -> Vec<blod.Val> needs { blod.exec.Env } fails { blod.StoreError } {
-    let out: Vec<blod.Val> = []
+fn Pages.next(mut p: Pages, mut c: opencvx.store.Db, dep: u64, at: u64) -> Vec<opencvx.Val> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let out: Vec<opencvx.Val> = []
     let bytes = 0u64
-    for row in blod.store.scan(mut c, dep, blod.KeyRange { ix: blod.store.IX_BY_ID, lo: p.lo.clone(), hi: .Some(p.hi.clone()) }, at, false, p.limit)? {
+    for row in opencvx.store.scan(mut c, dep, opencvx.KeyRange { ix: opencvx.store.IX_BY_ID, lo: p.lo.clone(), hi: .Some(p.hi.clone()) }, at, false, p.limit)? {
         bytes += row.doc.size()
         p.lo = row.key.clone()
         out.push(row.doc.clone())
@@ -280,7 +280,7 @@ priv fn with_commas(n: u64) -> str {
     out
 }
 
-fn Exporter.table(mut x: Exporter, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job, i: u64, t: u64) needs { blod.exec.Env } fails { blod.StoreError, Halt } {
+fn Exporter.table(mut x: Exporter, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job, i: u64, t: u64) needs { opencvx.exec.Env } fails { opencvx.StoreError, Halt } {
     let path = x.meta.components[i].path.clone()
     let (name, tablet) = (x.meta.components[i].tables[t].name.clone(), x.meta.components[i].tables[t].tablet)
     let title = "Backing up $name${in_component(path)}"
@@ -307,7 +307,7 @@ fn Exporter.table(mut x: Exporter, mut k: blod.exec.Caches, mut c: blod.store.Db
 }
 
 /// JSON as exports have it: every number is recognisable as an integer or a double.
-priv fn push_exported(mut out: std.bytes.Bytes, v: blod.Val) {
+priv fn push_exported(mut out: std.bytes.Bytes, v: opencvx.Val) {
     match v {
         .List(items) => {
             out.push_byte('[')
@@ -328,13 +328,13 @@ priv fn push_exported(mut out: std.bytes.Bytes, v: blod.Val) {
             out.push_byte('}')
         }
         .Int(n) => out.push_i64(n)
-        .Num(n) => out.push_str(if n - n == 0.0 { blod.http.number_text(n) } else { v.json() })
+        .Num(n) => out.push_str(if n - n == 0.0 { opencvx.http.number_text(n) } else { v.json() })
         other => out.push_str(other.json())
     }
 }
 
 /// The files of a component: first a list of all, then each.
-fn Exporter.files(mut x: Exporter, mut k: blod.exec.Caches, mut c: blod.store.Db, mut j: Job, i: u64) needs { blod.exec.Env } fails { blod.StoreError, Halt } {
+fn Exporter.files(mut x: Exporter, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job, i: u64) needs { opencvx.exec.Env } fails { opencvx.StoreError, Halt } {
     let path = x.meta.components[i].path.clone()
     let folder = "${folder_of(path)}_storage"
     let title = "Backing up _storage${in_component(path)}"
@@ -352,8 +352,8 @@ fn Exporter.files(mut x: Exporter, mut k: blod.exec.Caches, mut c: blod.store.Db
             for d in page {
                 out.push_str("{\"_id\":${field(d, "_id").json()},\"_creationTime\":")
                 push_exported(mut out, field(d, "_creationTime"))
-                out.push_str(",\"sha256\":${field(d, "sha256").json()},\"size\":${blod.store.num_of(d, "size")},\"contentType\":${field(d, "contentType").json()},\"internalId\":${field(d, "$$uuid").json()}}\n")
-                x.files_size += blod.store.num_of(d, "size")
+                out.push_str(",\"sha256\":${field(d, "sha256").json()},\"size\":${opencvx.store.num_of(d, "size")},\"contentType\":${field(d, "contentType").json()},\"internalId\":${field(d, "$$uuid").json()}}\n")
+                x.files_size += opencvx.store.num_of(d, "size")
             }
             if x.files_size > MAX_FILES_SIZE { fail Halt { failed: true } }
             x.z.write(mut c, out)?
@@ -370,8 +370,8 @@ fn Exporter.files(mut x: Exporter, mut k: blod.exec.Caches, mut c: blod.store.Db
         if page.len() == 0 { break }
         for d in page {
             let said = "$title: ${progress(done, all)} files (downloading)"
-            x.z.begin(mut c, "$folder/${blod.store.text_of(d, "_id")}${ending_of(blod.store.text_of(d, "contentType"))}")?
-            let (key, size) = (blod.store.text_of(d, "$$file"), blod.store.num_of(d, "size"))
+            x.z.begin(mut c, "$folder/${opencvx.store.text_of(d, "_id")}${ending_of(opencvx.store.text_of(d, "contentType"))}")?
+            let (key, size) = (opencvx.store.text_of(d, "$$file"), opencvx.store.num_of(d, "size"))
             let at = 0u64
             while at < size {
                 let bytes = read_exact_some(mut c, x.dep, key, at, std.num.min(PIECE, size - at))?
@@ -442,7 +442,7 @@ priv fn ending_of(content_type: str) -> str {
 // ---- Requests ---------------------------------------------------------------------------------
 
 /// Asks for an export. `None` if one is on its way already.
-priv fn request_export(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, with_files: bool) -> Option<blod.DocId> needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn request_export(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, with_files: bool) -> Option<opencvx.DocId> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, dep, "")?
         for state in ["requested", "in_progress"] { if s.list(mut c, "_exports", "by_state#system", .Some(.Str(state.clone())), 1)?.len() > 0 { return .None } }
@@ -463,7 +463,7 @@ priv fn request_export(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
 const DOWNLOAD: str = "download the export "
 const DOWNLOAD_MS: u64 = 300_000
 
-priv fn export_error(status: u16, code: str, message: str) -> blod.ApiError { blod.ApiError { status, code: code.clone(), message: message.clone() } }
+priv fn export_error(status: u16, code: str, message: str) -> opencvx.ApiError { opencvx.ApiError { status, code: code.clone(), message: message.clone() } }
 
 /// One segment of a path, decoded.
 priv fn named(path: str, i: u64) -> str {
@@ -477,79 +477,79 @@ priv fn named(path: str, i: u64) -> str {
 }
 
 /// `/api/export/...`. `None` if the answer comes in pieces.
-pub fn exports(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> Option<blod.http.Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+pub fn exports(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> Option<opencvx.http.Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let path = r.path()
     if path == "/api/export/request/zip" {
-        let with_files = match blod.http.parameters(r.query(), ["includeStorage"])?.get_cloned(0) ?? .None {
+        let with_files = match opencvx.http.parameters(r.query(), ["includeStorage"])?.get_cloned(0) ?? .None {
             .None | .Some("false") => false
             .Some("true") => true
-            .Some(_) => fail blod.http.bad("BadQueryArgs", "Failed to deserialize query string: includeStorage: provided string was not `true` or `false`")
+            .Some(_) => fail opencvx.http.bad("BadQueryArgs", "Failed to deserialize query string: includeStorage: provided string was not `true` or `false`")
         }
-        let d = blod.http.administered(hub, mut c, mut f, r)?
-        if request_export(mut k, mut c, d.id, with_files)? is .None { fail blod.http.bad("ExportInProgress", "There is already an export requested or in progress.") }
-        return .Some(blod.http.empty(200))
+        let d = opencvx.http.administered(hub, mut c, mut f, r)?
+        if request_export(mut k, mut c, d.id, with_files)? is .None { fail opencvx.http.bad("ExportInProgress", "There is already an export requested or in progress.") }
+        return .Some(opencvx.http.empty(200))
     }
     let id = named(path, 4)
     if path.starts_with("/api/export/zip/") {
         if path.ends_with("/token") {
-            let d = blod.http.administered(hub, mut c, mut f, r)?
-            return .Some(blod.http.json(fields_of([("token", .Str(token(d.secret, "$DOWNLOAD$id", "")?))])))
+            let d = opencvx.http.administered(hub, mut c, mut f, r)?
+            return .Some(opencvx.http.json(fields_of([("token", .Str(token(d.secret, "$DOWNLOAD$id", "")?))])))
         }
         return download_export(hub, mut k, mut c, mut f, r, id)?
     }
     if path.starts_with("/api/export/set_expiration/") {
-        let got = blod.http.read_body(r, "SetExportExpirationRequest", [blod.http.need("expirationTsNs", .Whole)])?
-        let to = blod.http.whole_at(got, 0) ?? 0
-        let d = blod.http.administered(hub, mut c, mut f, r)?
-        let which = blod.DocId.decode(id) ?? fail blod.http.internal()
+        let got = opencvx.http.read_body(r, "SetExportExpirationRequest", [opencvx.http.need("expirationTsNs", .Whole)])?
+        let to = opencvx.http.whole_at(got, 0) ?? 0
+        let d = opencvx.http.administered(hub, mut c, mut f, r)?
+        let which = opencvx.DocId.decode(id) ?? fail opencvx.http.internal()
         change_export(mut k, mut c, d.id, which, "set_export_expiration", [("expiration_ts_ms", time_val(to / 1_000_000))], { doc => if state_of(doc) == "completed" { expiring(doc, to) } else { .Keep } })?
-        return .Some(blod.http.empty(200))
+        return .Some(opencvx.http.empty(200))
     }
-    let d = blod.http.administered(hub, mut c, mut f, r)?
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
     let now = now_ns()
     if path.starts_with("/api/export/cancel/") {
-        let which = blod.DocId.decode(id) ?? fail blod.http.internal()
+        let which = opencvx.DocId.decode(id) ?? fail opencvx.http.internal()
         change_export(mut k, mut c, d.id, which, "cancel_export", [], { doc => match state_of(doc) {
             "requested" => .To(in_state(doc, "canceled", [("start_ts", .Null), ("canceled_ts", time_val(now))]))
             "in_progress" => .To(in_state(doc, "canceled", [("start_ts", field(doc, "start_ts")), ("canceled_ts", time_val(now))]))
             _ => .Keep
         } })?
-        return .Some(blod.http.empty(200))
+        return .Some(opencvx.http.empty(200))
     }
-    let which = blod.DocId.decode(id) ?? fail blod.http.bad("InvalidExportId", "Invalid export id")
+    let which = opencvx.DocId.decode(id) ?? fail opencvx.http.bad("InvalidExportId", "Invalid export id")
     let doc = export_doc(mut k, mut c, d.id, which)? ?? fail export_error(404, "SnapshotNotFound", "Requested snapshot not found")
-    if state_of(doc) != "completed" { fail blod.http.bad("ExportNotCompleted", "Can only delete completed exports") }
+    if state_of(doc) != "completed" { fail opencvx.http.bad("ExportNotCompleted", "Can only delete completed exports") }
     change_export(mut k, mut c, d.id, which, "delete_export", [], { doc => if state_of(doc) == "completed" { expiring(doc, std.num.min(now, time_of(doc, "expiration_ts"))) } else { .Keep } })?
-    .Some(blod.http.empty(200))
+    .Some(opencvx.http.empty(200))
 }
 
-priv fn expiring(doc: blod.Val, at: u64) -> Edit {
+priv fn expiring(doc: opencvx.Val, at: u64) -> Edit {
     let new = doc.clone()
     new.set("expiration_ts", .Some(time_val(at)))
     .To(new)
 }
 
 /// The export `id`, if it is one.
-priv fn export_doc(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId) -> Option<blod.Val> needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn export_doc(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: opencvx.DocId) -> Option<opencvx.Val> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let s = Step.begin(mut k, mut c, dep, "")?
     if !s.is_in("_exports", id) { return .None }
     s.doc(mut c, id)?
 }
 
 /// Whether `id` belongs to this table of the app.
-fn Step.is_in(s: Step, table: str, id: blod.DocId) -> bool {
+fn Step.is_in(s: Step, table: str, id: opencvx.DocId) -> bool {
     let .Some(app) = s.meta.component("") else { return false }
     match app.table(table) { .Some(t) => t.number == id.table, .None => false }
 }
 
 /// Changes an export for an administrator. It is the server's fault if that cannot be done.
-priv fn change_export(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, action: str, more: [(str, blod.Val)], edit: blod.Val -> Edit) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    if export_doc(mut k, mut c, dep, id)? is .None { fail blod.http.internal() }
-    if !change_as(mut k, mut c, dep, id, action, more, edit)? { fail blod.http.internal() }
+priv fn change_export(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: opencvx.DocId, action: str, more: [(str, opencvx.Val)], edit: opencvx.Val -> Edit) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    if export_doc(mut k, mut c, dep, id)? is .None { fail opencvx.http.internal() }
+    if !change_as(mut k, mut c, dep, id, action, more, edit)? { fail opencvx.http.internal() }
 }
 
-priv fn download_export(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, id: str) -> Option<blod.http.Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let given = blod.http.parameters(r.query(), ["token"])?.get_cloned(0) ?? .None
+priv fn download_export(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request, id: str) -> Option<opencvx.http.Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let given = opencvx.http.parameters(r.query(), ["token"])?.get_cloned(0) ?? .None
     let d = match given {
         .Some(t) => {
             let d = f.find(hub, mut c, r, .None)?
@@ -557,29 +557,29 @@ priv fn download_export(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.stor
             if now_ms() > made + DOWNLOAD_MS { fail export_error(403, "InvalidExportDownloadToken", "This download link has expired. Please retry the download.") }
             d
         }
-        .None => blod.http.administered(hub, mut c, mut f, r)?
+        .None => opencvx.http.administered(hub, mut c, mut f, r)?
     }
-    let found: Option<blod.Val> = match blod.DocId.decode(id) {
+    let found: Option<opencvx.Val> = match opencvx.DocId.decode(id) {
         .Some(which) => export_doc(mut k, mut c, d.id, which)?
         .None => {
             let ts: Option<u64> = try std.num.parse_u64(id)
-            let at = ts ?? fail blod.http.bad("BadSnapshotId", "Snapshot Id did not parse to an ID.")
-            if at > 0x7fff_ffff_ffff_ffff { fail blod.http.bad("BadSnapshotId", "Snapshot Id did not parse to an ID.") }
+            let at = ts ?? fail opencvx.http.bad("BadSnapshotId", "Snapshot Id did not parse to an ID.")
+            if at > 0x7fff_ffff_ffff_ffff { fail opencvx.http.bad("BadSnapshotId", "Snapshot Id did not parse to an ID.") }
             let s = Step.begin(mut k, mut c, d.id, "")?
             let all = s.list(mut c, "_exports", "by_start#system", .Some(time_val(at)), 1)?
             all.get_cloned(0)
         }
     }
     let doc = found ?? fail export_error(404, "ExportNotFound", "The requested export $id was not found")
-    if state_of(doc) != "completed" { fail blod.http.bad("ExportNotComplete", "The requested export $id has not completed") }
-    if time_of(doc, "expiration_ts") <= now_ns() { fail blod.http.bad("ExportExpired", "This export has expired and can no longer be downloaded.") }
+    if state_of(doc) != "completed" { fail opencvx.http.bad("ExportNotComplete", "The requested export $id has not completed") }
+    if time_of(doc, "expiration_ts") <= now_ns() { fail opencvx.http.bad("ExportExpired", "This export has expired and can no longer be downloaded.") }
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, d.id, "")?
-        s.tell(k.by, "download_export", [("component", .Null), ("component_id", .Null), ("format", .Str(if blod.store.flag_of(field(doc, "format"), "include_storage") { "zip_with_storage" } else { "zip" })), ("id", field(doc, "_id")), ("requestor", .Str("snapshot_export"))])?
+        s.tell(k.by, "download_export", [("component", .Null), ("component_id", .Null), ("format", .Str(if opencvx.store.flag_of(field(doc, "format"), "include_storage") { "zip_with_storage" } else { "zip" })), ("id", field(doc, "_id")), ("requestor", .Str("snapshot_export"))])?
         if s.commit(mut c, tries)? { break }
     }
-    let head = blod.net.Head.new(200)
+    let head = opencvx.net.Head.new(200)
     head.add("content-disposition", "attachment; filename=snapshot_${d.name}_${time_of(doc, "start_ts")}.zip")
     head.add("cache-control", "private, max-age=2592000")
-    give(hub, mut c, r, head, d.id, blod.store.text_of(doc, "$$file"), 0, time_of(doc, "size"))?
+    give(hub, mut c, r, head, d.id, opencvx.store.text_of(doc, "$$file"), 0, time_of(doc, "size"))?
 }

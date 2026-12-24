@@ -1,6 +1,6 @@
 /// When crons run. Expressions mean exactly what they mean to the reference, where it differs from
 /// other crons as well: see the tests.
-namespace blod.sched
+namespace opencvx.sched
 
 const MINUTE: i64 = 60_000_000_000
 const HOUR: i64 = 3_600_000_000_000
@@ -256,28 +256,28 @@ priv fn Cron.minute_from(c: Cron, from: u64) -> Option<u64> {
 }
 
 /// How a cron repeats: `{"type":"daily","hourUTC":3,"minuteUTC":null}`.
-priv fn cron_of(schedule: blod.Val) -> Option<Cron> {
+priv fn cron_of(schedule: opencvx.Val) -> Option<Cron> {
     let minute = whole_of(schedule, "minuteUTC") ?? 0
     let hour = whole_of(schedule, "hourUTC") ?? 0
-    Cron.parse(match blod.store.text_of(schedule, "type") {
+    Cron.parse(match opencvx.store.text_of(schedule, "type") {
         "hourly" => "$minute * * * *"
         "daily" => "$minute $hour * * *"
         "weekly" => "$minute $hour * * ${whole_of(schedule, "dayOfWeek") ?? 0}"
         "monthly" => "$minute $hour ${whole_of(schedule, "day") ?? 0} * *"
-        _ => blod.store.text_of(schedule, "cronExpr")
+        _ => opencvx.store.text_of(schedule, "cronExpr")
     })
 }
 
 /// When a cron runs next, or `None` if never. `before` is when it was due the last time. So that
 /// not all of them run at once, each has a delay, drawn once with `lot` and then kept: it can be
 /// read off the last time.
-pub fn next_run(schedule: blod.Val, before: Option<i64>, now: i64, lot: u64) -> Option<i64> {
-    if blod.store.text_of(schedule, "type") == "interval" {
+pub fn next_run(schedule: opencvx.Val, before: Option<i64>, now: i64, lot: u64) -> Option<i64> {
+    if opencvx.store.text_of(schedule, "type") == "interval" {
         let .Some(t) = before else { return .Some(now) }
         return .Some(t.saturating_add((whole_of(schedule, "seconds") ?? 1).saturating_mul(SECOND)))
     }
     let cron = cron_of(schedule)?
-    let free = blod.store.text_of(schedule, "type") != "cron" && whole_of(schedule, "minuteUTC") is .None
+    let free = opencvx.store.text_of(schedule, "type") != "cron" && whole_of(schedule, "minuteUTC") is .None
     let period = if free { 3600i64 } else { 60 }
     let old = match before { .Some(t) => t / SECOND % period, .None => 0 }
     let delay = if old == 0 { (lot % period.to_u64()).to_i64() } else { old }

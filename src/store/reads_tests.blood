@@ -1,7 +1,7 @@
-namespace blod.store
+namespace opencvx.store
 
 /// The largest number of rows that one step of a prepared statement took from table `on`.
-priv fn most_rows(mut c: Db, name: str, args: str, on: str) -> u64 needs { Io } fails { blod.StoreError } {
+priv fn most_rows(mut c: Db, name: str, args: str, on: str) -> u64 needs { Io } fails { opencvx.StoreError } {
     let r = execute(mut c, "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) EXECUTE $name($args)", [])?
     let most = 0u64
     for i in 0..r.rows.len() {
@@ -21,7 +21,7 @@ test "a page costs a page, also when Postgres knows nothing about the table yet"
     provide { std.sys.Host } {
         let url = rig()?
         let c = connect(url)?
-        let costs: Result<Vec<u64>, blod.StoreError> = try {
+        let costs: Result<Vec<u64>, opencvx.StoreError> = try {
             let out: Vec<u64> = []
             // Planned while the tables are empty, as in a new deployment.
             let args = "2, 16, '\\x00000010', '\\x00001000', 3, 100"
@@ -57,7 +57,7 @@ test "a node that stops in the middle of a commit loses its lock" {
     provide { std.sys.Host } { in_rig(.Stuck)? }
 }
 
-priv fn check_reads(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_reads(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     let _ = push_meta(mut c, dep, meta_text(PLAIN))?
     write_docs(mut c, dep, 0, 50, 0)?
     let old = latest(mut c, dep)?.0
@@ -68,15 +68,15 @@ priv fn check_reads(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { 
     assert ns == [9, 999, 3, 9]
 }
 
-priv fn check_stuck(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_stuck(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     let stuck = connect(url)?
     let held = try {
         let _ = execute(mut stuck, "BEGIN", [])?
         let _ = execute(mut stuck, LOCK, [int(dep)])?
         true
-    } catch { blod.StoreError { .. } => false }
+    } catch { opencvx.StoreError { .. } => false }
     let start = std.sys.Clock.now()
-    let wrote = try { write_docs(mut c, dep, 0, 1, 0)?; true } catch { blod.StoreError { .. } => false }
+    let wrote = try { write_docs(mut c, dep, 0, 1, 0)?; true } catch { opencvx.StoreError { .. } => false }
     let took = std.sys.Clock.now() - start
     stuck.close()
     assert held && wrote
@@ -87,7 +87,7 @@ test "a tick finds the deployments that need work" {
     provide { std.sys.Host } { in_rig(.Tick)? }
 }
 
-priv fn check_tick(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_tick(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     let _ = push_meta(mut c, dep, meta_text(PLAIN))?
     write_docs(mut c, dep, 0, 200, 0)?
     let _ = push_meta(mut c, dep, meta_text(WITH_N))?

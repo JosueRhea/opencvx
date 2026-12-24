@@ -1,6 +1,6 @@
 // node cluster-tests/run.mjs [names]
 // Runs the tests of many nodes, each on clusters of its own. Without names all of them, one after
-// another; name some to run them at the same time as others. Builds nothing: bin/blod must be there.
+// another; name some to run them at the same time as others. Builds nothing: bin/opencvx must be there.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -12,10 +12,10 @@ const all = fs.readdirSync(path.join(here, "tests")).filter((f) => f.endsWith(".
 const asked = process.argv.slice(2).filter((a) => !a.startsWith("-"));
 const flags = process.argv.slice(2).filter((a) => a.startsWith("-"));
 for (const n of asked) if (!all.includes(n)) { console.error(`no test ${n}; there are: ${all.join(", ")}`); process.exit(2); }
-if (!process.env.BLOD_PG) {
+if (!process.env.OPENCVX_PG) {
   const pg = ours();
   pg.start();
-  process.env.BLOD_PG = pg.url;
+  process.env.OPENCVX_PG = pg.url;
 }
 const bad = [];
 for (const name of asked.length ? asked : all) {

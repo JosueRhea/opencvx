@@ -1,13 +1,13 @@
 /// What tables look like, as JSON Schema or as lists of columns. It is found out by looking at every
 /// document.
-namespace blod.streaming
+namespace opencvx.streaming
 
 /// What was asked for with `/api/json_schemas`.
 struct SchemaAsk { delta: bool, by_component: bool, sizes: bool, format: Option<str> }
 
-priv fn schema_ask(q: blod.net.Request) -> SchemaAsk fails { blod.ApiError } {
+priv fn schema_ask(q: opencvx.net.Request) -> SchemaAsk fails { opencvx.ApiError } {
     let names = ["deltaSchema", "byComponent", "includeExportSizes", "format"]
-    let got = blod.http.parameters(q.query(), names)?
+    let got = opencvx.http.parameters(q.query(), names)?
     let flags: Vec<bool> = []
     for i in 0..3u64 {
         flags.push(match got.get_cloned(i) ?? .None {
@@ -20,13 +20,13 @@ priv fn schema_ask(q: blod.net.Request) -> SchemaAsk fails { blod.ApiError } {
 }
 
 /// Everything in the documents of a table as of `at`.
-priv fn shape_of(mut c: blod.store.Db, dep: u64, t: blod.store.Table, at: u64) -> blod.deploy.Shape needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let shape = blod.deploy.Shape {}
-    let after: Option<blod.DocId> = .None
+priv fn shape_of(mut c: opencvx.store.Db, dep: u64, t: opencvx.store.Table, at: u64) -> opencvx.deploy.Shape needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let shape = opencvx.deploy.Shape {}
+    let after: Option<opencvx.DocId> = .None
     loop {
-        let (rows, more) = try { blod.store.table_page(mut c, dep, t.tablet, t.number, after, at, SNAPSHOT, DELTA_BYTES)? } catch {
+        let (rows, more) = try { opencvx.store.table_page(mut c, dep, t.tablet, t.number, after, at, SNAPSHOT, DELTA_BYTES)? } catch {
             // It took so long that what it looks at is gone.
-            blod.store.Gone {} => fail blod.http.internal()
+            opencvx.store.Gone {} => fail opencvx.http.internal()
             _ => ?
         }
         for r in rows { if r.doc is .Some(d) { shape.add(d) } }
@@ -36,12 +36,12 @@ priv fn shape_of(mut c: blod.store.Db, dep: u64, t: blod.store.Table, at: u64) -
 }
 
 /// `/api/get_table_column_names`.
-priv fn table_columns(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
-    let (at, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
-    let _ = blod.store.pin(mut c, dep, SHAPES, at, SHAPES_S)?
-    let all = blod.Val.empty_obj()
+priv fn table_columns(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let (at, meta) = opencvx.deploy.snapshot(mut k, mut c, dep)?
+    let _ = opencvx.store.pin(mut c, dep, SHAPES, at, SHAPES_S)?
+    let all = opencvx.Val.empty_obj()
     for part in meta.components {
-        let tables: Vec<blod.Val> = []
+        let tables: Vec<opencvx.Val> = []
         for t in part.tables {
             if t.name.starts_with("_") { continue }
             let shape = shape_of(mut c, dep, t, at)?
@@ -53,7 +53,7 @@ priv fn table_columns(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64) -
         }
         if tables.len() > 0 { all.set(part.path, .Some(.List(tables))) }
     }
-    blod.http.json(object([("byComponent", all)]))
+    opencvx.http.json(object([("byComponent", all)]))
 }
 
 /// Documents stay readable while all of them are being looked at, if that does not take longer.
@@ -61,22 +61,22 @@ const SHAPES: str = "shapes"
 const SHAPES_S: u64 = 600
 
 /// `/api/json_schemas`.
-priv fn json_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, ask: SchemaAsk) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn json_schemas(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, ask: SchemaAsk) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let format = format_named(ask.format)?
-    let (at, meta) = blod.deploy.snapshot(mut k, mut c, dep)?
-    let _ = blod.store.pin(mut c, dep, SHAPES, at, SHAPES_S)?
-    let sizes = if ask.sizes { blod.store.table_sizes(mut c, dep)? } else { [] }
-    let out = blod.Val.empty_obj()
-    if ask.by_component { out.set("", .Some(blod.Val.empty_obj())) }
+    let (at, meta) = opencvx.deploy.snapshot(mut k, mut c, dep)?
+    let _ = opencvx.store.pin(mut c, dep, SHAPES, at, SHAPES_S)?
+    let sizes = if ask.sizes { opencvx.store.table_sizes(mut c, dep)? } else { [] }
+    let out = opencvx.Val.empty_obj()
+    if ask.by_component { out.set("", .Some(opencvx.Val.empty_obj())) }
     for part in meta.components {
-        let tables = blod.Val.empty_obj()
+        let tables = opencvx.Val.empty_obj()
         for t in part.tables {
             if t.name.starts_with("_") { continue }
             let shape = shape_of(mut c, dep, t, at)?
             let schema = if shape.record { from_schema(meta, part.path, t.name, format)? } else if shape.objects == 0 { object_of(own_fields(t.name)) } else { from_shape(shape.show(part), format) }
             schema.set("$$schema", .Some(.Str("http://json-schema.org/draft-07/schema#")))
             if ask.delta {
-                let properties = match schema.field("properties") { .Some(p) => p.to_owned(), .None => blod.Val.empty_obj() }
+                let properties = match schema.field("properties") { .Some(p) => p.to_owned(), .None => opencvx.Val.empty_obj() }
                 for x in [("_table", "string"), ("_component", "string"), ("_ts", "integer"), ("_deleted", "boolean")] { properties.set(x.0, .Some(simple(x.1))) }
                 schema.set("properties", .Some(properties))
             }
@@ -89,34 +89,34 @@ priv fn json_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, as
         }
         if ask.by_component { out.set(part.path, .Some(tables)) }
     }
-    blod.http.json(out)
+    opencvx.http.json(out)
 }
 
-priv fn text(s: str) -> blod.Val { .Str(s.clone()) }
-priv fn texts(xs: [str]) -> blod.Val {
-    let out: Vec<blod.Val> = []
+priv fn text(s: str) -> opencvx.Val { .Str(s.clone()) }
+priv fn texts(xs: [str]) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
     for x in xs { out.push(text(x)) }
     .List(out)
 }
-priv fn object(fields: [(str, blod.Val)]) -> blod.Val {
-    let out = blod.Val.empty_obj()
+priv fn object(fields: [(str, opencvx.Val)]) -> opencvx.Val {
+    let out = opencvx.Val.empty_obj()
     for f in fields { out.set(f.0, .Some(f.1.clone())) }
     out
 }
 /// The value of a field, or null.
-priv fn part(v: blod.Val, key: str) -> blod.Val { match v.field(key) { .Some(x) => x.to_owned(), .None => .Null } }
-priv fn parts(v: blod.Val, key: str) -> Vec<blod.Val> { match v.field(key) { .Some(x) => match x { .List(xs) => xs.clone(), _ => [] }, .None => [] } }
+priv fn part(v: opencvx.Val, key: str) -> opencvx.Val { match v.field(key) { .Some(x) => x.to_owned(), .None => .Null } }
+priv fn parts(v: opencvx.Val, key: str) -> Vec<opencvx.Val> { match v.field(key) { .Some(x) => match x { .List(xs) => xs.clone(), _ => [] }, .None => [] } }
 
 // ---- JSON Schema ------------------------------------------------------------------------------
 
-priv fn simple(kind: str) -> blod.Val { object([("type", text(kind))]) }
-priv fn described(what: str, kind: str) -> blod.Val { object([("$$description", text(what)), ("type", text(kind))]) }
-priv fn id_of(table: str) -> blod.Val { described("Id($table)", "string") }
+priv fn simple(kind: str) -> opencvx.Val { object([("type", text(kind))]) }
+priv fn described(what: str, kind: str) -> opencvx.Val { object([("$$description", text(what)), ("type", text(kind))]) }
+priv fn id_of(table: str) -> opencvx.Val { described("Id($table)", "string") }
 
 /// An object with one field that stands for a value which JSON lacks.
-priv fn encoded(what: str, key: str, inner: blod.Val) -> blod.Val { object([("$$description", text(what)), ("type", text("object")), ("properties", object([(key.clone(), inner.clone())]))]) }
+priv fn encoded(what: str, key: str, inner: opencvx.Val) -> opencvx.Val { object([("$$description", text(what)), ("type", text("object")), ("properties", object([(key.clone(), inner.clone())]))]) }
 
-priv fn float64(special: bool, f: Format) -> blod.Val {
+priv fn float64(special: bool, f: Format) -> opencvx.Val {
     if !special { return simple("number") }
     let other = match f {
         .Clean => described("-inf, inf, or NaN", "string")
@@ -125,7 +125,7 @@ priv fn float64(special: bool, f: Format) -> blod.Val {
     object([("$$description", text("float64")), ("anyOf", .List([simple("number"), other]))])
 }
 
-priv fn int64(f: Format) -> blod.Val {
+priv fn int64(f: Format) -> opencvx.Val {
     match f {
         .Clean => described("int64 represented as base10 string", "string")
         .Encoded => encoded("int64", "$$integer", described("int64 -> little-endian -> base64", "string"))
@@ -133,11 +133,11 @@ priv fn int64(f: Format) -> blod.Val {
     }
 }
 
-priv fn bytes(f: Format) -> blod.Val { if f == Format.Clean { described("base64 bytes", "string") } else { encoded("base64 bytes", "$$bytes", simple("string")) } }
+priv fn bytes(f: Format) -> opencvx.Val { if f == Format.Clean { described("base64 bytes", "string") } else { encoded("base64 bytes", "$$bytes", simple("string")) } }
 
 /// An object with these fields, by name, and whether each may be missing.
-priv fn object_of(fields: [(str, blod.Val, bool)]) -> blod.Val {
-    let properties = blod.Val.empty_obj()
+priv fn object_of(fields: [(str, opencvx.Val, bool)]) -> opencvx.Val {
+    let properties = opencvx.Val.empty_obj()
     let required: Vec<str> = []
     for f in fields {
         properties.set(f.0, .Some(f.1.clone()))
@@ -148,58 +148,58 @@ priv fn object_of(fields: [(str, blod.Val, bool)]) -> blod.Val {
 }
 
 /// The fields that every document has.
-priv fn own_fields(table: str) -> Vec<(str, blod.Val, bool)> { [("_id", id_of(table), false), ("_creationTime", simple("number"), false)] }
+priv fn own_fields(table: str) -> Vec<(str, opencvx.Val, bool)> { [("_id", id_of(table), false), ("_creationTime", simple("number"), false)] }
 
-priv fn from_shape(s: blod.Val, f: Format) -> blod.Val {
-    match blod.store.text_of(s, "type") {
+priv fn from_shape(s: opencvx.Val, f: Format) -> opencvx.Val {
+    match opencvx.store.text_of(s, "type") {
         "Never" => .Bool(false)
-        "Id" => id_of(blod.store.text_of(s, "tableName"))
+        "Id" => id_of(opencvx.store.text_of(s, "tableName"))
         "Null" => simple("null")
         "Int64" => int64(f)
-        "Float64" => float64(blod.store.flag_of(part(s, "float64Range"), "hasSpecialValues"), f)
+        "Float64" => float64(opencvx.store.flag_of(part(s, "float64Range"), "hasSpecialValues"), f)
         "Boolean" => simple("boolean")
         "String" => simple("string")
         "Bytes" => bytes(f)
         "Object" => {
-            let fields: Vec<(str, blod.Val, bool)> = []
-            for x in parts(s, "fields") { fields.push((blod.store.text_of(x, "fieldName"), from_shape(part(x, "shape"), f), blod.store.flag_of(x, "optional"))) }
+            let fields: Vec<(str, opencvx.Val, bool)> = []
+            for x in parts(s, "fields") { fields.push((opencvx.store.text_of(x, "fieldName"), from_shape(part(x, "shape"), f), opencvx.store.flag_of(x, "optional"))) }
             object_of(fields)
         }
         "Array" => object([("type", text("array")), ("items", from_shape(part(s, "shape"), f))])
         "Union" => {
-            let all: Vec<blod.Val> = []
+            let all: Vec<opencvx.Val> = []
             for x in parts(s, "shapes") { all.push(from_shape(x, f)) }
             object([("anyOf", .List(all))])
         }
-        _ => blod.Val.empty_obj()
+        _ => opencvx.Val.empty_obj()
     }
 }
 
 /// A table whose documents have too many different fields for a shape is described by the schema.
-priv fn from_schema(meta: blod.store.Meta, component: str, table: str, f: Format) -> blod.Val fails { blod.ApiError } {
-    let schema = match meta.raw_component(component) { .Some(c) => part(c, "schema"), .None => blod.Val.Null }
-    if schema is .Null { fail blod.http.bad("NoSchemaForExport", "There is no active schema, which is needed for streaming export.") }
+priv fn from_schema(meta: opencvx.store.Meta, component: str, table: str, f: Format) -> opencvx.Val fails { opencvx.ApiError } {
+    let schema = match meta.raw_component(component) { .Some(c) => part(c, "schema"), .None => opencvx.Val.Null }
+    if schema is .Null { fail opencvx.http.bad("NoSchemaForExport", "There is no active schema, which is needed for streaming export.") }
     for t in parts(schema, "tables") {
-        if blod.store.text_of(t, "tableName") != table { continue }
+        if opencvx.store.text_of(t, "tableName") != table { continue }
         let is = part(t, "documentType")
         let fields = own_fields(table)
-        match blod.store.text_of(is, "type") {
+        match opencvx.store.text_of(is, "type") {
             "any" => return object_of(fields)
-            "union" => fail blod.http.bad("UnsupportedSchemaForExport", "Schema for table \"$table\" contains a union of object types, which is unsupported for streaming export")
+            "union" => fail opencvx.http.bad("UnsupportedSchemaForExport", "Schema for table \"$table\" contains a union of object types, which is unsupported for streaming export")
             "object" => {
-                if has_union_of_objects(is) { fail blod.http.bad("UnsupportedSchemaForExport", "Schema contains a union of objects, which is not supported for export") }
+                if has_union_of_objects(is) { fail opencvx.http.bad("UnsupportedSchemaForExport", "Schema contains a union of objects, which is not supported for export") }
                 fields.append_move(fields_in(is, f))
                 return object_of(fields)
             }
             _ => ()
         }
     }
-    fail blod.http.bad("NoTableDefinitionForExport", "The table \"$table\" does not have a schema, which is needed for streaming export.")
+    fail opencvx.http.bad("NoTableDefinitionForExport", "The table \"$table\" does not have a schema, which is needed for streaming export.")
 }
 
 /// Whether a value can be one of several kinds of objects. Nobody looks into records.
-priv fn has_union_of_objects(is: blod.Val) -> bool {
-    match blod.store.text_of(is, "type") {
+priv fn has_union_of_objects(is: opencvx.Val) -> bool {
+    match opencvx.store.text_of(is, "type") {
         "array" => has_union_of_objects(part(is, "value"))
         "object" => {
             if part(is, "value") is .Obj(own) { for x in own { if has_union_of_objects(part(x.val, "fieldType")) { return true } } }
@@ -208,7 +208,7 @@ priv fn has_union_of_objects(is: blod.Val) -> bool {
         "union" => {
             let objects = 0u64
             for x in parts(is, "value") {
-                if blod.store.text_of(x, "type") == "object" { objects += 1 }
+                if opencvx.store.text_of(x, "type") == "object" { objects += 1 }
                 if has_union_of_objects(x) { return true }
             }
             objects > 1
@@ -217,14 +217,14 @@ priv fn has_union_of_objects(is: blod.Val) -> bool {
     }
 }
 
-priv fn fields_in(is: blod.Val, f: Format) -> Vec<(str, blod.Val, bool)> {
-    let out: Vec<(str, blod.Val, bool)> = []
-    if part(is, "value") is .Obj(own) { for x in own { out.push((x.key.clone(), from_validator(part(x.val, "fieldType"), f), blod.store.flag_of(x.val, "optional"))) } }
+priv fn fields_in(is: opencvx.Val, f: Format) -> Vec<(str, opencvx.Val, bool)> {
+    let out: Vec<(str, opencvx.Val, bool)> = []
+    if part(is, "value") is .Obj(own) { for x in own { out.push((x.key.clone(), from_validator(part(x.val, "fieldType"), f), opencvx.store.flag_of(x.val, "optional"))) } }
     out
 }
 
-priv fn from_validator(is: blod.Val, f: Format) -> blod.Val {
-    let kind = blod.store.text_of(is, "type")
+priv fn from_validator(is: opencvx.Val, f: Format) -> opencvx.Val {
+    let kind = opencvx.store.text_of(is, "type")
     if kind == "literal" { kind = match part(is, "value") { .Str(_) => "string", .Bool(_) => "boolean", .Int(_) | .Obj(_) => "bigint", _ => "number" } }
     match kind {
         "null" => simple("null")
@@ -233,18 +233,18 @@ priv fn from_validator(is: blod.Val, f: Format) -> blod.Val {
         "boolean" => simple("boolean")
         "string" | "function" => simple("string")
         "bytes" => bytes(f)
-        "id" => id_of(blod.store.text_of(is, "tableName"))
+        "id" => id_of(opencvx.store.text_of(is, "tableName"))
         "array" => object([("type", text("array")), ("items", from_validator(part(is, "value"), f))])
         "record" => object([
-            ("type", text("object")), ("$$description", text("Record with keys of type ${blod.deploy.show_validator(part(is, "keys"))}"))
+            ("type", text("object")), ("$$description", text("Record with keys of type ${opencvx.deploy.show_validator(part(is, "keys"))}"))
             ("additionalProperties", object([("type", from_validator(part(part(is, "values"), "fieldType"), f))]))
         ])
         "object" => object_of(fields_in(is, f))
         "union" => {
-            let all: Vec<blod.Val> = []
+            let all: Vec<opencvx.Val> = []
             for x in parts(is, "value") { all.push(from_validator(x, f)) }
             object([("anyOf", .List(all))])
         }
-        _ => blod.Val.empty_obj()
+        _ => opencvx.Val.empty_obj()
     }
 }

@@ -1,4 +1,4 @@
-namespace blod
+namespace opencvx
 
 test "options that nobody knows are refused" {
     let texts = ["--db"]

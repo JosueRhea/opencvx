@@ -1,13 +1,13 @@
 /// What happened, in the order in which it happened: for exports that follow a deployment, and for
 /// those that read whole tables as they were.
-namespace blod.store
+namespace opencvx.store
 
 /// One version of a document. Without `doc` it is the deletion.
 pub struct Version {
     pub ts: u64
     pub tablet: u32
-    pub id: blod.DocId
-    pub doc: Option<blod.Val>
+    pub id: opencvx.DocId
+    pub doc: Option<opencvx.Val>
 }
 
 /// The history is not kept that far back any more.
@@ -34,7 +34,7 @@ const VERSIONS: str = "SELECT n, there, body FROM (SELECT u.n, d.body, d.ts IS N
 
 /// What was written to `tablets` after `after`, up to `upto`: whole commits, until they have written
 /// `most` documents or those asked for are `bytes` long. `upto` must not be later than the last commit.
-pub fn changes(mut c: Db, dep: u64, after: u64, upto: u64, tablets: Set<u32>, most: u64, bytes: u64) -> Stretch needs { Io } fails { blod.StoreError, Gone } {
+pub fn changes(mut c: Db, dep: u64, after: u64, upto: u64, tablets: Set<u32>, most: u64, bytes: u64) -> Stretch needs { Io } fails { opencvx.StoreError, Gone } {
     let out = Stretch { rows: [], through: after, read: 0, more: true }
     let wanted: Vec<Version> = []
     while out.more && out.read < most {
@@ -54,7 +54,7 @@ pub fn changes(mut c: Db, dep: u64, after: u64, upto: u64, tablets: Set<u32>, mo
         out.more = false
         out.through = upto
     }
-    wanted.sort_by({ a, b => match a.ts.cmp(b.ts) { .Equal => match a.tablet.cmp(b.tablet) { .Equal => blod.cmp_bytes(a.id.raw, b.id.raw), o => o }, o => o } })
+    wanted.sort_by({ a, b => match a.ts.cmp(b.ts) { .Equal => match a.tablet.cmp(b.tablet) { .Equal => opencvx.cmp_bytes(a.id.raw, b.id.raw), o => o }, o => o } })
     let lost = false
     let i = 0u64
     let taken = 0u64
@@ -72,7 +72,7 @@ pub fn changes(mut c: Db, dep: u64, after: u64, upto: u64, tablets: Set<u32>, mo
         for n in 0..r.rows.len() {
             if cell(r, n, 1) != "t" { lost = true; break }
             let w = wanted[i + n]
-            let doc: Option<blod.Val> = if is_null(r, n, 2) { .None } else {
+            let doc: Option<opencvx.Val> = if is_null(r, n, 2) { .None } else {
                 let text = cell(r, n, 2)
                 taken += text.len()
                 .Some(parse_doc(text)?)
@@ -103,7 +103,7 @@ priv fn add_written(e: LogEntry, tablets: Set<u32>, mut out: Vec<Version>) -> u6
             n += 1
             let key = e.keys.view_of()[at + 8..at + 8 + len]
             let tablet = std.bytes.load_u32_be(key, 0)
-            if tablets.contains(tablet) && blod.DocId.decode(std.text.from_utf8_lossy(key[5..len - 1])) is .Some(id) { out.push(Version { ts: e.ts, tablet, id, doc: .None }) }
+            if tablets.contains(tablet) && opencvx.DocId.decode(std.text.from_utf8_lossy(key[5..len - 1])) is .Some(id) { out.push(Version { ts: e.ts, tablet, id, doc: .None }) }
         }
         at += 8 + len
     }
@@ -116,14 +116,14 @@ const TABLE_PAGE: str = "SELECT id, ts, body, total FROM (SELECT id, ts, body, c
 /// The documents of a table as of `at` whose ID comes after `after`, in the order of IDs: at most `most`, and no more once
 /// they are `bytes` long. Also says whether something stopped it before the end of the table. `number`
 /// is that of the table.
-pub fn table_page(mut c: Db, dep: u64, tablet: u32, number: u32, after: Option<blod.DocId>, at: u64, most: u64, bytes: u64) -> (Vec<Version>, bool) needs { Io } fails { blod.StoreError, Gone } {
+pub fn table_page(mut c: Db, dep: u64, tablet: u32, number: u32, after: Option<opencvx.DocId>, at: u64, most: u64, bytes: u64) -> (Vec<Version>, bool) needs { Io } fails { opencvx.StoreError, Gone } {
     let from: Vec<u8> = match after { .Some(id) => id.raw[0..16].to_vec(), .None => [] }
     let r = query(mut c, TABLE_PAGE, [int(dep), int(tablet.to_u64()), bytea(from), int(at), int(most), int(bytes)])?
     let out: Vec<Version> = []
     for i in 0..r.rows.len() {
         let raw = bytes_of(r, i, 0)
-        if raw.len() != 16 { fail blod.StoreError { why: "corrupt document ID", unknown: false } }
-        let id = blod.DocId { table: number, raw: [0u8; 16] }
+        if raw.len() != 16 { fail opencvx.StoreError { why: "corrupt document ID", unknown: false } }
+        let id = opencvx.DocId { table: number, raw: [0u8; 16] }
         for n in 0..16u64 { id.raw[n] = raw[n] }
         out.push(Version { ts: num(r, i, 1), tablet, id, doc: .Some(parse_doc(cell(r, i, 2))?) })
     }
@@ -138,7 +138,7 @@ const FOLLOW_S: u64 = 90_000
 const FOLLOW: str = "follow"
 
 /// Keeps everything after `ts` for some time. One such promise serves everybody who comes within an hour.
-pub fn follow_from(mut c: Db, dep: u64, ts: u64) needs { Io } fails { blod.StoreError } {
+pub fn follow_from(mut c: Db, dep: u64, ts: u64) needs { Io } fails { opencvx.StoreError } {
     let hour = 3_600_000_000_000u64
     let r = query(mut c, "SELECT 1 FROM docs WHERE dep = $$1 AND tbl = 3 AND id = $$2 AND ts <= $$3 AND ts > $$4 AND (body::json->>'until')::numeric > (extract(epoch FROM clock_timestamp()) + $$5::bigint) * 1000 LIMIT 1", [int(dep), bytea(chore_id("pin", FOLLOW)), int(ts), int(ts - std.num.min(ts, hour)), int(FOLLOW_S - 3600)])?
     if r.rows.len() == 0 { let _ = pin(mut c, dep, FOLLOW, ts, FOLLOW_S)? }

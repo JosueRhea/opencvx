@@ -1,6 +1,6 @@
 // How fast are trivial queries over HTTP? Under a minute for one backend.
 //
-//   node lib/query-load.mjs             blod
+//   node lib/query-load.mjs             opencvx
 //   node lib/query-load.mjs --reference the official backend, for comparison
 //   node lib/query-load.mjs --fresh     no speed: two nodes, and every answer must show every commit
 //                                       that either of them had acknowledged before the question
@@ -115,10 +115,10 @@ if (!isMainThread) {
   if (given > 0) await all(process.argv[given + 1]);
   else {
     const { ROOT, startOracle, waitFor } = await import("./targets.mjs");
-    const { startBlod } = await import("./blod.mjs");
+    const { startOpencvx } = await import("./opencvx.mjs");
     const { freePorts } = await import("./proxy.mjs");
     const [port, sitePort] = await freePorts(2);
-    const target = await (process.argv.includes("--reference") ? startOracle : startBlod)({ port, sitePort, log: `query-load-${process.pid}` });
+    const target = await (process.argv.includes("--reference") ? startOracle : startOpencvx)({ port, sitePort, log: `query-load-${process.pid}` });
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "query-load-"));
     try {
       fs.cpSync(path.join(ROOT, "apps/main"), dir, { recursive: true, filter: (p) => !p.includes("node_modules") && !p.endsWith(".env.local") });
@@ -128,8 +128,8 @@ if (!isMainThread) {
       if (code !== 0) throw new Error(`the push failed with ${code}`);
       if (process.argv.includes("--fresh")) {
         const [port2, sitePort2] = await freePorts(2);
-        const db = `${process.env.BLOD_PG ?? "postgres://blod@127.0.0.1:54329"}/blod_conf_${process.pid}_${port}?sslmode=disable`;
-        const node = spawn(process.env.BLOD_BIN ?? path.join(ROOT, "../bin/blod"), ["serve", "--db", db, "--port", `${port2}`, "--site-port", `${sitePort2}`, "--deployment", "conformance"], { stdio: "ignore" });
+        const db = `${process.env.OPENCVX_PG ?? "postgres://opencvx@127.0.0.1:54329"}/opencvx_conf_${process.pid}_${port}?sslmode=disable`;
+        const node = spawn(process.env.OPENCVX_BIN ?? path.join(ROOT, "../bin/opencvx"), ["serve", "--db", db, "--port", `${port2}`, "--site-port", `${sitePort2}`, "--deployment", "conformance"], { stdio: "ignore" });
         try {
           await waitFor(`http://127.0.0.1:${port2}/version`, 20000, () => node.exitCode);
           await fresh([target.url, `http://127.0.0.1:${port2}`]);

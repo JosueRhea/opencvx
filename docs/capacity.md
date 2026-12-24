@@ -30,7 +30,7 @@ transaction. Queries whose answer is still valid (26,000 to 50,000 a second here
 
 Every call starts the code of its function anew, with all it imports, as in Convex. For a large app that costs more than the function itself.
 `node conformance/lib/large-load.mjs` measures it with a made-up app, where each function imports large libraries and calls another one.
-On a rented server (16 virtual cores), three runs of blod before and after isolates shared the text of modules, and two of Convex, one after the other:
+On a rented server (16 virtual cores), three runs of opencvx before and after isolates shared the text of modules, and two of Convex, one after the other:
 
 | | Convex | before | now |
 |---|---|---|---|
@@ -42,7 +42,7 @@ On a rented server (16 virtual cores), three runs of blod before and after isola
 The speed of that server changed from minute to minute, so compare columns, not single numbers. About two thirds of what is left is the app's
 own code at the top level of its modules. **To make a large app faster, import less** in the modules of the functions that are called most.
 
-**Or let its modules stay loaded.** Convex has an experimental option for that, and blod has it too. In a module with queries or mutations:
+**Or let its modules stay loaded.** Convex has an experimental option for that, and opencvx has it too. In a module with queries or mutations:
 
 ```ts
 export const experimental_reuseContext = true;
@@ -50,7 +50,7 @@ export const experimental_reuseContext = true;
 
 After a call that went well, the next one may go on where it ended, with everything loaded. The same app on a laptop, 8 calls at once:
 
-| Processor time per call | Convex | blod |
+| Processor time per call | Convex | opencvx |
 |---|---|---|
 | without the option | 10.3 ms | 5.9 ms |
 | with it | 0.9 ms | 0.4 ms |

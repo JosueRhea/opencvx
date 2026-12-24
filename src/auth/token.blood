@@ -1,5 +1,5 @@
 /// JSON Web Tokens and key sets as they are written. Nothing here says that a token is genuine.
-namespace blod.auth
+namespace opencvx.auth
 
 /// The text is not what it should be.
 @derive(Copy)
@@ -8,11 +8,11 @@ struct Unreadable {}
 priv fn holds(list: [str], s: str) -> bool { list.any({ x => x == s }) }
 
 /// A field, unless it is null.
-priv fn given(v: blod.Val, key: str) -> Option<view blod.Val> {
+priv fn given(v: opencvx.Val, key: str) -> Option<view opencvx.Val> {
     match v.field(key) { .Some(x) => if x is .Null { .None } else { .Some(x) }, .None => .None }
 }
 
-priv fn given_text(v: blod.Val, key: str) -> Option<str> fails { Unreadable } {
+priv fn given_text(v: opencvx.Val, key: str) -> Option<str> fails { Unreadable } {
     let .Some(x) = given(v, key) else { return .None }
     let .Str(s) = x else { fail Unreadable {} }
     .Some(s.clone())
@@ -22,7 +22,7 @@ const MAX_DEPTH: u64 = 100
 
 /// JSON without any special meaning. Of a field given twice the last one counts, but one of `single`
 /// may come only once in the outermost object.
-priv fn plain_json(text: [u8], single: [str]) -> blod.Val fails { Unreadable } {
+priv fn plain_json(text: [u8], single: [str]) -> opencvx.Val fails { Unreadable } {
     let clean = std.text.from_utf8_slice(text) ?? fail Unreadable {}
     let p = std.json.Pull.with_surrogates(clean, .Reject)
     try {
@@ -35,7 +35,7 @@ priv fn plain_json(text: [u8], single: [str]) -> blod.Val fails { Unreadable } {
     }
 }
 
-priv fn plain_value(mut p: std.json.Pull, single: [str], depth: u64) -> blod.Val fails { Unreadable, std.json.Bad } {
+priv fn plain_value(mut p: std.json.Pull, single: [str], depth: u64) -> opencvx.Val fails { Unreadable, std.json.Bad } {
     if depth > MAX_DEPTH { fail Unreadable {} }
     match p.peek_kind()? {
         .Null => { p.read_null()?; .Null }
@@ -47,22 +47,22 @@ priv fn plain_value(mut p: std.json.Pull, single: [str], depth: u64) -> blod.Val
         }
         .Str => .Str(p.read_str()?)
         .Array => {
-            let items: Vec<blod.Val> = []
+            let items: Vec<opencvx.Val> = []
             p.enter_array()?
             while p.next_elem_kind()? is .Some(_) { items.push(plain_value(mut p, single, depth + 1)?) }
             .List(items)
         }
         .Object => {
             // A client chooses the names, so finding doubles must not take a pass for each of them.
-            let all: Vec<blod.Field> = []
+            let all: Vec<opencvx.Field> = []
             p.enter_object()?
             while p.next_field_key()? is .Some(raw) {
                 let key = std.json.key_str(raw)?
                 if depth == 0 && holds(single, key) && all.any({ f => f.key == key }) { fail Unreadable {} }
-                all.push(blod.Field { key, val: plain_value(mut p, single, depth + 1)? })
+                all.push(opencvx.Field { key, val: plain_value(mut p, single, depth + 1)? })
             }
             all.sort_by({ a, b => a.key.cmp(b.key) })
-            let fields: Vec<blod.Field> = []
+            let fields: Vec<opencvx.Field> = []
             for f in move all {
                 let n = fields.len()
                 if n > 0 && fields[n - 1].key == f.key { fields[n - 1] = f } else { fields.push(f) }
@@ -73,9 +73,9 @@ priv fn plain_value(mut p: std.json.Pull, single: [str], depth: u64) -> blod.Val
 }
 
 /// Like `Val.json`, but what looks special stays what it is.
-priv fn push_plain(mut out: std.bytes.Bytes, v: blod.Val) {
+priv fn push_plain(mut out: std.bytes.Bytes, v: opencvx.Val) {
     match v {
-        .Num(x) => if x == 0.0 && x.to_bits() != 0 { out.push_str("-0.0") } else { blod.push_num(mut out, x) }
+        .Num(x) => if x == 0.0 && x.to_bits() != 0 { out.push_str("-0.0") } else { opencvx.push_num(mut out, x) }
         .List(items) => {
             out.push_byte('[')
             for i in 0..items.len() {
@@ -90,7 +90,7 @@ priv fn push_plain(mut out: std.bytes.Bytes, v: blod.Val) {
 }
 
 /// An object with its fields in this order.
-priv fn push_fields(mut out: std.bytes.Bytes, fields: [blod.Field]) {
+priv fn push_fields(mut out: std.bytes.Bytes, fields: [opencvx.Field]) {
     out.push_byte('{')
     for i in 0..fields.len() {
         if i > 0 { out.push_byte(',') }
@@ -101,7 +101,7 @@ priv fn push_fields(mut out: std.bytes.Bytes, fields: [blod.Field]) {
     out.push_byte('}')
 }
 
-priv fn fields_json(fields: [blod.Field]) -> str {
+priv fn fields_json(fields: [opencvx.Field]) -> str {
     let out = std.bytes.Bytes.new()
     push_fields(mut out, fields)
     out.into_str_lossy()
@@ -115,7 +115,7 @@ struct Payload {
     exp: Option<f64>
     nbf: Option<f64>
     iat: Option<f64>
-    all: blod.Val
+    all: opencvx.Val
 }
 
 struct Header {
@@ -144,7 +144,7 @@ priv fn parts_of(jwt: str) -> u64 {
     n
 }
 
-priv fn date_at(v: blod.Val, key: str) -> Option<f64> fails { Unreadable } {
+priv fn date_at(v: opencvx.Val, key: str) -> Option<f64> fails { Unreadable } {
     let .Some(x) = given(v, key) else { return .None }
     let .Num(n) = x else { fail Unreadable {} }
     if n < 0.0 || n > LAST_DATE { fail Unreadable {} }
@@ -214,7 +214,7 @@ priv fn keys_of(body: [u8], strict: bool) -> Vec<Key> fails { Unreadable } {
     out
 }
 
-priv fn key_of(v: blod.Val) -> Key fails { Unreadable } {
+priv fn key_of(v: opencvx.Val) -> Key fails { Unreadable } {
     let kty = given_text(v, "kty")? ?? fail Unreadable {}
     let alg = given_text(v, "alg")?
     if alg is .Some(a) && !holds(ALGORITHMS, a) { fail Unreadable {} }
@@ -241,16 +241,16 @@ priv fn key_of(v: blod.Val) -> Key fails { Unreadable } {
     k
 }
 
-priv fn number_at(v: blod.Val, key: str) -> Vec<u8> fails { Unreadable } {
+priv fn number_at(v: opencvx.Val, key: str) -> Vec<u8> fails { Unreadable } {
     std.enc.base64_decode_vec(std.bytes.of_str(given_text(v, key)? ?? fail Unreadable {}), .UrlNoPad) ?? fail Unreadable {}
 }
 
 /// Whether `k` made the signature of `jwt` with `alg`.
-priv fn signed(k: Key, jwt: str, alg: str) -> bool needs { blod.exec.Jsx } {
+priv fn signed(k: Key, jwt: str, alg: str) -> bool needs { opencvx.exec.Jsx } {
     let (n, kind) = match alg { "RS256" => (1i32, "RSA"), "ES256" => (2i32, "P-256"), "ES384" => (3i32, "P-384"), "EdDSA" => (4i32, "Ed25519"), _ => return false }
     if k.kind != kind || parts_of(jwt) != 3 { return false }
     let dot = jwt.rfind(".") ?? return false
     let signature: Vec<u8> = part(jwt, 2) ?? return false
     let data = std.bytes.of_str(jwt[0..dot].clone())
-    blod.exec.Jsx.auth_verify(n, k.a, k.b, signature, data) != 0
+    opencvx.exec.Jsx.auth_verify(n, k.a, k.b, signature, data) != 0
 }

@@ -1,5 +1,5 @@
 /// Cutting text into words, exactly as the reference does.
-namespace blod.search
+namespace opencvx.search
 
 /// Words of this many bytes and more are left out, measured before they become lower case.
 const LONG_WORD: u64 = 32

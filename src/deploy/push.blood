@@ -1,7 +1,7 @@
 /// `convex deploy` and `convex dev`: analyse the new code, prepare what the new schemas need, and
 /// make everything current in one transaction. Between the steps nothing is remembered but stored
 /// bundles and the pending schemas in the metadata.
-namespace blod.deploy
+namespace opencvx.deploy
 
 const MODULE: str = "{path:s,source:s,sourceMap:s?,environment:s?}"
 const PUSHING: str = "Hit an error while pushing:\n"
@@ -12,16 +12,16 @@ priv fn start_shape() -> str {
 }
 
 /// The prefix that errors of a push have.
-priv fn while_pushing(e: blod.ApiError) -> blod.ApiError {
+priv fn while_pushing(e: opencvx.ApiError) -> opencvx.ApiError {
     // Problems with the request itself come before the push.
-    if e.code == "InvalidConfig" || e.status == 500 || e.message.starts_with(PUSHING) { return blod.ApiError { status: e.status, code: e.code.clone(), message: e.message.clone() } }
-    blod.ApiError { status: e.status, code: e.code.clone(), message: "$PUSHING${e.message}" }
+    if e.code == "InvalidConfig" || e.status == 500 || e.message.starts_with(PUSHING) { return opencvx.ApiError { status: e.status, code: e.code.clone(), message: e.message.clone() } }
+    opencvx.ApiError { status: e.status, code: e.code.clone(), message: "$PUSHING${e.message}" }
 }
 
 // ---- Reading a push ---------------------------------------------------------------------------
 
 /// A version like `1.52.0`.
-priv fn read_version(v: str) -> blod.Val fails { blod.ApiError } {
+priv fn read_version(v: str) -> opencvx.Val fails { opencvx.ApiError } {
     if v == "" { fail bad("InvalidConfig", "empty string, expected a semver version") }
     let names: [str; 3] = ["major", "minor", "patch"]
     let core: str = v[0..(try v.find("-")).ok() ?? v.len()].clone()
@@ -35,26 +35,26 @@ priv fn read_version(v: str) -> blod.Val fails { blod.ApiError } {
     js(v)
 }
 
-priv fn optional_module(x: blod.Val) -> Option<Module> fails { blod.ApiError } {
+priv fn optional_module(x: opencvx.Val) -> Option<Module> fails { opencvx.ApiError } {
     if x is .Null { .None } else { .Some(read_module(x)?) }
 }
 
 /// The definitions of a push, the app first. Unchanged modules come from the stored bundle.
-priv fn definitions_of(mut c: blod.store.Db, meta: blod.store.Meta, body: blod.Val) -> Vec<Definition> needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+priv fn definitions_of(mut c: opencvx.store.Db, meta: opencvx.store.Meta, body: opencvx.Val) -> Vec<Definition> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     let app = at(body, ["appDefinition"])
     let modules: Vec<Module> = []
     for x in items(app, "changedModules") { modules.push(read_module(x)?) }
     let kept = items(app, "unchangedModuleHashes")
     let out: Vec<Definition> = [Definition {
         path: "", config: optional_module(at(app, ["definition"]))?, modules: [], schema_module: optional_module(at(app, ["schema"]))?
-        needs_first: blod.store.strings(app, "dependencies"), version: read_version(text(app, "udfServerVersion"))?
+        needs_first: opencvx.store.strings(app, "dependencies"), version: read_version(text(app, "udfServerVersion"))?
     }]
     if kept.len() > 0 {
         let old = stored_modules(mut c, meta.dep, bundle_of(meta, ""))?
         for x in kept {
             let path = text(x, "path")
-            let i = old.find_index({ m => m.path == path && m.environment == text(x, "environment") }) ?? fail while_pushing(blod.ApiError { status: 409, code: "MissingExistingModule", message: "Could not find existing unchanged module." })
-            if module_hash(old[i]) != text(x, "sha256") { fail while_pushing(blod.ApiError { status: 409, code: "ExistingModuleHashConflict", message: "Existing module hash does not match." }) }
+            let i = old.find_index({ m => m.path == path && m.environment == text(x, "environment") }) ?? fail while_pushing(opencvx.ApiError { status: 409, code: "MissingExistingModule", message: "Could not find existing unchanged module." })
+            if module_hash(old[i]) != text(x, "sha256") { fail while_pushing(opencvx.ApiError { status: 409, code: "ExistingModuleHashConflict", message: "Existing module hash does not match." }) }
             modules.push(old[i].clone())
         }
     }
@@ -68,7 +68,7 @@ priv fn definitions_of(mut c: blod.store.Db, meta: blod.store.Meta, body: blod.V
             if m.environment == "node" { fail bad("InvalidConfig", "Node actions are not supported in components. Remove `\"use node;\" from ${m.path}") }
             own.push(m)
         }
-        out.push(Definition { path, config: optional_module(at(x, ["definition"]))?, modules: own, schema_module: optional_module(at(x, ["schema"]))?, needs_first: blod.store.strings(x, "dependencies"), version: read_version(text(x, "udfServerVersion"))? })
+        out.push(Definition { path, config: optional_module(at(x, ["definition"]))?, modules: own, schema_module: optional_module(at(x, ["schema"]))?, needs_first: opencvx.store.strings(x, "dependencies"), version: read_version(text(x, "udfServerVersion"))? })
     }
     check_environments(out[0].modules)?
     for d in mut out {
@@ -79,7 +79,7 @@ priv fn definitions_of(mut c: blod.store.Db, meta: blod.store.Meta, body: blod.V
     out
 }
 
-priv fn bundle_of(meta: blod.store.Meta, path: str) -> str {
+priv fn bundle_of(meta: opencvx.store.Meta, path: str) -> str {
     match meta.component(path) { .Some(comp) => comp.bundle.clone(), .None => "" }
 }
 
@@ -96,7 +96,7 @@ priv fn function_modules(modules: [Module]) -> Vec<str> {
 
 /// Runs the code of every definition and fills in what it contains. Returns the name of the packages from
 /// npm. When `only_evaluate`, nothing runs in Node.js: the reference finds errors there only when a push begins.
-priv fn analyze_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, mut all: Vec<Definition>, meta: blod.store.Meta, wish: NodeWish, only_evaluate: bool) -> Vec<u8> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn analyze_definitions(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut all: Vec<Definition>, meta: opencvx.store.Meta, wish: NodeWish, only_evaluate: bool) -> Vec<u8> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let packages: Vec<u8> = []
     let env = environment(meta, "").json()
     let builtin = builtin_variables(meta).json()
@@ -118,46 +118,46 @@ priv fn analyze_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, mut a
 // ---- Starting ---------------------------------------------------------------------------------
 
 /// `POST /api/deploy2/start_push` and `evaluate_push`.
-priv fn start_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Val, dep: u64, body: blod.Val, only_evaluate: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn start_push(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, home: opencvx.Val, dep: u64, body: opencvx.Val, only_evaluate: bool) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let (_, meta) = settled(mut k, mut c, home, dep)?
     let all = definitions_of(mut c, meta, body)?
-    start_definitions(mut k, mut c, meta, mut all, read_node_wish(body)?, blod.store.flag_of(body, "forCodegen"), only_evaluate || blod.store.flag_of(body, "dryRun"), only_evaluate)?
+    start_definitions(mut k, mut c, meta, mut all, read_node_wish(body)?, opencvx.store.flag_of(body, "forCodegen"), only_evaluate || opencvx.store.flag_of(body, "dryRun"), only_evaluate)?
 }
 
-priv fn settled(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Val, dep: u64) -> (u64, blod.store.Meta) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn settled(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, home: opencvx.Val, dep: u64) -> (u64, opencvx.store.Meta) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let (begin, meta) = snapshot(mut k, mut c, dep)?
     (begin, with_origin(meta, home))
 }
 
 /// The metadata, with the addresses that a deployment lacks before its first push.
-pub fn with_origin(meta: blod.store.Meta, home: blod.Val) -> blod.store.Meta {
+pub fn with_origin(meta: opencvx.store.Meta, home: opencvx.Val) -> opencvx.store.Meta {
     if is_set(meta.raw, "origin") { return meta.clone() }
     let raw = meta.raw.clone()
     raw.set("origin", .Some(home.clone()))
-    blod.store.Meta.read(meta.dep, raw, meta.ts)
+    opencvx.store.Meta.read(meta.dep, raw, meta.ts)
 }
 
-priv fn start_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, meta: blod.store.Meta, mut all: Vec<Definition>, wish: NodeWish, codegen: bool, dry: bool, only_evaluate: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn start_definitions(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, meta: opencvx.store.Meta, mut all: Vec<Definition>, wish: NodeWish, codegen: bool, dry: bool, only_evaluate: bool) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let dep = meta.dep
-    let auth: blod.Val = .List([])
+    let auth: opencvx.Val = .List([])
     let external: Vec<u8> = []
     let tree = try {
         external = analyze_definitions(mut k, mut c, mut all, meta, wish, only_evaluate)?
         for m in all[0].modules { if m.path == "auth.config.js" { auth = evaluate_auth(mut k, m, environment(meta, ""))? } }
         let count = 0u64
         let prefix = at(all[0].definition, ["httpPrefix"])
-        instantiate(all, "", "", blod.Val.empty_obj(), prefix, codegen, 0, mut count)?
+        instantiate(all, "", "", opencvx.Val.empty_obj(), prefix, codegen, 0, mut count)?
     } catch {
-        blod.ApiError { status, code, message } => fail while_pushing(blod.ApiError { status, code, message })
+        opencvx.ApiError { status, code, message } => fail while_pushing(opencvx.ApiError { status, code, message })
         _ => ?
     }
-    let packages = blod.Val.empty_obj()
-    let analysis = blod.Val.empty_obj()
+    let packages = opencvx.Val.empty_obj()
+    let analysis = opencvx.Val.empty_obj()
     let wall = std.time.wall_ns()
     for d in all {
         let p = pack(d.modules)
         let digest = std.crypto.sha256(p)
-        if !dry { blod.store.put_bundle(mut c, dep, digest, p)? }
+        if !dry { opencvx.store.put_bundle(mut c, dep, digest, p)? }
         let size = jo([("zippedSizeBytes", .Int(p.len().to_i64())), ("unzippedSizeBytes", .Int(p.len().to_i64()))])
         let isolate = jo([("environment", js("isolate")), ("externalPackageId", .Null), ("nodeVersion", .Null), ("packageSize", size.clone()), ("sha256", .Bin(digest.to_vec())), ("storageKey", js(hex(digest)))])
         packages.set(d.path, .Some(jo([("type", js("split")), ("isolate", isolate), ("node", node_package(d.modules, wish, external, size, digest))])))
@@ -168,11 +168,11 @@ priv fn start_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, meta: b
     flatten(tree, .None, mut nodes)
     let wanted_schemas: Vec<Wanted> = []
     for n in nodes {
-        let schema: blod.Val = match find_definition(all, n.definition) { .Some(d) => d.schema.clone(), .None => .Null }
+        let schema: opencvx.Val = match find_definition(all, n.definition) { .Some(d) => d.schema.clone(), .None => .Null }
         wanted_schemas.push(Wanted { path: n.path.clone(), name: n.name.clone(), schema })
     }
     let change = try { submit_schemas(mut k, mut c, dep, wanted_schemas, only_evaluate, !dry && !codegen)? } catch {
-        blod.ApiError { status, code, message } => fail while_pushing(blod.ApiError { status, code, message })
+        opencvx.ApiError { status, code, message } => fail while_pushing(opencvx.ApiError { status, code, message })
         _ => ?
     }
     if only_evaluate { return jo([("schemaChange", change)]) }
@@ -186,29 +186,29 @@ priv fn start_definitions(mut k: blod.exec.Caches, mut c: blod.store.Db, meta: b
 priv struct Wanted {
     path: str
     name: Option<str>
-    schema: blod.Val
+    schema: opencvx.Val
 }
 
-priv fn random_id(number: u32) -> str needs { blod.store.Io } fails { blod.StoreError } { blod.DocId { table: number, raw: blod.store.new_token()? }.encode() }
+priv fn random_id(number: u32) -> str needs { opencvx.store.Io } fails { opencvx.StoreError } { opencvx.DocId { table: number, raw: opencvx.store.new_token()? }.encode() }
 
-priv fn too_many_tables() -> blod.ApiError { bad("TooManyTables", blod.store.TOO_MANY_TABLES) }
+priv fn too_many_tables() -> opencvx.ApiError { bad("TooManyTables", opencvx.store.TOO_MANY_TABLES) }
 
 /// Creates what new schemas need: components, tables and indexes, which are filled while the old
 /// code goes on running. Returns the `schemaChange` of a push. When `dry`, nothing is written.
 /// A dry run of a push is not dry in this sense: only its indexes are left out, because its schema has
 /// to be held against the documents there are.
-priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, all: [Wanted], dry: bool, with_indexes: bool) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn submit_schemas(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, all: [Wanted], dry: bool, with_indexes: bool) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     // Also looked at below, together with the tables there are. This spares the work before that.
-    for w in all { if items(w.schema, "tables").len() > blod.store.MAX_TABLES { fail too_many_tables() } }
+    for w in all { if items(w.schema, "tables").len() > opencvx.store.MAX_TABLES { fail too_many_tables() } }
     for _attempt in 0..MAX_ATTEMPTS {
         let (begin, meta) = snapshot(mut k, mut c, dep)?
         let raw = meta.raw.clone()
         let components = at(raw, ["components"])
-        let allocated = blod.Val.empty_obj()
-        let ids = blod.Val.empty_obj()
-        let diffs = blod.Val.empty_obj()
-        let more: Vec<blod.DocWrite> = []
-        let reads: Vec<blod.KeyRange> = []
+        let allocated = opencvx.Val.empty_obj()
+        let ids = opencvx.Val.empty_obj()
+        let diffs = opencvx.Val.empty_obj()
+        let more: Vec<opencvx.DocWrite> = []
+        let reads: Vec<opencvx.KeyRange> = []
         for w in all {
             let comp = at(components, [w.path.clone()])
             let was = comp.clone()
@@ -246,7 +246,7 @@ priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
             } else {
                 id = random_id(SCHEMAS_NUMBER)?
                 let pending = jo([("id", js(id)), ("schema", w.schema.clone()), ("staged", staged_runs(mut c, dep, begin, was, w.schema, mut more, mut reads)?)])
-                if blod.store.flag_of(w.schema, "schemaValidation") {
+                if opencvx.store.flag_of(w.schema, "schemaValidation") {
                     let r = new_run(todo, todo)?
                     more.push(run_write(r))
                     pending.set("run", .Some(js(r.id)))
@@ -263,8 +263,8 @@ priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
         if dry { return change }
         raw.set("components", .Some(components))
         if raw == meta.raw && more.len() == 0 { return change }
-        let tables = blod.store.Meta.read(dep, raw, 0).user_tables()
-        if tables > blod.store.MAX_TABLES && tables > meta.user_tables() { fail too_many_tables() }
+        let tables = opencvx.store.Meta.read(dep, raw, 0).user_tables()
+        if tables > opencvx.store.MAX_TABLES && tables > meta.user_tables() { fail too_many_tables() }
         if put_meta(mut c, meta, begin, raw, reads, more, [])? is .Some(_) { return change }
     }
     fail keeps_changing()
@@ -272,13 +272,13 @@ priv fn submit_schemas(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, 
 
 /// The tables of `schema` that need no check, because a staged validator that is just as strict was
 /// already found to hold.
-priv fn proven_tables(mut c: blod.store.Db, dep: u64, begin: u64, comp: blod.Val, schema: blod.Val, mut reads: Vec<blod.KeyRange>) -> Vec<str> needs { blod.store.Io } fails { blod.StoreError } {
+priv fn proven_tables(mut c: opencvx.store.Db, dep: u64, begin: u64, comp: opencvx.Val, schema: opencvx.Val, mut reads: Vec<opencvx.KeyRange>) -> Vec<str> needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let out: Vec<str> = []
     for x in fields(comp, "staged") {
         let id = text(at(comp, ["staged"]), x.key)
         let doc = document_type(schema, x.key)
         if doc is .Null || !accepts_no_more(staged_type(at(comp, ["schema"]), x.key), doc) { continue }
-        reads.push(blod.store.run_range(id))
+        reads.push(opencvx.store.run_range(id))
         if run_of(mut c, dep, id, begin)?.state == "validated" { out.push(x.key.clone()) }
     }
     out
@@ -286,8 +286,8 @@ priv fn proven_tables(mut c: blod.store.Db, dep: u64, begin: u64, comp: blod.Val
 
 /// The runs of the staged validators of `schema`, which replaces what `comp` has. One that goes on, or
 /// that allows more than one found to hold, does not start over.
-priv fn staged_runs(mut c: blod.store.Db, dep: u64, begin: u64, comp: blod.Val, schema: blod.Val, mut more: Vec<blod.DocWrite>, mut reads: Vec<blod.KeyRange>) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
-    let out = blod.Val.empty_obj()
+priv fn staged_runs(mut c: opencvx.store.Db, dep: u64, begin: u64, comp: opencvx.Val, schema: opencvx.Val, mut more: Vec<opencvx.DocWrite>, mut reads: Vec<opencvx.KeyRange>) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let out = opencvx.Val.empty_obj()
     for t in items(schema, "tables") {
         let doc = at(t, ["stagedDocumentType"])
         if doc is .Null { continue }
@@ -297,7 +297,7 @@ priv fn staged_runs(mut c: blod.store.Db, dep: u64, begin: u64, comp: blod.Val, 
         for from in stages(comp) {
             let id = text(from.runs, name)
             if id == "" || proven { continue }
-            reads.push(blod.store.run_range(id))
+            reads.push(opencvx.store.run_range(id))
             let old = staged_type(from.schema, name)
             match run_of(mut c, dep, id, begin)?.state {
                 "validated" => if accepts_no_more(old, doc) {
@@ -321,13 +321,13 @@ priv fn staged_runs(mut c: blod.store.Db, dep: u64, begin: u64, comp: blod.Val, 
 }
 
 /// Pushing a schema again gives its staged validators that failed another chance.
-priv fn renewed(mut c: blod.store.Db, dep: u64, begin: u64, staged: blod.Val, mut more: Vec<blod.DocWrite>, mut reads: Vec<blod.KeyRange>) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
-    let out = blod.Val.empty_obj()
+priv fn renewed(mut c: opencvx.store.Db, dep: u64, begin: u64, staged: opencvx.Val, mut more: Vec<opencvx.DocWrite>, mut reads: Vec<opencvx.KeyRange>) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let out = opencvx.Val.empty_obj()
     let .Obj(all) = staged else { return out }
     for x in all {
         let .Str(id) = x.val else { continue }
         out.set(x.key, .Some(js(id)))
-        reads.push(blod.store.run_range(id))
+        reads.push(opencvx.store.run_range(id))
         if run_of(mut c, dep, id, begin)?.state != "failed" { continue }
         let r = new_run([x.key.clone()], [x.key.clone()])?
         more.push(run_write(r))
@@ -342,23 +342,23 @@ const SCHEMAS_NUMBER: u32 = 25
 const PACKAGES_NUMBER: u32 = 26
 const VARIABLES_NUMBER: u32 = 27
 
-priv fn has_indexes(table: blod.Val) -> bool { ["indexes", "stagedDbIndexes", "searchIndexes", "stagedSearchIndexes", "vectorIndexes", "stagedVectorIndexes"].any({ k => items(table, k).len() > 0 }) }
+priv fn has_indexes(table: opencvx.Val) -> bool { ["indexes", "stagedDbIndexes", "searchIndexes", "stagedSearchIndexes", "vectorIndexes", "stagedVectorIndexes"].any({ k => items(table, k).len() > 0 }) }
 
 /// Adds the tables and indexes that a schema needs and the component does not have. Queries cannot
 /// see the new indexes yet, their keys being marked.
-priv fn prepare_indexes(mut raw: blod.Val, mut comp: blod.Val, schema: blod.Val, changes: [Change]) {
-    let tables: blod.Val = match comp.field("tables") { .Some(t) => t.to_owned(), .None => blod.Val.empty_obj() }
+priv fn prepare_indexes(mut raw: opencvx.Val, mut comp: opencvx.Val, schema: opencvx.Val, changes: [Change]) {
+    let tables: opencvx.Val = match comp.field("tables") { .Some(t) => t.to_owned(), .None => opencvx.Val.empty_obj() }
     let created: Vec<str> = []
     // Those with indexes get their numbers first, as in the reference.
-    let wanted: Vec<blod.Val> = []
-    let plain: Vec<blod.Val> = []
+    let wanted: Vec<opencvx.Val> = []
+    let plain: Vec<opencvx.Val> = []
     for t in items(schema, "tables") { if has_indexes(t) { wanted.push(t.clone()) } else { plain.push(t.clone()) } }
     wanted.append_move(plain)
     for t in wanted {
         let name = text(t, "tableName")
         if tables.field(name) is .Some(_) { continue }
-        let creation = jo([("type", js("database")), ("fields", .List([js("_creationTime")])), ("ix", jn(blod.store.take_next(mut raw, "ix")))])
-        tables.set(name, .Some(jo([("tablet", jn(blod.store.take_next(mut raw, "tablet"))), ("number", jn(blod.store.take_next(mut raw, "number"))), ("indexes", jo([("by_creation_time", creation)]))])))
+        let creation = jo([("type", js("database")), ("fields", .List([js("_creationTime")])), ("ix", jn(opencvx.store.take_next(mut raw, "ix")))])
+        tables.set(name, .Some(jo([("tablet", jn(opencvx.store.take_next(mut raw, "tablet"))), ("number", jn(opencvx.store.take_next(mut raw, "number"))), ("indexes", jo([("by_creation_time", creation)]))])))
         created.push(name)
     }
     for ch in changes {
@@ -377,7 +377,7 @@ priv fn prepare_indexes(mut raw: blod.Val, mut comp: blod.Val, schema: blod.Val,
             }
             .Added => {
                 let x = ch.ix.def.clone()
-                x.set("ix", .Some(jn(blod.store.take_next(mut raw, "ix"))))
+                x.set("ix", .Some(jn(opencvx.store.take_next(mut raw, "ix"))))
                 x.set("fresh", .Some(.Bool(true)))
                 if ch.ix.staged { x.set("staged", .Some(.Bool(true))) }
                 if !has_str(created, ch.ix.table) { x.set("state", .Some(js("backfilling"))) }
@@ -392,8 +392,8 @@ priv fn prepare_indexes(mut raw: blod.Val, mut comp: blod.Val, schema: blod.Val,
 
 /// Puts the prepared indexes into use, takes away what the schema lacks, and notes what documents
 /// must look like. `None` when an index is missing, because another push removed it.
-priv fn settle_tables(comp: blod.Val, schema: blod.Val) -> Option<blod.Val> {
-    let tables: blod.Val = match comp.field("tables") { .Some(t) => t.to_owned(), .None => blod.Val.empty_obj() }
+priv fn settle_tables(comp: opencvx.Val, schema: opencvx.Val) -> Option<opencvx.Val> {
+    let tables: opencvx.Val = match comp.field("tables") { .Some(t) => t.to_owned(), .None => opencvx.Val.empty_obj() }
     let changes = compare(wanted(schema), installed(comp))
     for ch in changes { if ch.fate == Fate.Dropped {
         let entry = at(tables, [ch.ix.table.clone()])
@@ -415,10 +415,10 @@ priv fn settle_tables(comp: blod.Val, schema: blod.Val) -> Option<blod.Val> {
         entry.set("indexes", .Some(indexes))
         tables.set(ch.ix.table, .Some(entry))
     }
-    let enforced = blod.store.flag_of(schema, "schemaValidation")
+    let enforced = opencvx.store.flag_of(schema, "schemaValidation")
     if tables is .Obj(all) {
         for t in all.clone() {
-            let document: blod.Val = if enforced { document_type(schema, t.key) } else { .Null }
+            let document: opencvx.Val = if enforced { document_type(schema, t.key) } else { .Null }
             let entry = t.val.clone()
             entry.set("doc", if document is .Null { .None } else { .Some(document) })
             tables.set(t.key, .Some(entry))
@@ -428,12 +428,12 @@ priv fn settle_tables(comp: blod.Val, schema: blod.Val) -> Option<blod.Val> {
 }
 
 /// What `finish_push` reports about indexes: those that came into use or existence, and those that went.
-priv fn finished_diff(comp: blod.Val, schema: blod.Val) -> blod.Val {
+priv fn finished_diff(comp: opencvx.Val, schema: opencvx.Val) -> opencvx.Val {
     let have = installed(comp)
     let changes = compare(wanted(schema), have)
     let fresh: Set<str> = Set.new()
     for h in have { if h.fresh { let _ = fresh.insert("${h.table}.${h.key}") } }
-    let added: Vec<blod.Val> = []
+    let added: Vec<opencvx.Val> = []
     for ch in changes { if ch.fate == Fate.Same && ch.old != "" && fresh.contains("${ch.ix.table}.${ch.old}") { added.push(listed_index(ch.ix)) } }
     let out = diff_of(changes)
     out.set("added_indexes", .Some(.List(added)))
@@ -443,11 +443,11 @@ priv fn finished_diff(comp: blod.Val, schema: blod.Val) -> blod.Val {
 // ---- Finishing --------------------------------------------------------------------------------
 
 /// `POST /api/deploy2/finish_push`: makes the pushed code, schemas and components current.
-priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Val, dep: u64, start: blod.Val, dry: bool, message: blod.Val) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn finish_push(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, home: opencvx.Val, dep: u64, start: opencvx.Val, dry: bool, message: opencvx.Val) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let nodes: Vec<Installed> = []
     flatten(at(start, ["app"]), .None, mut nodes)
-    let bundles = blod.Val.empty_obj()
-    let contents = blod.Val.empty_obj()
+    let bundles = opencvx.Val.empty_obj()
+    let contents = opencvx.Val.empty_obj()
     let in_node: Vec<str> = []
     for p in fields(start, "componentDefinitionPackages") {
         let .Bin(digest) = at(p.val, ["isolate", "sha256"]) else { fail bad("BadPush", "startPush has no package for \"${p.key}\"") }
@@ -461,10 +461,10 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
         bundles.set(p.key, .Some(js(bundle)))
         contents.set(p.key, .Some(strs(paths)))
     }
-    let node: blod.Val = if dry { .Null } else { node_settings(mut c, dep, start)? }
+    let node: opencvx.Val = if dry { .Null } else { node_settings(mut c, dep, start)? }
     let ids = at(start, ["schemaChange", "schemaIds"])
-    let definition_diffs = blod.Val.empty_obj()
-    for d in fields(start, "analysis") { definition_diffs.set(d.key, .Some(blod.Val.empty_obj())) }
+    let definition_diffs = opencvx.Val.empty_obj()
+    for d in fields(start, "analysis") { definition_diffs.set(d.key, .Some(opencvx.Val.empty_obj())) }
     for _attempt in 0..MAX_ATTEMPTS {
         // Normally the CLI has waited already, and this only looks.
         let _ = wait_for(mut k, mut c, dep, ids, FINISH_WAIT_MS)?
@@ -472,9 +472,9 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
         check_variables(meta, start)?
         let raw = meta.raw.clone()
         let components = at(raw, ["components"])
-        let reads: Vec<blod.KeyRange> = []
-        let more: Vec<blod.DocWrite> = []
-        let diffs = blod.Val.empty_obj()
+        let reads: Vec<opencvx.KeyRange> = []
+        let more: Vec<opencvx.DocWrite> = []
+        let diffs = opencvx.Val.empty_obj()
         for n in nodes {
             let analysis = at(start, ["analysis", n.definition.clone()])
             let old = at(components, [n.path.clone()])
@@ -486,13 +486,13 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
                 if id != text(at(old, ["pending"]), "id") { fail bad("SchemaAlreadyOverwritten", "Schema has already been overwritten.") }
                 // A write that does not fit fails the run, so whoever read it sees that.
                 let run = text(at(old, ["pending"]), "run")
-                reads.push(blod.store.run_range(run))
+                reads.push(opencvx.store.run_range(run))
                 let p = run_of(mut c, dep, run, begin)?
                 if p.state == "failed" { fail bad("SchemaAlreadyFailed", "Schema has already been failed with error: ${p.error}") }
                 if p.state != "validated" { fail bad("SchemaNotReady", "The documents of the deployment are still being checked against the new schema.") }
             }
             let (ready, all) = index_counts(old)
-            if ready < all && !dry { fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } }
+            if ready < all && !dry { fail opencvx.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } }
             let next = next_component(old, analysis, n, text(bundles, n.definition), at(contents, [n.definition.clone()]), id)
             let .Some(tables) = settle_tables(old, schema) else { fail bad("SchemaAlreadyOverwritten", "Schema has already been overwritten.") }
             if n.path == "" { run_in_node(mut next, node, in_node) }
@@ -512,7 +512,7 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
             let was = text(old.val, "definition")
             // An import makes a definition along with the component, and the next push drops it.
             let defined = !has_str(["unmounted", "new"], text(old.val, "state")) || at(old.val, ["imported"]) is .Bool(true)
-            if defined && !nodes.any({ n => n.definition == was }) { definition_diffs.set(was, .Some(blod.Val.empty_obj())) }
+            if defined && !nodes.any({ n => n.definition == was }) { definition_diffs.set(was, .Some(opencvx.Val.empty_obj())) }
             if nodes.any({ n => n.path == old.key }) { continue }
             if text(old.val, "state") == "unmounted" {
                 if at(old.val, ["imported"]) is .Bool(true) { let kept = old.val.clone(); kept.set("imported", .None); components.set(old.key, .Some(kept)) }
@@ -528,29 +528,29 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
             components.set(old.key, .Some(next))
         }
         let (node_before, node_after) = (node_version(at(meta.raw, ["components", ""])), node_version(at(components, [""])))
-        let node_change: blod.Val = if node_before == node_after { .Null } else { jo([("next_version", node_after), ("previous_version", node_before)]) }
+        let node_change: opencvx.Val = if node_before == node_after { .Null } else { jo([("next_version", node_after), ("previous_version", node_before)]) }
         let auth = at(start, ["appAuth"])
         let auth_diff = auth_diff_of(at(raw, ["auth"]), auth)
-        if dry { return jo([("authDiff", auth_diff), ("definitionDiffs", blod.Val.empty_obj()), ("componentDiffs", blod.Val.empty_obj())]) }
+        if dry { return jo([("authDiff", auth_diff), ("definitionDiffs", opencvx.Val.empty_obj()), ("componentDiffs", opencvx.Val.empty_obj())]) }
         raw.set("components", .Some(components))
-        blod.auth.set_providers(mut raw, auth, (std.time.wall_ns() / 1_000_000).to_f64())
-        raw.set("authConfig", .Some(.Bool(has_str(blod.store.strings(contents, ""), "auth.config.js"))))
+        opencvx.auth.set_providers(mut raw, auth, (std.time.wall_ns() / 1_000_000).to_f64())
+        raw.set("authConfig", .Some(.Bool(has_str(opencvx.store.strings(contents, ""), "auth.config.js"))))
         raw.set("origin", .Some(home.clone()))
         // The documents of the crons follow, in tables that may have to be made for them.
-        let pushed = blod.store.Meta.read(dep, raw, meta.ts)
-        let tx = blod.data.Tx.new(dep, begin, "", 0.0, .Mutation, .None)
-        for x in fields(raw, "components") { if !blod.sched.apply_crons(mut tx, pushed, mut c, x.key, items(x.val, "crons"))? { fail blod.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } } }
-        let about: Vec<blod.Val> = []
+        let pushed = opencvx.store.Meta.read(dep, raw, meta.ts)
+        let tx = opencvx.data.Tx.new(dep, begin, "", 0.0, .Mutation, .None)
+        for x in fields(raw, "components") { if !opencvx.sched.apply_crons(mut tx, pushed, mut c, x.key, items(x.val, "crons"))? { fail opencvx.ApiError { status: 500, code: "InternalServerError", message: INTERNAL } } }
+        let about: Vec<opencvx.Val> = []
         for d in fields(jo([("all", diffs.clone())]), "all") { about.push(jo([("component_path", if d.key == "" { .Null } else { js(d.key) }), ("component_diff", logged_diff(d.val))])) }
-        blod.ops.record(mut tx, pushed, blod.ops.Event.new(k.by, "push_config_with_components", [("auth_diff", auth_diff.clone()), ("component_diffs", .List(about)), ("message", message.clone()), ("node_version_diff", node_change)]))?
+        opencvx.ops.record(mut tx, pushed, opencvx.ops.Event.new(k.by, "push_config_with_components", [("auth_diff", auth_diff.clone()), ("component_diffs", .List(about)), ("message", message.clone()), ("node_version_diff", node_change)]))?
         let _ = tx.finish(pushed)
         let txn = tx.txn.clone()
-        if (try txn.writes.pop()).ok() is .Some(w) { if w.tablet == blod.store.META_TABLET { raw = w.new ?? raw } else { txn.writes.push(w) } }
+        if (try txn.writes.pop()).ok() is .Some(w) { if w.tablet == opencvx.store.META_TABLET { raw = w.new ?? raw } else { txn.writes.push(w) } }
         for w in more { txn.writes.push(w.clone()) }
-        txn.writes.push(blod.DocWrite { tablet: blod.store.META_TABLET, id: blod.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(raw.clone()) })
+        txn.writes.push(opencvx.DocWrite { tablet: opencvx.store.META_TABLET, id: opencvx.store.meta_id(), old: .Some(meta.raw.clone()), new: .Some(raw.clone()) })
         for r in reads { txn.reads.push(r.clone()) }
-        txn.reads.push(blod.store.meta_range())
-        if put(mut c, blod.store.Meta.read(dep, raw, meta.ts), txn)? is .Some(_) {
+        txn.reads.push(opencvx.store.meta_range())
+        if put(mut c, opencvx.store.Meta.read(dep, raw, meta.ts), txn)? is .Some(_) {
             return jo([("authDiff", auth_diff), ("definitionDiffs", definition_diffs), ("componentDiffs", diffs)])
         }
     }
@@ -560,16 +560,16 @@ priv fn finish_push(mut k: blod.exec.Caches, mut c: blod.store.Db, home: blod.Va
 const FINISH_WAIT_MS: u64 = 10000
 
 /// A component's metadata after the push, `tables` aside.
-priv fn next_component(old: blod.Val, analysis: blod.Val, n: Installed, bundle: str, modules: blod.Val, schema_id: str) -> blod.Val {
-    let functions = blod.Val.empty_obj()
-    let crons: blod.Val = .List([])
-    let routes: blod.Val = .Null
+priv fn next_component(old: opencvx.Val, analysis: opencvx.Val, n: Installed, bundle: str, modules: opencvx.Val, schema_id: str) -> opencvx.Val {
+    let functions = opencvx.Val.empty_obj()
+    let crons: opencvx.Val = .List([])
+    let routes: opencvx.Val = .Null
     for m in fields(analysis, "functions") {
         for f in items(m.val, "functions") {
             let entry = jo([
                 ("kind", at(f, ["udfType"])), ("public", .Bool(text(at(f, ["visibility"]), "kind") == "public")), ("args", at(f, ["args"])), ("returns", at(f, ["returns"])), ("pos", at(f, ["pos"]))
             ])
-            if blod.store.flag_of(m.val, "reuseContext") { entry.set("reuse", .Some(.Bool(true))) }
+            if opencvx.store.flag_of(m.val, "reuseContext") { entry.set("reuse", .Some(.Bool(true))) }
             functions.set("${m.key}:${text(f, "name")}", .Some(entry))
         }
         if m.key == "crons.js" && is_set(m.val, "cronSpecs") { crons = at(m.val, ["cronSpecs"]) }
@@ -585,16 +585,16 @@ priv fn next_component(old: blod.Val, analysis: blod.Val, n: Installed, bundle: 
 }
 
 /// The Node.js version the app's modules run on, `.Null` when none of them does.
-priv fn node_version(app: blod.Val) -> blod.Val {
+priv fn node_version(app: opencvx.Val) -> opencvx.Val {
     if at(app, ["node", "modules"]) is .List(paths) && paths.len() > 0 { at(app, ["node", "version"]) } else { .Null }
 }
 
 /// Notes which functions of the app run in Node.js, and how.
-priv fn run_in_node(mut app: blod.Val, node: blod.Val, paths: [str]) {
-    let functions = blod.Val.empty_obj()
+priv fn run_in_node(mut app: opencvx.Val, node: opencvx.Val, paths: [str]) {
+    let functions = opencvx.Val.empty_obj()
     for f in fields(app, "functions") {
         let entry = f.val.clone()
-        if has_str(paths, blod.exec.split_path(f.key).0) { entry.set("node", .Some(.Bool(true))) }
+        if has_str(paths, opencvx.exec.split_path(f.key).0) { entry.set("node", .Some(.Bool(true))) }
         functions.set(f.key, .Some(entry))
     }
     app.set("functions", .Some(functions))
@@ -605,11 +605,11 @@ priv fn run_in_node(mut app: blod.Val, node: blod.Val, paths: [str]) {
 
 /// The dashboard shows which push a module came with. A module that did not change stays with the
 /// package it had: `{path: package}` for those that are older than `bundle`.
-priv fn kept_packages(mut c: blod.store.Db, dep: u64, old: blod.Val, bundle: str) -> blod.Val needs { blod.store.Io } fails { blod.StoreError } {
+priv fn kept_packages(mut c: opencvx.store.Db, dep: u64, old: opencvx.Val, bundle: str) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let had = text(old, "bundle")
-    let packages: blod.Val = if at(old, ["packages"]) is .Obj(_) { at(old, ["packages"]) } else { blod.Val.empty_obj() }
+    let packages: opencvx.Val = if at(old, ["packages"]) is .Obj(_) { at(old, ["packages"]) } else { opencvx.Val.empty_obj() }
     if had == bundle { return packages }
-    let out = blod.Val.empty_obj()
+    let out = opencvx.Val.empty_obj()
     let before = stored_modules(mut c, dep, had)?
     let after = stored_modules(mut c, dep, bundle)?
     for m in after {
@@ -622,25 +622,25 @@ priv fn kept_packages(mut c: blod.store.Db, dep: u64, old: blod.Val, bundle: str
 
 /// Counts the pushes that changed the code, and notes with each module that is older with which it came.
 /// The content of a bundle does not tell: after a change is taken back it is that of an earlier push.
-priv fn number_push(old: blod.Val, mut next: blod.Val) {
-    let had = blod.store.num_of(old, "pushes")
+priv fn number_push(old: opencvx.Val, mut next: opencvx.Val) {
+    let had = opencvx.store.num_of(old, "pushes")
     let came = at(old, ["came"])
     if text(old, "bundle") == text(next, "bundle") {
         next.set("pushes", .Some(jn(had)))
         next.set("came", .Some(came))
         return
     }
-    let out = blod.Val.empty_obj()
-    for x in fields(next, "packages") { out.set(x.key, .Some(jn(if is_set(came, x.key) { blod.store.num_of(came, x.key) } else { had }))) }
+    let out = opencvx.Val.empty_obj()
+    for x in fields(next, "packages") { out.set(x.key, .Some(jn(if is_set(came, x.key) { opencvx.store.num_of(came, x.key) } else { had }))) }
     next.set("pushes", .Some(jn(had + 1)))
     next.set("came", .Some(out))
 }
 
 /// A component that the app no longer uses keeps its tables, and nothing that could run.
-priv fn unmounted(old: blod.Val) -> blod.Val {
+priv fn unmounted(old: opencvx.Val) -> opencvx.Val {
     let out = old.clone()
     out.set("state", .Some(js("unmounted")))
-    out.set("functions", .Some(blod.Val.empty_obj()))
+    out.set("functions", .Some(opencvx.Val.empty_obj()))
     out.set("modules", .Some(.List([])))
     out.set("crons", .Some(.List([])))
     out.set("httpRoutes", .Some(.Null))
@@ -652,9 +652,9 @@ priv fn unmounted(old: blod.Val) -> blod.Val {
 }
 
 /// What one component's part of a push changes, as `finish_push` reports it.
-priv fn component_diff(old: blod.Val, next: blod.Val, indexes: blod.Val, root: bool) -> blod.Val {
-    let had = blod.store.strings(old, "modules")
-    let has = blod.store.strings(next, "modules")
+priv fn component_diff(old: opencvx.Val, next: opencvx.Val, indexes: opencvx.Val, root: bool) -> opencvx.Val {
+    let had = opencvx.store.strings(old, "modules")
+    let has = opencvx.store.strings(next, "modules")
     let added: Vec<str> = []
     let removed: Vec<str> = []
     for m in has { if !m.starts_with("_deps/") && !has_str(had, m) { added.push(m.clone()) } }
@@ -664,7 +664,7 @@ priv fn component_diff(old: blod.Val, next: blod.Val, indexes: blod.Val, root: b
     let crons = [Vec.new<str>(), Vec.new<str>(), Vec.new<str>()]
     for x in items(next, "crons") {
         let name = text(x, "identifier")
-        let before: blod.Val = .Null
+        let before: opencvx.Val = .Null
         for y in items(old, "crons") { if text(y, "identifier") == name { before = at(y, ["spec"]) } }
         if before is .Null { crons[0].push(name) } else if before != at(x, ["spec"]) { crons[1].push(name) }
     }
@@ -688,11 +688,11 @@ priv fn component_diff(old: blod.Val, next: blod.Val, indexes: blod.Val, root: b
 }
 
 /// The same as the audit log has it, where a dimension is a whole number.
-priv fn logged_diff(diff: blod.Val) -> blod.Val {
+priv fn logged_diff(diff: opencvx.Val) -> opencvx.Val {
     let out = diff.clone()
     let lists = at(diff, ["indexDiff"])
     for l in fields(diff, "indexDiff") {
-        let all: Vec<blod.Val> = []
+        let all: Vec<opencvx.Val> = []
         for x in items(lists, l.key) {
             let x = x.clone()
             if at(x, ["dimensions"]) is .Num(n) { x.set("dimensions", .Some(.Int(n.to_i64()))) }
@@ -702,19 +702,19 @@ priv fn logged_diff(diff: blod.Val) -> blod.Val {
     }
     out.set("indexDiff", .Some(lists))
     // What the bundler has split off is nobody's module.
-    let modules = blod.Val.empty_obj()
+    let modules = opencvx.Val.empty_obj()
     for key in ["added", "removed"] {
-        let all: Vec<blod.Val> = []
-        for m in blod.store.strings(at(diff, ["moduleDiff"]), key) { if !m.starts_with("_deps/") { all.push(.Str(m.clone())) } }
+        let all: Vec<opencvx.Val> = []
+        for m in opencvx.store.strings(at(diff, ["moduleDiff"]), key) { if !m.starts_with("_deps/") { all.push(.Str(m.clone())) } }
         modules.set(key, .Some(.List(all)))
     }
     out.set("moduleDiff", .Some(modules))
     out
 }
 
-priv fn schema_text(v: blod.Val) -> blod.Val { if v is .Null { .Null } else { .Str(ordered(v)) } }
+priv fn schema_text(v: opencvx.Val) -> opencvx.Val { if v is .Null { .Null } else { .Str(ordered(v)) } }
 
-priv fn auth_diff_of(old: blod.Val, next: blod.Val) -> blod.Val {
+priv fn auth_diff_of(old: opencvx.Val, next: opencvx.Val) -> opencvx.Val {
     let was = auth_texts(old)
     let now = auth_texts(next)
     let added: Vec<str> = []
@@ -724,25 +724,25 @@ priv fn auth_diff_of(old: blod.Val, next: blod.Val) -> blod.Val {
     jo([("added", strs(added)), ("removed", strs(removed))])
 }
 
-priv fn auth_texts(v: blod.Val) -> Vec<str> {
+priv fn auth_texts(v: opencvx.Val) -> Vec<str> {
     let out: Vec<str> = []
     if v is .List(xs) { for x in xs { out.push(x.json()) } }
     out
 }
 
 /// Refuses a push when the variables changed since it began, or do not fit what the app declares.
-priv fn check_variables(meta: blod.store.Meta, start: blod.Val) fails { blod.ApiError } {
+priv fn check_variables(meta: opencvx.store.Meta, start: opencvx.Val) fails { opencvx.ApiError } {
     if variable_times(meta) != at(start, ["environmentVariables"]) { fail bad("RaceDetected", "Environment variables have changed during push") }
     let missing: Vec<str> = []
     let env = at(meta.raw, ["env"])
     let declared = sorted_pairs(at(start, ["analysis", "", "definition"]), "envVars")
-    for d in declared { if env.field(d.0) is .None && !blod.store.flag_of(d.1, "optional") { missing.push(d.0.clone()) } }
+    for d in declared { if env.field(d.0) is .None && !opencvx.store.flag_of(d.1, "optional") { missing.push(d.0.clone()) } }
     if missing.len() > 0 { fail bad("MissingEnvironmentVariables", "Required environment variables are not set: ${join(missing, ", ")}. Set them in the Convex dashboard or CLI before pushing.") }
     check_values(env, declared)?
 }
 
 /// Whether the variables that are set fit the validators of `declared`.
-priv fn check_values(env: blod.Val, declared: [(str, blod.Val)]) fails { blod.ApiError } {
+priv fn check_values(env: opencvx.Val, declared: [(str, opencvx.Val)]) fails { opencvx.ApiError } {
     for d in declared {
         let .Some(value) = env.field(d.0) else { continue }
         let validator = parsed(at(d.1, ["value"]))

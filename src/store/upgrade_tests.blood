@@ -1,24 +1,24 @@
 /// Databases that are older or newer than the program.
-namespace blod.store
+namespace opencvx.store
 
 /// Runs statements that must work.
-priv fn sure(url: str, all: [str]) needs { Io } fails { blod.StoreError } {
+priv fn sure(url: str, all: [str]) needs { Io } fails { opencvx.StoreError } {
     let c = connect(url)?
-    let bad = try { for sql in all { let _ = execute(mut c, sql, [])? }; Option<blod.StoreError>.None } catch { e => .Some(e) }
+    let bad = try { for sql in all { let _ = execute(mut c, sql, [])? }; Option<opencvx.StoreError>.None } catch { e => .Some(e) }
     c.close()
     if bad is .Some(e) { fail e }
 }
 
 /// An empty database.
-priv fn bare() -> str needs { Io, std.sys.Fs } fails { blod.StoreError } {
+priv fn bare() -> str needs { Io, std.sys.Fs } fails { opencvx.StoreError } {
     let url = rig()?
     sure(url, ["DROP SCHEMA public CASCADE", "CREATE SCHEMA public"])?
     url
 }
 
-priv fn is_outdated(url: str, schema: str) -> bool needs { Io } fails { blod.StoreError } {
+priv fn is_outdated(url: str, schema: str) -> bool needs { Io } fails { opencvx.StoreError } {
     let c = connect(url)?
-    let r: Result<bool, blod.StoreError> = try { .Ok(outdated(mut c, schema)?) } catch { e => .Err(e) }
+    let r: Result<bool, opencvx.StoreError> = try { .Ok(outdated(mut c, schema)?) } catch { e => .Err(e) }
     c.close()
     r?
 }

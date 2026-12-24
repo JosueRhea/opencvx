@@ -1,45 +1,45 @@
 /// Answers, and what every one of them says about browsers from other sites.
-namespace blod.http
+namespace opencvx.http
 
 const JSON: str = "application/json"
 const TEXT: str = "text/plain; charset=utf-8"
 
 /// A whole response.
 pub struct Answer {
-    pub head: blod.net.Head
+    pub head: opencvx.net.Head
     pub body: Vec<u8>
 }
 
 pub fn answer(status: u16, content_type: str, body: str) -> Answer {
-    let head = blod.net.Head.new(status)
+    let head = opencvx.net.Head.new(status)
     if content_type != "" { head.add("content-type", content_type) }
     Answer { head, body: std.bytes.of_str(body) }
 }
 
 /// 200 with a value as JSON.
-pub fn json(v: blod.Val) -> Answer { answer(200, JSON, v.json()) }
+pub fn json(v: opencvx.Val) -> Answer { answer(200, JSON, v.json()) }
 /// 200 with JSON that is already text.
 pub fn json_text(body: str) -> Answer { answer(200, JSON, body) }
 pub fn empty(status: u16) -> Answer { answer(status, "", "") }
 
-pub fn failure(e: blod.ApiError) -> Answer {
-    answer(e.status, JSON, "{\"code\":${blod.sync.quote(e.code)},\"message\":${blod.sync.quote(e.message)}}")
+pub fn failure(e: opencvx.ApiError) -> Answer {
+    answer(e.status, JSON, "{\"code\":${opencvx.sync.quote(e.code)},\"message\":${opencvx.sync.quote(e.message)}}")
 }
 
 /// Something went wrong that is not the client's fault or business.
-pub fn internal() -> blod.ApiError { blod.ApiError { status: 500, code: "InternalServerError", message: "Your request couldn't be completed. Try again later." } }
+pub fn internal() -> opencvx.ApiError { opencvx.ApiError { status: 500, code: "InternalServerError", message: "Your request couldn't be completed. Try again later." } }
 
-pub fn bad(code: str, message: str) -> blod.ApiError { blod.ApiError { status: 400, code: code.clone(), message: message.clone() } }
+pub fn bad(code: str, message: str) -> opencvx.ApiError { opencvx.ApiError { status: 400, code: code.clone(), message: message.clone() } }
 
 /// Any site may use the API, with credentials.
-pub fn add_cors(mut head: blod.net.Head, r: blod.net.Request) {
+pub fn add_cors(mut head: opencvx.net.Head, r: opencvx.net.Request) {
     head.add("vary", "origin, access-control-request-method, access-control-request-headers")
     head.add("access-control-allow-credentials", "true")
     if r.header("origin") is .Some(o) { head.add("access-control-allow-origin", o.to_owned()) }
 }
 
 /// The answer to a browser that asks before it sends.
-priv fn preflight(r: blod.net.Request, allow: str) -> Answer {
+priv fn preflight(r: opencvx.net.Request, allow: str) -> Answer {
     let a = empty(200)
     a.head.add("access-control-allow-methods", "GET,POST,OPTIONS,PATCH,DELETE,PUT")
     if r.header("access-control-request-headers") is .Some(h) { a.head.add("access-control-allow-headers", h.to_owned()) }

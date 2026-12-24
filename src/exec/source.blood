@@ -1,5 +1,5 @@
 /// Runs a query that is not deployed, for the dashboard and `convex run --inline-query`.
-namespace blod.exec
+namespace opencvx.exec
 
 const ASKER: str = r#"
 export const run = { async invokeAction(_, path) {
@@ -24,7 +24,7 @@ priv fn push_module(mut pack: Vec<u8>, path: str, source: str) {
 
 /// Runs the default export of `source`, a query, as if it were deployed as module `call.path`.
 /// What it reads is current, and nothing is cached or written.
-pub fn run_source(mut k: Caches, mut c: blod.store.Db, home: blod.Val, asked: blod.Call, source: str, source_map: Option<str>) -> blod.Outcome needs { Env } fails { blod.StoreError, blod.ApiError } {
+pub fn run_source(mut k: Caches, mut c: opencvx.store.Db, home: opencvx.Val, asked: opencvx.Call, source: str, source_map: Option<str>) -> opencvx.Outcome needs { Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let call = with_request_id(asked)?
     let (path, _) = split_path(call.path)
     if source.len() > MAX_SOURCE { fail wrong_source("InvalidModules", "The module is too large") }
@@ -34,16 +34,16 @@ pub fn run_source(mut k: Caches, mut c: blod.store.Db, home: blod.Val, asked: bl
     let wrappers: Vec<u8> = Vec.filled(Jsx.wrappers_len(), 0u8)
     Jsx.wrappers_copy(mut wrappers)
     push_module(mut pack, "_system/repl/wrappers.js", std.text.from_utf8_lossy(wrappers))
-    let (begin, m) = blod.store.meta_now(mut c, call.dep)?
-    let meta = m.with({ meta => blod.deploy.with_origin(meta, home) })
+    let (begin, m) = opencvx.store.meta_now(mut c, call.dep)?
+    let meta = m.with({ meta => opencvx.deploy.with_origin(meta, home) })
     std.sync.Shared.release(move m)
     if standstill(meta) is .Some(why) { return Settled { ran: Ran { result: .Err(refused(why)) }, ts: begin }.outcome(call) }
     let env = environment(meta, call.component)
     let about = about_source(mut k, pack, path, env)?
     // The hash of the code is its name, so equal code of two deployments must not share one.
     let bundle = "${call.dep}/loose/${std.enc.hex_str(std.crypto.sha256(pack))}"
-    if Jsx.bundle_has(bundle) == 0 && Jsx.bundle_put(bundle, pack) != 0 { fail blod.StoreError { why: "the module cannot be read", unknown: false } }
-    let pushed: u64 = match meta.raw_component(call.component) { .Some(m) => blod.store.num_of(m, "pushed"), .None => 0 }
+    if Jsx.bundle_has(bundle) == 0 && Jsx.bundle_put(bundle, pack) != 0 { fail opencvx.StoreError { why: "the module cannot be read", unknown: false } }
+    let pushed: u64 = match meta.raw_component(call.component) { .Some(m) => opencvx.store.num_of(m, "pushed"), .None => 0 }
     if pushed == 0 { pushed = meta.ts / 1_000_000 }
     let now = wall_ms()
     let loose: Option<Target> = .Some(Target { path, name: "default", bundle, env, pushed: pushed.to_f64(), about })
@@ -54,27 +54,27 @@ pub fn run_source(mut k: Caches, mut c: blod.store.Db, home: blod.Val, asked: bl
 
 const MAX_SOURCE: u64 = 33_554_432
 
-priv fn wrong_source(code: str, message: str) -> blod.ApiError { blod.ApiError { status: 400, code: code.clone(), message: message.clone() } }
+priv fn wrong_source(code: str, message: str) -> opencvx.ApiError { opencvx.ApiError { status: 400, code: code.clone(), message: message.clone() } }
 
 /// The metadata of the one function in a module, which must be a query.
-priv fn about_source(mut k: Caches, pack: [u8], path: str, env: str) -> blod.Val needs { Env } fails { blod.ApiError } {
+priv fn about_source(mut k: Caches, pack: [u8], path: str, env: str) -> opencvx.Val needs { Env } fails { opencvx.ApiError } {
     let all = pack.to_vec()
-    push_module(mut all, "__blod_asker.js", ASKER)
-    let text = match evaluated(mut k, all, "__blod_asker.js", path, env, 10_000) {
+    push_module(mut all, "__opencvx_asker.js", ASKER)
+    let text = match evaluated(mut k, all, "__opencvx_asker.js", path, env, 10_000) {
         .Ok(s) => s
         .Err(e) => fail wrong_source("InvalidModules", "Could not analyze the given module:\n${if e.text.starts_with("Uncaught ") { "Failed to analyze $path: " } else { "" }}${e.text}\n${e.frames}")
     }
     if text.starts_with("-") { fail wrong_source("InvalidModules", "Could not analyze the given module:\n${text[1..]}\n") }
-    let found: Option<blod.Val> = .None
-    let all_found: blod.Val = blod.Val.parse(text) ?? .Null
+    let found: Option<opencvx.Val> = .None
+    let all_found: opencvx.Val = opencvx.Val.parse(text) ?? .Null
     if all_found is .List(fs) {
         for f in fs {
-            if blod.store.text_of(f, "name") != "default" { fail wrong_source("InvalidTestQuery", "Only `export default` is supported.") }
+            if opencvx.store.text_of(f, "name") != "default" { fail wrong_source("InvalidTestQuery", "Only `export default` is supported.") }
             found = .Some(f.clone())
         }
     }
     let about = found ?? fail wrong_source("InvalidTestQuery", "Default export is not a Convex function.")
-    let many = match blod.store.text_of(about, "kind") { "Mutation" => "Mutations", "Action" => "Actions", "HttpAction" => "HTTP actions", _ => "" }
+    let many = match opencvx.store.text_of(about, "kind") { "Mutation" => "Mutations", "Action" => "Actions", "HttpAction" => "HTTP actions", _ => "" }
     if many != "" { fail wrong_source("UnsupportedTestQuery", "$many are not supported in the REPL yet.") }
     about
 }

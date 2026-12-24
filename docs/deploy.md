@@ -1,11 +1,11 @@
-# Deploying blod
+# Deploying opencvx
 
 A cluster is a Postgres database, any number of identical nodes, and a load balancer. Nodes keep nothing that
 matters, so they can be added, stopped and killed at any time. All of them need the same arguments.
 
 | | |
 |---|---|
-| Image | `docker build -f deploy/Dockerfile -t blod .` for linux/arm64 or linux/amd64, see [below](#the-image) |
+| Image | `docker build -f deploy/Dockerfile -t opencvx .` for linux/arm64 or linux/amd64, see [below](#the-image) |
 | One machine | `deploy/compose.yaml`: Postgres, two nodes, Caddy |
 | Operating it | [upgrades.md](upgrades.md), [backup.md](backup.md), [capacity.md](capacity.md) |
 
@@ -15,11 +15,11 @@ matters, so they can be added, stopped and killed at any time. All of them need 
 cd deploy
 cp env.example .env              # then set POSTGRES_PASSWORD, and the names of your domain
 docker compose up -d --build
-docker compose exec blod-1 blod deployment create main      # prints the admin key
+docker compose exec opencvx-1 opencvx deployment create main      # prints the admin key
 ```
 
-Another node is one more line in `compose.yaml` (`blod-3: *node`) and one more upstream in each list of the `Caddyfile`.
-On one machine two nodes are for upgrades without a gap, not for speed. Both together may hold twice `BLOD_MEMORY` (4 GB unless told otherwise), and
+Another node is one more line in `compose.yaml` (`opencvx-3: *node`) and one more upstream in each list of the `Caddyfile`.
+On one machine two nodes are for upgrades without a gap, not for speed. Both together may hold twice `OPENCVX_MEMORY` (4 GB unless told otherwise), and
 Postgres needs its share as well: with 8 GB set it to `2g`. [monitoring.md](monitoring.md) says how to hear of trouble.
 
 ## Names
@@ -33,7 +33,7 @@ A deployment is found in one of these ways, in this order:
 3. **`--deployment NAME`** is used when nothing else says which. With it a cluster for a single app needs no pattern at all.
 
 Every name that fits the pattern is a deployment's. With `https://{}.example.com`, `www.example.com` is the
-deployment `www`, so use a domain or subdomain for blod alone.
+deployment `www`, so use a domain or subdomain for opencvx alone.
 
 The app gets `CONVEX_CLOUD_URL` and `CONVEX_SITE_URL` from these arguments, so they must be the addresses that
 clients really use.
@@ -43,8 +43,18 @@ clients really use.
 TLS ends at the load balancer. Port 3210 and 3211 of the nodes speak plain HTTP and must be reachable for nobody
 else, because whoever reaches them can claim any `X-Forwarded-For`.
 
-- **Few deployments:** list each name in `API_HOSTS` and `SITE_HOSTS`. Caddy gets the certificates from Let's Encrypt
-  by itself, if port 80 or 443 is reachable from the internet and DNS points here.
+In both cases DNS needs `example.com` and `*.example.com` pointing here; in most zones the second one also covers `main.site.example.com`.
+
+- **Certificates by themselves:** `API_HOSTS="https://example.com, https://*.example.com"`, `SITE_HOSTS="https://*.site.example.com"`, and a file
+  `deploy/tls/on-demand.caddy` with
+  ```
+  tls {
+  	on_demand
+  }
+  ```
+  When the first client comes for a name, Caddy asks a node whether there is such a deployment and gets a certificate from Let's Encrypt, which takes a
+  few seconds. Let's Encrypt gives 50 new certificates a week for a registered domain, and a deployment with HTTP actions needs two. That is enough for
+  projects that people make by hand, not for a preview of every branch.
 - **Many deployments:** a wildcard certificate each for `*.example.com` and `*.site.example.com` (one wildcard covers one
   level). Let's Encrypt gives these only for proof through DNS, for example with certbot and a plugin for your DNS provider.
   Put the files into `deploy/tls`, with a file `wildcard.caddy`
@@ -56,48 +66,48 @@ else, because whoever reaches them can claim any `X-Forwarded-For`.
 
 ## Several machines
 
-[machines.md](machines.md) has a whole setup that survives the loss of any machine but the load balancer's, with monitoring. Nothing in blod has to know about it. Every machine runs containers with the same command:
+[machines.md](machines.md) has a whole setup that survives the loss of any machine but the load balancer's, with monitoring. Nothing in opencvx has to know about it. Every machine runs containers with the same command:
 
 ```sh
-docker run -d --name blod --restart unless-stopped --stop-timeout 40 \
+docker run -d --name opencvx --restart unless-stopped --stop-timeout 40 \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add KILL --cap-add NET_ADMIN --cap-add SETGID --cap-add SETUID \
   --tmpfs /var/tmp:exec,mode=755,size=2g \
-  --env-file /etc/blod.env -p 10.0.0.11:3210:3210 -p 10.0.0.11:3211:3211 \
-  blod serve --host 0.0.0.0 --url 'https://{}.example.com' --site-url 'https://{}.site.example.com' --workers 16
+  --env-file /etc/opencvx.env -p 10.0.0.11:3210:3210 -p 10.0.0.11:3211:3211 \
+  opencvx serve --host 0.0.0.0 --url 'https://{}.example.com' --site-url 'https://{}.site.example.com' --workers 16
 ```
 
-`/etc/blod.env` belongs to root, has mode 600 and holds the secrets: `BLOD_DB`, and `AWS_ACCESS_KEY_ID` and
+`/etc/opencvx.env` belongs to root, has mode 600 and holds the secrets: `OPENCVX_DB`, and `AWS_ACCESS_KEY_ID` and
 `AWS_SECRET_ACCESS_KEY` if files go to S3. Do not use `--db` for a password: arguments are visible to every user of the
-machine. Where no registry is wanted, `docker save blod | ssh HOST docker load` moves the image.
+machine. Where no registry is wanted, `docker save opencvx | ssh HOST docker load` moves the image.
 
 The rights after `--cap-drop ALL` and the `--tmpfs` are for [actions in Node.js](#actions-in-nodejs).
 
 - **Postgres** on a machine of its own, with a standby on another one ([backup.md](backup.md#failover)). Version 18 is what the
-  compose file uses; the test suites ran with 19 beta. blod needs an ordinary role that owns an empty database, and no extension.
+  compose file uses; the test suites ran with 19 beta. opencvx needs an ordinary role that owns an empty database, and no extension.
   A connection pooler is not needed. One in transaction mode does not work: nodes prepare statements and change settings of their session.
 - **The connection to Postgres** is not encrypted with `sslmode=disable`. `sslmode=verify-full` works, but its TLS is the one of
   the Blood packages, which nobody has audited. Until then, prefer a private network or WireGuard between the machines.
-- **The load balancer** is the `Caddyfile` with `10.0.0.11:3210 10.0.0.12:3210` instead of `blod-1:3210 blod-2:3210`. Two of them behind
+- **The load balancer** is the `Caddyfile` with `10.0.0.11:3210 10.0.0.12:3210` instead of `opencvx-1:3210 opencvx-2:3210`. Two of them behind
   one address, or that of your provider, so that it is no single point of failure.
 - **Clocks:** run NTP everywhere. Order comes from commits and scheduled functions follow the clock of Postgres, but the
   `Date.now()` that functions see is that of their node.
-- **Files:** with more than a few gigabytes, use an S3-compatible store (`BLOD_S3_BUCKET`, `BLOD_S3_REGION`,
-  `BLOD_S3_ENDPOINT`, `BLOD_S3_PREFIX`), the same for all nodes, from the start. Files do not move when this changes.
+- **Files:** with more than a few gigabytes, use an S3-compatible store (`OPENCVX_S3_BUCKET`, `OPENCVX_S3_REGION`,
+  `OPENCVX_S3_ENDPOINT`, `OPENCVX_S3_PREFIX`), the same for all nodes, from the start. Files do not move when this changes.
   For Cloudflare R2 the region is `auto`, the endpoint `https://ACCOUNT_ID.r2.cloudflarestorage.com`, and the key needs "Object Read & Write" for this one bucket.
   Every small file costs a request or more: imports and exports with many of them are slow when the store is far away.
 
 ## What starts again by itself
 
 - **What ends, by a crash or because the machine restarts:** Docker starts it again (`restart: unless-stopped`), unless you stopped it.
-- **What hangs:** `* * * * * flock -n /run/blod-heal /srv/blod/deploy/heal.sh` in cron restarts Postgres and nodes that do not answer, one node at a time.
+- **What hangs:** `* * * * * flock -n /run/opencvx-heal /srv/opencvx/deploy/heal.sh` in cron restarts Postgres and nodes that do not answer, one node at a time.
 
 On a server with 4 ARM cores all containers were back within 20 seconds of being killed, a machine that was restarted after 61, a frozen node after 86 and a frozen
 Postgres after about 90. Caddy, Prometheus and the dashboard are only started again when they end, not when they hang.
 
 ## The dashboard
 
-Convex's dashboard for self-hosting works with blod. It is a program of its own that runs in your browser and speaks to one deployment at a time:
+Convex's dashboard for self-hosting works with opencvx. It is a program of its own that runs in your browser and speaks to one deployment at a time:
 
 ```sh
 docker compose --profile dashboard up -d       # DASHBOARD_DEPLOYMENT_URL in .env, then http://127.0.0.1:6791, also through ssh -L 6791:localhost:6791 SERVER
@@ -114,9 +124,9 @@ https://dashboard.example.com {
 }
 ```
 
-Give it the admin key that `blod deployment create` printed. For another deployment, log out and change the address.
+Give it the admin key that `opencvx deployment create` printed. For another deployment, log out and change the address.
 **The admin key may do everything**, so never put a key into the dashboard's environment. Nothing lists
-all deployments but `blod deployment list`. Tried on 23 December 2026, on one node: all its pages, and adding, changing, filtering, searching and deleting
+all deployments but `opencvx deployment list`. Tried on 23 December 2026, on one node: all its pages, and adding, changing, filtering, searching and deleting
 documents, new tables, running functions, logs, files, environment variables, cancelling scheduled functions, and pausing.
 
 ## What several nodes do differently
@@ -142,7 +152,7 @@ Apps do not notice how many nodes there are. Whoever watches a deployment can:
 
 | | |
 |---|---|
-| Health | `GET /_blod/health` on port 3210, every second or two: 200 is well, 503 means stopping or without database. It is also the check for port 3211 |
+| Health | `GET /_opencvx/health` on port 3210, every second or two: 200 is well, 503 means stopping or without database. It is also the check for port 3211 |
 | Choice | Least connections: WebSockets live long. No stickiness |
 | Host | Pass on `Host` unchanged, and set `X-Forwarded-For` and `X-Forwarded-Proto` |
 | WebSocket | Upgrade on `/api/VERSION/sync`. The server pings every 5 seconds, so any idle timeout from 30 seconds on is fine |
@@ -152,16 +162,16 @@ Apps do not notice how many nodes there are. Whoever watches a deployment can:
 
 ## Stopping a node
 
-On SIGTERM a node says 503 at `/_blod/health` and works on as before for `--notice` seconds (5). This must be longer than the load
+On SIGTERM a node says 503 at `/_opencvx/health` and works on as before for `--notice` seconds (5). This must be longer than the load
 balancer needs to notice. Then it closes its ports, sends WebSocket clients elsewhere (they reconnect and lose nothing),
 finishes what runs for up to 30 more seconds, and ends with 0. So give it 40 seconds before SIGKILL. An action that takes longer is
 cut off; the client gets an error, as when a node dies. SIGINT skips the notice.
 
 ## Actions in Node.js
 
-Functions in the default runtime run inside blod, which gives them nothing but their own deployment. Actions with
-`"use node"` are programs that can do whatever a process can. blod runs them in processes of their own, one deployment
-in each, and what they can reach depends on how blod is started:
+Functions in the default runtime run inside opencvx, which gives them nothing but their own deployment. Actions with
+`"use node"` are programs that can do whatever a process can. opencvx runs them in processes of their own, one deployment
+in each, and what they can reach depends on how opencvx is started:
 
 | | Files and memory of the server and of other deployments | Postgres, other nodes, cloud metadata |
 |---|---|---|
@@ -172,15 +182,15 @@ in each, and what they can reach depends on how blod is started:
 | macOS, for development | Closed by a sandbox | Closed for servers on this machine, guard for its network |
 
 **A guard is not a wall.** It sits inside the process, where all connections of Node.js pass it. It stops what an app does by
-mistake or through a library, not somebody who starts another program. blod says at its first such action when there is only the guard.
+mistake or through a library, not somebody who starts another program. opencvx says at its first such action when there is only the guard.
 Let people deploy whom you do not trust only where the firewall is, or put one of your own in front of Postgres and the other nodes.
 
 - **What is private** is the same as for `fetch` in the default runtime: loopback, private, link-local, shared and multicast
   addresses. Only the API of the same node is open, for the calls of the action. Name servers in `/etc/resolv.conf` can be asked on port 53.
-- **`BLOD_ALLOW_PRIVATE_FETCH=1`** opens private networks for both runtimes, for all deployments. On Linux it also lets these actions
+- **`OPENCVX_ALLOW_PRIVATE_FETCH=1`** opens private networks for both runtimes, for all deployments. On Linux it also lets these actions
   run where nothing keeps deployments apart. It is for development and tests.
 - **The rights:** `SETUID`, `SETGID` and `CHOWN` make the users (100000000 and up), `KILL` and `DAC_OVERRIDE` end and clean up what they
-  have started, `NET_ADMIN` sets the firewall, a table called `blod` in the network of the container. Without a container, running blod
+  have started, `NET_ADMIN` sets the firewall, a table called `opencvx` in the network of the container. Without a container, running opencvx
   as root on a machine with nftables does the same there. Everything else of the machine is left alone.
 - **Room:** `/var/tmp` holds the code, the packages and the temporary files of running actions. It must allow programs (`exec`), because
   packages may contain some. Here it is memory.

@@ -1,5 +1,5 @@
 /// Components: what `convex.config.ts` files say, and the tree of installed components that follows.
-namespace blod.deploy
+namespace opencvx.deploy
 
 const CONFIG_PATH: str = "convex.config.js"
 const DEPS: str = "_componentDeps/"
@@ -16,11 +16,11 @@ priv struct Definition {
     schema_module: Option<Module>
     /// Definitions that its config imports.
     needs_first: Vec<str>
-    version: blod.Val
+    version: opencvx.Val
     /// What the config exports, in the form a push answers with.
-    definition: blod.Val = .Null
-    functions: blod.Val = .Null
-    schema: blod.Val = .Null
+    definition: opencvx.Val = .Null
+    functions: opencvx.Val = .Null
+    schema: opencvx.Val = .Null
 }
 
 priv fn find_definition(all: [Definition], path: str) -> Option<view Definition> {
@@ -28,23 +28,23 @@ priv fn find_definition(all: [Definition], path: str) -> Option<view Definition>
     .None
 }
 
-priv fn type_error(message: str) -> blod.ApiError { bad("TypecheckError", message) }
+priv fn type_error(message: str) -> opencvx.ApiError { bad("TypecheckError", message) }
 
 // ---- Evaluating configs -----------------------------------------------------------------------
 
 /// Fills in `definition` of every definition. A config runs after those it imports, because the
 /// import is replaced by a small module that names the other definition.
-priv fn evaluate_definitions(mut k: blod.exec.Caches, mut all: Vec<Definition>, env: str) needs { blod.exec.Env } fails { blod.ApiError } {
+priv fn evaluate_definitions(mut k: opencvx.exec.Caches, mut all: Vec<Definition>, env: str) needs { opencvx.exec.Env } fails { opencvx.ApiError } {
     let done: Map<str, str> = Map.new()
     while done.len() < all.len() {
         let next = all.find_index({ d => !done.contains(d.path) && !(d.needs_first.any({ n => !done.contains(n) })) })
         let .Some(i) = next else { fail bad("CyclicImport", "Found cyclic definition dependency") }
         let d = all[i].clone()
-        let out = jo([("path", js(d.path)), ("definitionType", jo([("type", js("app"))])), ("childComponents", .List([])), ("httpMounts", blod.Val.empty_obj()), ("httpPrefix", .Null), ("exports", jo([("type", js("branch")), ("branch", .List([]))])), ("envVars", .Null), ("init", .Null)])
+        let out = jo([("path", js(d.path)), ("definitionType", jo([("type", js("app"))])), ("childComponents", .List([])), ("httpMounts", opencvx.Val.empty_obj()), ("httpPrefix", .Null), ("exports", jo([("type", js("branch")), ("branch", .List([]))])), ("envVars", .Null), ("init", .Null)])
         if d.config is .Some(config) {
             let modules: Vec<Module> = [config.clone()]
             for need in d.needs_first {
-                let text = "export default { export: () => { throw new Error(\"This definition is only a reference\"); }, componentDefinitionPath: ${blod.sync.quote(need)}, defaultName: ${blod.sync.quote(done.get_cloned_str(need) ?? "")} };"
+                let text = "export default { export: () => { throw new Error(\"This definition is only a reference\"); }, componentDefinitionPath: ${opencvx.sync.quote(need)}, defaultName: ${opencvx.sync.quote(done.get_cloned_str(need) ?? "")} };"
                 modules.push(Module { path: "$DEPS${file_name(need)}.js", source: text, map: "", environment: "isolate" })
             }
             read_definition(mut out, d.path, run_config(mut k, modules, d.path, env)?)?
@@ -60,12 +60,12 @@ priv fn file_name(path: str) -> str {
 }
 
 /// Runs a config and returns what its default export says about itself.
-priv fn run_config(mut k: blod.exec.Caches, modules: [Module], path: str, env: str) -> blod.Val needs { blod.exec.Env } fails { blod.ApiError } {
+priv fn run_config(mut k: opencvx.exec.Caches, modules: [Module], path: str, env: str) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.ApiError } {
     let found = drive(mut k, modules, "value", [CONFIG_PATH], if path == "" { "app" } else { "component" }, env)
     let what = "`app.export` (where `app` is the default export of `convex.config.ts`)"
     let wrong = if !is_set(found, "error") {
         if is_set(found, "missing") { "missing default export" }
-        else if is_set(found, "shapeless") && !blod.store.flag_of(found, "object") { "the default export is not an object" }
+        else if is_set(found, "shapeless") && !opencvx.store.flag_of(found, "object") { "the default export is not an object" }
         else if is_set(found, "shapeless") && !is_set(found, "export") { "missing `export` property on the default export of `convex.config.ts`" }
         else if is_set(found, "shapeless") { "$what is not a function" }
         else if text(found, "returned") != "object" { "`app.export()` (where `app` is the default export of `convex.config.ts`) doesn’t return an object" }
@@ -80,7 +80,7 @@ priv fn run_config(mut k: blod.exec.Caches, modules: [Module], path: str, env: s
     }
     if is_set(found, "error") {
         let error = text(found, "error")
-        if error.contains("blod: component variable") { fail bad("EnvironmentVariablesUnsupported", "Environment variables are only supported in the app's convex.config.ts. Learn more at https://docs.convex.dev/components/authoring#environment-variables") }
+        if error.contains("opencvx: component variable") { fail bad("EnvironmentVariablesUnsupported", "Environment variables are only supported in the app's convex.config.ts. Learn more at https://docs.convex.dev/components/authoring#environment-variables") }
         if missing_module(error, modules) is .Some(m) { fail bad("NoImportModuleDuringDefinitionEvaluation", "${m.1}: Can't import ${m.0} while evaluating app definition") }
         fail bad("InvalidConvexConfig", error)
     }
@@ -88,8 +88,8 @@ priv fn run_config(mut k: blod.exec.Caches, modules: [Module], path: str, env: s
 }
 
 /// The pairs `[name, value]` of a list, by name.
-priv fn sorted_pairs(v: blod.Val, key: str) -> Vec<(str, blod.Val)> {
-    let out: Vec<(str, blod.Val)> = []
+priv fn sorted_pairs(v: opencvx.Val, key: str) -> Vec<(str, opencvx.Val)> {
+    let out: Vec<(str, opencvx.Val)> = []
     for pair in items(v, key) {
         if pair is .List(xs) && xs.len() == 2 && xs[0] is .Str(name) { out.push((name.clone(), xs[1].clone())) }
     }
@@ -97,21 +97,21 @@ priv fn sorted_pairs(v: blod.Val, key: str) -> Vec<(str, blod.Val)> {
     out
 }
 
-priv fn pairs_val(pairs: [(str, blod.Val)]) -> blod.Val {
-    let out: Vec<blod.Val> = []
+priv fn pairs_val(pairs: [(str, opencvx.Val)]) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
     for p in pairs { out.push(.List([js(p.0), p.1.clone()])) }
     .List(out)
 }
 
 /// Checks what a config exported and puts it into `out`.
-priv fn read_definition(mut out: blod.Val, path: str, v: blod.Val) fails { blod.ApiError } {
+priv fn read_definition(mut out: opencvx.Val, path: str, v: opencvx.Val) fails { opencvx.ApiError } {
     let kind = at(v, ["definitionType"])
     if text(kind, "type") == "childComponent" { out.set("definitionType", .Some(jo([("type", js("childComponent")), ("name", at(kind, ["name"])), ("args", .List([]))]))) }
     if (text(kind, "type") == "app") != (path == "") {
         fail bad("InvalidDefinition", if path == "" { "The app's convex.config.ts must export the result of `defineApp()`." } else { "The convex.config.ts of component `$path` must export the result of `defineComponent()`." })
     }
     if is_set(v, "init") { fail bad("NotImplemented", "Component arguments are not supported by this server") }
-    let children: Vec<blod.Val> = []
+    let children: Vec<opencvx.Val> = []
     for x in items(v, "childComponents") {
         let name = text(x, "name")
         check_identifier(name)?
@@ -128,7 +128,7 @@ priv fn read_definition(mut out: blod.Val, path: str, v: blod.Val) fails { blod.
         for d in mut declared {
             check_identifier(d.0)?
             let label = if path == "" { "the app" } else { "component $path" }
-            let validator = try { read_validator(blod.Val.parse(text(d.1, "value")) ?? .Null)? } catch { blod.ApiError { .. } => fail bad("InvalidDefinition", "Env var `${d.0}` on $label has an invalid validator") }
+            let validator = try { read_validator(opencvx.Val.parse(text(d.1, "value")) ?? .Null)? } catch { opencvx.ApiError { .. } => fail bad("InvalidDefinition", "Env var `${d.0}` on $label has an invalid validator") }
             if path == "" && is_type(validator, "function") { fail bad("InvalidEnvVarDeclaration", "Env var `${d.0}` on the app is declared with `v.function()`. Only components can use `v.function()`.") }
             if !is_stringlike(validator) && !is_type(validator, "function") { fail bad("InvalidEnvVarDeclaration", "Env var `${d.0}` on $label has a non-string validator. Component env vars must be declared with `v.string()`, `v.literal(\"...\")`, a union of those, or `v.function()`.") }
             d.1.set("value", .Some(js(ordered(validator))))
@@ -137,7 +137,7 @@ priv fn read_definition(mut out: blod.Val, path: str, v: blod.Val) fails { blod.
     }
 }
 
-priv fn check_identifier(name: str) fails { blod.ApiError } {
+priv fn check_identifier(name: str) fails { opencvx.ApiError } {
     for c in name.chars() {
         if !(c == '_' || is_plain(c)) { fail bad("InvalidDefinition", "Identifier $name has invalid character '${std.text.from_scalar(c)}': Identifiers can only contain alphanumeric characters or underscores") }
     }
@@ -155,7 +155,7 @@ priv fn export_steps(module: str, name: str) -> Vec<str> {
 }
 
 /// The public functions of analysed modules, as `(module, name)`.
-priv fn public_functions(functions: blod.Val) -> Vec<(str, str)> {
+priv fn public_functions(functions: opencvx.Val) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     if functions is .Obj(modules) {
         for m in modules {
@@ -166,12 +166,12 @@ priv fn public_functions(functions: blod.Val) -> Vec<(str, str)> {
 }
 
 /// Files `leaf` under `steps` in a tree of `{type: branch, children}`.
-priv fn add_export(mut tree: blod.Val, steps: [str], from: u64, leaf: blod.Val) {
+priv fn add_export(mut tree: opencvx.Val, steps: [str], from: u64, leaf: opencvx.Val) {
     if from + 1 >= steps.len() {
         if from < steps.len() { tree.set(steps[from], .Some(leaf.clone())) }
         return
     }
-    let branch = match tree.field(steps[from]) { .Some(b) => b.to_owned(), .None => jo([("type", js("branch")), ("children", blod.Val.empty_obj())]) }
+    let branch = match tree.field(steps[from]) { .Some(b) => b.to_owned(), .None => jo([("type", js("branch")), ("children", opencvx.Val.empty_obj())]) }
     let children = at(branch, ["children"])
     add_export(mut children, steps, from + 1, leaf)
     branch.set("children", .Some(children))
@@ -179,8 +179,8 @@ priv fn add_export(mut tree: blod.Val, steps: [str], from: u64, leaf: blod.Val) 
 }
 
 /// The exports of a component with the functions they lead to.
-priv fn resolved_exports(functions: blod.Val, component: str) -> blod.Val {
-    let out = blod.Val.empty_obj()
+priv fn resolved_exports(functions: opencvx.Val, component: str) -> opencvx.Val {
+    let out = opencvx.Val.empty_obj()
     for f in public_functions(functions) {
         let resource = jo([("type", js("function")), ("path", jo([("component", js(component)), ("udfPath", js("${f.0}:${f.1}"))]))])
         add_export(mut out, export_steps(f.0, f.1), 0, jo([("type", js("leaf")), ("resource", resource)]))
@@ -189,16 +189,16 @@ priv fn resolved_exports(functions: blod.Val, component: str) -> blod.Val {
 }
 
 /// The same tree the way a definition lists it: `{type: branch, branch: [[name, ..]]}`.
-priv fn listed_exports(functions: blod.Val) -> blod.Val {
-    let tree = blod.Val.empty_obj()
+priv fn listed_exports(functions: opencvx.Val) -> opencvx.Val {
+    let tree = opencvx.Val.empty_obj()
     for f in public_functions(functions) {
         add_export(mut tree, export_steps(f.0, f.1), 0, jo([("type", js("leaf")), ("leaf", js("_reference/function/${f.0}:${f.1}"))]))
     }
     as_branch(tree)
 }
 
-priv fn as_branch(tree: blod.Val) -> blod.Val {
-    let out: Vec<blod.Val> = []
+priv fn as_branch(tree: opencvx.Val) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
     if tree is .Obj(fs) {
         for f in fs { out.push(.List([js(f.key), if is_type(f.val, "leaf") { f.val.clone() } else { as_branch(at(f.val, ["children"])) }])) }
     }
@@ -209,13 +209,13 @@ priv fn as_branch(tree: blod.Val) -> blod.Val {
 
 /// Checks the definition at `path` as the component `component`, and its children. Returns the
 /// tree that a push answers with.
-priv fn instantiate(all: [Definition], path: str, component: str, env: blod.Val, prefix: blod.Val, codegen: bool, depth: u64, mut count: u64) -> blod.Val fails { blod.ApiError } {
+priv fn instantiate(all: [Definition], path: str, component: str, env: opencvx.Val, prefix: opencvx.Val, codegen: bool, depth: u64, mut count: u64) -> opencvx.Val fails { opencvx.ApiError } {
     count += 1
     if count > MAX_COMPONENTS || depth > MAX_COMPONENT_DEPTH { fail type_error("Too many components") }
     let .Some(d) = find_definition(all, path) else { fail type_error("Component definition not found: \"$path\"") }
     let declared = sorted_pairs(d.definition, "envVars")
     if component != "" && !codegen {
-        for v in declared { if !blod.store.flag_of(v.1, "optional") && env.field(v.0) is .None { fail type_error("Component $component is missing required env var \"${v.0}\"") } }
+        for v in declared { if !opencvx.store.flag_of(v.1, "optional") && env.field(v.0) is .None { fail type_error("Component $component is missing required env var \"${v.0}\"") } }
     }
     let mounted: Map<str, str> = Map.new()
     let mounts: Vec<str> = []
@@ -224,12 +224,12 @@ priv fn instantiate(all: [Definition], path: str, component: str, env: blod.Val,
         mounted.insert(reference.replace("_reference/childComponent/", ""), m.key.clone())
         mounts.push(m.key.clone())
     }
-    let children = blod.Val.empty_obj()
+    let children = opencvx.Val.empty_obj()
     for x in items(d.definition, "childComponents") {
         let name = text(x, "name")
         let child_path = if component == "" { name.clone() } else { "$component/$name" }
         let .Some(child) = find_definition(all, text(x, "path")) else { fail type_error("Component definition not found: \"${text(x, "path")}\"") }
-        let bound = blod.Val.empty_obj()
+        let bound = opencvx.Val.empty_obj()
         for b in sorted_pairs(x, "env") {
             let binding = check_binding(d, child, child_path, b.0, b.1)?
             if text(binding, "type") == "envVar" && component != "" {
@@ -240,7 +240,7 @@ priv fn instantiate(all: [Definition], path: str, component: str, env: blod.Val,
             if text(binding, "type") == "reference" { binding = function_binding(all, d, child_path, b.0, text(binding, "reference"))? }
             bound.set(b.0, .Some(binding))
         }
-        let under: blod.Val = match mounted.get_cloned_str(name) {
+        let under: opencvx.Val = match mounted.get_cloned_str(name) {
             .Some(m) => js(if component != "" && prefix is .Str(p) { "${trim_slashes(p)}$m" } else { m })
             .None => .Null
         }
@@ -248,10 +248,10 @@ priv fn instantiate(all: [Definition], path: str, component: str, env: blod.Val,
         if children.field(name) is .Some(_) { fail type_error("Component $path has multiple child components with the same name: $name") }
         children.set(name, .Some(tree))
     }
-    let routes = blod.Val.Null
+    let routes = opencvx.Val.Null
     let http = at(d.functions, ["http.js", "httpRoutes"])
     if http is .List(rows) {
-        let plain: Vec<blod.Val> = []
+        let plain: Vec<opencvx.Val> = []
         for r in rows { plain.push(at(r, ["route"])) }
         routes = .List(plain)
     }
@@ -269,7 +269,7 @@ priv fn instantiate(all: [Definition], path: str, component: str, env: blod.Val,
         }
     }
     jo([
-        ("definitionPath", js(path)), ("componentPath", js(component)), ("httpPrefix", prefix.clone()), ("args", blod.Val.empty_obj()), ("env", env.clone())
+        ("definitionPath", js(path)), ("componentPath", js(component)), ("httpPrefix", prefix.clone()), ("args", opencvx.Val.empty_obj()), ("env", env.clone())
         ("childComponents", children), ("httpRoutes", jo([("httpModuleRoutes", routes), ("mounts", strs(mounts))])), ("exports", resolved_exports(d.functions, component))
     ])
 }
@@ -283,7 +283,7 @@ priv fn trim_slashes(p: str) -> str {
 }
 
 /// Checks one variable that a parent gives to a child, and returns it.
-priv fn check_binding(parent: Definition, child: Definition, component: str, name: str, binding: blod.Val) -> blod.Val fails { blod.ApiError } {
+priv fn check_binding(parent: Definition, child: Definition, component: str, name: str, binding: opencvx.Val) -> opencvx.Val fails { opencvx.ApiError } {
     let who = "Component $component"
     let .Some(want) = declared_var(child, name) else { fail type_error("$who has no env var named \"$name\"") }
     let wanted = parsed(at(want, ["value"]))
@@ -293,7 +293,7 @@ priv fn check_binding(parent: Definition, child: Definition, component: str, nam
         _ => {
             let from = text(binding, "name")
             let .Some(have) = declared_var(parent, from) else { fail type_error("$who env var \"$name\" references undeclared parent env var $from") }
-            if blod.store.flag_of(have, "optional") && !blod.store.flag_of(want, "optional") { fail type_error("$who env var \"$name\" is required, but parent env var $from is optional") }
+            if opencvx.store.flag_of(have, "optional") && !opencvx.store.flag_of(want, "optional") { fail type_error("$who env var \"$name\" is required, but parent env var $from is optional") }
             let given = parsed(at(have, ["value"]))
             if !accepts_no_more(given, wanted) {
                 fail type_error(if is_type(wanted, "function") { "$who env var \"$name\" needs a function, but parent env var $from is declared as ${show_validator(given)}" } else { "$who env var \"$name\" is declared as ${show_validator(wanted)}, which parent env var $from, declared as ${show_validator(given)}, doesn't satisfy" })
@@ -303,18 +303,18 @@ priv fn check_binding(parent: Definition, child: Definition, component: str, nam
     binding.clone()
 }
 
-priv fn declared_var(d: Definition, name: str) -> Option<blod.Val> {
+priv fn declared_var(d: Definition, name: str) -> Option<opencvx.Val> {
     for v in sorted_pairs(d.definition, "envVars") { if v.0 == name { return .Some(v.1.clone()) } }
     .None
 }
 
 /// A function given to a child as a variable, as `{type: function, path}`.
-priv fn function_binding(all: [Definition], parent: Definition, child: str, name: str, reference: str) -> blod.Val fails { blod.ApiError } {
+priv fn function_binding(all: [Definition], parent: Definition, child: str, name: str, reference: str) -> opencvx.Val fails { opencvx.ApiError } {
     let component: str = child[0..(try child.rfind("/")).ok() ?? 0].clone()
     let target = component.clone()
     let udf = ""
     if (try reference.strip_prefix("_reference/function/")).ok() is .Some(path) {
-        let (module, f) = blod.exec.split_path(path)
+        let (module, f) = opencvx.exec.split_path(path)
         if !has_function(parent.functions, module, f, false) { fail type_error("Component $child env var \"$name\" references $path, which doesn't exist") }
         udf = "$module:$f"
     } else if (try reference.strip_prefix("_reference/childComponent/")).ok() is .Some(path) {
@@ -344,7 +344,7 @@ priv fn steps_path(steps: [str]) -> (str, str) {
     ("${join(dirs, "/")}.js", steps[steps.len() - 1].clone())
 }
 
-priv fn has_function(functions: blod.Val, module: str, name: str, public: bool) -> bool {
+priv fn has_function(functions: opencvx.Val, module: str, name: str, public: bool) -> bool {
     for f in items(at(functions, [module.clone()]), "functions") {
         if text(f, "name") == name { return !public || text(at(f, ["visibility"]), "kind") == "public" }
     }
@@ -357,11 +357,11 @@ priv struct Installed {
     /// `None` for the app.
     name: Option<str>
     definition: str
-    node: blod.Val
+    node: opencvx.Val
 }
 
 /// The tree as a list, parents first.
-priv fn flatten(tree: blod.Val, name: Option<str>, mut out: Vec<Installed>) {
+priv fn flatten(tree: opencvx.Val, name: Option<str>, mut out: Vec<Installed>) {
     let own = tree.clone()
     own.set("childComponents", .None)
     own.set("exports", .None)

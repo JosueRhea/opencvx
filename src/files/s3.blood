@@ -1,6 +1,6 @@
 /// Contents in an S3-compatible store. Signing and TLS are native/files.cpp's business: it has the
 /// credentials, which never come here.
-namespace blod.files
+namespace opencvx.files
 
 /// The size of a part. S3 takes no smaller ones, and at most 10,000 of them.
 const S3_PART: u64 = 8_388_608
@@ -8,7 +8,7 @@ const S3_PATIENCE_NS: u64 = 60_000_000_000
 const S3_TRIES: u64 = 4
 
 /// Whether contents go to S3. It is decided once, when the node starts.
-priv fn has_s3() -> bool needs { blod.exec.Jsx } { blod.exec.Jsx.s3_on() != 0 }
+priv fn has_s3() -> bool needs { opencvx.exec.Jsx } { opencvx.exec.Jsx.s3_on() != 0 }
 
 /// Every object of a deployment is below its number.
 priv fn object(dep: u64, key: str) -> str { "$dep/$key" }
@@ -17,7 +17,7 @@ priv struct Errand { method: str, name: str, query: str = "", range: str = "" }
 priv struct Said { status: i32, tag: str, body: Vec<u8> }
 
 /// Sends one request and waits for its answer. Every request here may safely be sent twice.
-priv fn ask(e: Errand, body: [u8]) -> Said needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn ask(e: Errand, body: [u8]) -> Said needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let tries = 0u64
     loop {
         let r = ask_once(e, body)
@@ -30,28 +30,28 @@ priv fn ask(e: Errand, body: [u8]) -> Said needs { blod.exec.Env } fails { blod.
     }
 }
 
-priv fn ask_once(e: Errand, body: [u8]) -> Said needs { blod.exec.Env } {
-    let h = blod.exec.Jsx.s3_send(e.method, e.name, e.query, e.range, body)
+priv fn ask_once(e: Errand, body: [u8]) -> Said needs { opencvx.exec.Env } {
+    let h = opencvx.exec.Jsx.s3_send(e.method, e.name, e.query, e.range, body)
     let end = std.sys.Clock.now() + S3_PATIENCE_NS
     let pause = 1i64
-    while blod.exec.Jsx.s3_done(h) == 0 && std.sys.Clock.now() < end {
+    while opencvx.exec.Jsx.s3_done(h) == 0 && std.sys.Clock.now() < end {
         std.sys.Clock.sleep(std.time.millis(pause))
         pause = std.num.min(pause * 2, 20)
     }
     let out = Said { status: 0, tag: "", body: [] }
-    if blod.exec.Jsx.s3_done(h) != 0 {
-        out.status = blod.exec.Jsx.s3_status(h)
-        let tag: Vec<u8> = Vec.filled(blod.exec.Jsx.s3_tag_len(h), 0u8)
-        blod.exec.Jsx.s3_tag_copy(h, mut tag)
+    if opencvx.exec.Jsx.s3_done(h) != 0 {
+        out.status = opencvx.exec.Jsx.s3_status(h)
+        let tag: Vec<u8> = Vec.filled(opencvx.exec.Jsx.s3_tag_len(h), 0u8)
+        opencvx.exec.Jsx.s3_tag_copy(h, mut tag)
         out.tag = std.text.from_utf8_lossy(tag)
-        out.body = Vec.filled(blod.exec.Jsx.s3_len(h), 0u8)
-        blod.exec.Jsx.s3_copy(h, mut out.body)
+        out.body = Vec.filled(opencvx.exec.Jsx.s3_len(h), 0u8)
+        opencvx.exec.Jsx.s3_copy(h, mut out.body)
     }
-    blod.exec.Jsx.s3_free(h)
+    opencvx.exec.Jsx.s3_free(h)
     out
 }
 
-priv fn refused(what: str, r: Said) -> blod.StoreError { trouble("the file store refused to $what (status ${r.status}, ${between(std.text.from_utf8_lossy(r.body), "Code") ?? "no code"})") }
+priv fn refused(what: str, r: Said) -> opencvx.StoreError { trouble("the file store refused to $what (status ${r.status}, ${between(std.text.from_utf8_lossy(r.body), "Code") ?? "no code"})") }
 
 /// The text of the first element `tag` of an XML document.
 priv fn between(xml: str, tag: str) -> Option<str> {
@@ -60,18 +60,18 @@ priv fn between(xml: str, tag: str) -> Option<str> {
     .Some(xml[from..to].clone())
 }
 
-priv fn s3_put(dep: u64, key: str, bytes: [u8]) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn s3_put(dep: u64, key: str, bytes: [u8]) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let r = ask(Errand { method: "PUT", name: object(dep, key) }, bytes)?
     if r.status != 200 { fail refused("store a file", r) }
 }
 
-priv fn s3_begin(dep: u64, key: str) -> str needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn s3_begin(dep: u64, key: str) -> str needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let r = ask(Errand { method: "POST", name: object(dep, key), query: "uploads=" }, [])?
     if r.status != 200 { fail refused("begin an upload", r) }
     between(std.text.from_utf8_lossy(r.body), "UploadId") ?? fail refused("name an upload", r)
 }
 
-priv fn s3_part(dep: u64, key: str, upload: str, number: u64, bytes: [u8]) -> str needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn s3_part(dep: u64, key: str, upload: str, number: u64, bytes: [u8]) -> str needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let r = ask(Errand { method: "PUT", name: object(dep, key), query: "partNumber=$number&uploadId=${url_encoded(upload)}" }, bytes)?
     if r.status != 200 { fail refused("store a part", r) }
     r.tag.clone()
@@ -90,7 +90,7 @@ priv fn url_encoded(s: str) -> str {
     out
 }
 
-priv fn s3_end(dep: u64, key: str, upload: str, tags: [str]) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn s3_end(dep: u64, key: str, upload: str, tags: [str]) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let xml = "<CompleteMultipartUpload>"
     for i in 0..tags.len() { xml.push("<Part><PartNumber>${i + 1}</PartNumber><ETag>${tags[i].replace("&", "&amp;").replace("<", "&lt;")}</ETag></Part>") }
     xml.push("</CompleteMultipartUpload>")
@@ -102,7 +102,7 @@ priv fn s3_end(dep: u64, key: str, upload: str, tags: [str]) needs { blod.exec.E
     if !ended && ask(Errand { method: "HEAD", name: object(dep, key) }, [])?.status != 200 { fail refused("end an upload", r) }
 }
 
-priv fn s3_read(dep: u64, key: str, from: u64, n: u64) -> Vec<u8> needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn s3_read(dep: u64, key: str, from: u64, n: u64) -> Vec<u8> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let r = ask(Errand { method: "GET", name: object(dep, key), range: "bytes=$from-${from + std.num.min(n, S3_PART) - 1}" }, [])?
     if r.status == 416 { return [] }
     if r.status != 206 && !(r.status == 200 && from == 0) { fail refused("read a file", r) }
@@ -112,7 +112,7 @@ priv fn s3_read(dep: u64, key: str, from: u64, n: u64) -> Vec<u8> needs { blod.e
 
 /// Deletes an object, and what an upload that never ended has left. Uploads are found by listing
 /// them: nobody has written down their names.
-priv fn s3_erase(dep: u64, key: str) needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn s3_erase(dep: u64, key: str) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let r = ask(Errand { method: "DELETE", name: object(dep, key) }, [])?
     if r.status != 204 && r.status != 200 && r.status != 404 { fail refused("delete a file", r) }
     let all = ask(Errand { method: "LIST", name: object(dep, key) }, [])?
@@ -132,15 +132,15 @@ priv fn setting(name: str, variable: str) -> str needs { std.sys.Env } {
 
 /// Sends contents to S3 if a bucket is named. Every node of a cluster must be told the same, and
 /// contents do not move when it changes. Fails with what is missing.
-pub fn configure() needs { std.sys.Env, blod.exec.Jsx } fails { blod.StoreError } {
-    let bucket = setting("bucket", "BLOD_S3_BUCKET")
+pub fn configure() needs { std.sys.Env, opencvx.exec.Jsx } fails { opencvx.StoreError } {
+    let bucket = setting("bucket", "OPENCVX_S3_BUCKET")
     if bucket == "" { return }
-    let area = setting("region", "BLOD_S3_REGION")
+    let area = setting("region", "OPENCVX_S3_REGION")
     if area == "" { area = "us-east-1" }
-    let endpoint = setting("endpoint", "BLOD_S3_ENDPOINT")
+    let endpoint = setting("endpoint", "OPENCVX_S3_ENDPOINT")
     if endpoint == "" { endpoint = "https://s3.$area.amazonaws.com" }
     let id = std.sys.Env.var("AWS_ACCESS_KEY_ID") ?? ""
     let secret = std.sys.Env.var("AWS_SECRET_ACCESS_KEY") ?? ""
     if id == "" || secret == "" { fail trouble("a bucket needs AWS_ACCESS_KEY_ID and AWS_SECRET_ACCESS_KEY") }
-    blod.exec.Jsx.s3_init(endpoint, area, bucket, setting("prefix", "BLOD_S3_PREFIX"), id, secret, std.sys.Env.var("AWS_SESSION_TOKEN") ?? "")
+    opencvx.exec.Jsx.s3_init(endpoint, area, bucket, setting("prefix", "OPENCVX_S3_PREFIX"), id, secret, std.sys.Env.var("AWS_SESSION_TOKEN") ?? "")
 }

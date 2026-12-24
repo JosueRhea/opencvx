@@ -3,7 +3,7 @@ import { Client } from "../lib/client.mjs";
 import { own } from "../lib/pg.mjs";
 import { startCluster, deploy, call, sleep, until, load } from "../lib/cluster.mjs";
 
-const health = async (node) => { try { const r = await fetch(`${node.url}/_blod/health`, { signal: AbortSignal.timeout(1000) }); return `${r.status} ${await r.text()}`; } catch { return "nobody there"; } };
+const health = async (node) => { try { const r = await fetch(`${node.url}/_opencvx/health`, { signal: AbortSignal.timeout(1000) }); return `${r.status} ${await r.text()}`; } catch { return "nobody there"; } };
 
 export default async (t) => {
   await Promise.all([rolling(t), database(t)]);

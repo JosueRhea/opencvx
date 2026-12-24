@@ -1,5 +1,5 @@
 /// The administration routes: which path does what, and what its body looks like.
-namespace blod.deploy
+namespace opencvx.deploy
 
 const KEY_SHAPE: str = "{adminKey:s}"
 const WAIT_SHAPE: str = "{adminKey:s,schemaChange:{allocatedComponentIds:*,schemaIds:*,indexDiffs:*?},timeoutMs:n?,dryRun:b?}"
@@ -12,7 +12,7 @@ const DEFAULT_WAIT_MS: f64 = 10000.0
 
 /// Answers an administration request as JSON text, the empty text being an empty answer. `None`
 /// when the path is none of these.
-pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: blod.store.Deployment, r: blod.net.Request, body: str) -> Option<str> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+pub fn route(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, d: opencvx.store.Deployment, r: opencvx.net.Request, body: str) -> Option<str> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let path = r.path()
     let dep = d.id
     let home = origin_of(hub, d.name)
@@ -30,8 +30,8 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: bl
         }
         if shape is .Some(shape) {
             let b = read_body(body, shape)?
-            blod.http.check_key(mut c, d, text(b, "adminKey"))?
-            let answer: blod.Val = match path {
+            opencvx.http.check_key(mut c, d, text(b, "adminKey"))?
+            let answer: opencvx.Val = match path {
                 "/api/get_config" => get_config(mut k, mut c, dep)?
                 "/api/get_config_hashes" => get_config_hashes(mut k, mut c, dep)?
                 "/api/prepare_schema" => prepare_schema(mut k, mut c, dep, b)?
@@ -45,8 +45,8 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: bl
                 }
                 "/api/deploy2/finish_push" => {
                     if text(b, "message").len() > MAX_MESSAGE { fail bad("PushMessageTooLong", "Push messages can be at most $MAX_MESSAGE bytes long") }
-                    try { finish_push(mut k, mut c, home, dep, at(b, ["startPush"]), blod.store.flag_of(b, "dryRun"), at(b, ["message"]))? } catch {
-                        blod.ApiError { status, code, message } => fail while_pushing(blod.ApiError { status, code, message })
+                    try { finish_push(mut k, mut c, home, dep, at(b, ["startPush"]), opencvx.store.flag_of(b, "dryRun"), at(b, ["message"]))? } catch {
+                        opencvx.ApiError { status, code, message } => fail while_pushing(opencvx.ApiError { status, code, message })
                         _ => ?
                     }
                 }
@@ -71,12 +71,12 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: bl
         "POST /api/delete_component" => .Some("{componentId:s?}")
         _ => .None
     }
-    let b: blod.Val = match shape { .Some(s) => read_body(body, s)?, .None => .Null }
-    blod.http.check_admin(mut c, d, r)?
+    let b: opencvx.Val = match shape { .Some(s) => read_body(body, s)?, .None => .Null }
+    opencvx.http.check_admin(mut c, d, r)?
     match "${r.method} $plain" {
         "GET /api/list_environment_variables" => return .Some(list_variables(snapshot(mut k, mut c, dep)?.1).json())
         "GET /api/environment_variables" => return .Some(list_variables_v1(snapshot(mut k, mut c, dep)?.1).json())
-        "PATCH /api/environment_variables" => return .Some(change_variables(mut k, mut c, dep, items(b, "changes"), blod.store.flag_of(b, "dryRun"))?.json())
+        "PATCH /api/environment_variables" => return .Some(change_variables(mut k, mut c, dep, items(b, "changes"), opencvx.store.flag_of(b, "dryRun"))?.json())
         "POST /api/update_environment_variables" => { let _ = change_variables(mut k, mut c, dep, items(b, "changes"), false)? }
         "GET /api/get_canonical_urls" => return .Some(canonical_urls(settled(mut k, mut c, home, dep)?.1).json())
         "POST /api/update_canonical_url" => set_canonical_url(mut k, mut c, home, dep, b)?
@@ -85,7 +85,7 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: bl
         "POST /api/unpause_deployment" => set_paused(mut k, mut c, dep, false)?
         "GET /api/get_indexes" => {
             let (_, meta) = snapshot(mut k, mut c, dep)?
-            let app: blod.Val = match meta.raw_component("") { .Some(x) => x.to_owned(), .None => .Null }
+            let app: opencvx.Val = match meta.raw_component("") { .Some(x) => x.to_owned(), .None => .Null }
             return .Some(jo([("indexes", component_indexes(app))]).json())
         }
         "POST /api/delete_component" => delete_component(mut k, mut c, dep, text(b, "componentId"))?

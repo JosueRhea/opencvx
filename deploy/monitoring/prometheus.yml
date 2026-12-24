@@ -3,9 +3,9 @@ global: { scrape_interval: 5s, evaluation_interval: 5s }
 rule_files: [alerts.yaml]
 alerting: { alertmanagers: [{ static_configs: [{ targets: ["alertmanager:9093"] }] }] }
 scrape_configs:
-  - job_name: blod
-    metrics_path: /_blod/metrics
-    static_configs: [{ targets: ["blod-1:3210", "blod-2:3210"] }]
+  - job_name: opencvx
+    metrics_path: /_opencvx/metrics
+    static_configs: [{ targets: ["opencvx-1:3210", "opencvx-2:3210"] }]
   - job_name: postgres
     static_configs: [{ targets: ["postgres-exporter:9187"] }]
   - job_name: machine

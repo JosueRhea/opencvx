@@ -1,6 +1,6 @@
 /// The one thread that owns every client socket. It parses what arrives, hands it to the workers,
 /// and writes what they send back. It never waits for anything but the sockets.
-namespace blod.net
+namespace opencvx.net
 
 /// What arrived.
 pub enum In {
@@ -519,7 +519,7 @@ priv fn begin(mut c: Conn, move request: Request, mut room: Room, into: std.sync
     c.bodyless = r.method == "HEAD"
     c.keep = r.keep_alive
     c.connection = if r.http10 { if r.keep_alive { "keep-alive" } else { "" } } else if r.keep_alive { "" } else { "close" }
-    c.plan = blod.http.plan(r)
+    c.plan = opencvx.http.plan(r)
     c.host = (r.header("host") ?? "").to_owned()
     let max = match c.plan { .Whole { max } => max, .Stream { max } => max, .Skip => 0 }
     // A body that is too large is still read up to the limit. A client that sends only a little too

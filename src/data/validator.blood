@@ -1,6 +1,6 @@
 /// Validators: `v.object({..})` against values. A validator is the JSON that the `convex` package
 /// exports, used as it is.
-namespace blod.data
+namespace opencvx.data
 
 /// Why a value does not fit. `path` grows on the way out, so that a value that fits costs nothing.
 struct Unfit {
@@ -17,13 +17,13 @@ fn Unfit.text(u: Unfit) -> str {
 
 /// `told` is false where nobody will read why: a member of a union that does not fit is no error yet,
 /// and writing out a large value for each member takes seconds.
-priv fn mismatch(v: blod.Val, is: blod.Val, top: bool, told: bool) -> Unfit {
+priv fn mismatch(v: opencvx.Val, is: opencvx.Val, top: bool, told: bool) -> Unfit {
     if !told { return Unfit { head: "", path: "", tail: .None } }
     Unfit { head: "Value does not match validator.", path: "", tail: .Some("Value: ${show_top(v, top)}\nValidator: ${show_validator(is)}") }
 }
 
 /// A document is shown without its system fields.
-priv fn show_top(v: blod.Val, top: bool) -> str {
+priv fn show_top(v: opencvx.Val, top: bool) -> str {
     if !top { return show(v) }
     let bare = v.clone()
     bare.set("_id", .None)
@@ -31,14 +31,14 @@ priv fn show_top(v: blod.Val, top: bool) -> str {
     show(bare)
 }
 
-priv fn kind_of(is: blod.Val) -> view str {
+priv fn kind_of(is: opencvx.Val) -> view str {
     match is.field("type") { .Some(t) => match t.as_str() { .Some(s) => s, .None => "" }, .None => "" }
 }
 
 /// Fails unless `v` is what `is` describes. `top` is true for a document, whose system fields are
 /// left out.
-priv fn fit(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, top: bool, told: bool) fails { Unfit } {
-    let kind = blod.store.text_of(is, "type")
+priv fn fit(tx: Tx, meta: opencvx.store.Meta, is: opencvx.Val, v: opencvx.Val, top: bool, told: bool) fails { Unfit } {
+    let kind = opencvx.store.text_of(is, "type")
     let good = match kind {
         "any" => true
         "null" => v is .Null
@@ -76,16 +76,16 @@ priv fn fit(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, top: bool,
     if !good { fail mismatch(v, is, top, told) }
 }
 
-priv fn literal_is(is: blod.Val, v: blod.Val) -> bool {
+priv fn literal_is(is: opencvx.Val, v: opencvx.Val) -> bool {
     let .Some(raw) = is.field("value") else { return false }
     let want = to_value(raw.to_owned()) ?? .Null
     want.same(v)
 }
 
-priv fn fit_id(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, told: bool) fails { Unfit } {
-    let want = blod.store.text_of(is, "tableName")
+priv fn fit_id(tx: Tx, meta: opencvx.store.Meta, is: opencvx.Val, v: opencvx.Val, told: bool) fails { Unfit } {
+    let want = opencvx.store.text_of(is, "tableName")
     let .Str(text) = v else { fail mismatch(v, is, false, told) }
-    let .Some(id) = blod.DocId.decode(text) else { fail mismatch(v, is, false, told) }
+    let .Some(id) = opencvx.DocId.decode(text) else { fail mismatch(v, is, false, told) }
     // System tables have their numbers even before they are made.
     let name: str = match tx.table_numbered(meta, id.table) { .Some(r) => at_ref(tx, meta, r).name.clone(), .None => system_table(id.table) ?? fail mismatch(v, is, false, told) }
     if name == want { return }
@@ -93,7 +93,7 @@ priv fn fit_id(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, told: b
     fail Unfit { head: "Found ID \"$text\" from $from, which does not match the table name in validator `v.id(\"$want\")`.", path: "", tail: .None }
 }
 
-priv fn fit_object(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, top: bool, told: bool) fails { Unfit } {
+priv fn fit_object(tx: Tx, meta: opencvx.store.Meta, is: opencvx.Val, v: opencvx.Val, top: bool, told: bool) fails { Unfit } {
     let .Obj(have) = v else { fail mismatch(v, is, top, told) }
     if is_commit_ts(v) { fail mismatch(v, is, top, told) }
     let .Some(all) = is.field("value") else { fail mismatch(v, is, top, told) }
@@ -104,7 +104,7 @@ priv fn fit_object(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, top
                 let .Some(inner) = want[i].val.field("fieldType") else { continue }
                 try { fit(tx, meta, inner, x, false, told)? } catch { u => fail Unfit { path: ".${want[i].key}${u.path}", head: u.head.clone(), tail: u.tail.clone() } }
             }
-            .None => if !blod.store.flag_of(want[i].val, "optional") {
+            .None => if !opencvx.store.flag_of(want[i].val, "optional") {
                 if !told { fail mismatch(v, is, top, told) }
                 fail Unfit { head: "Object is missing the required field `${want[i].key}`. Consider wrapping the field validator in `v.optional(...)` if this is expected.", path: "", tail: .Some("Object: ${show_top(v, top)}\nValidator: ${show_validator(is)}") }
             }
@@ -119,31 +119,31 @@ priv fn fit_object(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, top
     }
 }
 
-priv fn fit_record(tx: Tx, meta: blod.store.Meta, is: blod.Val, v: blod.Val, told: bool) fails { Unfit } {
+priv fn fit_record(tx: Tx, meta: opencvx.store.Meta, is: opencvx.Val, v: opencvx.Val, told: bool) fails { Unfit } {
     let .Obj(have) = v else { fail mismatch(v, is, false, told) }
     if is_commit_ts(v) { fail mismatch(v, is, false, told) }
     let .Some(keys) = is.field("keys") else { fail mismatch(v, is, false, told) }
     let values = record_values(is)
     for f in have {
-        let key: blod.Val = .Str(f.key.clone())
+        let key: opencvx.Val = .Str(f.key.clone())
         try { fit(tx, meta, keys, key, false, told)? } catch { u => fail Unfit { path: ".keys()${u.path}", head: u.head.clone(), tail: u.tail.clone() } }
         try { fit(tx, meta, values, f.val, false, told)? } catch { u => fail Unfit { path: ".values()${u.path}", head: u.head.clone(), tail: u.tail.clone() } }
     }
 }
 
 /// The validator of a record's values, which the package wraps like a field of an object.
-priv fn record_values(is: blod.Val) -> blod.Val {
+priv fn record_values(is: opencvx.Val) -> opencvx.Val {
     let .Some(v) = is.field("values") else { return .Null }
     match v.field("fieldType") { .Some(inner) => inner.to_owned(), .None => v.to_owned() }
 }
 
 /// A validator as code: `v.array(v.string())`.
-priv fn show_validator(is: blod.Val) -> str {
-    let kind = blod.store.text_of(is, "type")
+priv fn show_validator(is: opencvx.Val) -> str {
+    let kind = opencvx.store.text_of(is, "type")
     match kind {
         "number" => "v.float64()"
         "bigint" => "v.int64()"
-        "id" => "v.id(\"${blod.store.text_of(is, "tableName")}\")"
+        "id" => "v.id(\"${opencvx.store.text_of(is, "tableName")}\")"
         "literal" => "v.literal(${match is.field("value") { .Some(x) => show_literal(x), .None => "" }})"
         "array" => "v.array(${match is.field("value") { .Some(x) => show_validator(x), .None => "" }})"
         "record" => "v.record(${match is.field("keys") { .Some(x) => show_validator(x), .None => "" }}, ${show_validator(record_values(is))})"
@@ -157,7 +157,7 @@ priv fn show_validator(is: blod.Val) -> str {
             if is.field("value") is .Some(all) && all is .Obj(all) {
                 for f in all {
                     let inner = match f.val.field("fieldType") { .Some(x) => show_validator(x), .None => "" }
-                    parts.push("${f.key}: ${if blod.store.flag_of(f.val, "optional") { "v.optional($inner)" } else { inner }}")
+                    parts.push("${f.key}: ${if opencvx.store.flag_of(f.val, "optional") { "v.optional($inner)" } else { inner }}")
                 }
             }
             "v.object({${std.text.join(parts, ", ")}})"
@@ -166,20 +166,20 @@ priv fn show_validator(is: blod.Val) -> str {
     }
 }
 
-priv fn show_literal(raw: blod.Val) -> str {
+priv fn show_literal(raw: opencvx.Val) -> str {
     let v = to_value(raw.clone()) ?? .Null
     if v is .Int(_) { "<bigint>" } else { show(v) }
 }
 
 /// Fails unless a table's schema allows `doc`.
-priv fn check_schema(tx: Tx, meta: blod.store.Meta, table: str, doc: blod.Val) fails { blod.UdfError } {
+priv fn check_schema(tx: Tx, meta: opencvx.store.Meta, table: str, doc: opencvx.Val) fails { opencvx.UdfError } {
     let .Some(c) = meta.raw_component(tx.component) else { return }
     let .Some(schema) = c.field("schema") else { return }
-    if !blod.store.flag_of(schema, "schemaValidation") { return }
+    if !opencvx.store.flag_of(schema, "schemaValidation") { return }
     let .Some(tables) = schema.field("tables") else { return }
     let .Some(tables) = tables.items() else { return }
     for i in 0..tables.len() {
-        if blod.store.text_of(tables[i], "tableName") != table { continue }
+        if opencvx.store.text_of(tables[i], "tableName") != table { continue }
         let .Some(is) = tables[i].field("documentType") else { return }
         if is is .Null { return }
         try { fit(tx, meta, is, doc, true, true)? } catch { u => fail refuse("Failed to insert or update a document in table \"$table\" because it does not match the schema: ${u.text()}") }
@@ -187,16 +187,16 @@ priv fn check_schema(tx: Tx, meta: blod.store.Meta, table: str, doc: blod.Val) f
 }
 
 /// A validator that a function exported: a string of JSON, or nothing.
-priv fn exported(f: blod.Val, key: str) -> Option<blod.Val> {
+priv fn exported(f: opencvx.Val, key: str) -> Option<opencvx.Val> {
     let .Some(v) = f.field(key) else { return .None }
-    let is: blod.Val = if v is .Str(_) { raw_json(blod.store.text_of(f, key)) ?? .Null } else { v.to_owned() }
+    let is: opencvx.Val = if v is .Str(_) { raw_json(opencvx.store.text_of(f, key)) ?? .Null } else { v.to_owned() }
     if is is .Null || kind_of(is) == "any" { .None } else { .Some(is) }
 }
 
 /// Checks the arguments of function `f`, given as its metadata. Every function takes one object.
-pub fn check_args(tx: Tx, meta: blod.store.Meta, f: blod.Val, args: blod.Val) fails { blod.UdfError } {
+pub fn check_args(tx: Tx, meta: opencvx.store.Meta, f: opencvx.Val, args: opencvx.Val) fails { opencvx.UdfError } {
     let wrong = "ArgumentValidationError: "
-    let one: [blod.Val] = match args { .List(xs) => xs, _ => return }
+    let one: [opencvx.Val] = match args { .List(xs) => xs, _ => return }
     if exported(f, "args") is .Some(is) {
         if one.len() != 1 { fail refuse("${wrong}Expected to receive a single object as the function's argument. Instead received ${one.len()} arguments: ${show(args)}\n") }
         if !(one[0] is .Obj(_)) { fail refuse("${wrong}Expected to receive an object as the function's argument. Instead received: ${show(one[0])}\n") }
@@ -205,7 +205,7 @@ pub fn check_args(tx: Tx, meta: blod.store.Meta, f: blod.Val, args: blod.Val) fa
 }
 
 /// Checks what function `f` returned.
-pub fn check_return(tx: Tx, meta: blod.store.Meta, f: blod.Val, value: blod.Val) fails { blod.UdfError } {
+pub fn check_return(tx: Tx, meta: opencvx.store.Meta, f: opencvx.Val, value: opencvx.Val) fails { opencvx.UdfError } {
     if exported(f, "returns") is .Some(is) {
         try { fit(tx, meta, is, value, false, true)? } catch { u => fail refuse("ReturnsValidationError: ${u.text()}") }
     }

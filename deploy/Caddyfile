@@ -8,6 +8,21 @@
 			idle 3m
 		}
 	}
+
+	# With tls/on-demand.caddy (docs/deploy.md) a certificate is made when the first client comes for a name. Only for
+	# names that a node knows: otherwise strangers could use up what Let's Encrypt gives us.
+	on_demand_tls {
+		ask http://127.0.0.1:2080/_opencvx/knows
+	}
+}
+
+# Any node can be asked. It does not answer this to anybody who comes through the load balancer from outside.
+http://127.0.0.1:2080 {
+	bind 127.0.0.1
+	reverse_proxy opencvx-1:3210 opencvx-2:3210 {
+		header_up -X-Forwarded-For
+		lb_try_duration 5s
+	}
 }
 
 (nodes) {
@@ -20,7 +35,7 @@
 
 		# A node that stops says 503 here and takes no new connections, and one that died takes none either. Then
 		# the request goes to another node: nobody has seen it yet.
-		health_uri /_blod/health
+		health_uri /_opencvx/health
 		health_port 3210
 		health_interval 1s
 		health_timeout 3s
@@ -35,11 +50,11 @@
 }
 
 {$API_HOSTS} {
-	import nodes blod-1:3210 blod-2:3210
+	import nodes opencvx-1:3210 opencvx-2:3210
 }
 
 {$SITE_HOSTS} {
-	import nodes blod-1:3211 blod-2:3211
+	import nodes opencvx-1:3211 opencvx-2:3211
 }
 
 # Other sites, such as the dashboard: docs/deploy.md.

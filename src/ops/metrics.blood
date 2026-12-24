@@ -1,6 +1,6 @@
 /// `/api/app_metrics/`: series over time for the dashboard, added up over all nodes from the table `stats`.
 /// Every count belongs to the minute in which it was made, and a minute to the bucket in which it begins.
-namespace blod.ops
+namespace opencvx.ops
 
 const MAX_BUCKETS: u64 = 10_000
 
@@ -11,7 +11,7 @@ struct Window { start: f64, end: f64, n: u64 }
 fn Window.width(w: Window) -> f64 { (w.end - w.start) / w.n.to_f64() }
 fn Window.starts(w: Window, i: u64) -> f64 { w.start + w.width() * i.to_f64() }
 
-priv fn seconds(v: blod.Val) -> Option<f64> {
+priv fn seconds(v: opencvx.Val) -> Option<f64> {
     let .Num(s) = part(v, "secs_since_epoch") else { return .None }
     let .Num(n) = part(v, "nanos_since_epoch") else { return .None }
     if s < 0.0 || s > 100_000_000_000.0 || n < 0.0 || n >= 1_000_000_000.0 { return .None }
@@ -19,12 +19,12 @@ priv fn seconds(v: blod.Val) -> Option<f64> {
 }
 
 /// Whatever is wrong with a window, the reference only says that something went wrong.
-priv fn window_of(text: str) -> Window fails { blod.ApiError } {
-    let v = blod.Val.parse(text) ?? fail blod.http.internal()
-    let start = seconds(part(v, "start")) ?? fail blod.http.internal()
-    let end = seconds(part(v, "end")) ?? fail blod.http.internal()
-    let .Num(n) = part(v, "num_buckets") else { fail blod.http.internal() }
-    if start >= end || n < 1.0 || n > MAX_BUCKETS.to_f64() || n.floor() != n { fail blod.http.internal() }
+priv fn window_of(text: str) -> Window fails { opencvx.ApiError } {
+    let v = opencvx.Val.parse(text) ?? fail opencvx.http.internal()
+    let start = seconds(part(v, "start")) ?? fail opencvx.http.internal()
+    let end = seconds(part(v, "end")) ?? fail opencvx.http.internal()
+    let .Num(n) = part(v, "num_buckets") else { fail opencvx.http.internal() }
+    if start >= end || n < 1.0 || n > MAX_BUCKETS.to_f64() || n.floor() != n { fail opencvx.http.internal() }
     Window { start, end, n: n.to_u64() }
 }
 
@@ -43,8 +43,8 @@ priv struct Query {
 priv fn nth(got: Vec<Option<str>>, i: u64) -> Option<str> { got.get_cloned(i) ?? .None }
 
 /// Reads them. `needed` are those without which the route does nothing, in the order it asks for them.
-priv fn query_of(r: blod.net.Request, needed: [str]) -> Query fails { blod.ApiError } {
-    let got = blod.http.parameters(r.query(), ["udfPath", "path", "udfType", "componentPath", "metric", "name", "percentiles", "k", "window"])?
+priv fn query_of(r: opencvx.net.Request, needed: [str]) -> Query fails { opencvx.ApiError } {
+    let got = opencvx.http.parameters(r.query(), ["udfPath", "path", "udfType", "componentPath", "metric", "name", "percentiles", "k", "window"])?
     let path = nth(got, 0)
     if path is .None { path = nth(got, 1) }
     let k = whole(nth(got, 7), "k")?
@@ -57,21 +57,21 @@ priv fn query_of(r: blod.net.Request, needed: [str]) -> Query fails { blod.ApiEr
 }
 
 /// The function that is asked about, by its name in `stats`.
-fn Query.function(q: Query) -> str fails { blod.ApiError } {
-    if q.component != "" { for p in q.component.split("/") { if blod.http.bad_identifier(p) is .Some(why) { fail blod.http.bad("InvalidComponentPath", why) } } }
+fn Query.function(q: Query) -> str fails { opencvx.ApiError } {
+    if q.component != "" { for p in q.component.split("/") { if opencvx.http.bad_identifier(p) is .Some(why) { fail opencvx.http.bad("InvalidComponentPath", why) } } }
     let path = q.path ?? ""
     match (q.udf ?? "query").ascii_lower_str() {
         "query" | "mutation" | "action" => {
-            if path == "" || blod.exec.bad_path(path) is .Some(_) { fail blod.http.internal() }
-            let (module, name) = blod.exec.split_path(path)
+            if path == "" || opencvx.exec.bad_path(path) is .Some(_) { fail opencvx.http.internal() }
+            let (module, name) = opencvx.exec.split_path(path)
             metric_name(q.component, module, name)
         }
         "httpaction" => {
-            let at = path.find(" /") ?? fail blod.http.internal()
-            if at == 0 { fail blod.http.internal() }
+            let at = path.find(" /") ?? fail opencvx.http.internal()
+            if at == 0 { fail opencvx.http.internal() }
             route_name(q.component, path)
         }
-        _ => fail blod.http.internal()
+        _ => fail opencvx.http.internal()
     }
 }
 
@@ -97,7 +97,7 @@ priv fn Series.json(s: Series, w: Window) -> str {
         let t = w.starts(i)
         let whole = t.floor()
         out.push_str("[{\"secs_since_epoch\":${whole.to_u64()},\"nanos_since_epoch\":${((t - whole) * 1_000_000_000.0).to_u64()}},")
-        if s.of[i] is .Some(x) { blod.push_num(mut out, x) } else { out.push_str("null") }
+        if s.of[i] is .Some(x) { opencvx.push_num(mut out, x) } else { out.push_str("null") }
         out.push_byte(']')
     }
     out.push_byte(']')
@@ -113,22 +113,22 @@ priv fn float(x: f64) -> pg.Param { pg.Param.text("$x") }
 
 /// Counts of `what` for each name that is `name` or, if that ends in a colon, begins with it. An empty
 /// `name` stands for all.
-priv fn sums(mut c: blod.store.Db, dep: u64, what: str, name: str, w: Window) -> Vec<Sum> needs { blod.store.Io } fails { blod.StoreError } {
-    let r = blod.store.query(mut c, "SELECT name, $BY_BUCKET AS b, sum(n)::bigint FROM stats WHERE dep = $$1 AND what = $$2 AND ($$5 = '' OR name = $$5 OR right($$5, 1) = ':' AND starts_with(name, $$5)) AND minute * 60 >= $$3::float8 AND minute * 60 < $$6::float8 GROUP BY 1, 2", [blod.store.int(dep), pg.Param.text(what), float(w.start), float(w.width()), pg.Param.text(plain(name)), float(w.end)])?
+priv fn sums(mut c: opencvx.store.Db, dep: u64, what: str, name: str, w: Window) -> Vec<Sum> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "SELECT name, $BY_BUCKET AS b, sum(n)::bigint FROM stats WHERE dep = $$1 AND what = $$2 AND ($$5 = '' OR name = $$5 OR right($$5, 1) = ':' AND starts_with(name, $$5)) AND minute * 60 >= $$3::float8 AND minute * 60 < $$6::float8 GROUP BY 1, 2", [opencvx.store.int(dep), pg.Param.text(what), float(w.start), float(w.width()), pg.Param.text(plain(name)), float(w.end)])?
     let out: Vec<Sum> = []
-    for i in 0..r.rows.len() { out.push(Sum { name: blod.store.cell(r, i, 0), bucket: std.num.min(blod.store.num(r, i, 1), w.n - 1), n: blod.store.num(r, i, 2).to_f64() }) }
+    for i in 0..r.rows.len() { out.push(Sum { name: opencvx.store.cell(r, i, 0), bucket: std.num.min(opencvx.store.num(r, i, 1), w.n - 1), n: opencvx.store.num(r, i, 2).to_f64() }) }
     out
 }
 
-priv fn first_minute(mut c: blod.store.Db, dep: u64) -> Option<u64> needs { blod.store.Io } fails { blod.StoreError } {
-    let r = blod.store.query(mut c, "SELECT min(minute) FROM stats WHERE dep = $$1", [blod.store.int(dep)])?
-    if r.rows.len() == 0 || r.rows[0][0] is .None { .None } else { .Some(blod.store.num(r, 0, 0)) }
+priv fn first_minute(mut c: opencvx.store.Db, dep: u64) -> Option<u64> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "SELECT min(minute) FROM stats WHERE dep = $$1", [opencvx.store.int(dep)])?
+    if r.rows.len() == 0 || r.rows[0][0] is .None { .None } else { .Some(opencvx.store.num(r, 0, 0)) }
 }
 
 fn Series.add(mut s: Series, bucket: u64, n: f64) { if bucket < s.of.len() { s.of[bucket] = .Some((s.of[bucket] ?? 0.0) + n) } }
 
 /// `n` for each second.
-priv fn rate(mut c: blod.store.Db, dep: u64, what: str, name: str, w: Window) -> str needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+priv fn rate(mut c: opencvx.store.Db, dep: u64, what: str, name: str, w: Window) -> str needs { opencvx.store.Io, std.sys.Clock } fails { opencvx.StoreError } {
     let s = empty_series(w, first_minute(mut c, dep)?)
     for x in sums(mut c, dep, what, name, w)? { s.add(x.bucket, x.n / w.width()) }
     s.json(w)
@@ -155,7 +155,7 @@ priv struct Pair { a: Series, b: Series }
 priv enum Rank { Hits, Failures, Calls }
 
 /// The `k` first names and the others together.
-priv fn top(mut c: blod.store.Db, dep: u64, a: str, b: str, name: str, rank: Rank, k: u64, w: Window) -> str needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
+priv fn top(mut c: opencvx.store.Db, dep: u64, a: str, b: str, name: str, rank: Rank, k: u64, w: Window) -> str needs { opencvx.store.Io, std.sys.Clock } fails { opencvx.StoreError } {
     let first = first_minute(mut c, dep)?
     let all: Vec<Ranked> = []
     let at: Map<str, u64> = Map.new()
@@ -187,7 +187,7 @@ priv fn top(mut c: blod.store.Db, dep: u64, a: str, b: str, name: str, rank: Ran
     for x in of_a { pairs[place.get_cloned(x.name) ?? shown].a.add(x.bucket, x.n) }
     for x in of_b { pairs[place.get_cloned(x.name) ?? shown].b.add(x.bucket, x.n) }
     let out: Vec<str> = []
-    for i in 0..shown { out.push("[${blod.sync.quote(listed[i].name)},${pairs[i].shown(rank).json(w)}]") }
+    for i in 0..shown { out.push("[${opencvx.sync.quote(listed[i].name)},${pairs[i].shown(rank).json(w)}]") }
     if all.len() > shown { out.push("[\"_rest\",${pairs[shown].shown(rank).json(w)}]") }
     "[${std.text.join(out, ",")}]"
 }
@@ -203,37 +203,37 @@ fn Ranked.weight(x: Ranked, rank: Rank) -> f64 {
 fn Pair.shown(x: Pair, rank: Rank) -> Series { match rank { .Hits => percent(x.a, x.b, true), .Failures => percent(x.a, x.b, false), .Calls => Series { of: x.a.of.clone() } } }
 
 /// The highest value of a gauge in each bucket. Gaps look like what was before them.
-priv fn gauge(mut c: blod.store.Db, dep: u64, name: str, w: Window) -> Series needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
-    let r = blod.store.query(mut c, "SELECT b, max(n) FROM (SELECT $BY_BUCKET AS b, minute, sum(n)::bigint AS n FROM stats WHERE dep = $$1 AND what = 'gauge' AND name = $$2 AND minute * 60 >= $$3::float8 AND minute * 60 < $$5::float8 GROUP BY 1, 2) m GROUP BY 1", [blod.store.int(dep), pg.Param.text(name), float(w.start), float(w.width()), float(w.end)])?
+priv fn gauge(mut c: opencvx.store.Db, dep: u64, name: str, w: Window) -> Series needs { opencvx.store.Io, std.sys.Clock } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "SELECT b, max(n) FROM (SELECT $BY_BUCKET AS b, minute, sum(n)::bigint AS n FROM stats WHERE dep = $$1 AND what = 'gauge' AND name = $$2 AND minute * 60 >= $$3::float8 AND minute * 60 < $$5::float8 GROUP BY 1, 2) m GROUP BY 1", [opencvx.store.int(dep), pg.Param.text(name), float(w.start), float(w.width()), float(w.end)])?
     let s = empty_series(w, first_minute(mut c, dep)?)
-    for i in 0..r.rows.len() { s.add(std.num.min(blod.store.num(r, i, 0), w.n - 1), blod.store.num(r, i, 1).to_f64()) }
+    for i in 0..r.rows.len() { s.add(std.num.min(opencvx.store.num(r, i, 0), w.n - 1), opencvx.store.num(r, i, 1).to_f64()) }
     s
 }
 
 /// How many WebSockets are open on all nodes: what each of them has said last, if it was lately.
-priv fn sockets(mut c: blod.store.Db, dep: u64) -> u64 needs { blod.store.Io, std.sys.Clock } fails { blod.StoreError } {
-    let r = blod.store.query(mut c, "SELECT coalesce(sum(n), 0)::bigint FROM (SELECT DISTINCT ON (node) n FROM stats WHERE dep = $$1 AND what = 'gauge' AND name = 'sockets' AND minute >= $$2 ORDER BY node, minute DESC) l", [blod.store.int(dep), blod.store.int((std.time.wall_ns().to_u64() / MINUTE).saturating_sub(1))])?
-    blod.store.num(r, 0, 0)
+priv fn sockets(mut c: opencvx.store.Db, dep: u64) -> u64 needs { opencvx.store.Io, std.sys.Clock } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "SELECT coalesce(sum(n), 0)::bigint FROM (SELECT DISTINCT ON (node) n FROM stats WHERE dep = $$1 AND what = 'gauge' AND name = 'sockets' AND minute >= $$2 ORDER BY node, minute DESC) l", [opencvx.store.int(dep), opencvx.store.int((std.time.wall_ns().to_u64() / MINUTE).saturating_sub(1))])?
+    opencvx.store.num(r, 0, 0)
 }
 
 /// Durations in seconds that so many percent of the runs did not exceed.
-priv fn percentiles(mut c: blod.store.Db, dep: u64, name: str, text: str, w: Window) -> str needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
-    let .List(wanted) = blod.Val.parse(text) ?? .Null else { fail blod.http.internal() }
-    if wanted.len() > 5 { fail blod.http.internal() }
+priv fn percentiles(mut c: opencvx.store.Db, dep: u64, name: str, text: str, w: Window) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    let .List(wanted) = opencvx.Val.parse(text) ?? .Null else { fail opencvx.http.internal() }
+    if wanted.len() > 5 { fail opencvx.http.internal() }
     let ps: Vec<u64> = []
     for x in wanted {
-        let .Num(p) = x else { fail blod.http.internal() }
-        if p < 0.0 || p > 1_000_000_000.0 || p.floor() != p { fail blod.http.internal() }
+        let .Num(p) = x else { fail opencvx.http.internal() }
+        if p < 0.0 || p > 1_000_000_000.0 || p.floor() != p { fail opencvx.http.internal() }
         ps.push(p.to_u64())
     }
     ps.sort()
-    let r = blod.store.query(mut c, "SELECT $BY_BUCKET, more FROM stats WHERE dep = $$1 AND what = 'latency' AND name = $$2 AND minute * 60 >= $$3::float8 AND minute * 60 < $$5::float8", [blod.store.int(dep), pg.Param.text(plain(name)), float(w.start), float(w.width()), float(w.end)])?
+    let r = opencvx.store.query(mut c, "SELECT $BY_BUCKET, more FROM stats WHERE dep = $$1 AND what = 'latency' AND name = $$2 AND minute * 60 >= $$3::float8 AND minute * 60 < $$5::float8", [opencvx.store.int(dep), pg.Param.text(plain(name)), float(w.start), float(w.width()), float(w.end)])?
     // By bucket, how many runs each step has.
     let steps: Map<u64, Map<u64, u64>> = Map.new()
     for i in 0..r.rows.len() {
-        let b = std.num.min(blod.store.num(r, i, 0), w.n - 1)
+        let b = std.num.min(opencvx.store.num(r, i, 0), w.n - 1)
         let of = steps.remove(b) ?? Map.new()
-        for word in blod.store.cell(r, i, 1).split(" ") {
+        for word in opencvx.store.cell(r, i, 1).split(" ") {
             let colon = word.find(":") ?? continue
             let step = std.num.parse_u64(word[0..colon].clone()) ?? continue
             of.insert(step, (of.get_cloned(step) ?? 0) + (std.num.parse_u64(word[colon + 1..].clone()) ?? 0))
@@ -265,7 +265,7 @@ priv fn quantile(h: Map<u64, u64>, p: u64) -> Option<f64> {
 }
 
 /// Answers `GET /api/app_metrics/WHAT`.
-priv fn metrics(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, what: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn metrics(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request, what: str) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let needed: Vec<str> = match what {
         "udf_rate" => ["udfPath", "metric", "window"]
         "cache_hit_percentage" => ["udfPath", "window"]
@@ -274,11 +274,11 @@ priv fn metrics(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r:
         _ => ["window"]
     }
     let q = query_of(r, needed)?
-    let dep = blod.http.administered(hub, mut c, mut f, r)?.id
+    let dep = opencvx.http.administered(hub, mut c, mut f, r)?.id
     let k = q.k ?? 5
-    if what.ends_with("_top_k") && (k < 1 || k > 25) { fail blod.http.bad("InvalidTopKParameter", "k must be between 1 and 25, got $k") }
+    if what.ends_with("_top_k") && (k < 1 || k > 25) { fail opencvx.http.bad("InvalidTopKParameter", "k must be between 1 and 25, got $k") }
     let w = window_of(q.window)?
-    blod.http.json_text(match what {
+    opencvx.http.json_text(match what {
         "udf_rate" => {
             let name = q.function()?
             match q.metric ?? "" {
@@ -287,7 +287,7 @@ priv fn metrics(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r:
                 "cacheHits" => rate(mut c, dep, HITS, name, w)?
                 "cacheMisses" => rate(mut c, dep, MISSES, name, w)?
                 "subscriptionInvalidations" => rate(mut c, dep, SPOILED, "$name:", w)?
-                _ => fail blod.http.internal()
+                _ => fail opencvx.http.internal()
             }
         }
         "cache_hit_percentage" => {
@@ -301,11 +301,11 @@ priv fn metrics(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r:
         "latency_percentiles" => percentiles(mut c, dep, q.function()?, q.percentiles ?? "", w)?
         "table_rate" => {
             let name = q.name ?? ""
-            if name == "" || blod.http.bad_identifier(name) is .Some(_) { fail blod.http.internal() }
+            if name == "" || opencvx.http.bad_identifier(name) is .Some(_) { fail opencvx.http.internal() }
             match q.metric ?? "" {
                 "rowsRead" => rate(mut c, dep, ROWS_READ, name, w)?
                 "rowsWritten" => rate(mut c, dep, ROWS_WRITTEN, name, w)?
-                _ => fail blod.http.internal()
+                _ => fail opencvx.http.internal()
             }
         }
         "cache_hit_percentage_top_k" => top(mut c, dep, HITS, MISSES, "", .Hits, k, w)?
@@ -315,7 +315,7 @@ priv fn metrics(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r:
             let name = if q.path is .Some(_) { "${q.function()?}:" } else { "" }
             let text = top(mut c, dep, SPOILED, "", name, .Calls, k, w)?
             // Only the tables, if the function is known.
-            if name == "" { text } else { text.replace(blod.sync.quote(name)[0..blod.sync.quote(name).len() - 1].clone(), "\"") }
+            if name == "" { text } else { text.replace(opencvx.sync.quote(name)[0..opencvx.sync.quote(name).len() - 1].clone(), "\"") }
         }
         "scheduled_job_lag" => {
             let s = gauge(mut c, dep, "lag", w)?
@@ -334,6 +334,6 @@ priv fn metrics(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r:
             for i in 0..w.n { if w.starts(i) + w.width() > now { s.of[i] = .Some(n.to_f64()) } }
             "{\"timeseries\":${s.json(w)},\"current\":$n}"
         }
-        _ => fail blod.http.internal()
+        _ => fail opencvx.http.internal()
     })
 }

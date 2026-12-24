@@ -1,5 +1,5 @@
 /// Whatever way a search takes, through a warm cache, a cold one or none, it finds what the documents say.
-namespace blod.store
+namespace opencvx.store
 
 const TEXT: str = "\"text\":{\"type\":\"search\",\"searchField\":\"s\",\"filterFields\":[\"g\"],\"ix\":18}"
 const VECTOR: str = "\"near\":{\"type\":\"vector\",\"vectorField\":\"v\",\"dimensions\":2,\"filterFields\":[\"g\"],\"ix\":19}"
@@ -12,13 +12,13 @@ priv fn roll(mut dice: u64, n: u64) -> u64 {
     (dice >> 33) % n
 }
 
-priv fn words_doc(k: u64, mut dice: u64) -> blod.Val {
+priv fn words_doc(k: u64, mut dice: u64) -> opencvx.Val {
     let d = a_doc(k, roll(mut dice, 3), roll(mut dice, 100))
     let text = ""
     for _i in 0..roll(mut dice, 12) { text.push("${SOME_WORDS[roll(mut dice, 6)]} ") }
     d.set("s", .Some(.Str(text)))
     // Some have no vector that fits.
-    let v: Vec<blod.Val> = []
+    let v: Vec<opencvx.Val> = []
     for _i in 0..(if roll(mut dice, 5) == 0 { 1u64 } else { 2u64 }) { v.push(.Num(roll(mut dice, 9).to_f64() - 4.0)) }
     d.set("v", .Some(.List(v)))
     d.set("_creationTime", .Some(.Num(1000.0 + (k % 4).to_f64())))
@@ -28,12 +28,12 @@ priv fn words_doc(k: u64, mut dice: u64) -> blod.Val {
 /// The searches that are compared, in the text index `ix` and the vector index after it.
 priv fn searches(dep: u64, ix: u32, at: u64) -> Vec<Search> {
     let out: Vec<Search> = []
-    let g = blod.search.filter_hash(0, .Some(blod.Val.Num(1.0)))
+    let g = opencvx.search.filter_hash(0, .Some(opencvx.Val.Num(1.0)))
     let sets: Vec<Vec<u64>> = [[], [g]]
     for text in ["ant", "bee cat", "dog ant bee", "zebra"] {
-        for filters in sets { out.push(Search { dep, ix, at, what: .Text { q: blod.search.TextQuery.new(text, true, filters.clone()), own: blod.search.TextIndex.new(.None), changed: [] } }) }
+        for filters in sets { out.push(Search { dep, ix, at, what: .Text { q: opencvx.search.TextQuery.new(text, true, filters.clone()), own: opencvx.search.TextIndex.new(.None), changed: [] } }) }
     }
-    for filters in sets { out.push(Search { dep, ix: ix + 1, at, what: .Vector { q: blod.search.VectorQuery { numbers: [1.0f32, -2.0f32], limit: 7, filters: filters.clone() } } }) }
+    for filters in sets { out.push(Search { dep, ix: ix + 1, at, what: .Vector { q: opencvx.search.VectorQuery { numbers: [1.0f32, -2.0f32], limit: 7, filters: filters.clone() } } }) }
     out
 }
 
@@ -44,20 +44,20 @@ priv fn show_found(f: Found) -> str {
     out
 }
 
-priv fn ask_all(mut c: Db, all: [Search]) -> Vec<str> needs { Io } fails { blod.StoreError } {
+priv fn ask_all(mut c: Db, all: [Search]) -> Vec<str> needs { Io } fails { opencvx.StoreError } {
     let out: Vec<str> = []
     for s in all { out.push(show_found(search(mut c, s)?)) }
     out
 }
 
 /// The same from the documents themselves.
-priv fn by_hand(mut c: Db, meta: Meta, all: [Search]) -> Vec<str> needs { Io } fails { blod.StoreError } {
+priv fn by_hand(mut c: Db, meta: Meta, all: [Search]) -> Vec<str> needs { Io } fails { opencvx.StoreError } {
     let out: Vec<str> = []
     for s in all {
-        let (kind, size) = match s.what { .Text { .. } => (blod.search.Kind.Text, 0u32), .Vector { .. } => (blod.search.Kind.Vector, 2u32) }
-        let def = blod.search.Def { kind, field: if kind == blod.search.Kind.Text { "s" } else { "v" }, filters: ["g"], size }
+        let (kind, size) = match s.what { .Text { .. } => (opencvx.search.Kind.Text, 0u32), .Vector { .. } => (opencvx.search.Kind.Vector, 2u32) }
+        let def = opencvx.search.Def { kind, field: if kind == opencvx.search.Kind.Text { "s" } else { "v" }, filters: ["g"], size }
         let h = Held.new(meta.dep, s.ix, size)
-        for r in scan(mut c, meta.dep, blod.KeyRange { ix: BY_G, lo: [], hi: .None }, s.at, false, 10_000)? { Held.add(mut h, blod.search.Id.of(r.id.raw), 1, def.body(r.doc), kind) }
+        for r in scan(mut c, meta.dep, opencvx.KeyRange { ix: BY_G, lo: [], hi: .None }, s.at, false, 10_000)? { Held.add(mut h, opencvx.search.Id.of(r.id.raw), 1, def.body(r.doc), kind) }
         let f = Found { hits: [], near: [] }
         match s.what { .Text { q, own, changed } => f.hits = h.text.search(s.at, q, own, changed), .Vector { q } => h.vectors.search(s.at, q, mut f.near) }
         out.push(show_found(f))
@@ -65,24 +65,24 @@ priv fn by_hand(mut c: Db, meta: Meta, all: [Search]) -> Vec<str> needs { Io } f
     out
 }
 
-priv fn check_search(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_search(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     let _ = push_meta(mut c, dep, meta_text("$PLAIN,$TEXT,$VECTOR"))?
     let dice = 7u64
     let earlier = 0u64
     for round in 0..30u64 {
         let begin = latest(mut c, dep)?.0
         let meta = current(mut c, dep)?
-        let writes: Vec<blod.DocWrite> = []
+        let writes: Vec<opencvx.DocWrite> = []
         let used: Vec<u64> = []
         for _i in 0..(1 + roll(mut dice, 12)) {
             let k = roll(mut dice, 60)
             if used.contains(k) { continue }
             used.push(k)
             let old = get(mut c, dep, T, doc_id(k).raw, begin)?
-            let new: Option<blod.Val> = if old is .Some(_) && roll(mut dice, 3) == 0 { .None } else { .Some(words_doc(k, mut dice)) }
+            let new: Option<opencvx.Val> = if old is .Some(_) && roll(mut dice, 3) == 0 { .None } else { .Some(words_doc(k, mut dice)) }
             writes.push(put_doc(k, old, new))
         }
-        let _ = try { put_all(mut c, meta, begin, [meta_range()], writes)? } catch { blod.Conflict { .. } => 0, _ => ? }
+        let _ = try { put_all(mut c, meta, begin, [meta_range()], writes)? } catch { opencvx.Conflict { .. } => 0, _ => ? }
         let at = latest(mut c, dep)?.0
         let all = searches(dep, 18, at)
         let right = by_hand(mut c, meta, all)?
@@ -95,7 +95,7 @@ priv fn check_search(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts
         for s in all { streamed.push(show_found(stream(mut c, s)?)) }
         assert streamed == right
         let cold = connect(url)?
-        let found: Result<Vec<str>, blod.StoreError> = try ask_all(mut cold, all)
+        let found: Result<Vec<str>, opencvx.StoreError> = try ask_all(mut cold, all)
         cold.close()
         assert found? == right
     }
@@ -118,7 +118,7 @@ test "a search finds what the documents say, however it gets there" {
     provide { std.sys.Host } { in_rig(.Search)? }
 }
 
-priv fn in_index(ix: u32) -> Search { Search { dep: 1, ix, at: 1, what: .Vector { q: blod.search.VectorQuery { numbers: [], limit: 1, filters: [] } } } }
+priv fn in_index(ix: u32) -> Search { Search { dep: 1, ix, at: 1, what: .Vector { q: opencvx.search.VectorQuery { numbers: [], limit: 1, filters: [] } } } }
 
 test "indexes that take too much memory leave their shelves, the longest unused first" {
     let list: Vec<Shelf> = []

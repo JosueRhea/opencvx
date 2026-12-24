@@ -1,7 +1,7 @@
 /// The queries that somebody on this node is watching, each run once however many are watching, and
 /// the results that are still right. The log says when they stop being right. Everything here is a
 /// cache: without it sessions run their queries again.
-namespace blod.sync
+namespace opencvx.sync
 
 /// What a query answered. `body` is the part of a message that does not depend on who gets it.
 pub struct Answer {
@@ -26,7 +26,7 @@ struct Run {
 }
 
 struct Entry {
-    call: blod.Call
+    call: opencvx.Call
     who: str
     /// Where `names` points here. A name in `once_only` holds until the result changes: it stands for
     /// the query without its journal, and a journal belongs to those who have seen its page.
@@ -44,19 +44,19 @@ struct Entry {
     /// `answer` is right for snapshots from `at` until before `until`, or until further notice.
     at: u64
     until: Option<u64>
-    ranges: Vec<blod.KeyRange>
+    ranges: Vec<opencvx.KeyRange>
     /// When it ran, by this machine's clock, if it asked for the time.
     timed: Option<u64>
     runs: Vec<Run>
     /// Tells apart the times it was put in the queue of the unwatched.
     idle: u64
     /// What the logs say about the run that `answer` comes from.
-    note: Option<blod.ops.Note> = .None
+    note: Option<opencvx.ops.Note> = .None
 }
 
 /// Uses of a result that was there already. They are too many to be written down one by one.
 pub struct Hits {
-    pub note: blod.ops.Note
+    pub note: opencvx.ops.Note
     pub all: u64 = 0
     /// The first few: when by this machine's clock, how long the caller had waited, and whether a session asked.
     pub first: Vec<Hit> = []
@@ -68,7 +68,7 @@ const MAX_HITS_SHOWN: u64 = 8
 const MAX_HITS_KEPT: u64 = 1000
 
 /// What happened in one deployment since somebody asked last. `spoiled` counts the subscriptions that a
-/// commit made wrong, by the function that wrote and where they met (see `blod.store.meeting`).
+/// commit made wrong, by the function that wrote and where they met (see `opencvx.store.meeting`).
 pub struct Tally {
     pub dep: u64
     pub hits: Vec<Hits>
@@ -145,7 +145,7 @@ pub struct Reply { pub conn: u64, pub entry: u64, pub at: u64, pub answer: Answe
 priv fn nothing() -> Todo { Todo { runs: [], wake: [], answers: [] } }
 
 /// A caller as text, equal for equal callers.
-pub fn who_is(c: blod.Caller) -> str {
+pub fn who_is(c: opencvx.Caller) -> str {
     match c {
         .Anonymous => ""
         .User(claims) => "user $claims"
@@ -157,7 +157,7 @@ pub fn who_is(c: blod.Caller) -> str {
 /// The name of a query: equal for two calls exactly when one run can serve both. Without `who` it is
 /// the name of a query whose function does not ask who is calling. It is a hash, because what goes in
 /// is long and chosen by clients.
-priv fn name_of(call: blod.Call, args: str, who: Option<str>) -> str {
+priv fn name_of(call: opencvx.Call, args: str, who: Option<str>) -> str {
     let b = std.bytes.Bytes.new()
     b.push_u64_le(call.dep)
     push_part(mut b, call.component)
@@ -177,7 +177,7 @@ priv fn push_part(mut b: std.bytes.Bytes, s: str) {
 
 /// Turns a finished run into what clients are told. Request IDs differ from run to run and are no
 /// reason to tell a client anything.
-pub fn answer_of(o: blod.Outcome, who: str) -> Answer {
+pub fn answer_of(o: opencvx.Outcome, who: str) -> Answer {
     let logs = quote_all(o.logs)
     let body = match o.result {
         .Ok(v) => "\"value\":${v.json()},\"logLines\":$logs"
@@ -241,7 +241,7 @@ pub fn Live.skip_to(mut l: Live, dep: u64, last: u64, meta_ts: u64, now: u64) ->
 
 /// Takes in commits, in order. Those already known are skipped, so it does not
 /// matter who reads the log or how often.
-pub fn Live.absorb(mut l: Live, dep: u64, commits: [blod.store.LogEntry]) -> Todo {
+pub fn Live.absorb(mut l: Live, dep: u64, commits: [opencvx.store.LogEntry]) -> Todo {
     let todo = nothing()
     let held = l.deps.remove(dep)
     let .Some(d) = held else { return todo }
@@ -257,7 +257,7 @@ pub fn Live.absorb(mut l: Live, dep: u64, commits: [blod.store.LogEntry]) -> Tod
             d.spoil(id, ts)
             spoiled.insert(id, true)
         }
-        let _ = each_key(keys, { ix, key => if ix == blod.store.IX_ONCE { d.once.insert(hex(key), ts) } else if ix == blod.store.IX_META { d.meta_ts = ts } })
+        let _ = each_key(keys, { ix, key => if ix == opencvx.store.IX_ONCE { d.once.insert(hex(key), ts) } else if ix == opencvx.store.IX_META { d.meta_ts = ts } })
         d.log_bytes += keys.len() + 64
         d.log.push_back(Commit { ts, keys: keys.clone() })
     }
@@ -273,17 +273,17 @@ pub fn Live.absorb(mut l: Live, dep: u64, commits: [blod.store.LogEntry]) -> Tod
 }
 
 priv fn Dep.forget_once(mut d: Dep, keys: [u8], ts: u64) {
-    let _ = each_key(keys, { ix, key => if ix == blod.store.IX_ONCE {
+    let _ = each_key(keys, { ix, key => if ix == opencvx.store.IX_ONCE {
         let name = hex(key)
         if d.once.get_cloned(name) == .Some(ts) { let _ = d.once.remove(name) }
     } })
 }
 
 /// Counts the subscriptions to `id` that `c` ends.
-priv fn Dep.note_spoiled(mut d: Dep, id: u64, c: blod.store.LogEntry) {
+priv fn Dep.note_spoiled(mut d: Dep, id: u64, c: opencvx.store.LogEntry) {
     let .Some(e) = d.entries.get_view(id) else { return }
     if e.until is .Some(_) || e.watchers.len() == 0 || d.spoiled.len() >= MAX_HITS_KEPT { return }
-    let .Some(place) = blod.store.meeting(c.keys, e.ranges) else { return }
+    let .Some(place) = opencvx.store.meeting(c.keys, e.ranges) else { return }
     let name = "${c.source}\n$place"
     let n = (d.spoiled.get_cloned(name) ?? 0) + e.watchers.len()
     d.spoiled.insert(name, n)
@@ -366,7 +366,7 @@ priv fn Entry.refresh(mut e: Entry, through: u64, id: u64, mut next: u64, dep: u
 
 /// Whether the mutation called `once` has committed at or before `to`. `None` when that is too long
 /// ago to tell, given that it had not committed by `since`.
-pub fn Live.once_by(l: Live, dep: u64, once: blod.DocId, since: u64, to: u64) -> Option<bool> {
+pub fn Live.once_by(l: Live, dep: u64, once: opencvx.DocId, since: u64, to: u64) -> Option<bool> {
     let .Some(d) = l.deps.get_view(dep) else { return .None }
     if d.once.get_cloned(hex(once.raw)) is .Some(ts) { return .Some(ts <= to) }
     if since < d.from { .None } else { .Some(false) }
@@ -392,7 +392,7 @@ priv fn Dep.running(d: Dep) -> bool {
 // ---- Watching ---------------------------------------------------------------------------------
 
 /// Makes `conn` watch a query, and returns its entry. The deployment must be followed.
-pub fn Live.watch(mut l: Live, conn: u64, call: blod.Call, who: str, now: u64) -> u64 {
+pub fn Live.watch(mut l: Live, conn: u64, call: opencvx.Call, who: str, now: u64) -> u64 {
     let held = l.deps.remove(call.dep)
     let .Some(d) = held else { return 0 }
     d.used = now
@@ -405,7 +405,7 @@ pub fn Live.watch(mut l: Live, conn: u64, call: blod.Call, who: str, now: u64) -
 }
 
 /// The entry that serves `call`, made if need be.
-priv fn Dep.entry_for(mut d: Dep, call: blod.Call, who: str, now: u64, mut next: u64) -> u64 {
+priv fn Dep.entry_for(mut d: Dep, call: opencvx.Call, who: str, now: u64, mut next: u64) -> u64 {
     let args = call.args.json()
     let own = name_of(call, args, .Some(who.clone()))
     let shared = name_of(call, args, .None)
@@ -479,7 +479,7 @@ priv fn Dep.evict(mut d: Dep, old: Held) {
 
 /// A query of a session, and what the client was last told about it.
 pub struct Watched {
-    pub call: blod.Call
+    pub call: opencvx.Call
     pub entry: u64
     pub told: str
 }
@@ -594,7 +594,7 @@ pub fn Live.insist(mut l: Live, dep: u64, conn: u64, who: str, mut w: Watched, t
 
 // ---- Running ----------------------------------------------------------------------------------
 
-pub struct Started { pub call: blod.Call, pub at: u64, pub who: str }
+pub struct Started { pub call: opencvx.Call, pub at: u64, pub who: str }
 
 /// A thread takes up a run. `None` if nobody wants it any more.
 pub fn Live.start(mut l: Live, j: Job) -> Option<Started> {
@@ -623,10 +623,10 @@ priv fn Entry.start(mut e: Entry, run: u64) -> Option<Started> {
 pub struct Finished {
     pub at: u64
     pub answer: Answer
-    pub ranges: Vec<blod.KeyRange>
+    pub ranges: Vec<opencvx.KeyRange>
     /// When it ran, by this machine's clock, if it asked for the time.
     pub timed: Option<u64>
-    pub note: Option<blod.ops.Note> = .None
+    pub note: Option<opencvx.ops.Note> = .None
     pub now: u64 = 0
 }
 
@@ -722,7 +722,7 @@ priv fn Dep.give_name(mut d: Dep, mut e: Entry, id: u64, name: str) {
 }
 
 /// The first commit after `at` that touches `ranges`.
-priv fn Dep.first_touch(d: Dep, ranges: [blod.KeyRange], at: u64) -> Option<u64> {
+priv fn Dep.first_touch(d: Dep, ranges: [opencvx.KeyRange], at: u64) -> Option<u64> {
     if at < d.from { return .Some(at + 1) }
     // Runs are short, so what matters is at the end.
     let i = d.log.len()
@@ -758,7 +758,7 @@ pub struct Kept { dep: u64, entry: u64, stamp: u64 }
 
 /// What is known about a query that is asked for once.
 pub enum Lookup {
-    Known { answer: Answer, at: u64, kept: Kept, note: Option<blod.ops.Note> }
+    Known { answer: Answer, at: u64, kept: Kept, note: Option<opencvx.ops.Note> }
     /// It has been written in this format before.
     Written(str)
     /// The caller must run it and then call `finish` or `give_up`. The metadata changed last at `meta_ts`.
@@ -783,7 +783,7 @@ pub fn Live.keep_text(mut l: Live, k: Kept, form: u64, text: str) {
 
 /// Looks for the present result of `call` without watching it, if possible as text in the format `form`. The
 /// caller has waited since `since`, or writes its own note about a use of a known result if that is `None`.
-pub fn Live.look(mut l: Live, call: blod.Call, who: str, form: u64, now: u64, since: Option<u64>) -> Lookup {
+pub fn Live.look(mut l: Live, call: opencvx.Call, who: str, form: u64, now: u64, since: Option<u64>) -> Lookup {
     let held = l.deps.remove(call.dep)
     let .Some(d) = held else { return .Strange }
     d.used = now

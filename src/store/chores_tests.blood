@@ -1,4 +1,4 @@
-namespace blod.store
+namespace opencvx.store
 
 /// Metadata whose table `t` has the given indexes, as `name: {..}` JSON.
 priv fn meta_text(indexes: str) -> str {
@@ -8,46 +8,46 @@ priv fn meta_text(indexes: str) -> str {
 const PLAIN: str = "\"by_g\":{\"type\":\"database\",\"fields\":[\"g\"],\"ix\":17}"
 const WITH_N: str = "\"by_g\":{\"type\":\"database\",\"fields\":[\"g\"],\"ix\":17},\"by_n\":{\"type\":\"database\",\"fields\":[\"n\"],\"ix\":18,\"state\":\"backfilling\"}"
 
-priv fn current(mut c: Db, dep: u64) -> Meta needs { Io } fails { blod.StoreError } {
+priv fn current(mut c: Db, dep: u64) -> Meta needs { Io } fails { opencvx.StoreError } {
     let (last, meta_ts) = latest(mut c, dep)?
     Meta.read(dep, get(mut c, dep, META_TABLET, meta_id().raw, last)? ?? .Null, meta_ts)
 }
 
 /// Replaces the metadata, as a push does.
-priv fn push_meta(mut c: Db, dep: u64, text: str) -> u64 needs { Io } fails { blod.StoreError } {
+priv fn push_meta(mut c: Db, dep: u64, text: str) -> u64 needs { Io } fails { opencvx.StoreError } {
     let begin = latest(mut c, dep)?.0
-    let write = blod.DocWrite { tablet: META_TABLET, id: meta_id(), old: .None, new: .Some(parse_doc(text)?) }
-    try { put_all(mut c, Meta.read(dep, .Null, begin), begin, [meta_range()], [write])? } catch { blod.Conflict { .. } => push_meta(mut c, dep, text)?, _ => ? }
+    let write = opencvx.DocWrite { tablet: META_TABLET, id: meta_id(), old: .None, new: .Some(parse_doc(text)?) }
+    try { put_all(mut c, Meta.read(dep, .Null, begin), begin, [meta_range()], [write])? } catch { opencvx.Conflict { .. } => push_meta(mut c, dep, text)?, _ => ? }
 }
 
 /// Writes documents `from..to` with `n` = `k + add`, retrying conflicts.
-priv fn write_docs(mut c: Db, dep: u64, from: u64, to: u64, add: u64) needs { Io } fails { blod.StoreError } {
+priv fn write_docs(mut c: Db, dep: u64, from: u64, to: u64, add: u64) needs { Io } fails { opencvx.StoreError } {
     let k = from
     while k < to {
         let begin = latest(mut c, dep)?.0
         let meta = current(mut c, dep)?
-        let writes: Vec<blod.DocWrite> = []
-        let reads: Vec<blod.KeyRange> = [meta_range()]
+        let writes: Vec<opencvx.DocWrite> = []
+        let reads: Vec<opencvx.KeyRange> = [meta_range()]
         for i in k..std.num.min(k + 50, to) {
             reads.push(point(i))
             let old = get(mut c, dep, T, doc_id(i).raw, begin)?
             writes.push(put_doc(i, old, .Some(a_doc(i, i % 7, i + add))))
         }
-        let ok = try { let _ = put_all(mut c, meta, begin, reads, writes)?; true } catch { blod.Conflict { .. } => false, _ => ? }
+        let ok = try { let _ = put_all(mut c, meta, begin, reads, writes)?; true } catch { opencvx.Conflict { .. } => false, _ => ? }
         if ok { k += 50 }
     }
 }
 
-priv fn tally(mut c: Db, sql: str) -> u64 needs { Io } fails { blod.StoreError } { num(query(mut c, "SELECT count(*) FROM $sql", [])?, 0, 0) }
+priv fn tally(mut c: Db, sql: str) -> u64 needs { Io } fails { opencvx.StoreError } { num(query(mut c, "SELECT count(*) FROM $sql", [])?, 0, 0) }
 
 @derive(Copy)
 priv enum Case { Once, Checks, Drops, Floor, Sizes, Bundles, Reads, Stuck, Tick, Search, Metas }
 
 /// Runs a check with a fresh database and a deployment in it, and cleans up when it succeeds.
-priv fn in_rig(what: Case) needs { Io, std.sys.Fs, std.test.Asserts } fails { blod.StoreError } {
+priv fn in_rig(what: Case) needs { Io, std.sys.Fs, std.test.Asserts } fails { opencvx.StoreError } {
     let url = rig()?
     let c = connect(url)?
-    let r: Result<(), blod.StoreError> = try {
+    let r: Result<(), opencvx.StoreError> = try {
         let d = create_deployment(mut c, "d", [1], first_meta())?
         .Ok(match what {
             .Once => check_once(mut c, d.id)?
@@ -68,14 +68,14 @@ priv fn in_rig(what: Case) needs { Io, std.sys.Fs, std.test.Asserts } fails { bl
     r?
 }
 
-priv fn everything(dep_ix: u32) -> blod.KeyRange { blod.KeyRange { ix: dep_ix, lo: [], hi: .None } }
+priv fn everything(dep_ix: u32) -> opencvx.KeyRange { opencvx.KeyRange { ix: dep_ix, lo: [], hi: .None } }
 
 priv fn keep_house(url: str, dep: u64, stop: std.sync.WaitFlag) -> bool needs { Io } { janitor(url, dep, WINDOW_NS, stop) }
 
 priv fn keep_writing(url: str, dep: u64) -> bool needs { Io } {
-    let opened: Option<Db> = try { .Some(connect(url)?) } catch { blod.StoreError { .. } => .None }
+    let opened: Option<Db> = try { .Some(connect(url)?) } catch { opencvx.StoreError { .. } => .None }
     let .Some(c) = move opened else { return false }
-    let ok = try { for round in 1..6 { write_docs(mut c, dep, 0, 3000, round * 10_000)? }; true } catch { blod.StoreError { .. } => false }
+    let ok = try { for round in 1..6 { write_docs(mut c, dep, 0, 3000, round * 10_000)? }; true } catch { opencvx.StoreError { .. } => false }
     c.close()
     ok
 }
@@ -119,7 +119,7 @@ test "an index is filled while others write, by two nodes whose connections are 
             let wrong = 0u64
             for i in 0..rows.len() {
                 if rows[i].key != index_key(["n"], rows[i].doc) { wrong += 1 }
-                if i > 0 && !(blod.cmp_bytes(rows[i - 1].key, rows[i].key) is .Less) { wrong += 1 }
+                if i > 0 && !(opencvx.cmp_bytes(rows[i - 1].key, rows[i].key) is .Less) { wrong += 1 }
             }
             assert wrong == 0
             true
@@ -133,7 +133,7 @@ test "an index is filled while others write, by two nodes whose connections are 
     }
 }
 
-priv fn check_drops(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_drops(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     let _ = push_meta(mut c, dep, meta_text(PLAIN))?
     write_docs(mut c, dep, 0, 5000, 0)?
     let before = latest(mut c, dep)?.0
@@ -157,14 +157,14 @@ priv fn check_drops(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { 
     assert tally(mut c, "docs WHERE tbl = 3")? == 0
 }
 
-priv fn put_once(mut c: Db, dep: u64, i: u64) needs { Io } fails { blod.StoreError } {
+priv fn put_once(mut c: Db, dep: u64, i: u64) needs { Io } fails { opencvx.StoreError } {
     let begin = latest(mut c, dep)?.0
     let meta = current(mut c, dep)?
     // A conflict means that it is there already, which is what the test wants.
-    let _: Option<u64> = try { .Some(put_all(mut c, meta, begin, [], [blod.DocWrite { tablet: ONCE_TABLET, id: doc_id(i), old: .None, new: .Some(a_doc(i, 0, i)) }])?) } catch { blod.Conflict { .. } => .None, _ => ? }
+    let _: Option<u64> = try { .Some(put_all(mut c, meta, begin, [], [opencvx.DocWrite { tablet: ONCE_TABLET, id: doc_id(i), old: .None, new: .Some(a_doc(i, 0, i)) }])?) } catch { opencvx.Conflict { .. } => .None, _ => ? }
 }
 
-priv fn check_once(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_once(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     for i in 0..5 { put_once(mut c, dep, i)? }
     let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
     assert tally(mut c, "docs WHERE tbl = 3 AND ts > 9000000000000000000")? == 1
@@ -193,7 +193,7 @@ test "answers of mutations are forgotten after two weeks" {
 
 const ON_TRIAL: str = "{\"next\":{\"ix\":30,\"tablet\":30,\"number\":10030},\"env\":{},\"components\":{\"\":{\"bundle\":\"\",\"tables\":{\"t\":{\"tablet\":16,\"number\":10001,\"trials\":[{\"run\":\"r1\",\"doc\":{},\"staged\":true}],\"indexes\":{}}}}}}"
 
-priv fn check_checks(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_checks(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     let _ = push_meta(mut c, dep, meta_text(""))?
     assert unchecked(mut c, dep)?.len() == 0
     let _ = push_meta(mut c, dep, ON_TRIAL)?
@@ -223,18 +223,18 @@ test "what a push drops is deleted once nobody can read it" {
     provide { std.sys.Host } { in_rig(.Drops)? }
 }
 
-priv fn check_floor(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_floor(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     write_docs(mut c, dep, 0, 100, 0)?
     let old = latest(mut c, dep)?.0
     write_docs(mut c, dep, 0, 50, 1)?
     let _ = housekeep(mut c, dep, 0, std.u64.MAX)?
     // It read a key that nobody touched, so only its age speaks against it.
     let meta = current(mut c, dep)?
-    let refused = try { let _ = put_all(mut c, meta, old, [point(70)], [put_doc(70, .None, .Some(a_doc(70, 1, 1)))])?; false } catch { blod.Conflict { .. } => true, _ => ? }
+    let refused = try { let _ = put_all(mut c, meta, old, [point(70)], [put_doc(70, .None, .Some(a_doc(70, 1, 1)))])?; false } catch { opencvx.Conflict { .. } => true, _ => ? }
     assert refused
     let last = latest(mut c, dep)?.0
     let fresh = connect(url)?
-    let far = try { log_since(mut fresh, dep, old)?.len() } catch { blod.StoreError { .. } => 999 }
+    let far = try { log_since(mut fresh, dep, old)?.len() } catch { opencvx.StoreError { .. } => 999 }
     let all = changed(mut fresh, dep, old, last, [[point(99)]]) ?? []
     fresh.close()
     assert far == 999
@@ -245,13 +245,13 @@ test "a transaction or a log reader from before the floor is turned away" {
     provide { std.sys.Host } { in_rig(.Floor)? }
 }
 
-priv fn check_sizes(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_sizes(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     let _ = push_meta(mut c, dep, meta_text(PLAIN))?
     write_docs(mut c, dep, 0, 300, 0)?
     write_docs(mut c, dep, 0, 300, 1_000_000)?
     let begin = latest(mut c, dep)?.0
     let gone = get(mut c, dep, T, doc_id(5).raw, begin)?
-    let _ = try { put_all(mut c, current(mut c, dep)?, begin, [point(5)], [put_doc(5, gone, .None)])? } catch { blod.Conflict { .. } => 0, _ => ? }
+    let _ = try { put_all(mut c, current(mut c, dep)?, begin, [point(5)], [put_doc(5, gone, .None)])? } catch { opencvx.Conflict { .. } => 0, _ => ? }
     let bytes = 0u64
     let last = latest(mut c, dep)?.0
     for r in scan(mut c, dep, everything(17), last, false, 1000)? { bytes += r.doc.size() }
@@ -262,11 +262,11 @@ test "table sizes follow every write" {
     provide { std.sys.Host } { in_rig(.Sizes)? }
 }
 
-priv fn check_bundles(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_bundles(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     let hash = std.crypto.sha256("pack")
     let hex = std.enc.hex_str(hash)
     let with_bundle = "{\"components\":{\"\":{\"bundle\":\"\\\\x$hex\",\"tables\":{}}}}"
-    let early = try { let _ = push_meta(mut c, dep, with_bundle)?; false } catch { blod.StoreError { unknown, .. } => !unknown }
+    let early = try { let _ = push_meta(mut c, dep, with_bundle)?; false } catch { opencvx.StoreError { unknown, .. } => !unknown }
     assert early
     // Larger than one message to Postgres.
     let large: Vec<u8> = Vec.filled(2 * BUNDLE_PART + 5, 7u8)
@@ -303,22 +303,22 @@ test "bundles live as long as metadata mentions them" {
 }
 
 test "packages for Node.js are bundles in use" {
-    let raw = blod.Val.parse("{\"components\":{\"\":{\"bundle\":\"\\\\x0a\",\"node\":{\"packages\":\"0b\"}},\"c\":{\"bundle\":\"\",\"node\":null}}}")?
+    let raw = opencvx.Val.parse("{\"components\":{\"\":{\"bundle\":\"\\\\x0a\",\"node\":{\"packages\":\"0b\"}},\"c\":{\"bundle\":\"\",\"node\":null}}}")?
     assert uses_of(raw).bundles == ["0a", "0b"]
-    assert duties(raw, blod.Val.empty_obj(), 0).add.len() == 2
+    assert duties(raw, opencvx.Val.empty_obj(), 0).add.len() == 2
 }
 
 /// How many deployments' metadata this node keeps.
 priv fn kept(c: Db) -> u64 { c.node.metas.with({ m => m.list.with({ mut all => all.len() }) }) }
 
-priv fn words_of(mut c: Db, dep: u64, at: u64, meta_ts: u64) -> str needs { Io } fails { blod.StoreError } {
+priv fn words_of(mut c: Db, dep: u64, at: u64, meta_ts: u64) -> str needs { Io } fails { opencvx.StoreError } {
     let m = meta_at(mut c, dep, at, meta_ts)?
     let out = m.with({ meta => "${meta.ts} ${meta.raw.field("env") is .Some(_)} ${meta.components.len()}" })
     std.sync.Shared.release(move m)
     out
 }
 
-priv fn check_metas(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { blod.StoreError } {
+priv fn check_metas(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
     let first = latest(mut c, dep)?
     assert words_of(mut c, dep, first.0, first.1)? == "${first.1} true 0"
     assert kept(c) == 1
@@ -344,4 +344,4 @@ priv fn check_metas(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { 
     assert kept(c) == 1
 }
 
-test "metadata is shared" { provide { std.sys.Host, blod.exec.Jsx } { in_rig(.Metas)? } }
+test "metadata is shared" { provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Metas)? } }

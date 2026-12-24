@@ -3,16 +3,16 @@
 /// `sql/schema.sql` is a list of steps. A line that begins with `--@` begins the next one, and what comes before the
 /// first such line is version 1. A new database takes all steps, an old one those it lacks. Steps that a release
 /// has contained never change again. See docs/upgrades.md for how to write one.
-namespace blod.store
+namespace opencvx.store
 
 /// Why a node must not work with this database.
-pub const TOO_NEW: str = "this blod is too old for the database"
+pub const TOO_NEW: str = "this opencvx is too old for the database"
 
 priv struct Step {
     sql: str
     /// Not in a transaction, one statement at a time. It must be possible to run it again from the start.
     alone: bool
-    /// The oldest version of blod that can work with the result. 0: no change.
+    /// The oldest version of opencvx that can work with the result. 0: no change.
     oldest: u64
 }
 
@@ -38,7 +38,7 @@ priv fn steps(schema: str) -> Vec<Step> {
 
 /// Brings the database to the schema of this version, unless it is newer already. Nodes that start together
 /// take turns, and whoever dies in the middle leaves the rest to the next.
-pub fn prepare(mut c: Db, schema: str) needs { Io } fails { blod.StoreError } {
+pub fn prepare(mut c: Db, schema: str) needs { Io } fails { opencvx.StoreError } {
     let all = steps(schema)
     let too_new = try {
         take_turn(mut c)?
@@ -54,20 +54,20 @@ pub fn prepare(mut c: Db, schema: str) needs { Io } fails { blod.StoreError } {
         let _ = c.conn.simple_query("SELECT pg_advisory_unlock(7236518)")?
         too_new
     } catch {
-        blod.StoreError { why, unknown } => fail blod.StoreError { why: why.clone(), unknown }
+        opencvx.StoreError { why, unknown } => fail opencvx.StoreError { why: why.clone(), unknown }
         e => fail unavailable(e)
     }
-    if too_new { fail blod.StoreError { why: TOO_NEW, unknown: false } }
+    if too_new { fail opencvx.StoreError { why: TOO_NEW, unknown: false } }
 }
 
 /// Waits for the others by asking again and again. One that waits inside a statement would hold a snapshot,
 /// and an index that is built concurrently waits for every snapshot: both would wait for ever.
-priv fn take_turn(mut c: Db) needs { Io } fails { pg.Error, blod.StoreError } {
+priv fn take_turn(mut c: Db) needs { Io } fails { pg.Error, opencvx.StoreError } {
     for i in 0u64..50 {
         if cell(c.conn.simple_query("SELECT pg_try_advisory_lock(7236518)")?[0], 0, 0) == "t" { return }
         std.sys.Clock.sleep(std.time.millis(100))
     }
-    fail blod.StoreError { why: "another node is changing the schema", unknown: false }
+    fail opencvx.StoreError { why: "another node is changing the schema", unknown: false }
 }
 
 priv fn take(mut c: Db, step: Step, version: u64) needs { Io } fails { pg.Error } {
@@ -85,6 +85,6 @@ priv fn take(mut c: Db, step: Step, version: u64) needs { Io } fails { pg.Error 
 }
 
 /// Whether the database has moved on to something that this version cannot work with. Every node asks every second.
-pub fn outdated(mut c: Db, schema: str) -> bool needs { Io } fails { blod.StoreError } {
+pub fn outdated(mut c: Db, schema: str) -> bool needs { Io } fails { opencvx.StoreError } {
     num(query(mut c, "SELECT oldest FROM schema_version", [])?, 0, 0) > steps(schema).len()
 }

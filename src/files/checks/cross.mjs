@@ -1,6 +1,6 @@
-// Moves a whole deployment between the reference and blod, both ways, with the official CLI, and
+// Moves a whole deployment between the reference and opencvx, both ways, with the official CLI, and
 // checks that nothing changed on the way: documents, IDs, times, files, and what indexes find.
-//   node src/files/checks/cross.mjs [--s3] [--flaky]      with --s3, blod keeps contents in a stand-in for S3
+//   node src/files/checks/cross.mjs [--s3] [--flaky]      with --s3, opencvx keeps contents in a stand-in for S3
 import { spawn, execFileSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createRequire } from "node:module";
@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { startBlod } from "../../../conformance/lib/blod.mjs";
+import { startOpencvx } from "../../../conformance/lib/opencvx.mjs";
 import { freePorts } from "../../../conformance/lib/proxy.mjs";
 import { ROOT, startOracle } from "../../../conformance/lib/targets.mjs";
 import { startS3 } from "./s3.mjs";
@@ -18,7 +18,7 @@ const flag = (n) => process.argv.includes(`--${n}`);
 const s3 = flag("s3") ? await startS3({ flaky: flag("flaky") ? 7 : 0 }) : null;
 if (s3) Object.assign(process.env, s3.env);
 const sha = (b) => createHash("sha256").update(b).digest("base64");
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "blod-cross-"));
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "opencvx-cross-"));
 const app = path.join(tmp, "app");
 fs.cpSync(path.join(ROOT, "apps/main"), app, { recursive: true, filter: (p) => !p.includes("node_modules") && !p.endsWith(".env.local") });
 fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(app, "node_modules"));
@@ -77,7 +77,7 @@ const started = [];
 const deploy = async (start) => { const [port, sitePort] = await freePorts(2); const t = await start({ port, sitePort, log: `cross-${process.pid}-${port}` }); started.push(t); await cli(t, "deploy", "--typecheck", "disable", "-y"); return t; };
 let failed = false;
 try {
-  for (const [from, to] of [[startOracle, startBlod], [startBlod, startOracle], [startBlod, startBlod]]) {
+  for (const [from, to] of [[startOracle, startOpencvx], [startOpencvx, startOracle], [startOpencvx, startOpencvx]]) {
     const [a, b] = await Promise.all([deploy(from), deploy(to)]);
     const label = `${a.name} -> ${b.name}`;
     await fill(a);

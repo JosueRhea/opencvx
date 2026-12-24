@@ -2,7 +2,7 @@
 ///
 /// A file comes in parts, or at once in the body of a request or in a form. However it came, documents
 /// of `_snapshot_import_parts` own its bytes.
-namespace blod.files
+namespace opencvx.files
 
 const MAX_PART: u64 = 67_108_864
 /// Every part but the last must have as many bytes. Only the documented API insists on it.
@@ -21,23 +21,23 @@ struct Asked { table: Option<str>, component: Option<str>, format: Option<str>, 
 priv fn words(xs: [str]) -> Vec<str> { xs.to_vec() }
 
 /// The slots of the reference's `ImportQueryArgs`.
-priv fn import_slots() -> Vec<blod.http.Slot> {
-    [blod.http.may("tableName", .Text), blod.http.may("componentPath", .Text), blod.http.need("format", .Choice(words(FORMATS))), blod.http.may("mode", .Choice(words(MODES)))]
+priv fn import_slots() -> Vec<opencvx.http.Slot> {
+    [opencvx.http.may("tableName", .Text), opencvx.http.may("componentPath", .Text), opencvx.http.need("format", .Choice(words(FORMATS))), opencvx.http.may("mode", .Choice(words(MODES)))]
 }
 
-priv fn asked_in(got: Vec<blod.http.Got>) -> Asked {
-    Asked { table: blod.http.opt_text_at(got, 0), component: blod.http.opt_text_at(got, 1), format: blod.http.opt_text_at(got, 2), mode: blod.http.opt_text_at(got, 3) }
+priv fn asked_in(got: Vec<opencvx.http.Got>) -> Asked {
+    Asked { table: opencvx.http.opt_text_at(got, 0), component: opencvx.http.opt_text_at(got, 1), format: opencvx.http.opt_text_at(got, 2), mode: opencvx.http.opt_text_at(got, 3) }
 }
 
 /// Checks the names.
-fn Asked.checked(a: Asked) -> Options fails { blod.ApiError } {
+fn Asked.checked(a: Asked) -> Options fails { opencvx.ApiError } {
     let format = a.format ?? ""
-    if a.table is .Some(t) && blod.data.identifier_error(t) is .Some(why) { fail blod.http.bad("ImportInvalidName", "invalid table name $t: $why") }
-    if format == "zip" { if a.table is .Some(_) { fail blod.http.bad("InvalidName", "ZIP import cannot have table name") } } else if a.table is .None {
-        fail blod.http.bad("InvalidName", "${match format { "csv" => "CSV", "jsonArray" => "JSON", _ => "JSONL" }} import requires table name")
+    if a.table is .Some(t) && opencvx.data.identifier_error(t) is .Some(why) { fail opencvx.http.bad("ImportInvalidName", "invalid table name $t: $why") }
+    if format == "zip" { if a.table is .Some(_) { fail opencvx.http.bad("InvalidName", "ZIP import cannot have table name") } } else if a.table is .None {
+        fail opencvx.http.bad("InvalidName", "${match format { "csv" => "CSV", "jsonArray" => "JSON", _ => "JSONL" }} import requires table name")
     }
     let component = a.component ?? ""
-    if component != "" { for name in component.split("/") { if blod.data.identifier_error(name) is .Some(why) { fail blod.http.bad("InvalidComponentPath", why) } } }
+    if component != "" { for name in component.split("/") { if opencvx.data.identifier_error(name) is .Some(why) { fail opencvx.http.bad("InvalidComponentPath", why) } } }
     Options {
         format: match format { "jsonLines" => "jsonl", "jsonArray" => "json_array", _ => format.clone() }
         mode: match a.mode ?? "requireEmpty" { "append" => "Append", "replace" => "Replace", "replaceAll" => "ReplaceAll", _ => "RequireEmpty" }
@@ -47,35 +47,35 @@ fn Asked.checked(a: Asked) -> Options fails { blod.ApiError } {
 
 /// The deployment, or the error that the request has no key. The reference looks at the rest of the
 /// request before it complains about that, but not if the key is wrong.
-priv fn asking(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> Result<blod.store.Deployment, blod.ApiError> needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
-    try { .Ok(blod.http.administered(hub, mut c, mut f, r)?) } catch {
-        blod.ApiError { status, code, message } => {
-            if status != 403 { fail blod.ApiError { status, code, message } }
-            .Err(blod.ApiError { status, code, message })
+priv fn asking(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> Result<opencvx.store.Deployment, opencvx.ApiError> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    try { .Ok(opencvx.http.administered(hub, mut c, mut f, r)?) } catch {
+        opencvx.ApiError { status, code, message } => {
+            if status != 403 { fail opencvx.ApiError { status, code, message } }
+            .Err(opencvx.ApiError { status, code, message })
         }
         _ => ?
     }
 }
 
 /// `/api/import...`, `/api/perform_import`, `/api/cancel_import` and `/api/v1/imports...`.
-pub fn imports(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+pub fn imports(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let path = r.path()
     match path {
         "/api/import" => import_at_once(hub, mut k, mut c, mut f, r)?
         "/api/import/start_upload" => {
-            let d = blod.http.administered(hub, mut c, mut f, r)?
+            let d = opencvx.http.administered(hub, mut c, mut f, r)?
             let id = std.enc.hex_str(std.sys.Random.bytes(16) ?? fail trouble("no entropy"))
-            blod.http.json(fields_of([("uploadToken", .Str(token(d.secret, IMPORT, id)?))]))
+            opencvx.http.json(fields_of([("uploadToken", .Str(token(d.secret, IMPORT, id)?))]))
         }
         "/api/import/upload_part" => upload_part(hub, mut c, mut f, r)?
         "/api/import/finish_upload" => finish_upload(hub, mut k, mut c, mut f, r)?
         "/api/perform_import" | "/api/cancel_import" => {
             let who = asking(hub, mut c, mut f, r)?
-            let given = blod.http.text_at(blod.http.read_body(r, if path == "/api/perform_import" { "PerformImportArgs" } else { "CancelImportArgs" }, [blod.http.need("importId", .Text)])?, 0)
-            let id = blod.DocId.decode(given) ?? fail blod.http.bad("InvalidImport", "invalid import id $given")
+            let given = opencvx.http.text_at(opencvx.http.read_body(r, if path == "/api/perform_import" { "PerformImportArgs" } else { "CancelImportArgs" }, [opencvx.http.need("importId", .Text)])?, 0)
+            let id = opencvx.DocId.decode(given) ?? fail opencvx.http.bad("InvalidImport", "invalid import id $given")
             let d = who?
             move_on(mut k, mut c, d.id, id, path == "/api/perform_import")?
-            blod.http.empty(200)
+            opencvx.http.empty(200)
         }
         "/api/v1/imports" => create_import(hub, mut k, mut c, mut f, r)?
         _ => about_import(hub, mut k, mut c, mut f, r, path)?
@@ -83,7 +83,7 @@ pub fn imports(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut
 }
 
 /// `/api/v1/imports/ID...`.
-priv fn about_import(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request, path: str) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn about_import(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request, path: str) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let who = asking(hub, mut c, mut f, r)?
     let what = named(path, 5)
     let number = 0u64
@@ -91,13 +91,13 @@ priv fn about_import(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.D
         let given = named(path, 6)
         let n: Option<u64> = try std.num.parse_u64(given)
         number = n ?? 65_536
-        if number > 65_535 { fail blod.http.bad("BadPathArgs", "Cannot parse value at index 1 with value `$given` to a `u16`") }
+        if number > 65_535 { fail opencvx.http.bad("BadPathArgs", "Cannot parse value at index 1 with value `$given` to a `u16`") }
     }
     let d = who?
-    if what == "parts" && (number == 0 || number > MAX_PARTS) { fail blod.http.bad("InvalidImportPartNumber", "Part number must be between 1 and $MAX_PARTS.") }
-    let id = blod.DocId.decode(named(path, 4)) ?? fail export_error(404, "ImportNotFound", "Import job not found")
+    if what == "parts" && (number == 0 || number > MAX_PARTS) { fail opencvx.http.bad("InvalidImportPartNumber", "Part number must be between 1 and $MAX_PARTS.") }
+    let id = opencvx.DocId.decode(named(path, 4)) ?? fail export_error(404, "ImportNotFound", "Import job not found")
     match what {
-        "" => return blod.http.json(shown_import(must_get(mut k, mut c, d.id, id)?, id))
+        "" => return opencvx.http.json(shown_import(must_get(mut k, mut c, d.id, id)?, id))
         "confirm" => move_on(mut k, mut c, d.id, id, true)?
         "cancel" => move_on(mut k, mut c, d.id, id, false)?
         "parts" => {
@@ -106,31 +106,31 @@ priv fn about_import(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.D
             keep_part(mut k, mut c, d.id, id, number, content)?
         }
         _ => {
-            let got = blod.http.read_body(r, "CompleteImportUploadArgs", [blod.http.need("partCount", .Short), blod.http.need("totalBytes", .Whole)])?
-            complete_upload(mut k, mut c, d.id, id, blod.http.whole_at(got, 0) ?? 0, blod.http.whole_at(got, 1) ?? 0)?
+            let got = opencvx.http.read_body(r, "CompleteImportUploadArgs", [opencvx.http.need("partCount", .Short), opencvx.http.need("totalBytes", .Whole)])?
+            complete_upload(mut k, mut c, d.id, id, opencvx.http.whole_at(got, 0) ?? 0, opencvx.http.whole_at(got, 1) ?? 0)?
         }
     }
-    blod.http.empty(200)
+    opencvx.http.empty(200)
 }
 
-priv fn bad_query(why: str) -> blod.ApiError { blod.http.bad("BadQueryArgs", "Failed to deserialize query string: $why") }
-priv fn bad_option(why: str) -> blod.ApiError { blod.http.bad("InvalidImportOptions", why) }
-priv fn not_uploading() -> blod.ApiError { export_error(409, "ImportNotUploading", "Import job is not uploading") }
-priv fn part_too_large() -> blod.ApiError { blod.http.bad("ImportPartTooLarge", "Import upload parts must be at most $MAX_PART bytes.") }
-priv fn import_not_found(id: blod.DocId) -> blod.ApiError { export_error(404, "ImportNotFound", "import ${id.encode()} not found") }
+priv fn bad_query(why: str) -> opencvx.ApiError { opencvx.http.bad("BadQueryArgs", "Failed to deserialize query string: $why") }
+priv fn bad_option(why: str) -> opencvx.ApiError { opencvx.http.bad("InvalidImportOptions", why) }
+priv fn not_uploading() -> opencvx.ApiError { export_error(409, "ImportNotUploading", "Import job is not uploading") }
+priv fn part_too_large() -> opencvx.ApiError { opencvx.http.bad("ImportPartTooLarge", "Import upload parts must be at most $MAX_PART bytes.") }
+priv fn import_not_found(id: opencvx.DocId) -> opencvx.ApiError { export_error(404, "ImportNotFound", "import ${id.encode()} not found") }
 
-fn Step.import_doc(mut s: Step, mut c: blod.store.Db, id: blod.DocId) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+fn Step.import_doc(mut s: Step, mut c: opencvx.store.Db, id: opencvx.DocId) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     if !s.is_in(IMPORTS, id) { fail import_not_found(id) }
     s.doc(mut c, id)? ?? fail import_not_found(id)
 }
 
-priv fn must_get(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn must_get(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: opencvx.DocId) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let s = Step.begin(mut k, mut c, dep, "")?
     s.import_doc(mut c, id)?
 }
 
 /// Confirms or cancels an import.
-priv fn move_on(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, confirm: bool) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn move_on(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: opencvx.DocId, confirm: bool) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, dep, "")?
         let doc = s.import_doc(mut c, id)?
@@ -156,13 +156,13 @@ priv fn move_on(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blo
 }
 
 /// An import as the documented API shows it.
-priv fn shown_import(doc: blod.Val, id: blod.DocId) -> blod.Val {
+priv fn shown_import(doc: opencvx.Val, id: opencvx.DocId) -> opencvx.Val {
     let state = field(doc, "state")
-    let more: (str, str, blod.Val) = match stage_of(doc) {
+    let more: (str, str, opencvx.Val) = match stage_of(doc) {
         "uploading" => ("uploading", "", .Null)
         "uploaded" => ("preparing", "", .Null)
         "waiting_for_confirmation" => {
-            let tables: Vec<blod.Val> = []
+            let tables: Vec<opencvx.Val> = []
             for p in items_in(doc, "checkpoints") {
                 tables.push(fields_of([
                     ("componentPath", field(p, "component_path")), ("tableName", field(p, "display_table_name")), ("existingDocuments", count_in(p, "existing_rows_in_table"))
@@ -181,7 +181,7 @@ priv fn shown_import(doc: blod.Val, id: blod.DocId) -> blod.Val {
     out
 }
 
-priv fn count_in(v: blod.Val, key: str) -> blod.Val { .Num(time_of(v, key).to_f64()) }
+priv fn count_in(v: opencvx.Val, key: str) -> opencvx.Val { .Num(time_of(v, key).to_f64()) }
 
 /// A time in ISO 8601, with 0, 3 or 6 digits after the second.
 priv fn date_of(ms: f64) -> str {
@@ -200,21 +200,21 @@ const IMPORT: str = "upload an import"
 const PART_OF: str = "a part of an import"
 
 /// `POST /api/import/upload_part`. The answer is a token that names the bytes.
-priv fn upload_part(hub: blod.Hub, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn upload_part(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let who = asking(hub, mut c, mut f, r)?
-    let given = blod.http.parameters(r.query(), ["uploadToken", "partNumber"])?
+    let given = opencvx.http.parameters(r.query(), ["uploadToken", "partNumber"])?
     let (upload, number) = (given.get_cloned(0) ?? .None, given.get_cloned(1) ?? .None)
     if number is .Some(n) && number_fault(n) is .Some(why) { fail bad_query("partNumber: $why") }
     let upload = upload ?? fail bad_query("missing field `uploadToken`")
     let number = number ?? fail bad_query("missing field `partNumber`")
     let d = who?
-    let .Some((_, id)) = open_token(d.secret, IMPORT, upload) else { fail blod.http.internal() }
+    let .Some((_, id)) = open_token(d.secret, IMPORT, upload) else { fail opencvx.http.internal() }
     let n = std.num.parse_u64(number) ?? 0
-    if n == 0 || n > MAX_PARTS { fail blod.http.internal() }
+    if n == 0 || n > MAX_PARTS { fail opencvx.http.internal() }
     let content = receive(hub, mut c, r, d.id, MAX_PART, part_too_large())?
     hold(mut c, d.id, content.key, HOLD_MS)?
-    let text: blod.Val = .Str(token(d.secret, PART_OF, "$id $n ${content.key} ${content.size}")?)
-    blod.http.json(text)
+    let text: opencvx.Val = .Str(token(d.secret, PART_OF, "$id $n ${content.key} ${content.size}")?)
+    opencvx.http.json(text)
 }
 
 /// Why Rust would not read a `u16` from this.
@@ -230,21 +230,21 @@ priv fn number_fault(s: str) -> Option<str> {
 struct Piece { number: u64, key: str, size: u64 }
 
 /// `POST /api/import/finish_upload`.
-priv fn finish_upload(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn finish_upload(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let who = asking(hub, mut c, mut f, r)?
-    let got = blod.http.read_body(r, "ImportFinishUploadArgs", [blod.http.need("import", .Struct { name: "ImportQueryArgs", fields: import_slots() }), blod.http.need("uploadToken", .Text), blod.http.need("partTokens", .Texts)])?
-    let asked = match got.get_view(0) { .Some(.Struct(fields)) => asked_in(fields), _ => fail blod.http.internal() }
+    let got = opencvx.http.read_body(r, "ImportFinishUploadArgs", [opencvx.http.need("import", .Struct { name: "ImportQueryArgs", fields: import_slots() }), opencvx.http.need("uploadToken", .Text), opencvx.http.need("partTokens", .Texts)])?
+    let asked = match got.get_view(0) { .Some(.Struct(fields)) => asked_in(fields), _ => fail opencvx.http.internal() }
     let want = asked.checked()?
     let d = who?
-    let .Some((_, id)) = open_token(d.secret, IMPORT, blod.http.text_at(got, 1)) else { fail blod.http.internal() }
+    let .Some((_, id)) = open_token(d.secret, IMPORT, opencvx.http.text_at(got, 1)) else { fail opencvx.http.internal() }
     let pieces: Vec<(u64, Piece)> = []
     if got.get_view(2) is .Some(.Each(items)) {
-        if items.len() > MAX_PARTS { fail blod.http.internal() }
+        if items.len() > MAX_PARTS { fail opencvx.http.internal() }
         for x in items {
-            let .Some((made, text)) = open_token(d.secret, PART_OF, blod.http.text_at(x, 0)) else { fail blod.http.internal() }
+            let .Some((made, text)) = open_token(d.secret, PART_OF, opencvx.http.text_at(x, 0)) else { fail opencvx.http.internal() }
             let p: Vec<str> = []
             for w in text.split(" ") { p.push(w.clone()) }
-            if p.len() != 4 || p[0] != id { fail blod.http.internal() }
+            if p.len() != 4 || p[0] != id { fail opencvx.http.internal() }
             pieces.push((made, Piece { number: std.num.parse_u64(p[1]) ?? 0, key: p[2].clone(), size: std.num.parse_u64(p[3]) ?? 0 }))
         }
     }
@@ -253,11 +253,11 @@ priv fn finish_upload(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.
     pieces.sort_by({ a, b => match a.1.number.cmp(b.1.number) { .Equal => b.0.cmp(a.0), o => o } })
     for p in move pieces { if last.len() == 0 || last[last.len() - 1].number != p.1.number { last.push(p.1) } }
     let import = add_import(mut k, mut c, d.id, want, last, true)?
-    blod.http.json(fields_of([("importId", .Str(import.encode()))]))
+    opencvx.http.json(fields_of([("importId", .Str(import.encode()))]))
 }
 
 /// Makes the document of an import. With `whole` its file is complete.
-priv fn add_import(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, want: Options, pieces: [Piece], whole: bool) -> blod.DocId needs { blod.exec.Env } fails { blod.StoreError } {
+priv fn add_import(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, want: Options, pieces: [Piece], whole: bool) -> opencvx.DocId needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let doc = new_import(want, fields_of([("state", .Str(if whole { "uploaded" } else { "uploading" }))]))
     if whole { doc.set("fq_object_key", .Some(object_key(pieces))) }
     for tries in 0..TRIES {
@@ -274,37 +274,37 @@ priv fn add_import(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, want
 }
 
 /// Something that names the file. Users see it, and nobody else needs it.
-priv fn object_key(pieces: [Piece]) -> blod.Val { .Str("snapshot_import/${if pieces.len() > 0 { pieces[0].key.clone() } else { "empty" }}") }
+priv fn object_key(pieces: [Piece]) -> opencvx.Val { .Str("snapshot_import/${if pieces.len() > 0 { pieces[0].key.clone() } else { "empty" }}") }
 
-priv fn slot_of(id: blod.DocId, number: u64) -> str { "${id.encode()}:$number" }
+priv fn slot_of(id: opencvx.DocId, number: u64) -> str { "${id.encode()}:$number" }
 
-priv fn part_doc(id: blod.DocId, p: Piece) -> blod.Val {
+priv fn part_doc(id: opencvx.DocId, p: Piece) -> opencvx.Val {
     fields_of([("$$file", .Str(p.key.clone())), ("import", .Str(id.encode())), ("number", .Num(p.number.to_f64())), ("size", .Num(p.size.to_f64())), ("slot", .Str(slot_of(id, p.number)))])
 }
 
 /// Makes a content a part of an import that is still uploading. It replaces the one with the same number.
-priv fn keep_part(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, number: u64, content: Content) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn keep_part(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: opencvx.DocId, number: u64, content: Content) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, dep, "")?
         if stage_of(s.import_doc(mut c, id)?) != "uploading" {
             discard(mut c, dep, content.key)?
             fail not_uploading()
         }
-        for old in s.list(mut c, PARTS, "by_slot#system", .Some(.Str(slot_of(id, number))), 1)? { if blod.DocId.decode(blod.store.text_of(old, "_id")) is .Some(o) { s.put(mut c, o, .None)? } }
+        for old in s.list(mut c, PARTS, "by_slot#system", .Some(.Str(slot_of(id, number))), 1)? { if opencvx.DocId.decode(opencvx.store.text_of(old, "_id")) is .Some(o) { s.put(mut c, o, .None)? } }
         let _ = s.add(PARTS, part_doc(id, Piece { number, key: content.key.clone(), size: content.size }))?
         if s.commit(mut c, tries)? { return }
     }
     fail too_busy()
 }
 
-priv fn complete_upload(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64, id: blod.DocId, count: u64, size: u64) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn complete_upload(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: opencvx.DocId, count: u64, size: u64) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, dep, "")?
         let doc = s.import_doc(mut c, id)?
         if stage_of(doc) != "uploading" { return }
-        if count == 0 || count > MAX_PARTS { fail blod.http.bad("InvalidImportPartCount", "Part count must be between 1 and $MAX_PARTS.") }
+        if count == 0 || count > MAX_PARTS { fail opencvx.http.bad("InvalidImportPartCount", "Part count must be between 1 and $MAX_PARTS.") }
         let pieces: Vec<Piece> = []
-        for p in s.list(mut c, PARTS, "by_import#system", .Some(.Str(id.encode())), MAX_PARTS)? { pieces.push(Piece { number: blod.store.num_of(p, "number"), key: blod.store.text_of(p, "$$file"), size: blod.store.num_of(p, "size") }) }
+        for p in s.list(mut c, PARTS, "by_import#system", .Some(.Str(id.encode())), MAX_PARTS)? { pieces.push(Piece { number: opencvx.store.num_of(p, "number"), key: opencvx.store.text_of(p, "$$file"), size: opencvx.store.num_of(p, "size") }) }
         pieces.sort_by({ a, b => a.number.cmp(b.number) })
         let total = 0u64
         let whole = pieces.len() == count
@@ -312,9 +312,9 @@ priv fn complete_upload(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64,
             if pieces[i].number != i + 1 { whole = false }
             total += pieces[i].size
         }
-        if !whole { fail blod.http.bad("InvalidImportParts", "Expected exactly parts 1 through $count.") }
-        if total != size { fail blod.http.bad("InvalidImportUploadSize", "Uploaded parts do not add up to totalBytes.") }
-        for p in pieces { if p.number != count && p.size < MIN_PART { fail blod.http.bad("ImportPartTooSmall", "Every part except the last must be at least 5 MiB.") } }
+        if !whole { fail opencvx.http.bad("InvalidImportParts", "Expected exactly parts 1 through $count.") }
+        if total != size { fail opencvx.http.bad("InvalidImportUploadSize", "Uploaded parts do not add up to totalBytes.") }
+        for p in pieces { if p.number != count && p.size < MIN_PART { fail opencvx.http.bad("ImportPartTooSmall", "Every part except the last must be at least 5 MiB.") } }
         let new = staged(doc, "uploaded", [])
         new.set("fq_object_key", .Some(object_key(pieces)))
         s.put(mut c, id, .Some(new))?
@@ -330,63 +330,63 @@ priv fn complete_upload(mut k: blod.exec.Caches, mut c: blod.store.Db, dep: u64,
 // ---- Files at once ----------------------------------------------------------------------------
 
 /// `POST /api/import`: the whole import in one request, which waits for its end.
-priv fn import_at_once(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn import_at_once(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let who = asking(hub, mut c, mut f, r)?
-    let given = blod.http.parameters(r.query(), ["tableName", "componentPath", "format", "mode"])?
+    let given = opencvx.http.parameters(r.query(), ["tableName", "componentPath", "format", "mode"])?
     let a = Asked { table: given.get_cloned(0) ?? .None, component: given.get_cloned(1) ?? .None, format: given.get_cloned(2) ?? .None, mode: given.get_cloned(3) ?? .None }
-    if a.format is .Some(x) && !words(FORMATS).contains(x) { fail bad_query("format: ${blod.http.unknown_variant(x, words(FORMATS))}") }
-    if a.mode is .Some(x) && !words(MODES).contains(x) { fail bad_query("mode: ${blod.http.unknown_variant(x, words(MODES))}") }
+    if a.format is .Some(x) && !words(FORMATS).contains(x) { fail bad_query("format: ${opencvx.http.unknown_variant(x, words(FORMATS))}") }
+    if a.mode is .Some(x) && !words(MODES).contains(x) { fail bad_query("mode: ${opencvx.http.unknown_variant(x, words(MODES))}") }
     if a.format is .None { fail bad_query("missing field `format`") }
     let d = who?
     let want = a.checked()?
-    let content = receive(hub, mut c, r, d.id, 0xffff_ffff_ffff_ffff, blod.ApiError { status: 413, code: "RequestTooLarge", message: "length limit exceeded" })?
+    let content = receive(hub, mut c, r, d.id, 0xffff_ffff_ffff_ffff, opencvx.ApiError { status: 413, code: "RequestTooLarge", message: "length limit exceeded" })?
     let id = add_import(mut k, mut c, d.id, want, [Piece { number: 1, key: content.key, size: content.size }], true)?
     let _ = outcome(hub, mut k, mut c, r, d.id, id, "waiting_for_confirmation")?
     move_on(mut k, mut c, d.id, id, true)?
     let done = outcome(hub, mut k, mut c, r, d.id, id, "completed")?
-    blod.http.json(fields_of([("numWritten", .Num(time_of(field(done, "state"), "num_rows_written").to_f64()))]))
+    opencvx.http.json(fields_of([("numWritten", .Num(time_of(field(done, "state"), "num_rows_written").to_f64()))]))
 }
 
 /// Waits until an import is at `stage`. If the client goes away, nobody waits.
-priv fn outcome(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request, dep: u64, id: blod.DocId, stage: str) -> blod.Val needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn outcome(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, r: opencvx.net.Request, dep: u64, id: opencvx.DocId, stage: str) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let pause = 10i64
     loop {
         let doc = must_get(mut k, mut c, dep, id)?
         let at = stage_of(doc)
         if at == stage { return doc }
-        if at == "failed" { fail blod.http.bad("ImportFailed", blod.store.text_of(field(doc, "state"), "error_message")) }
+        if at == "failed" { fail opencvx.http.bad("ImportFailed", opencvx.store.text_of(field(doc, "state"), "error_message")) }
         let gone = hub.flows.with({ mut all => match all.get_view(r.conn) { .Some(flow) => flow.gone, .None => false } })
-        if gone { fail blod.http.internal() }
+        if gone { fail opencvx.http.internal() }
         std.sys.Clock.sleep(std.time.millis(pause))
         pause = std.num.min(pause * 2, 250)
     }
 }
 
 /// `POST /api/v1/imports`, with options in JSON, or in a form with the file.
-priv fn create_import(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: blod.http.Finder, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn create_import(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let kind: str = (r.header("content-type") ?? "").to_owned()
     let who = asking(hub, mut c, mut f, r)?
-    let id = if blod.http.is_json(kind) {
+    let id = if opencvx.http.is_json(kind) {
         let d = who?
         let body = std.bytes.Bytes.new()
         while r.has_body() {
             match hub.read_body(r.conn) {
                 .Data(bytes) => {
-                    if body.len() + bytes.len() > MAX_FORM_TEXT * 4 { fail blod.http.bad("BadJsonBody", "Failed to buffer the request body: length limit exceeded") }
+                    if body.len() + bytes.len() > MAX_FORM_TEXT * 4 { fail opencvx.http.bad("BadJsonBody", "Failed to buffer the request body: length limit exceeded") }
                     body.push_bytes(bytes)
                 }
                 .End => break
-                _ => fail blod.http.bad("BadJsonBody", "Failed to buffer the request body: error reading a body from connection")
+                _ => fail opencvx.http.bad("BadJsonBody", "Failed to buffer the request body: error reading a body from connection")
             }
         }
-        add_import(mut k, mut c, d.id, asked_in(blod.http.read_json(body, "ImportQueryArgs", import_slots())?).checked()?, [], false)?
+        add_import(mut k, mut c, d.id, asked_in(opencvx.http.read_json(body, "ImportQueryArgs", import_slots())?).checked()?, [], false)?
     } else {
-        let .Some(boundary) = boundary_of(kind) else { return blod.http.answer(400, "text/plain; charset=utf-8", "Invalid `boundary` for `multipart/form-data` request") }
+        let .Some(boundary) = boundary_of(kind) else { return opencvx.http.answer(400, "text/plain; charset=utf-8", "Invalid `boundary` for `multipart/form-data` request") }
         let d = who?
         let (want, content) = read_form(hub, mut c, r, d.id, boundary)?
         add_import(mut k, mut c, d.id, want, [Piece { number: 1, key: content.key, size: content.size }], true)?
     }
-    blod.http.json(fields_of([("importId", .Str(id.encode()))]))
+    opencvx.http.json(fields_of([("importId", .Str(id.encode()))]))
 }
 
 /// What separates the fields of a form.
@@ -421,11 +421,11 @@ struct Form {
     size: u64
 }
 
-priv fn bad_form(why: str) -> blod.ApiError { blod.http.bad("InvalidImportForm", why) }
-priv fn incomplete() -> blod.ApiError { bad_form("incomplete multipart stream") }
+priv fn bad_form(why: str) -> opencvx.ApiError { opencvx.http.bad("InvalidImportForm", why) }
+priv fn incomplete() -> opencvx.ApiError { bad_form("incomplete multipart stream") }
 
-fn Form.fill(mut f: Form, hub: blod.Hub) needs { std.sys.Clock } fails { blod.ApiError } {
-    let too_large = blod.http.bad("ImportRequestTooLarge", "Import requests must be at most $MAX_PART bytes.")
+fn Form.fill(mut f: Form, hub: opencvx.Hub) needs { std.sys.Clock } fails { opencvx.ApiError } {
+    let too_large = opencvx.http.bad("ImportRequestTooLarge", "Import requests must be at most $MAX_PART bytes.")
     match hub.read_body(f.conn) {
         .Data(bytes) => {
             f.size += bytes.len()
@@ -443,7 +443,7 @@ fn Form.fill(mut f: Form, hub: blod.Hub) needs { std.sys.Clock } fails { blod.Ap
 }
 
 /// More of the field that is being read. `None` at its end.
-fn Form.chunk(mut f: Form, hub: blod.Hub) -> Option<Vec<u8>> needs { std.sys.Clock } fails { blod.ApiError } {
+fn Form.chunk(mut f: Form, hub: opencvx.Hub) -> Option<Vec<u8>> needs { std.sys.Clock } fails { opencvx.ApiError } {
     loop {
         let to = f.buf.len()
         let at = std.bytes.find(f.buf, f.used, to, f.mark)
@@ -460,7 +460,7 @@ fn Form.chunk(mut f: Form, hub: blod.Hub) -> Option<Vec<u8>> needs { std.sys.Clo
 }
 
 /// Goes on to the next field and returns its name. `None` if there is none.
-fn Form.next(mut f: Form, hub: blod.Hub) -> Option<str> needs { std.sys.Clock } fails { blod.ApiError } {
+fn Form.next(mut f: Form, hub: opencvx.Hub) -> Option<str> needs { std.sys.Clock } fails { opencvx.ApiError } {
     while f.chunk(hub)? is .Some(_) {}
     f.used += f.mark.len()
     while f.buf.len() - f.used < 2 { f.fill(hub)? }
@@ -491,13 +491,13 @@ priv fn field_name(head: str) -> str {
 }
 
 /// Reads a form and stores its file, which must be the last field.
-priv fn read_form(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request, dep: u64, boundary: str) -> (Options, Content) needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+priv fn read_form(hub: opencvx.Hub, mut c: opencvx.store.Db, r: opencvx.net.Request, dep: u64, boundary: str) -> (Options, Content) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     if !r.has_body() { fail incomplete() }
     // The first mark needs no new line before it.
     let f = Form { conn: r.conn, mark: std.bytes.of_str("\r\n--$boundary"), buf: std.bytes.of_str("\r\n"), used: 0, size: 0 }
     let given: Vec<(str, str)> = []
     loop {
-        let name = f.next(hub)? ?? fail blod.http.bad("ImportFileMissing", "The multipart form must include a `file` field.")
+        let name = f.next(hub)? ?? fail opencvx.http.bad("ImportFileMissing", "The multipart form must include a `file` field.")
         if name == "file" { break }
         if !(name == "format" || name == "mode" || name == "tableName" || name == "componentPath") { continue }
         let text = std.bytes.Bytes.new()
@@ -513,11 +513,11 @@ priv fn read_form(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request, dep:
         if old is .Some(_) { fail bad_option("duplicate field `${g.0}`") }
         match g.0 {
             "format" => {
-                if !words(FORMATS).contains(g.1) { fail bad_option(blod.http.unknown_variant(g.1, words(FORMATS))) }
+                if !words(FORMATS).contains(g.1) { fail bad_option(opencvx.http.unknown_variant(g.1, words(FORMATS))) }
                 a.format = .Some(g.1.clone())
             }
             "mode" => {
-                if !words(MODES).contains(g.1) { fail bad_option(blod.http.unknown_variant(g.1, words(MODES))) }
+                if !words(MODES).contains(g.1) { fail bad_option(opencvx.http.unknown_variant(g.1, words(MODES))) }
                 a.mode = .Some(g.1.clone())
             }
             "tableName" => a.table = .Some(g.1.clone())
@@ -529,11 +529,11 @@ priv fn read_form(hub: blod.Hub, mut c: blod.store.Db, r: blod.net.Request, dep:
     let w = Writer.open(mut c, dep)?
     try {
         while f.chunk(hub)? is .Some(b) { w.push(mut c, b)? }
-        if f.next(hub)? is .Some(_) { fail blod.http.bad("ImportFileNotLast", "The `file` field must be last.") }
+        if f.next(hub)? is .Some(_) { fail opencvx.http.bad("ImportFileNotLast", "The `file` field must be last.") }
     } catch {
-        blod.ApiError { status, code, message } => {
+        opencvx.ApiError { status, code, message } => {
             discard(mut c, dep, w.key)?
-            fail blod.ApiError { status, code, message }
+            fail opencvx.ApiError { status, code, message }
         }
         _ => ?
     }
