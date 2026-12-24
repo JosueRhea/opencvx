@@ -21,7 +21,8 @@ jobs:
         with: { node-version: 26 }
       - name: The tag names the version of the package
         if: github.ref_type == 'tag'
-        run: grep -qF "version: \"${GITHUB_REF_NAME#v}\"" package.blood
+        run: |
+          grep -qF "version: \"${GITHUB_REF_NAME#v}\"" package.blood
       - run: docker build -f deploy/Dockerfile --target release -o out .
       - run: npm ci --silent
         working-directory: conformance
