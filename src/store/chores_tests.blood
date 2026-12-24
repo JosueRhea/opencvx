@@ -262,6 +262,14 @@ priv fn check_sizes(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { 
     let last = latest(mut c, dep)?.0
     for r in scan(mut c, dep, everything(17), last, false, 1000)? { bytes += r.doc.size() }
     assert table_sizes(mut c, dep)? == [TableSize { tablet: 16, docs: 299, bytes }]
+    // Another table was never written to.
+    assert count_documents(mut c, dep, [16, 17], last)? == [299, 0]
+    assert count_documents(mut c, dep, [16], begin)? == [300]
+    // The table itself is only read when a later commit touched it: it may be large.
+    let _ = query(mut c, "UPDATE docs SET body = '7 7' WHERE dep = $$1 AND tbl = 4", [int(dep)])?
+    let _ = push_meta(mut c, dep, meta_text(PLAIN))?
+    assert count_documents(mut c, dep, [16], last)? == [7]
+    assert count_documents(mut c, dep, [16], begin)? == [300]
 }
 
 test "table sizes follow every write" {

@@ -271,7 +271,7 @@ function example(fields: Record<string, Value>) {
 /// whichever component it is in.
 function Charts({ table, shared, docs, fields, filtered }: { table: string; shared: boolean; docs: Doc[]; fields: string[]; filtered: boolean }) {
   const [picked, setPicked] = useState("")
-  const got = useRows(useMemo(() => [table], [table])).data, used = got?.tables[0]
+  const used = useRows(table).data
   // Fields with a few values that come again and again, such as a status, can be shown as parts of a whole.
   const parts = useMemo(() => {
     const out = new Map<string, [string, number][]>()
@@ -290,8 +290,8 @@ function Charts({ table, shared, docs, fields, filtered }: { table: string; shar
   const of = shared ? `Of all tables called ${table}, in every component` : undefined
   return (
     <div className="grid shrink-0 gap-3 border-b p-3 md:grid-cols-3">
-      <Panel icon={Eye} title="Rows read this hour" about={of} value={used && num(sum(used.read))}>{used && sum(used.read) ? <Plot className="h-14" title="Rows read" data={over(got!.from, STEP, [used.read])} series={[{ name: "read", color: hue("query") }]} /> : <Empty>{used ? "Nobody read it in the last hour." : "…"}</Empty>}</Panel>
-      <Panel icon={PencilLine} title="Rows written this hour" about={of} value={used && num(sum(used.written))}>{used && sum(used.written) ? <Plot className="h-14" title="Rows written" data={over(got!.from, STEP, [used.written])} series={[{ name: "written", color: hue("mutation") }]} /> : <Empty>{used ? "Nobody wrote to it in the last hour." : "…"}</Empty>}</Panel>
+      <Panel icon={Eye} title="Rows read this hour" about={of} value={used && num(sum(used.read))}>{used && sum(used.read) ? <Plot className="h-14" title="Rows read" data={over(used.from, STEP, [used.read])} series={[{ name: "read", color: hue("query") }]} /> : <Empty>{used ? "Nobody read it in the last hour." : "…"}</Empty>}</Panel>
+      <Panel icon={PencilLine} title="Rows written this hour" about={of} value={used && num(sum(used.written))}>{used && sum(used.written) ? <Plot className="h-14" title="Rows written" data={over(used.from, STEP, [used.written])} series={[{ name: "written", color: hue("mutation") }]} /> : <Empty>{used ? "Nobody wrote to it in the last hour." : "…"}</Empty>}</Panel>
       <Panel icon={ChartColumn} title={field ? `By ${field}` : "What is in it"}
         value={parts.size > 1 && (
           <Select value={field} onValueChange={setPicked}>

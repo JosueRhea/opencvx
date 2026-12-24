@@ -140,6 +140,7 @@ pub fn route(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.
         _ if path.contains("log_stream") || path.starts_with("/api/v1/integrations") || path.starts_with("/api/v1/rotate_webhook_secret/") => .Some(sinks_route(hub, mut k, mut c, mut f, r)?)
         "/_opencvx/logs" => .Some(find_runs(hub, mut c, mut f, r)?)
         "/_opencvx/insights" => .Some(opencvx.http.json_text(insights_of(mut c, opencvx.http.administered(hub, mut c, mut f, r)?.id)?))
+        "/api/app_metrics/many" => .Some(many_metrics(hub, mut c, mut f, r)?)
         "/api/recent_errors" => .Some(recent_errors(hub, mut c, mut f, r)?)
         _ => .Some(metrics(hub, mut c, mut f, r, path["/api/app_metrics/".len()..].clone())?)
     }

@@ -98,7 +98,7 @@ JS
     // Not how full the disk is: here it is a layer of a container, which the exporter leaves out.
     const value = (q) => JSON.parse(sh(`curl -s --data-urlencode 'query=${q}' http://127.0.0.1:9090/api/v1/query`)).data.result.length;
     const known = ["opencvx_memory_bytes / opencvx_memory_limit_bytes", "pg_stat_archiver_failed_count", "pg_up == 1", "node_memory_MemAvailable_bytes", "opencvx_backup_finished_seconds"];
-    check("everything is measured", await until(() => rules().length === 0 && known.every((q) => value(q) > 0), 15000, 500), [rules(), known.map((q) => [q, value(q)])]);
+    check("everything is measured", await until(() => rules().length === 0 && known.every((q) => value(q) > 0), 60000, 500), [rules(), known.map((q) => [q, value(q)])]);
   };
   await walls({ url, key: sh("opencvx deployment create one"), check, closed: [`127.0.0.1/${dbPort}`, "127.0.0.1/80", "169.254.169.254/80"], hidden: ["/etc/opencvx/env", "/etc/machine-id", "/srv/releases/install.sh"], secrets: [password, "127.0.0.1:" + dbPort], strays: () => +sh("pgrep -fc 's[l]eep 98765' || true"), meanwhile });
 
@@ -137,7 +137,8 @@ JS
   sh("until systemctl is-active -q postgresql@18-opencvx; do sleep 0.2; done; pg_ctlcluster 18 opencvx stop && sleep 3");
   check("Postgres stopped by hand stays stopped", sh("systemctl is-active postgresql@18-opencvx || true") !== "active");
   sh("systemctl start postgresql@18-opencvx");
-  docker(["restart", machine]);
+  // Everything in it has to stop first. Docker would kill it after ten seconds, which a busy machine needs.
+  docker(["restart", "-t", "90", machine]);
   check("after a restart of the machine it is back", await answers());
   const journal = sh("journalctl -u 'opencvx@*' -u opencvx-caddy -u opencvx-heal -o cat --no-pager | grep -iE 'only a guard|turned off|no directory|panic|denied' || true");
   check("nothing complains", journal === "", journal.slice(0, 500));

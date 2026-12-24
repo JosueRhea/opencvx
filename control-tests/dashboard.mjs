@@ -294,6 +294,12 @@ await run(async () => {
   await step("it is counted as failed, there and in the overview", async () => {
     await until(async () => { await p.goto(at); return p.getByRole("link", { name: /^hello:fail: 1 call, 1 failed$/ }).waitFor({ timeout: 1500 }).then(() => true, () => false); }, (x) => x);
     await see(/no more stock/, p.locator("main"));
+    // Everything that the server counted comes in a few requests: it may be far away.
+    const asked = [];
+    p.on("request", (r) => r.method() !== "OPTIONS" && r.url().includes("/api/app_metrics/") && asked.push(r.url()));
+    await p.reload();
+    await see("No rows were read in the last hour.");
+    if (asked.length > 5 || asked.some((u) => !u.endsWith("/many"))) throw new Error(asked.join("\n"));
     await p.getByRole("link", { name: /^hello:fail: / }).click();
     await see("100 %", p.locator("main"));
   });

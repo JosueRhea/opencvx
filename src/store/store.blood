@@ -262,8 +262,33 @@ pub fn new_token() -> [u8; 16] needs { Io } fails { opencvx.StoreError } {
     out
 }
 
+/// How many documents each of `tablets` had at `at`. The sizes that are kept are those of the newest
+/// commit, so they answer for every table that no commit after `at` touched. Only the others are counted.
+pub fn count_documents(mut c: Db, dep: u64, tablets: [u32], at: u64) -> Vec<u64> needs { Io } fails { opencvx.StoreError } {
+    // One statement, so that the sizes and the commits are of the same moment.
+    let ids: Vec<Vec<u8>> = tablets.to_vec().map({ t => size_id(t) })
+    let r = query(mut c, "SELECT 0::bigint, id, split_part(body, ' ', 1) FROM docs WHERE dep = $$1 AND tbl = 4 AND id = ANY($$2::bytea[]) AND ts = 0 UNION ALL (SELECT ts, keys, '0' FROM commits WHERE dep = $$1 AND ts > $$3 ORDER BY ts LIMIT $$4)", [int(dep), pg.Param.text(byteas_text(ids)), int(at), int(MOST_LATER)])?
+    let sizes: Map<u32, u64> = Map.new()
+    let later: Vec<Vec<u8>> = []
+    for i in 0..r.rows.len() {
+        let bytes = bytes_of(r, i, 1)
+        if num(r, i, 0) > 0 { later.push(bytes) } else if bytes.len() >= 4 { sizes.insert(std.bytes.load_u32_be(bytes, 0), num(r, i, 2)) }
+    }
+    let out: Vec<u64> = []
+    for t in tablets {
+        let all = opencvx.KeyRange { ix: IX_BY_ID, lo: id_prefix(t).into_vec(), hi: if t < std.u32.MAX { .Some(id_prefix(t + 1).into_vec()) } else { .None } }
+        let reads: Vec<opencvx.KeyRange> = [all.clone()]
+        let is_kept = later.len() < MOST_LATER && !later.any({ keys => touches(keys, reads) })
+        out.push(if is_kept { sizes.get_cloned(t) ?? 0 } else { count(mut c, dep, all, at)? })
+    }
+    out
+}
+
+/// A reader is rarely behind by more commits than this.
+const MOST_LATER: u64 = 16
+
 /// How many documents have their index key in `range`, as of `at`.
-pub fn count(mut c: Db, dep: u64, range: opencvx.KeyRange, at: u64) -> u64 needs { Io } fails { opencvx.StoreError } {
+priv fn count(mut c: Db, dep: u64, range: opencvx.KeyRange, at: u64) -> u64 needs { Io } fails { opencvx.StoreError } {
     let hi: Vec<u8> = match range.hi { .Some(h) => h.clone(), .None => [0xff] }
     let r = query(mut c, "SELECT count(id) FROM (SELECT DISTINCT ON (key) id FROM idx WHERE dep = $$1 AND ix = $$2 AND key >= $$3 AND key < $$4 AND ts <= $$5 ORDER BY key ASC, ts DESC) v", [int(dep), int(range.ix.to_u64()), bytea(range.lo), bytea(hi), int(at)])?
     num(r, 0, 0)
