@@ -35,6 +35,7 @@ https://* | http://*)
   fi
   case "$OFFSITE_KEY$OFFSITE_SECRET$1$2" in *[!A-Za-z0-9/+=:._-]*) die "there is something in the key or the address that does not belong there" ;; esac
   dpkg-query -W rclone >/dev/null 2>&1 || { export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1; apt-get update -qq; apt-get install -y -qq --no-install-recommends rclone >/dev/null; }
+  # NO_HEAD: R2 refuses the question that rclone asks after each upload, for a version. It has compared the checksum by then.
   cat >"$etc.new" <<-ENV
 	OFFSITE_BUCKET=$2
 	RCLONE_CONFIG_AWAY_TYPE=s3
@@ -44,6 +45,7 @@ https://* | http://*)
 	RCLONE_CONFIG_AWAY_ACCESS_KEY_ID=$OFFSITE_KEY
 	RCLONE_CONFIG_AWAY_SECRET_ACCESS_KEY=$OFFSITE_SECRET
 	RCLONE_CONFIG_AWAY_NO_CHECK_BUCKET=true
+	RCLONE_CONFIG_AWAY_NO_HEAD=true
 	RCLONE_CONFIG=/dev/null
 	ENV
   if [ "${3:-}" = get ]; then
