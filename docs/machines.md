@@ -59,3 +59,32 @@ balancer (they have `X-Forwarded-For`) get a 404. What a single deployment does 
 `deploy/machines/prometheus.yml` also asks Patroni, [postgres_exporter](https://github.com/prometheus-community/postgres_exporter) and
 [node_exporter](https://github.com/prometheus/node_exporter), and `alerts.yaml` has the rules. Where Alertmanager sends them is up to you.
 **Something outside must watch the machine that watches**: if it dies, nobody says so.
+
+## What was tried
+
+On 24 December 2026, on six rented servers (4 shared cores, 8 GB each), all with made-up data. In each run 14 clients, 6 of them over WebSockets, wrote and read for 75
+seconds, and after 10 the failure happened. Afterwards everything that anybody had seen was compared with the order of commits. **In no run was an acknowledged write lost
+or doubled, or did anybody see a state that never was**, and all clients were answered in the end.
+
+| Failure | Longest time in which nobody's write was answered | Alert after |
+|---|---|---|
+| A node is killed; its machine loses power; it is cut off from Caddy or from the database | 0.3 s | 15 to 24 s |
+| A node freezes | 0.3 and 5.0 s (it may hold a lock) | 19 s |
+| 5 % of all packets are lost, with 10 ms of delay | 3.2 s | |
+| All nodes are renewed one after the other, once to a newer version | 0.4 s | |
+| The machine of the standby loses power | 9.2 s | back before a minute was over |
+| The primary is moved on purpose (`patronictl switchover`) | 2.4 to 2.8 s | |
+| The machine of the primary loses power (3 runs) | 19 to 22 s | 13 to 18 s |
+| The primary is cut off from everybody (3 runs) | 19 to 21 s | 13 to 15 s |
+| The disk of the primary is full for 40 s | 10.1 s, and many errors until there was room again | 18 s |
+| Both databases are destroyed, and restored from the copy (a small database, 340 MB of backup) | 21 to 29 s with everything prepared; once 78 s, before `checkpoint: fast` was in `patroni.yml` | |
+
+- Calls that wait for longer than their client's patience, here 12 seconds, count as unanswered. The official client goes on waiting.
+- Most of the 20 seconds is Patroni's `ttl`. A shorter one takes brief trouble in the network for a death.
+- The restore was repeated with a moment in the middle: everything before it was there, nothing after. Real databases take longer in proportion to their size.
+- Two faults were found this way and are gone: nodes took a server that had just become a standby for the database, which gave needless errors, and
+  a former primary did not come back as a standby, because `pg_hba` did not let Patroni in.
+- **Not tried:** two machines at once, a whole data centre, a disk that returns wrong data, clocks that are far off, and the loss of the load balancer. The rules
+  `AllNodesDown`, `WorkWaits`, `ManyFailures` and `NodeMemory` were only checked for their syntax.
+
+`deploy/machines/test.mjs` and `test-restore.mjs` do all of this on a cluster that is set up as above. They cut power and destroy databases, so give them one that nobody uses.

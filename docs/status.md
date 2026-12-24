@@ -19,10 +19,9 @@
 ## What is not proven
 
 - **It has never run in production.** Everything here comes from tests.
-- **Failures between machines.** Speed was measured with three nodes on machines of their own ([capacity.md](capacity.md)), but nodes, databases and
-  networks were only made to fail with everything on one machine.
+- **Failures between machines** were tried for an hour on six servers, one at a time and with little load ([results](machines.md#what-was-tried)). Two at once, a whole data centre
+  and weeks of ordinary use were not.
 - **Amazon S3 and Cloudflare R2.** All checks of files pass with Garage 2.1 and SeaweedFS, also a file of 200 MB, but nobody has tried these two.
-- **Nobody is told when something is wrong.** A node answers whether it is well (`/_blod/health`), but it has no metrics for a monitoring system.
 - **Encrypted connections to Postgres** use the TLS of the Blood packages, which nobody has audited. Clients' TLS ends at the load balancer.
 - **Blood itself** is young. The compiler version is fixed, and a fault in it would be a fault in blod.
 

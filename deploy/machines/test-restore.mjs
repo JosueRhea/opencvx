@@ -24,7 +24,11 @@ await sleep(3000);
 let t0 = Date.now();
 console.log(`backup: ${await sh(`BASE=1 ./backup.sh ${copy} ${first} ${second}`)}, in ${secs(t0)}`);
 await sleep(8000);
-const moment = Date.now(), text = new Date(moment).toISOString().replace("T", " ").replace("Z", "+00");
+// The moment is one of the database's clock, which may differ from ours. What was under way within that is not judged.
+let lead, main;
+for (const d of at.databases) if (await well(`http://${d}:8008/primary`)) main = d;
+{ const a = Date.now(), theirs = +(await on(main, "date +%s%3N")), b = Date.now(); lead = [theirs - b, theirs - a]; }
+const moment = Date.now(), text = new Date(moment + lead[0]).toISOString().replace("T", " ").replace("Z", "+00");
 await sleep(8000);
 going = false;
 await Promise.all(writers);
@@ -46,7 +50,7 @@ for (const [what, time] of [["everything", ""], ["a moment", text]]) {
   let have;
   check(`${what}: the cluster serves`, await until(async () => { try { return (have = await call(url, "query", "work:list", { box: "b" })); } catch { return false; } }, 60000, 200), `${secs(t0)} after the loss`);
   const is = new Set(have), upto = time ? moment : Infinity;
-  const lost = acked.filter(([n, , end]) => end < upto && !is.has(n)), early = acked.filter(([n, sent]) => sent > upto && is.has(n));
+  const lost = acked.filter(([n, , end]) => end < upto - (lead[1] - lead[0]) && !is.has(n)), early = acked.filter(([n, sent]) => sent > upto + (lead[1] - lead[0]) && is.has(n));
   check(`${what}: every write that was answered by then is there, once`, !lost.length && is.size === have.length, `${is.size} of ${acked.length}, ${lost.length} missing`);
   if (time) check(`${what}: nothing later is there`, !early.length, `${early.length}`);
   await call(url, "mutation", "work:put", { box: "b", body: -1 });
