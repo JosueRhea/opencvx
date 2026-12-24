@@ -2126,18 +2126,24 @@ int32_t call(Runner* r, const char* name, int argc, Local<Value>* argv) {
   return 0;
 }
 
-// What this process may use: the limit of its container or service, if it has one.
-size_t machine_memory() {
-  size_t all = static_cast<size_t>(sysconf(_SC_PHYS_PAGES)) * static_cast<size_t>(sysconf(_SC_PAGESIZE));
 #ifdef __linux__
-  // A container sees its own group at the top. A service of systemd finds its group by name.
+// A container sees its own group at the top. A service of systemd finds its group by name.
+std::string own_group() {
   std::string own;
   if (FILE* f = fopen("/proc/self/cgroup", "r")) {
     char line[4096];
     if (fgets(line, sizeof line, f) && strncmp(line, "0::/", 4) == 0) own = std::string(line + 3, strcspn(line + 3, "\n"));
     fclose(f);
   }
-  for (const std::string& group : {std::string(), own}) {
+  return own == "/" ? "" : own;
+}
+#endif
+
+// What this process may use: the limit of its container or service, if it has one.
+size_t machine_memory() {
+  size_t all = static_cast<size_t>(sysconf(_SC_PHYS_PAGES)) * static_cast<size_t>(sysconf(_SC_PAGESIZE));
+#ifdef __linux__
+  for (const std::string& group : {std::string(), own_group()}) {
     FILE* f = fopen(("/sys/fs/cgroup" + group + "/memory.max").c_str(), "r");
     if (!f) continue;
     unsigned long long n = 0;
@@ -2146,6 +2152,35 @@ size_t machine_memory() {
   }
 #endif
   return all;
+}
+
+// Whether this process and the actions in Node.js have most of what they may use. The limits below are for JavaScript only: a push
+// of a large app, metadata and search indexes come on top, and the kernel kills a node that reaches its limit.
+bool tight() {
+#ifdef __linux__
+  static const size_t most = machine_memory();
+  static std::atomic<int64_t> next{0};
+  static std::atomic<bool> last{false};
+  int64_t now = now_ns(), due = next;
+  if (now < due || !next.compare_exchange_strong(due, now + 50000000)) return last;
+  static const std::string path = "/sys/fs/cgroup" + own_group() + "/memory.stat";
+  size_t used = 0;
+  if (FILE* f = fopen(path.c_str(), "r")) {
+    char line[128];
+    unsigned long long n = 0;
+    // What the page cache holds can be taken back at any time.
+    while (fgets(line, sizeof line, f))
+      if (sscanf(line, "anon %llu", &n) == 1 || sscanf(line, "shmem %llu", &n) == 1 || sscanf(line, "kernel %llu", &n) == 1) used += n;
+    fclose(f);
+  }
+  bool is = used > most / 4 * 3;
+  // What has been freed goes back to the system only when asked.
+  static std::atomic<int64_t> trimmed{0};
+  if (is && now - trimmed > 1000000000) trimmed = now, malloc_trim(0);
+  return last = is;
+#else
+  return false;
+#endif
 }
 
 // All isolates share 128 MB for native code and 4 GB for their heaps, and V8 ends the process when
@@ -2506,9 +2541,10 @@ void jsx_free(int64_t h) {
 // Whether there is room for the native code of another run that may wait for long.
 int32_t jsx_room() { return g_code < kMaxCode; }
 
-// Whether its thread keeps an isolate that has ended: 2 if it is a warm one, 1 if there is plenty of room.
+// Whether its thread keeps an isolate that has ended: 2 if it is a warm one, 1 if there is plenty of room, and none
+// when the node is short of memory: the next run is slower then, but the node lives.
 // Idle ones that count with the waiting actions would take their room for ever.
-int32_t jsx_keep(int64_t h) { return reinterpret_cast<Runner*>(h)->relieved ? 0 : reinterpret_cast<Runner*>(h)->warm ? 2 : g_memory < max_memory() / 4; }
+int32_t jsx_keep(int64_t h) { return reinterpret_cast<Runner*>(h)->relieved || tight() ? 0 : reinterpret_cast<Runner*>(h)->warm ? 2 : g_memory < max_memory() / 4; }
 
 // The bytes an isolate holds. Without one: 1 if those that count together hold so much that no more may
 // begin, 2 if one has to go.
@@ -2568,7 +2604,15 @@ int32_t jsx_begin(int64_t h, const char* bundle, size_t bn, const char* init, si
     HandleScope hs(iso);
     if (!new_context(r)) return kBroken;
   }
-  return enter(r, "start", 0, 0, std::string(init, in), nullptr);
+  // Loading a large app takes 100 MB, two thirds of it garbage. After a push all threads do it at once, for its scheduled
+  // functions. When memory is short they take turns, and clean up. Not for ever, as what one loads may be slow.
+  static std::timed_mutex turn;
+  std::unique_lock<std::timed_mutex> mine(turn, std::defer_lock);
+  bool careful = tight();
+  if (careful) (void)mine.try_lock_for(std::chrono::seconds(2));
+  int32_t st = enter(r, "start", 0, 0, std::string(init, in), nullptr);
+  if (careful && r->memory > 4 * kSmall && !death(r)) iso->LowMemoryNotification();
+  return st;
 }
 
 // Hands the run an event from Blood: a reply, or a piece of the request it answers.

@@ -68,7 +68,9 @@ priv fn array_inside(p: str) -> str { p[1..p.len() - 1].clone() }
 
 priv fn request(txn: opencvx.Txn, entries: [Entry], token: [u8; 16]) -> Request {
     let size = 0u64
-    for w in txn.writes { size += match w.new { .Some(v) => v.size(), .None => 0 } }
+    // The metadata is megabytes for a large app and written whole by every push and every index that is ready. If it counted,
+    // users could write nothing for seconds after a push.
+    for w in txn.writes { if w.tablet != META_TABLET { size += match w.new { .Some(v) => v.size(), .None => 0 } } }
     for e in entries { size += e.key.len() }
     let tablets: Vec<u64> = []
     let ids: Vec<Vec<u8>> = []
