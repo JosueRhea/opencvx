@@ -14,7 +14,9 @@ the part that runs the SQL is not in the open-source backend. Here it says today
 ## What we want
 
 - **SQL over all tables of a deployment**, read-only: joins, `GROUP BY`, window functions, dates.
-- **From where people work:** a page in the dashboard, an HTTP request with a key of its own, which Grafana, Metabase or a notebook can use, and `ctx.analytics.query` in actions.
+- **For our customers, from their own code:** `ctx.analytics.query` in actions, and an HTTP request with a key of its own. They scan, count and join their data, and what they
+  make of the answers, such as charts for their users, is theirs. We build no charts and no dashboards.
+- **Whoever wants the data elsewhere** has the streaming export, which is there already (`list_snapshot` and `document_deltas`, for Fivetran, Airbyte or code of their own).
 - **The app does not notice.** No analytics query runs on the tables that serve the app.
 - **Many people at once**, and more of them with more nodes.
 - **Nothing to set up** but a switch for each deployment.
@@ -25,7 +27,7 @@ behind; on a server shared with the app, 99 % of the app's calls under 50 ms.
 ## Design
 
 ```
- commits ──► every node that does analytics follows the log ──► a DuckDB file on its own disk ──► a process beside the node ◄── dashboard, HTTP, actions
+ commits ──► every node that does analytics follows the log ──► a DuckDB file on its own disk ──► a process beside the node ◄── actions, HTTP
 ```
 
 - **A copy in columns on the node's disk**, one file for each deployment, in DuckDB's own format. It is a cache: it can be lost at any time and is made again from
@@ -116,10 +118,9 @@ SQL from a tenant is code from a tenant. DuckDB's own documentation says that it
 ## Steps
 
 1. **The copy and an HTTP request** that takes SQL, with limits, a queue and keys.
-2. **The page in the dashboard:** an editor, the tables and their columns, a result as table or chart, saved queries, CSV.
-3. **`ctx.analytics.query`** with the answer that Convex gives: `columns`, `rows`, `stats`, and parameters written `:name`. While analytics is off, the
+2. **`ctx.analytics.query`** with the answer that Convex gives: `columns`, `rows`, `stats`, and parameters written `:name`. While analytics is off, the
    answer stays what it is now, because the checks compare it. Convex's SQL dialect is not public, so equal results cannot be proven.
-4. **Connections for Grafana and Metabase**, over HTTP.
+3. **A faster first copy for the streaming export:** `list_snapshot` reads 9,800 documents a second, where reading in the order of the disk gave 822,000.
 
 ## Open
 
