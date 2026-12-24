@@ -83,6 +83,8 @@ The rights after `--cap-drop ALL` and the `--tmpfs` are for [actions in Node.js]
   `Date.now()` that functions see is that of their node.
 - **Files:** with more than a few gigabytes, use an S3-compatible store (`BLOD_S3_BUCKET`, `BLOD_S3_REGION`,
   `BLOD_S3_ENDPOINT`, `BLOD_S3_PREFIX`), the same for all nodes, from the start. Files do not move when this changes.
+  For Cloudflare R2 the region is `auto`, the endpoint `https://ACCOUNT_ID.r2.cloudflarestorage.com`, and the key needs "Object Read & Write" for this one bucket.
+  Every small file costs a request or more: imports and exports with many of them are slow when the store is far away.
 
 ## The dashboard
 

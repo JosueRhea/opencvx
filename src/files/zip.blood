@@ -323,13 +323,18 @@ pub struct Unpacking {
 
 pub fn Zip.unpack(zip: Zip, mut c: blod.store.Db, f: Packed) -> Unpacking needs { blod.exec.Env } fails { NotZip, blod.StoreError } {
     if f.method != 0 && f.method != 8 { fail NotZip {} }
-    let h = zip.src.exact(mut c, f.at, 30)?
+    // The beginning of the file comes along with what stands in front of it, because each read may be a request to a store
+    // far away. That is a little longer here than in the directory.
+    let h = zip.src.exact(mut c, f.at, std.num.min(std.num.min(30 + f.name.len() + 64 + f.packed, AT_A_TIME), zip.end - f.at))?
     if u32_at(h, 0)? != LOCAL.to_u64() { fail NotZip {} }
     let from = f.at + 30 + u16_at(h, 26)? + u16_at(h, 28)?
-    if from + f.packed > zip.end { fail NotZip {} }
+    let to = from + f.packed
+    if to > zip.end { fail NotZip {} }
+    let head = std.num.min(from - f.at, h.len())
+    let input: Vec<u8> = h[head..std.num.min(to - f.at, h.len())].to_vec()
     let z = if f.method == 8 { blod.exec.Jsx.z_new(0) } else { 0 }
     if f.method == 8 && z == 0 { fail trouble("no memory to unpack") }
-    Unpacking { src: zip.src.clone(), from, to: from + f.packed, input: [], used: 0, z, stored: f.method == 0, crc: 0, raw: 0, want_crc: f.crc, want_raw: f.raw }
+    Unpacking { src: zip.src.clone(), from: from + input.len(), to, input, used: 0, z, stored: f.method == 0, crc: 0, raw: 0, want_crc: f.crc, want_raw: f.raw }
 }
 
 const AT_A_TIME: u64 = 1_048_576

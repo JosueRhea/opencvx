@@ -21,7 +21,8 @@
 - **It has never run in production.** Everything here comes from tests.
 - **Failures between machines** were tried for an hour on six servers, one at a time and with little load ([results](machines.md#what-was-tried)). Two at once, a whole data centre
   and weeks of ordinary use were not.
-- **Amazon S3 and Cloudflare R2.** All checks of files pass with Garage 2.1 and SeaweedFS, also a file of 200 MB, but nobody has tried these two.
+- **Amazon S3** itself. All checks of files pass with Cloudflare R2 (23 December 2026, over the internet), Garage 2.1 and SeaweedFS, also a file of 200 MB. With R2
+  one import needed a second try: it took longer than the 15 seconds that the check waits.
 - **Encrypted connections to Postgres** use the TLS of the Blood packages, which nobody has audited. Clients' TLS ends at the load balancer.
 - **Blood itself** is young. The compiler version is fixed, and a fault in it would be a fault in blod.
 
