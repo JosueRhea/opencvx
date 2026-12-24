@@ -18,7 +18,8 @@ packages() {
   missing=$(for p in "$@"; do dpkg-query -W -f '${db:Status-Status}' "$p" 2>/dev/null | grep -qx installed || printf '%s ' "$p"; done)
   [ -n "$missing" ] || return 0
   say "Installing $missing"
-  export DEBIAN_FRONTEND=noninteractive
+  # Ubuntu would tell at length which services to restart after each package.
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
   apt-get update -qq
   # shellcheck disable=SC2086
   apt-get install -y -qq --no-install-recommends $missing >/dev/null

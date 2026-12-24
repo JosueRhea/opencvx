@@ -1,7 +1,7 @@
 # opencvx
 
 > [!WARNING]
-> **This is a test project.** It is an experiment to see how far a rewrite can go, and we are not committed to it. It has never
+> **This is a test project.** It is an experiment to see how far a rewrite can go, and we are not committed to it. It has hardly
 > run in production, nobody promises to maintain it, and anything may change or stop. Do not put data in it that you cannot lose.
 
 A rewrite of the [Convex](https://www.convex.dev) backend in [Blood](https://github.com/anomalyco/blood). Apps keep their code, the

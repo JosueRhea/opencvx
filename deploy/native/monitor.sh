@@ -61,7 +61,7 @@ service prometheus-alertmanager "--config.file=$etc/alertmanager.yml --web.liste
 service prometheus-node-exporter "--web.listen-address=127.0.0.1:9100 --collector.textfile.directory=/var/backups/opencvx/metrics"
 service prometheus-postgres-exporter "--web.listen-address=127.0.0.1:9187" "DATA_SOURCE_NAME=\"postgresql:///opencvx?host=/var/run/postgresql&port=$port\""
 systemctl daemon-reload
-export DEBIAN_FRONTEND=noninteractive
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends prometheus prometheus-alertmanager prometheus-node-exporter prometheus-postgres-exporter >/dev/null
 

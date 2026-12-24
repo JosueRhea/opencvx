@@ -82,8 +82,9 @@ JS
   check("so is that it is over", await until(() => got().find((x) => about(x, "resolved")), 90000, 1000), got());
   check("the outside gets its sign of life, and the message that waits is put off", got().some((x) => x.url === "/beat") && got().some((x) => x.title === "The server is silent"), got().map((x) => [x.url.slice(0, 20), x.title]));
   const rules = JSON.parse(sh("curl -s http://127.0.0.1:9090/api/v1/targets")).data.activeTargets.filter((x) => x.health !== "up");
+  // Not how full the disk is: here it is a layer of a container, which the exporter leaves out.
   const value = (q) => JSON.parse(sh(`curl -s --data-urlencode 'query=${q}' http://127.0.0.1:9090/api/v1/query`)).data.result.length;
-  check("everything is measured", rules.length === 0 && ["opencvx_memory_bytes / opencvx_memory_limit_bytes", "pg_stat_archiver_failed_count", "pg_up == 1", 'node_filesystem_avail_bytes{mountpoint="/"}', "node_memory_MemAvailable_bytes", "opencvx_backup_finished_seconds"].every((q) => value(q) > 0), [rules, ["opencvx_memory_bytes / opencvx_memory_limit_bytes", "pg_stat_archiver_failed_count", "pg_up == 1", "node_memory_MemAvailable_bytes", "opencvx_backup_finished_seconds"].map((q) => [q, value(q)])]);
+  check("everything is measured", rules.length === 0 && ["opencvx_memory_bytes / opencvx_memory_limit_bytes", "pg_stat_archiver_failed_count", "pg_up == 1", "node_memory_MemAvailable_bytes", "opencvx_backup_finished_seconds"].every((q) => value(q) > 0), [rules, ["opencvx_memory_bytes / opencvx_memory_limit_bytes", "pg_stat_archiver_failed_count", "pg_up == 1", "node_memory_MemAvailable_bytes", "opencvx_backup_finished_seconds"].map((q) => [q, value(q)])]);
 
   let on = true, asked = 0;
   const failed = [];

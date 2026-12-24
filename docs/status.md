@@ -19,7 +19,8 @@
 
 ## What is not proven
 
-- **It has never run in production.** Everything here comes from tests.
+- **It has hardly run in production.** Since 24 December 2026 it is on one server at Hetzner (4 ARM cores, 8 GB, installed as in [install.md](install.md)), without a real app yet. There
+  the whole dashboard, `convex login`, a deploy, backups and certificates were tried once, and a restart of the machine. Everything else here comes from tests.
 - **Failures between machines** were tried for an hour on six servers, one at a time and with little load ([results](machines.md#what-was-tried)). Two at once, a whole data centre
   and weeks of ordinary use were not.
 - **Amazon S3** itself. All checks of files pass with Cloudflare R2 (23 December 2026, over the internet), Garage 2.1 and SeaweedFS, also a file of 200 MB. With R2
