@@ -123,7 +123,9 @@ priv fn count_known(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db
         hub.book.with({ mut b => {
             let counts = b.open(t.dep, minute)
             for h in t.hits {
-                counts.count_hits(h.note, h.all, if h.first.len() > 0 { h.first[0].took } else { 0 })
+                let took = if h.first.len() > 0 { h.first[0].took } else { 0 }
+                counts.count_hits(h.note, h.all, took)
+                b.count_known(h.note, h.all, took)
                 b.use_up(t.dep, Used { calls: h.all })
             }
             for s in spoiled { counts.add(SPOILED, s.0, s.1) }

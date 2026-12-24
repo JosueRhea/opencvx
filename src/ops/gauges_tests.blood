@@ -1,0 +1,15 @@
+namespace blod.ops
+
+test "runs are counted by kind, and a mutation that starts again has not ended" {
+    let b = Book.new()
+    let n = Note { dep: 1, udf: .Mutation, component: "", shown: "m:f", name: "m.js:f", by: "", request: "", began: 0, took: 7_000_000 }
+    b.count_run(n)
+    b.count_run(Note { error: .Some("no"), took: 700_000_000, ..n.clone() })
+    b.count_run(Note { again: true, ..n.clone() })
+    let r = b.ran.get_cloned("Mutation") ?? Ran {}
+    assert((r.ok, r.failed, r.again, r.took) == (1, 1, 1, 707_000_000))
+    assert((r.within[0], r.within[1], r.within[4], r.within[5]) == (0, 1, 1, 2))
+    b.count_known(Note { udf: .Query, ..n.clone() }, 40, 1_000_000)
+    let q = b.ran.get_cloned("Query") ?? Ran {}
+    assert((q.ok, q.cached, q.took, q.within[0]) == (40, 40, 40_000_000, 40))
+}

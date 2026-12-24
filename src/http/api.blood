@@ -38,6 +38,11 @@ pub fn health(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock } {
     send(hub, r.conn, answer(if why == "ok" { 200 } else { 503 }, TEXT, why))
 }
 
+/// The numbers of this node for a monitoring system. Whoever comes through a load balancer gets what any unknown path gives.
+pub fn is_gauges(r: blod.net.Request) -> bool { !r.site && r.path() == "/_blod/metrics" && r.header("x-forwarded-for") is .None }
+
+pub fn gauges(hub: blod.Hub, r: blod.net.Request) needs { std.sys.Clock, std.sys.Fs } { send(hub, r.conn, answer(200, "text/plain; version=0.0.4; charset=utf-8", blod.ops.gauges(hub))) }
+
 /// The database is asked every second.
 const SILENT: u64 = 5_000_000_000
 

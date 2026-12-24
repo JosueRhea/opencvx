@@ -134,6 +134,24 @@ pub fn Queue.done(q: Queue, dep: u64, began: u64) needs { std.sys.Clock } {
     if grant { q.ready.release(1) }
 }
 
+/// How much a queue has to do, of all deployments together.
+@derive(Copy, Eq, Show)
+pub struct Load { pub threads: u64, pub running: u64 = 0, pub waiting: u64 = 0, pub oldest_ns: u64 = 0 }
+
+pub fn Queue.load(q: Queue) -> Load needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let threads = q.threads
+    q.lines.with({ mut all => {
+        let sum = Load { threads }
+        all.of.for_each({ _, l => {
+            sum.running += l.running
+            sum.waiting += l.waiting.len()
+            if l.waiting.get(0) is .Some(w) { sum.oldest_ns = std.num.max(sum.oldest_ns, now.saturating_sub(w.since)) }
+        } })
+        sum
+    } })
+}
+
 /// The lines in which something waits, with the kind of function that the first of them wants. Whoever stands
 /// behind it most likely wants the same.
 pub fn Queue.lengths(q: Queue) -> Vec<(u64, str, u64)> {

@@ -34,9 +34,11 @@ pub struct Book {
     used: Map<u64, Used>
     /// The present minute, as far as the book knows.
     newest: u64
+    /// All runs since this node began, by kind of function.
+    ran: Map<str, Ran>
 }
 
-pub fn Book.new() -> Book { Book { pages: Map.new(), size: 0, waits: [], counts: Map.new(), past: [], busy: Map.new(), connected: [], used: Map.new(), newest: 0 } }
+pub fn Book.new() -> Book { Book { pages: Map.new(), size: 0, waits: [], counts: Map.new(), past: [], busy: Map.new(), connected: [], used: Map.new(), newest: 0, ran: Map.new() } }
 
 /// Notes runs that have happened here.
 pub fn add(hub: blod.Hub, notes: [Note]) needs { std.sys.Clock } {
@@ -46,6 +48,7 @@ pub fn add(hub: blod.Hub, notes: [Note]) needs { std.sys.Clock } {
         if !n.progress {
             let c = b.open(n.dep, minute)
             c.count_note(n)
+            b.count_run(n)
             b.use_up(n.dep, n.used())
             if n.udf is .Query || n.udf is .Mutation {
                 let who = "${n.dep} ${udf_word(n.udf)}"

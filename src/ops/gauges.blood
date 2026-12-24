@@ -1,0 +1,100 @@
+/// How a node is, for whoever watches the machines: `GET /_blod/metrics` in the format of Prometheus. Only sums of all
+/// deployments, so it names nobody. What a deployment may know of itself is in `metrics.blood`.
+namespace blod.ops
+
+/// Runs of one kind of function. `within[i]` took up to `STEPS_MS[i]`.
+struct Ran { ok: u64 = 0, failed: u64 = 0, cached: u64 = 0, again: u64 = 0, took: u64 = 0, within: [u64; 9] = [0u64; 9] }
+
+const STEPS_MS: [u64; 9] = [5, 10, 50, 100, 500, 1000, 5000, 30_000, 600_000]
+const KINDS: [str; 4] = ["Query", "Mutation", "Action", "HttpAction"]
+
+fn Book.count_run(mut b: Book, n: Note) {
+    let r = b.ran.remove(udf_word(n.udf)) ?? Ran {}
+    // A mutation that starts again has not ended yet.
+    if n.again { r.again += 1 } else {
+        if n.error is .Some(_) { r.failed += 1 } else { r.ok += 1 }
+        if n.cached { r.cached += 1 }
+        r.took = r.took.saturating_add(n.took)
+        for i in 0..STEPS_MS.len() { if n.took <= STEPS_MS[i] * 1_000_000 { r.within[i] += 1 } }
+    }
+    b.ran.insert(udf_word(n.udf), r)
+}
+
+/// Uses of a result that was in memory.
+fn Book.count_known(mut b: Book, n: Note, all: u64, took: u64) {
+    let r = b.ran.remove(udf_word(n.udf)) ?? Ran {}
+    r.ok += all
+    r.cached += all
+    r.took = r.took.saturating_add(took.saturating_mul(all))
+    for i in 0..STEPS_MS.len() { if took <= STEPS_MS[i] * 1_000_000 { r.within[i] += all } }
+    b.ran.insert(udf_word(n.udf), r)
+}
+
+priv fn push_kind(mut out: std.bytes.Bytes, name: str, kind: str, what: str) { out.push_str("# HELP $name $what\n# TYPE $name $kind\n") }
+
+priv fn push_value(mut out: std.bytes.Bytes, name: str, labels: str, value: f64) {
+    out.push_str(name)
+    out.push_str(labels)
+    out.push_byte(' ')
+    blod.push_num(mut out, value)
+    out.push_byte('\n')
+}
+
+/// Bytes of memory that this process holds. Only Linux says it in a file.
+priv fn resident() -> Option<u64> needs { std.sys.Fs } {
+    try {
+        let words = std.sys.Fs.read_text("/proc/self/statm")?.split(" ")
+        if words.len() < 2 { return .None }
+        .Some(std.num.parse_u64(words[1])?.saturating_mul(4096))
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Overflow { .. } => .None
+        std.Malformed { .. } => .None
+    }
+}
+
+pub fn gauges(hub: blod.Hub) -> str needs { std.sys.Clock, std.sys.Fs } {
+    let out = std.bytes.Bytes.new()
+    let silent = std.sys.Clock.now().saturating_sub(hub.database_seen.load(.SeqCst))
+    push_kind(mut out, "blod_database_silent_seconds", "gauge", "How long ago the database last answered. From 5 on the node is not well.")
+    push_value(mut out, "blod_database_silent_seconds", "", silent.to_f64() / 1_000_000_000.0)
+    push_kind(mut out, "blod_stopping", "gauge", "1 when the node has been told to stop.")
+    push_value(mut out, "blod_stopping", "", if hub.stopping.load(.SeqCst) { 1.0 } else { 0.0 })
+    push_kind(mut out, "blod_sessions", "gauge", "Open WebSockets.")
+    push_value(mut out, "blod_sessions", "", hub.slots.with({ s => s.len() }).to_f64())
+    if resident() is .Some(n) {
+        push_kind(mut out, "process_resident_memory_bytes", "gauge", "Memory that the node holds.")
+        push_value(mut out, "process_resident_memory_bytes", "", n.to_f64())
+    }
+    let loads = [("functions", hub.jobs.load()), ("actions", hub.actions.load()), ("transfers", hub.transfers.load())]
+    push_kind(mut out, "blod_threads", "gauge", "Threads for this kind of work.")
+    for (line, l) in loads { push_value(mut out, "blod_threads", "{line=\"$line\"}", l.threads.to_f64()) }
+    push_kind(mut out, "blod_running", "gauge", "Threads that work.")
+    for (line, l) in loads { push_value(mut out, "blod_running", "{line=\"$line\"}", l.running.to_f64()) }
+    push_kind(mut out, "blod_waiting", "gauge", "Work that waits for a thread.")
+    for (line, l) in loads { push_value(mut out, "blod_waiting", "{line=\"$line\"}", l.waiting.to_f64()) }
+    push_kind(mut out, "blod_oldest_wait_seconds", "gauge", "How long the oldest of it has waited. From 5 on clients are told to come back later.")
+    for (line, l) in loads { push_value(mut out, "blod_oldest_wait_seconds", "{line=\"$line\"}", l.oldest_ns.to_f64() / 1_000_000_000.0) }
+    let ran: Vec<(str, Ran)> = hub.book.with({ mut b => {
+        let all: Vec<(str, Ran)> = []
+        for k in KINDS { all.push((k.clone(), b.ran.get_cloned(k) ?? Ran {})) }
+        all
+    } })
+    push_kind(mut out, "blod_runs_total", "counter", "Functions that have ended.")
+    for (k, r) in ran {
+        push_value(mut out, "blod_runs_total", "{kind=\"$k\",result=\"ok\"}", r.ok.to_f64())
+        push_value(mut out, "blod_runs_total", "{kind=\"$k\",result=\"failed\"}", r.failed.to_f64())
+    }
+    push_kind(mut out, "blod_cached_total", "counter", "Those that were answered from memory.")
+    for (k, r) in ran { push_value(mut out, "blod_cached_total", "{kind=\"$k\"}", r.cached.to_f64()) }
+    push_kind(mut out, "blod_conflicts_total", "counter", "Runs that began again because others had changed what they had read.")
+    for (k, r) in ran { push_value(mut out, "blod_conflicts_total", "{kind=\"$k\"}", r.again.to_f64()) }
+    push_kind(mut out, "blod_run_seconds", "histogram", "How long they took.")
+    for (k, r) in ran {
+        for i in 0..STEPS_MS.len() { push_value(mut out, "blod_run_seconds_bucket", "{kind=\"$k\",le=\"${STEPS_MS[i].to_f64() / 1000.0}\"}", r.within[i].to_f64()) }
+        push_value(mut out, "blod_run_seconds_bucket", "{kind=\"$k\",le=\"+Inf\"}", (r.ok + r.failed).to_f64())
+        push_value(mut out, "blod_run_seconds_sum", "{kind=\"$k\"}", r.took.to_f64() / 1_000_000_000.0)
+        push_value(mut out, "blod_run_seconds_count", "{kind=\"$k\"}", (r.ok + r.failed).to_f64())
+    }
+    out.into_str_lossy()
+}
