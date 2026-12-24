@@ -280,6 +280,21 @@ await run(async () => {
     await p.getByRole("complementary", { name: "Details" }).getByLabel("Document", { exact: true }).waitFor();
     await button("Close the details").click();
   });
+  await step("what one writes at once is not changed by what the page learns later", async () => {
+    for (const [where, box] of [["query", code], ["functions/hello%3Alater", () => field("Arguments")]]) {
+      await p.evaluate(() => Object.keys(localStorage).filter((k) => k.startsWith("typed ")).forEach((k) => localStorage.removeItem(k)));
+      await p.goto(`${at}/${where}`);
+      await box().waitFor();
+      const first = await box().inputValue();
+      await p.waitForTimeout(700);
+      if ((await box().inputValue()) !== first) return false;
+    }
+    await p.goto(`${at}/query`);
+    if (!(await code().inputValue()).includes('"notes"')) return false;
+    await code().fill('db.query("notes")');
+    await button("Run").click();
+    await see("2 entries");
+  });
   await step("one that writes is refused, and the first is still there", async () => {
     await code().fill('await db.insert("notes", {})');
     await button("Run").click();

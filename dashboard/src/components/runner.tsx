@@ -1,7 +1,7 @@
 // Runs a function with arguments that somebody writes, and shows what came of it.
 import { History, Play } from "lucide-react"
 import { useRef, useState, type FormEvent } from "react"
-import { said } from "@/components/common"
+import { Loading, said } from "@/components/common"
 import { Stack } from "@/components/marks"
 import { Result } from "@/components/result"
 import { Button } from "@/components/ui/button"
@@ -56,13 +56,16 @@ function read(text: string | null | undefined): Validator | null {
 const SOMEBODY = '{\n  subject: "user_1",\n  issuer: "https://example.com",\n  name: "Ada",\n}'
 
 export function Runner({ f }: { f: Fn }) {
+  const validator = useSystem<string | null>("modules:argsValidator", { componentId: f.componentId, function: `${f.module}:${f.name}` })
+  // The arguments to begin with come from it. If they came later, they would change under the hands of who writes already.
+  return validator === undefined ? <Loading /> : <Form f={f} validator={read(validator)} />
+}
+
+function Form({ f, validator }: { f: Fn; validator: Validator | null }) {
   const d = useDeployment()
   const [past, remember] = useTyped(`${d.name} ${f.full}`)
   const [users, rememberUser] = useTyped(`${d.name} as`)
-  const validator = read(useSystem<string | null>("modules:argsValidator", { componentId: f.componentId, function: `${f.module}:${f.name}` }))
-  // Until somebody writes something there are the last arguments, or some that fit.
-  const [typed, setTyped] = useState<string | null>(null)
-  const text = typed ?? past[0] ?? (validator?.type === "object" ? sample(validator) : "{}")
+  const [text, setText] = useState(() => past[0] ?? (validator?.type === "object" ? sample(validator) : "{}"))
   const [as, setAs] = useState(false)
   const [user, setUser] = useState<string | null>(null)
   const who = user ?? users[0] ?? SOMEBODY
@@ -81,7 +84,6 @@ export function Runner({ f }: { f: Fn }) {
     } catch (x) {
       return setError(said(x))
     }
-    setTyped(text)
     remember(text)
     if (as) rememberUser(who)
     const signal = (stop.current = new AbortController()).signal
@@ -105,13 +107,13 @@ export function Runner({ f }: { f: Fn }) {
             <DropdownMenu>
               <DropdownMenuTrigger asChild><Button type="button" size="sm" variant="ghost"><History />Earlier</Button></DropdownMenuTrigger>
               <DropdownMenuContent align="end" className="max-w-96">
-                {past.map((t) => <DropdownMenuItem key={t} onSelect={() => setTyped(t)}><span className="truncate font-mono text-xs">{t.replace(/\s+/g, " ")}</span></DropdownMenuItem>)}
-                {validator?.type === "object" && <DropdownMenuItem onSelect={() => setTyped(sample(validator))}>Begin again</DropdownMenuItem>}
+                {past.map((t) => <DropdownMenuItem key={t} onSelect={() => setText(t)}><span className="truncate font-mono text-xs">{t.replace(/\s+/g, " ")}</span></DropdownMenuItem>)}
+                {validator?.type === "object" && <DropdownMenuItem onSelect={() => setText(sample(validator))}>Begin again</DropdownMenuItem>}
               </DropdownMenuContent>
             </DropdownMenu>
           )}
         </div>
-        <Textarea id="args" spellCheck={false} className="min-h-28 font-mono text-xs leading-5 md:text-xs" value={text} onChange={(e) => setTyped(e.target.value)} onKeyDown={enter} aria-describedby="takes" />
+        <Textarea id="args" spellCheck={false} className="min-h-28 font-mono text-xs leading-5 md:text-xs" value={text} onChange={(e) => setText(e.target.value)} onKeyDown={enter} aria-describedby="takes" />
         <p id="takes" className="text-xs text-muted-foreground"><ArgsHint v={validator} /></p>
         {f.component === "" && <label className="flex items-center gap-1.5 text-xs"><input type="checkbox" className="accent-primary" checked={as} onChange={(e) => setAs(e.target.checked)} />As a user who is logged in</label>}
         {as && <Textarea aria-label="User" spellCheck={false} className="min-h-24 font-mono text-xs leading-5 md:text-xs" value={who} onChange={(e) => setUser(e.target.value)} onKeyDown={enter} aria-describedby="user" />}
