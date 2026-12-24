@@ -13,6 +13,7 @@ cluster and grows by adding machines.
 | 3 | Multi-tenant: many deployments per cluster, isolated | No request with deployment A's key ever reaches B's data; one busy tenant does not starve another |
 | 4 | Correct: serializable transactions; scheduled mutations run exactly once | A checker over randomized concurrent histories, on several nodes |
 | 5 | Runs on our own infrastructure | Linux build, Postgres, optional S3-compatible file store, one documented deploy path |
+| 6 | Analytics: SQL over all of a deployment's data, without slowing the app. **Not built**, [design](docs/analytics.md) | The copy equals `docs` after random writes, also when nodes are killed; no query reaches another tenant's data; commits measured with and without it |
 
 Scaling targets, to be measured rather than assumed. They are my proposal, not yet agreed: 3 nodes give at least
 2.5x the query throughput of 1; an update reaches subscribers on another node in under 100 ms at
@@ -172,6 +173,12 @@ Added by wave 3:
 | `streaming` | `src/streaming/` | Streaming import and export (Airbyte, Fivetran), data sync | 20 | streaming\* |
 | `ops` | `src/ops/` | Function logs, metrics, log streams, audit log, usage limits, integrations; the official self-hosted dashboard works | 44 | ops\* |
 | `release` | `deploy/`, `docs/` | Linux build, container image, runbooks, upgrades and restore | none | full gate on Linux |
+
+### Wave 4: analytics
+
+| Package | Owns | Builds | Inventory | Scenarios to turn green |
+|---|---|---|---|---|
+| `analytics` | `src/analytics/` | A copy of each deployment in columns, SQL over it, and a read-only link for other tools ([design](docs/analytics.md)) | none | analytics\*, of our own, because the reference cannot run it |
 
 The inventory column adds up to 275. `conformance/owners.json` assigns each item, and the harness
 refuses to run if one has no owner.

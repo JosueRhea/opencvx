@@ -13,6 +13,7 @@ A rewrite of the [Convex](https://www.convex.dev) backend in [Blood](https://git
 - **Scales out:** identical nodes that keep nothing that matters. Add them or kill them at any time.
 - **Many tenants:** one cluster holds many deployments, isolated from each other, in [teams and projects](docs/projects.md) as with Convex's cloud.
 - **Your own machines:** it needs Postgres, and nothing else. Files can go to an S3-compatible store.
+- **Analytics** (planned): SQL over all of an app's data, beside the app and not at its expense. [The design](docs/analytics.md).
 
 ## How it works
 
