@@ -1,0 +1,107 @@
+/// Questions, from an HTTP request or an action. No thread waits for the answer.
+namespace opencvx.analytics
+
+const MAX_SQL: u64 = 65_536
+const MAX_PARAMETERS: u64 = 1_048_576
+const PATIENCE_MS: u64 = 30_000
+const MAX_PATIENCE_MS: u64 = 120_000
+
+const BAD_PARAMETERS: str = "`parameters` is an object with the value of each `:name` in the query"
+
+/// Whoever waits for an answer.
+pub enum Asker {
+    Http { conn: u64, head: opencvx.net.Head }
+    Action { act: u64, id: u64 }
+}
+
+/// The body of the frame `q`, without its time.
+priv fn question(sql: str, with: opencvx.Val) -> Vec<u8> fails { opencvx.ApiError } {
+    if sql.len() > MAX_SQL { fail opencvx.http.bad("InvalidAnalyticsQuery", "A query is at most 64 KiB long") }
+    let out = std.bytes.Bytes.new()
+    push_text(mut out, sql)
+    if with is .Null {
+        out.push_u32_le(0)
+        return out.into_vec()
+    }
+    let .Some(fields) = with.entries() else { fail opencvx.http.bad("InvalidAnalyticsQuery", BAD_PARAMETERS) }
+    out.push_u32_le(fields.len().to_u32())
+    for i in 0..fields.len() {
+        push_text(mut out, fields[i].key)
+        let (kind, text): (u8, str) = match fields[i].val {
+            .Null => ('0', "")
+            .Bool(yes) => ('b', if yes { "true" } else { "false" })
+            .Str(s) => (TEXT, s.clone())
+            .Int(n) => (INTEGER, "$n")
+            .Num(x) => if x == std.f64.floor(x) && std.f64.abs(x) < 9_007_199_254_740_992.0 { (INTEGER, "${x.to_i64()}") } else { (NUMBER, "$x") }
+            // `from_json` makes a list of it.
+            other => (TEXT, other.json())
+        }
+        out.push_byte(kind)
+        push_text(mut out, text)
+        if out.len() > MAX_SQL + MAX_PARAMETERS { fail opencvx.http.bad("InvalidAnalyticsQuery", "The parameters of a query are at most 1 MiB long") }
+    }
+    out.into_vec()
+}
+
+/// Asks. `ready` answers `to`, unless this fails.
+pub fn ask(hub: opencvx.Hub, mut c: opencvx.store.Db, dep: u64, sql: str, with: opencvx.Val, ms: Option<u64>, move to: Asker) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let body = question(sql, with)?
+    let .Some((name, _)) = copy_of(mut c, dep)? else { fail opencvx.http.bad("AnalyticsNotEnabled", "Analytics is not enabled for this deployment") }
+    let id = opencvx.exec.Jsx.an_id()
+    hub.questions.with({ mut all => { let _ = all.insert(id, to) } })
+    let asked = opencvx.exec.Jsx.an_ask(id, std.bytes.of_str(name), body, std.num.clamp(ms ?? PATIENCE_MS, 1, MAX_PATIENCE_MS))
+    if asked == 1 { return }
+    hub.questions.with({ mut all => { let _ = all.remove(id) } })
+    if asked == 0 { fail opencvx.ApiError { status: 429, code: "AnalyticsTooBusy", message: "Too many analytics queries are waiting. Try again later." } }
+    fail opencvx.ApiError { status: 503, code: "AnalyticsNotReady", message: "This server has no analytics. Its log says why." }
+}
+
+pub enum InAction {
+    Asked
+    Refused { why: opencvx.UdfError }
+    /// Then `opencvx.ops.analytics` says what the reference says.
+    Off
+}
+
+/// `1.0/actions/analyticsQuery`, call `id` of the action `act`.
+pub fn ask_in_action(hub: opencvx.Hub, mut c: opencvx.store.Db, call: opencvx.Call, args: str, act: u64, id: u64) -> InAction needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    if call.component != "" || hidden_of(mut c, call.dep)? is .None { return .Off }
+    let a = opencvx.data.raw_json(args) ?? return .Off
+    let .Some(sql) = a.field("sql") else { return .Off }
+    let .Some(sql) = sql.as_str() else { return .Off }
+    let ms = opencvx.store.num_of(a, "timeoutMs")
+    let with: opencvx.Val = match a.field("parameters") { .Some(p) => p.to_owned(), .None => .Null }
+    try {
+        ask(hub, mut c, call.dep, sql.to_owned(), with, if ms == 0 { .None } else { .Some(ms) }, .Action { act, id })?
+        .Asked
+    } catch {
+        opencvx.ApiError { message, .. } => .Refused(opencvx.UdfError { message, data: .None })
+        _ => ?
+    }
+}
+
+/// The answer to question `id` is here.
+pub fn ready(hub: opencvx.Hub, id: u64) needs { opencvx.exec.Jsx, std.sys.Clock } {
+    let n = opencvx.exec.Jsx.an_len(id)
+    if n < 0 { return }
+    let text: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    opencvx.exec.Jsx.an_take(id, mut text)
+    let to: Option<Asker> = .None
+    hub.questions.with({ mut all => { to = all.remove(id) } })
+    let .Some(to) = move to else { return }
+    // What the process says is an answer or `{code, error}`. Its deployment gets both as they are.
+    let failed: Option<(str, str)> = if text.view_of().starts_with("{\"columns\":") { .None } else {
+        let v = opencvx.Val.parse(std.text.from_utf8_lossy(text)) ?? .Null
+        .Some((opencvx.store.text_of(v, "code"), opencvx.store.text_of(v, "error")))
+    }
+    match move to {
+        .Http { conn, head } => match failed {
+            .None => hub.send(.Reply { conn, head, body: text })
+            .Some((code, why)) => {
+                head.status = match code { "AnalyticsNotReady" => 503, "AnalyticsTooBusy" => 429, _ => 400 }
+                hub.send(.Reply { conn, head, body: std.bytes.of_str("{\"code\":${opencvx.sync.quote(code)},\"message\":${opencvx.sync.quote(why)}}") })
+            }
+        }
+        .Action { act, id: which } => opencvx.exec.answered(hub, act, which, match failed { .None => .Ok(std.text.from_utf8_lossy(text)), .Some((_, why)) => .Err(opencvx.UdfError { message: why, data: .None }) })
+    }
+}

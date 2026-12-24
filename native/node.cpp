@@ -52,12 +52,18 @@ bool write_file(const std::string& path, const char* text, size_t n) {
   return fclose(f) == 0 && ok;
 }
 
+// Where files go that may be lost.
+std::string cache_dir(const char* what) {
+  const char *cache = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
+  std::string base = "/var/tmp";
+  if (cache && *cache == '/') base = cache;
+  else if (home && *home == '/' && getuid() != 0) base = std::string(home) + "/.cache";
+  return base + "/opencvx/" + what;
+}
+
 // A new directory for a keeper, named after this process so that a later one can tell when it is abandoned.
 std::string node_root() {
-  const char *cache = getenv("XDG_CACHE_HOME"), *home = getenv("HOME");
-  std::string base = "/var/tmp/opencvx/node";
-  if (cache && *cache == '/') base = std::string(cache) + "/opencvx/node";
-  else if (home && *home == '/' && getuid() != 0) base = std::string(home) + "/.cache/opencvx/node";
+  std::string base = cache_dir("node");
   if (!make_dirs(base)) return "";
   char real[PATH_MAX];
   if (!realpath(base.c_str(), real)) return "";
@@ -116,6 +122,37 @@ void read_keeper(int fd, uint64_t keeper, pid_t pid) {
   waitpid(pid, nullptr, 0);
 }
 
+// Starts a program that speaks with this one over its descriptor 3. 0 if that fails.
+pid_t spawn_with(const char* program, char* const argv[], char* const envp[], int its) {
+  posix_spawn_file_actions_t files;
+  posix_spawnattr_t how;
+  posix_spawn_file_actions_init(&files);
+  posix_spawnattr_init(&how);
+  // No descriptor of the server may reach it, and no signal that the server has blocked stays blocked.
+  sigset_t none, all;
+  sigemptyset(&none);
+  sigfillset(&all);
+  posix_spawnattr_setsigmask(&how, &none);
+  posix_spawnattr_setsigdefault(&how, &all);
+  posix_spawnattr_setpgroup(&how, 0);
+  short flags = POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP;
+  posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
+  posix_spawn_file_actions_adddup2(&files, 2, 1);
+  posix_spawn_file_actions_adddup2(&files, its, 3);
+#ifdef __APPLE__
+  posix_spawn_file_actions_addinherit_np(&files, 2);
+  flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
+#else
+  posix_spawn_file_actions_addclosefrom_np(&files, 4);
+#endif
+  posix_spawnattr_setflags(&how, flags);
+  pid_t pid = 0;
+  int e = posix_spawnp(&pid, program, &files, &how, argv, envp);
+  posix_spawn_file_actions_destroy(&files);
+  posix_spawnattr_destroy(&how);
+  return e == 0 ? pid : 0;
+}
+
 // Starts a keeper. Both locks are held.
 bool start_keeper() {
   std::string root = node_root();
@@ -135,29 +172,6 @@ bool start_keeper() {
   timeval patience{30, 0};
   setsockopt(pair[0], SOL_SOCKET, SO_SNDTIMEO, &patience, sizeof patience);
 
-  posix_spawn_file_actions_t files;
-  posix_spawnattr_t how;
-  posix_spawn_file_actions_init(&files);
-  posix_spawnattr_init(&how);
-  // No descriptor of the server may reach it, and no signal that the server has blocked stays blocked.
-  sigset_t none, all;
-  sigemptyset(&none);
-  sigfillset(&all);
-  posix_spawnattr_setsigmask(&how, &none);
-  posix_spawnattr_setsigdefault(&how, &all);
-  posix_spawnattr_setpgroup(&how, 0);
-  short flags = POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETPGROUP;
-  posix_spawn_file_actions_addopen(&files, 0, "/dev/null", O_RDONLY, 0);
-  posix_spawn_file_actions_adddup2(&files, 2, 1);
-  posix_spawn_file_actions_adddup2(&files, pair[1], 3);
-#ifdef __APPLE__
-  posix_spawn_file_actions_addinherit_np(&files, 2);
-  flags |= POSIX_SPAWN_CLOEXEC_DEFAULT;
-#else
-  posix_spawn_file_actions_addclosefrom_np(&files, 4);
-#endif
-  posix_spawnattr_setflags(&how, flags);
-
   // Its environment is made up, because the server's has the way to the database in it.
   std::vector<std::string> env;
   for (const char* name : {"PATH", "HOME"}) if (const char* v = getenv(name)) env.push_back(std::string(name) + "=" + v);
@@ -167,12 +181,9 @@ bool start_keeper() {
   std::string script = root + "/keeper.mjs";
   std::string told = "{\"root\":" + json_text(root) + ",\"port\":" + std::to_string(g_node_port) + ",\"open\":" + (g_allow_private ? "true" : "false") + "}";
   char* argv[] = {const_cast<char*>("node"), script.data(), told.data(), nullptr};
-  pid_t pid = 0;
-  int e = posix_spawnp(&pid, "node", &files, &how, argv, envp.data());
-  posix_spawn_file_actions_destroy(&files);
-  posix_spawnattr_destroy(&how);
+  pid_t pid = spawn_with("node", argv, envp.data(), pair[1]);
   close(pair[1]);
-  if (e != 0) {
+  if (!pid) {
     close(pair[0]);
     for (const char* f : {"/keeper.mjs", "/worker.mjs", ""}) remove((root + f).c_str());
     return false;

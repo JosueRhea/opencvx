@@ -189,6 +189,7 @@ priv fn answer_for(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.
         "/api/storage/upload" => .Some(opencvx.files.upload(hub, mut k, mut c, mut f, r)?)
         "/api/storage/{}" => opencvx.files.download(hub, mut k, mut c, mut f, r)?
         path if path.starts_with("/api/export/") => opencvx.files.exports(hub, mut k, mut c, mut f, r)?
+        path if path.starts_with("/api/v1/analytics") => opencvx.analytics.route(hub, mut k, mut c, mut f, r)?
         path if path.starts_with("/api/v1/backups") => opencvx.files.backups(hub, mut k, mut c, mut f, r)?
         path if path.starts_with("/api/import") || path.starts_with("/api/v1/imports") || path == "/api/perform_import" || path == "/api/cancel_import" => .Some(opencvx.files.imports(hub, mut k, mut c, mut f, r)?)
         path if opencvx.streaming.has(path) => .Some(opencvx.streaming.answer(hub, mut k, mut c, mut f, r, cl, path)?)

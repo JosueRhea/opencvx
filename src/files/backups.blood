@@ -87,7 +87,7 @@ fn Plan.next(p: Plan) -> Option<u64> needs { std.sys.Clock } {
 }
 
 /// Writes into the audit log what stands nowhere else in the deployment.
-priv fn note(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, action: str, more: [(str, opencvx.Val)]) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+pub fn note(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, action: str, more: [(str, opencvx.Val)]) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, dep, "")?
         s.tell(k.by, action, more)?

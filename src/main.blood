@@ -251,7 +251,7 @@ priv fn run(move config: Config, signals: std.sys.SignalWatcher, notice: u64) ne
     let waker = opencvx.net.waker(mut poll)?
     let hub = Hub {
         jobs: opencvx.cluster.Queue.new(config.workers), actions: opencvx.cluster.Queue.new(ACTION_THREADS), transfers: opencvx.cluster.Queue.new(TRANSFERS), outs: std.sync.Channel.unbounded<opencvx.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), filing: std.sync.Mutex.new<Vec<u64>>([]), hashing: std.sync.Mutex.new<u64>(0), echoes: std.sync.Mutex.new<u64>(0), domains: std.sync.Mutex.new<Option<Map<str, (str, bool)>>>(.None), flows: std.sync.Mutex.new<Map<u64, opencvx.net.Flow>>(Map.new()), waker, dashboard: opencvx.control.assets(config.dashboard), config, acts: std.sync.Mutex.new<opencvx.exec.Acts>(opencvx.exec.Acts.new()), node: node_with(config.write_limit), live: std.sync.Mutex.new<opencvx.sync.Live>(opencvx.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new()), database_seen: std.sync.Atomic.new(std.sys.Clock.now()), stopping: std.sync.Atomic.new(false), held: std.sync.Mutex.new<opencvx.sched.Held>(opencvx.sched.Held.new()), keys: std.sync.Mutex.new<opencvx.auth.Keys>(opencvx.auth.Keys.new()), book: std.sync.Mutex.new<opencvx.ops.Book>(opencvx.ops.Book.new())
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), filing: std.sync.Mutex.new<Vec<u64>>([]), hashing: std.sync.Mutex.new<u64>(0), echoes: std.sync.Mutex.new<u64>(0), domains: std.sync.Mutex.new<Option<Map<str, (str, bool)>>>(.None), flows: std.sync.Mutex.new<Map<u64, opencvx.net.Flow>>(Map.new()), waker, dashboard: opencvx.control.assets(config.dashboard), config, acts: std.sync.Mutex.new<opencvx.exec.Acts>(opencvx.exec.Acts.new()), node: node_with(config.write_limit), live: std.sync.Mutex.new<opencvx.sync.Live>(opencvx.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new()), database_seen: std.sync.Atomic.new(std.sys.Clock.now()), stopping: std.sync.Atomic.new(false), held: std.sync.Mutex.new<opencvx.sched.Held>(opencvx.sched.Held.new()), keys: std.sync.Mutex.new<opencvx.auth.Keys>(opencvx.auth.Keys.new()), book: std.sync.Mutex.new<opencvx.ops.Book>(opencvx.ops.Book.new()), questions: std.sync.Mutex.new<Map<u64, opencvx.analytics.Asker>>(Map.new())
     }
     let arrived = std.sync.Channel.unbounded<opencvx.net.In>()
     std.sys.Stdio.eprintln("opencvx: listening on ${hub.config.port} and ${hub.config.site_port}")
@@ -270,6 +270,7 @@ priv fn run(move config: Config, signals: std.sys.SignalWatcher, notice: u64) ne
         tasks.push_linear(fork { opencvx.auth.keep(hub) })
         tasks.push_linear(fork { write_down(hub) })
         tasks.push_linear(fork { attend(hub) })
+        for i in 0..opencvx.analytics.FOLLOWERS { tasks.push_linear(fork { opencvx.analytics.follow(hub) }) }
         failure = try { opencvx.net.run(mut poll, api, site, arrived, hub.outs, hub.flows, signals, notice)?; .None } catch { e => .Some(e) }
         // Without connections nobody was left to hear it from.
         hub.stop()
@@ -336,8 +337,10 @@ priv fn connect(hub: Hub) -> Option<opencvx.store.Db> needs { opencvx.store.Io, 
 priv fn background(hub: Hub) needs { opencvx.exec.Env, std.sys.Stdio } {
     let .Some(c) = connect(hub) else { return }
     let k = opencvx.exec.Caches.new()
+    let passes = 0u64
     while !hub.jobs.is_closed() {
         let failed: Option<StoreError> = try {
+            if passes % 60 == 0 { opencvx.analytics.tidy(mut c)? }
             opencvx.http.learn_domains(hub, mut c)?
             for dep in opencvx.store.tick(mut c)? { opencvx.deploy.check_documents(mut k, mut c, dep, std.sys.Clock.now() + 300_000_000)? }
             opencvx.files.sweep(mut c)?
@@ -347,6 +350,7 @@ priv fn background(hub: Hub) needs { opencvx.exec.Env, std.sys.Stdio } {
             .None
         } catch { e => .Some(e) }
         if failed is .Some(e) { std.sys.Stdio.eprintln("opencvx: ${e.why}") }
+        passes += 1
         std.sys.Clock.sleep(std.time.seconds(1))
     }
     c.close()

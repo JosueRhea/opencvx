@@ -1,0 +1,315 @@
+/// Keeps the copies of this node up to date, for as long as somebody asks them. A copy follows the log of its deployment, and only
+/// moves from one commit to a later one, so what a question sees is the data as it was after some commit.
+namespace opencvx.analytics
+
+/// Copies that are brought up to date at once.
+pub const FOLLOWERS: u64 = 3
+/// A copy may answer for so long after it was found to be complete, and somebody looks again after this pause.
+const FRESH_NS: u64 = 60_000_000_000
+const PAUSE_NS: u64 = 5_000_000_000
+/// A follower without work gives its connection back.
+const IDLE_NS: u64 = 60_000_000_000
+/// How long the process may take for one step. Bringing a table in order takes the longest.
+const STEP_NS: u64 = 900_000_000_000
+
+const PAGE_ROWS: u64 = 20_000
+const PAGE_BYTES: u64 = 8_000_000
+/// Pages of the table `docs` that are read at once, and from how many documents on a copy is made that way.
+const BLOCKS: u64 = 4096
+const MANY: u64 = 100_000
+/// Steps that the process may be behind.
+const AHEAD: u64 = 3
+
+/// The copy cannot be made. When that is `final`, waiting does not help.
+priv struct Trouble { why: str, final: bool }
+
+/// The process of a copy, as whoever brings it up to date sees it. The first `done` of its `steps` are finished.
+priv struct Copy { name: str, steps: Vec<u64>, done: u64 }
+
+priv fn quit(hub: opencvx.Hub) -> bool { hub.jobs.is_closed() }
+
+/// Waits for the answer to one step.
+priv fn Copy.answer(e: Copy, hub: opencvx.Hub, task: u64) -> opencvx.Val needs { opencvx.exec.Env } fails { Trouble } {
+    let end = std.sys.Clock.now() + STEP_NS
+    let pause = 50_000u64
+    loop {
+        let n = opencvx.exec.Jsx.an_len(task)
+        if n < 0 || task == 0 { fail Trouble { why: "The process for analytics has ended", final: false } }
+        if n > 0 {
+            let text: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+            opencvx.exec.Jsx.an_take(task, mut text)
+            let v = opencvx.Val.parse(std.text.from_utf8_lossy(text)) ?? .Null
+            if v.field("error") is .Some(_) {
+                let why = opencvx.store.text_of(v, "error")
+                std.sys.Stdio.eprintln("opencvx: analytics of ${e.name}: $why")
+                fail Trouble { why, final: true }
+            }
+            return v
+        }
+        if quit(hub) || std.sys.Clock.now() > end { fail Trouble { why: "The copy for analytics takes too long", final: false } }
+        std.sys.Clock.sleep(std.time.nanos(pause))
+        pause = std.num.min(pause * 2, 5_000_000)
+    }
+}
+
+/// Has the process finish everything so far.
+priv fn Copy.finish(mut e: Copy, hub: opencvx.Hub, but: u64) needs { opencvx.exec.Env } fails { Trouble } {
+    while e.done + but < e.steps.len() {
+        e.done += 1
+        let _ = e.answer(hub, e.steps[e.done - 1])?
+    }
+}
+
+priv fn Copy.send(e: Copy, kind: u8, body: [u8]) -> u64 needs { opencvx.exec.Jsx } { opencvx.exec.Jsx.an_call(std.bytes.of_str(e.name), kind.to_u32(), body) }
+
+/// One step whose answer matters.
+priv fn Copy.step(mut e: Copy, hub: opencvx.Hub, kind: u8, body: [u8]) -> opencvx.Val needs { opencvx.exec.Env } fails { Trouble } {
+    e.finish(hub, 0)?
+    let task = e.send(kind, body)
+    e.answer(hub, task)?
+}
+
+/// Rows for the process, which takes them while the next ones are read.
+priv fn Copy.give(mut e: Copy, hub: opencvx.Hub, kind: u8, body: [u8]) needs { opencvx.exec.Env } fails { Trouble } {
+    if body.len() == 0 { return }
+    e.finish(hub, AHEAD - 1)?
+    e.steps.push(e.send(kind, body))
+}
+
+/// Everything a follower does. It has a connection only while there is work.
+pub fn follow(hub: opencvx.Hub) needs { opencvx.exec.Env } {
+    while !quit(hub) {
+        let .Some(first) = next() else {
+            std.sys.Clock.sleep(std.time.millis(10))
+            continue
+        }
+        match move try hub.node.connect(hub.config.db) {
+            .Ok(c) => {
+                let c = c
+                bring_all(hub, mut c, first)
+                c.close()
+            }
+            .Err(e) => {
+                std.sys.Stdio.eprintln("opencvx: ${e.why}")
+                opencvx.exec.Jsx.an_done(std.bytes.of_str(first), 1000, 0, 0)
+            }
+        }
+    }
+}
+
+priv fn next() -> Option<str> needs { opencvx.exec.Jsx } {
+    let name = [0u8; 128]
+    let n = opencvx.exec.Jsx.an_next(mut name)
+    if n == 0 { .None } else { .Some(std.text.from_utf8_lossy(name[0..n])) }
+}
+
+priv fn bring_all(hub: opencvx.Hub, mut c: opencvx.store.Db, first: str) needs { opencvx.exec.Env } {
+    let name: Option<str> = .Some(first.clone())
+    let worked = std.sys.Clock.now()
+    while !quit(hub) && std.sys.Clock.now() < worked + IDLE_NS {
+        match name {
+            .Some(n) => {
+                bring(hub, mut c, n)
+                worked = std.sys.Clock.now()
+            }
+            .None => std.sys.Clock.sleep(std.time.millis(10))
+        }
+        name = next()
+    }
+}
+
+/// One round: brings a copy to the newest commit, and lets it answer.
+priv fn bring(hub: opencvx.Hub, mut c: opencvx.store.Db, name: str) needs { opencvx.exec.Env } {
+    let id = std.bytes.of_str(name)
+    let began = std.sys.Clock.now()
+    let e = Copy { name: name.clone(), steps: [], done: 0 }
+    let done: Result<Option<u64>, Trouble> = try { .Ok(round(hub, mut c, mut e, false)?) } catch {
+        // What the copy has not seen yet is not in the history any more, or never was in this one.
+        opencvx.store.Gone {} => try { .Ok(round(hub, mut c, mut e, true)?) } catch {
+            opencvx.store.Gone {} => .Err(Trouble { why: "The data changes faster than it can be copied", final: false })
+            opencvx.StoreError { why, .. } => .Err(Trouble { why, final: false })
+            Trouble { why, final } => .Err(Trouble { why, final })
+        }
+        opencvx.StoreError { why, .. } => .Err(Trouble { why, final: false })
+        Trouble { why, final } => .Err(Trouble { why, final })
+    }
+    // Nobody waits for these any more.
+    let nothing: Vec<u8> = []
+    for task in e.steps { opencvx.exec.Jsx.an_take(task, mut nothing) }
+    let took = std.sys.Clock.now() - began
+    match done {
+        .Ok(.Some(at)) => {
+            // Whoever takes long to follow rests longer, and the copy may answer until the end of the next round.
+            opencvx.exec.Jsx.an_done(id, std.num.max(PAUSE_NS, took) / 1_000_000, std.num.min((FRESH_NS + 3 * took) / 1_000_000, 86_400_000).to_u32(), at)
+        }
+        // It has to wait for its turn.
+        .Ok(.None) => opencvx.exec.Jsx.an_done(id, 50, 0, 0)
+        .Err(t) => {
+            opencvx.exec.Jsx.an_why(id, std.bytes.of_str(t.why), if t.final { 1 } else { 0 })
+            opencvx.exec.Jsx.an_done(id, if t.final { 10_000 } else { 1000 }, 0, 0)
+        }
+    }
+}
+
+/// Which database this is, the time by its clock, and the token of the commit at `$$2`. A database that was restored from a backup goes
+/// on from an earlier commit and with other ones, and a copy of what is not there any more must not be followed.
+const WHERE_WE_ARE: str = "SELECT clock_ns() / 1000000, (SELECT oid FROM pg_database WHERE datname = current_database()) || '/' || substring(pg_walfile_name(pg_current_wal_lsn()) for 8), coalesce((SELECT token::text FROM commits WHERE dep = $$1 AND ts = $$2), '')"
+
+/// Returns the time of which the copy is now, in milliseconds, or `None` if there is no room for its process yet.
+priv fn round(hub: opencvx.Hub, mut c: opencvx.store.Db, mut e: Copy, again: bool) -> Option<u64> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.store.Gone, Trouble } {
+    let dep = dep_of(e.name)
+    let hidden: Vec<str> = match copy_of(mut c, dep)? {
+        .Some((name, hidden)) if name == e.name => hidden
+        _ => fail Trouble { why: "The settings of analytics have changed. Ask again.", final: true }
+    }
+    // Other numbers than those of the users that run actions: see node-executor/keeper.mjs.
+    match opencvx.exec.Jsx.an_open(std.bytes.of_str(e.name), 2_300_000_000 + dep % 1_000_000_000) {
+        0 => return .None
+        n if n < 0 => fail Trouble { why: "The process for analytics does not start. The server's log says why.", final: true }
+        _ => ()
+    }
+    let had = e.step(hub, 'H', [])?
+    let through = std.num.parse_u64(opencvx.store.text_of(had, "through")) ?? 0
+    // The database, the commit, and when the metadata last changed.
+    let token: Vec<str> = opencvx.store.text_of(had, "token").split(" ")
+    let here = opencvx.store.query(mut c, WHERE_WE_ARE, [opencvx.store.int(dep), opencvx.store.int(through)])?
+    let (now, place) = (opencvx.store.num(here, 0, 0), opencvx.store.cell(here, 0, 1))
+    let (last, m) = opencvx.store.meta_now(mut c, dep)?
+    let (meta_ts, all): (u64, Vec<Shape>) = m.with({ meta => (meta.ts, shapes(meta, hidden)) })
+    std.sync.Shared.release(move m)
+    let known = !again && through > 0 && token.len() == 3 && token[0] == place && (last == through || last > through && token[1] == opencvx.store.cell(here, 0, 2))
+    let from = through
+    if !known {
+        let _ = e.step(hub, 'W', [])?
+        from = beginning(mut c, dep, last)?
+    }
+    let changed = !known || meta_ts == 0 || token[2] != "$meta_ts"
+    if changed {
+        // Tables that the copy does not have yet can have documents from before `from`, as after an import that has replaced them.
+        let fresh: Set<u64> = Set.new()
+        let answer = e.step(hub, 'T', shapes_frame(all))?
+        if answer.field("new") is .Some(ns) && ns.items() is .Some(ns) { for i in 0..ns.len() { if ns[i] is .Num(n) { let _ = fresh.insert(n.to_u64()) } } }
+        load(hub, mut c, mut e, dep, all, fresh, from, !known)?
+    }
+    let tablets: Set<u32> = Set.new()
+    for s in all { let _ = tablets.insert(s.tablet) }
+    let at = from
+    loop {
+        let s = opencvx.store.changes(mut c, dep, at, last, tablets, PAGE_ROWS, PAGE_BYTES)?
+        let body = std.bytes.Bytes.new()
+        for v in s.rows {
+            body.push_u32_le(v.tablet)
+            push_text(mut body, v.id.encode())
+            body.push_byte(if v.doc is .Some(_) { 1 } else { 0 })
+            push_text(mut body, match v.doc { .Some(d) => d.json(), .None => "" })
+        }
+        e.give(hub, 'D', body.into_vec())?
+        at = s.through
+        if !s.more { break }
+    }
+    if at != through || changed {
+        // The commit itself has to stay in the history too, so that the next node knows it again.
+        opencvx.store.follow_from(mut c, dep, at - std.num.min(at, 1))?
+        let there = opencvx.store.query(mut c, WHERE_WE_ARE, [opencvx.store.int(dep), opencvx.store.int(at)])?
+        let body = std.bytes.Bytes.new()
+        body.push_u64_le(at)
+        push_text(mut body, "$place ${opencvx.store.cell(there, 0, 2)} $meta_ts")
+        body.push_byte(if changed { 1 } else { 0 })
+        let _ = e.step(hub, 'C', body.into_vec())?
+    }
+    .Some(now)
+}
+
+/// The commit from which a new copy follows. Everything after it stays in the history.
+priv fn beginning(mut c: opencvx.store.Db, dep: u64, last: u64) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.store.Gone } {
+    let at = std.num.min(opencvx.store.floor(mut c, dep)?, last)
+    opencvx.store.follow_from(mut c, dep, at)?
+    if opencvx.store.floor(mut c, dep)? > at { fail opencvx.store.Gone {} }
+    at
+}
+
+// ---- Whole tables -----------------------------------------------------------------------------
+
+/// Copies the documents of the tables `fresh` as they were at `at`.
+priv fn load(hub: opencvx.Hub, mut c: opencvx.store.Db, mut e: Copy, dep: u64, all: [Shape], fresh: Set<u64>, at: u64, whole: bool) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.store.Gone, Trouble } {
+    let total = 0u64
+    let tables: Vec<u64> = []
+    for s in opencvx.store.table_sizes(mut c, dep)? {
+        if fresh.contains(s.tablet.to_u64()) {
+            total += s.docs
+            tables.push(s.tablet.to_u64())
+        }
+    }
+    let done = 0u64
+    if whole && total >= MANY && in_order_of_the_disk(mut c, total)? && await_sweep(hub, mut c, dep, at)? {
+        // IDs are random, so reading in their order would jump about on the disk for every document.
+        let blocks = opencvx.store.num(opencvx.store.query(mut c, "SELECT pg_relation_size('docs') / current_setting('block_size')::bigint", [])?, 0, 0)
+        let next = 0u64
+        while next < blocks {
+            let to = std.num.min(next + BLOCKS, blocks)
+            let place = "($next,0)"
+            loop {
+                let r = opencvx.store.query(mut c, BLOCKS_OF, [opencvx.store.int(dep), pg.Param.text(place), pg.Param.text("($to,0)"), pg.Param.text(opencvx.store.ints_text(tables)), opencvx.store.int(at), opencvx.store.int(PAGE_BYTES)])?
+                let n = r.rows.len()
+                e.give(hub, 'L', rows_frame(r))?
+                done += n
+                if n == 0 || n >= opencvx.store.num(r, 0, 2) { break }
+                place = opencvx.store.cell(r, n - 1, 3)
+            }
+            next = to
+            e.tell(done, total)
+            if quit(hub) { return }
+        }
+        return
+    }
+    for tablet in tables {
+        let after: Vec<u8> = []
+        loop {
+            let r = opencvx.store.table_texts(mut c, dep, tablet.to_u32(), after, at, PAGE_ROWS, PAGE_BYTES)?
+            let n = r.rows.len()
+            if n == 0 { break }
+            e.give(hub, 'L', rows_frame(r))?
+            done += n
+            after = opencvx.store.bytes_of(r, n - 1, 3)
+            e.tell(done, total)
+            if quit(hub) { return }
+        }
+    }
+}
+
+/// Tells those who wait how far it is.
+priv fn Copy.tell(e: Copy, done: u64, total: u64) needs { opencvx.exec.Jsx } {
+    if total >= MANY { opencvx.exec.Jsx.an_why(std.bytes.of_str(e.name), std.bytes.of_str("The first copy of the data is being made: $done of $total documents. Ask again later."), 0) }
+}
+
+/// The body of the frame `L` from rows that begin with the tablet and the document.
+priv fn rows_frame(r: pg.QueryResult) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for i in 0..r.rows.len() {
+        let .Some(row) = r.rows.get_view(i) else { continue }
+        let .Some(cell) = row.get_view(1) else { continue }
+        let .Some(body) = cell else { continue }
+        out.push_u32_le(opencvx.store.num(r, i, 0).to_u32())
+        out.push_u32_le(body.len().to_u32())
+        out.push_bytes(body)
+    }
+    out.into_vec()
+}
+
+/// Documents in the order in which they are on the disk, from the place `$$2` to the block `$$3`.
+const BLOCKS_OF: str = "SELECT tbl, body, n, at FROM (SELECT tbl, body, ctid AS at, count(*) OVER () AS n, coalesce(sum(octet_length(body)) OVER (ORDER BY ctid ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS before FROM docs WHERE ctid > $$2::tid AND ctid < $$3::tid AND dep = $$1 AND tbl = ANY($$4::int[]) AND ts <= $$5 AND body IS NOT NULL) w WHERE before < $$6 ORDER BY at"
+
+/// Whether enough of the database belongs to these documents that reading all of it is faster.
+priv fn in_order_of_the_disk(mut c: opencvx.store.Db, docs: u64) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    opencvx.store.num(opencvx.store.query(mut c, "SELECT pg_relation_size('docs') / current_setting('block_size')::bigint", [])?, 0, 0) <= docs * 4
+}
+
+/// Until the commits up to `at` are swept, documents may have older versions beside those of `at`. False if that takes too long.
+priv fn await_sweep(hub: opencvx.Hub, mut c: opencvx.store.Db, dep: u64, at: u64) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let end = std.sys.Clock.now() + 30_000_000_000
+    while !quit(hub) && std.sys.Clock.now() < end {
+        if opencvx.store.num(opencvx.store.query(mut c, "SELECT (coalesce((SELECT min(ts) FROM commits WHERE dep = $$1), $$2 + 1) > $$2)::int", [opencvx.store.int(dep), opencvx.store.int(at)])?, 0, 0) == 1 { return true }
+        std.sys.Clock.sleep(std.time.millis(200))
+    }
+    false
+}

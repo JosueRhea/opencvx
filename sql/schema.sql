@@ -499,3 +499,20 @@ CREATE TABLE insights (
   PRIMARY KEY (dep, hour, kind, component, fn, tab)
 );
 CREATE INDEX insights_old ON insights (hour);
+--@ 4 analytics
+-- Deployments whose data may be queried with SQL (src/analytics). `hidden` is a JSON list of the tables and fields that are not copied.
+CREATE TABLE analytics (
+  dep    bigint PRIMARY KEY,
+  hidden text   NOT NULL
+);
+-- Keys that open nothing but that. `hash` is of the secret in the key, the times are in milliseconds.
+CREATE TABLE analytics_keys (
+  dep  bigint NOT NULL,
+  id   bigint GENERATED ALWAYS AS IDENTITY,
+  hash bytea  NOT NULL,
+  name text   NOT NULL,
+  made bigint NOT NULL,
+  used bigint NOT NULL DEFAULT 0,
+  PRIMARY KEY (dep, id)
+);
+CREATE UNIQUE INDEX analytics_keys_hash ON analytics_keys (dep, hash);

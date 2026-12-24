@@ -71,6 +71,19 @@ pub shareable extern service Jsx {
     fn node_len(id: i64) -> i64 = "jsx_node_len"
     fn node_take(id: i64, mut dst: [u8]) = "jsx_node_take"
     fn node_close(id: i64) = "jsx_node_close"
+    // For src/analytics, in native/analytics.cpp.
+    fn an_id() -> u64 = "jsx_an_id"
+    fn an_ask(id: u64, name: [u8], body: [u8], ms: u64) -> i32 = "jsx_an_ask"
+    fn an_len(id: u64) -> i64 = "jsx_an_len"
+    fn an_take(id: u64, mut dst: [u8]) = "jsx_an_take"
+    fn an_next(mut dst: [u8]) -> u64 = "jsx_an_next"
+    fn an_open(name: [u8], user: u64) -> i32 = "jsx_an_open"
+    fn an_call(name: [u8], kind: u32, body: [u8]) -> u64 = "jsx_an_call"
+    fn an_done(name: [u8], again: u64, fresh: u32, as_of: u64) = "jsx_an_done"
+    fn an_why(name: [u8], why: [u8], final: i32) = "jsx_an_why"
+    fn an_state(name: [u8], mut dst: [u8]) -> u64 = "jsx_an_state"
+    fn an_names(mut dst: [u8]) -> u64 = "jsx_an_names"
+    fn an_drop(name: [u8]) = "jsx_an_drop"
     /// For src/control, in native/dns.cpp.
     fn dns(name: [u8], kind: i32, mut dst: [u8]) -> u64 = "jsx_dns"
 }

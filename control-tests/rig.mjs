@@ -76,13 +76,17 @@ export const on = (name, key) => async (method, where, body) => {
   return { status: x.status, json, bytes, toJSON: () => ({ status: x.status, body: json ?? bytes.toString("latin1").slice(0, 200) }) };
 };
 
+/// The process of the node, while it runs.
+export let pid;
+
 /// Starts the node, runs the checks and ends the process.
 export async function run(checks) {
   await sql(`CREATE DATABASE ${database}`, "postgres");
   fs.mkdirSync(path.join(work, "home"));
   command("member", "create", "first@example.com"); // This makes the tables.
   const log = fs.openSync(path.join(work, "node.log"), "w");
-  const node = spawn(bin, ["serve", "--db", db, "--port", `${port}`, "--site-port", `${sitePort}`, "--url", url, "--site-url", `http://{}.localhost:${sitePort}`, "--control-url", control], { stdio: ["ignore", log, log], env: { ...process.env, OPENCVX_DASHBOARD: path.join(repo, "dashboard/dist") } });
+  const node = spawn(bin, ["serve", "--db", db, "--port", `${port}`, "--site-port", `${sitePort}`, "--url", url, "--site-url", `http://{}.localhost:${sitePort}`, "--control-url", control], { stdio: ["ignore", log, log], env: { ...process.env, OPENCVX_DASHBOARD: path.join(repo, "dashboard/dist"), OPENCVX_ANALYTICS_DIR: path.join(work, "analytics") } });
+  pid = node.pid;
   try {
     const up = await until(() => fetch(`${direct}/version`).catch(() => null), (x) => x?.ok);
     if (!up?.ok) throw new Error("the node does not start");

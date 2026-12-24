@@ -54,7 +54,7 @@ priv fn control_session(move path: str, move methods: str) -> Route { Route { pa
 priv fn callback(move path: str, slow: bool) -> Route { api(path, "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", .Small, slow) }
 
 /// The first that fits counts.
-const ROUTES: [Route; 161] = [
+const ROUTES: [Route; 165] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -140,6 +140,10 @@ const ROUTES: [Route; 161] = [
     api("/api/v1/imports/{}/complete_upload", "POST", .Large, true)
     api("/api/v1/imports/{}/confirm", "POST", .Large, false)
     api("/api/v1/imports/{}/cancel", "POST", .Large, false)
+    api("/api/v1/analytics", "GET,HEAD,PUT", .Large, false)
+    api("/api/v1/analytics/query", "POST", .Large, false)
+    api("/api/v1/analytics/keys", "GET,HEAD,POST", .Large, false)
+    api("/api/v1/analytics/keys/{}", "DELETE", .None, false)
     api("/api/v1/backups", "GET,HEAD", .None, false)
     api("/api/v1/backups/request", "POST", .Large, false)
     api("/api/v1/backups/restore", "POST", .Large, false)

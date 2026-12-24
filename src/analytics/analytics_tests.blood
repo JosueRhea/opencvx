@@ -1,0 +1,77 @@
+namespace opencvx.analytics
+
+priv fn kind(validator: str) -> str { std.bytes.to_str([kind_of(opencvx.Val.parse(validator) ?? .Null)]) ?? "" }
+
+test "validators and the kinds of columns" {
+    assert kind("{\"type\":\"string\"}") == "s"
+    assert kind("{\"type\":\"id\",\"tableName\":\"users\"}") == "s"
+    assert kind("{\"type\":\"bigint\"}") == "i"
+    assert kind("{\"type\":\"literal\",\"value\":\"a\"}") == "s"
+    assert kind("{\"type\":\"literal\",\"value\":{\"$$integer\":\"AQAAAAAAAAA=\"}}") == "i"
+    assert kind("{\"type\":\"array\",\"value\":{\"type\":\"string\"}}") == "j"
+    // Null is what a column without a value has anyway.
+    assert kind("{\"type\":\"union\",\"value\":[{\"type\":\"null\"},{\"type\":\"number\"}]}") == "n"
+    assert kind("{\"type\":\"union\",\"value\":[{\"type\":\"literal\",\"value\":\"a\"},{\"type\":\"string\"}]}") == "s"
+    assert kind("{\"type\":\"union\",\"value\":[{\"type\":\"string\"},{\"type\":\"number\"},{\"type\":\"string\"}]}") == "j"
+    assert kind("{\"type\":\"any\"}") == "j"
+    assert kind("{}") == "j"
+}
+
+priv fn table(name: str, tablet: u64, doc: str) -> str { "\"$name\":{\"tablet\":$tablet,\"number\":10001,\"indexes\":{}${if doc == "" { "" } else { ",\"doc\":$doc" }}}" }
+
+priv fn shown(components: str, hidden: Vec<str>) -> str {
+    let meta = opencvx.store.Meta.read(1, opencvx.Val.parse("{\"components\":{$components}}") ?? .Null, 5)
+    let out = ""
+    for s in shapes(meta, hidden) {
+        out.push("${s.tablet}=${s.schema}.${s.name}(")
+        for c in s.columns { out.push("${c.name}:${std.bytes.to_str([c.kind]) ?? ""} ") }
+        out.push(if s.enforced { ") " } else { ")? " })
+    }
+    out.trim()
+}
+
+priv fn field(t: str) -> str { "{\"fieldType\":{\"type\":\"$t\"},\"optional\":true}" }
+
+test "tables of a copy" {
+    let doc = "{\"type\":\"object\",\"value\":{\"a\":${field("string")},\"b\":${field("null")}}}"
+    let either = "{\"type\":\"union\",\"value\":[$doc,{\"type\":\"object\",\"value\":{\"a\":${field("number")},\"c\":${field("boolean")}}}]}"
+    assert shown("\"\":{\"tables\":{${table("t", 16, doc)}}}", []) == "16=main.t(a:s b:j )"
+    assert shown("\"\":{\"tables\":{${table("t", 16, either)}}}", []) == "16=main.t(a:j b:j c:b )"
+    assert shown("\"\":{\"tables\":{${table("t", 16, "{\"type\":\"any\"}")}}}", []) == "16=main.t()?"
+    // The system's own tables stay out, and so does what is hidden.
+    let two = "\"\":{\"tables\":{${table("_storage", 17, "")},${table("t", 16, doc)},${table("users", 18, "")}}}"
+    assert shown(two, ["users"]) == "16=main.t(a:s b:j )"
+    assert shown(two, ["t.a"]) == "16=main.t(b:j ) 18=main.users()?"
+    // A field of a component is not one of the app.
+    assert shown("\"part\":{\"tables\":{${table("t", 16, doc)}}}", ["t"]) == "16=part.t(a:s b:j )"
+    assert shown("\"part\":{\"tables\":{${table("t", 16, doc)}}}", ["part:t.b"]) == "16=part.t(a:s )"
+}
+
+test "names that DuckDB cannot tell apart" {
+    // The older table keeps its name when a new one comes.
+    assert shown("\"\":{\"tables\":{${table("T", 17, "")},${table("t", 16, "")}}}", []) == "16=main.t()? 17=main.T/()?"
+    assert shown("\"main\":{\"tables\":{${table("t", 16, "")}}}", []) == "16=main/.t()?"
+}
+
+test "the name of a copy says what is hidden in it" {
+    assert dep_of(copy_name(42, [])) == 42
+    assert copy_name(1, ["a"]) != copy_name(1, [])
+    assert copy_name(1, ["a", "b"]) != copy_name(1, ["ab"])
+    assert dep_of("nonsense") == 0
+}
+
+priv fn asked(sql: str, with: str) -> str {
+    try { std.enc.hex_str(question(sql, opencvx.Val.parse(with) ?? .Null)?) } catch { opencvx.ApiError { code, .. } => code }
+}
+
+test "parameters of a question" {
+    assert asked("x", "null") == "010000007800000000"
+    assert asked("x", "{\"a\":3}").ends_with("0100000061690100000033")
+    assert asked("x", "{\"a\":2.5}").ends_with("01000000616e03000000322e35")
+    assert asked("x", "{\"a\":true}").ends_with("620400000074727565")
+    assert asked("x", "{\"a\":null}").ends_with("3000000000")
+    // Lists arrive as JSON.
+    assert asked("x", "{\"a\":[1]}").ends_with("73030000005b315d")
+    assert asked("x", "[1]") == "InvalidAnalyticsQuery"
+    assert asked("x".repeat(70_000), "null") == "InvalidAnalyticsQuery"
+}

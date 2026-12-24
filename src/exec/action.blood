@@ -262,6 +262,9 @@ priv fn nudge(a: std.sync.Mutex<Acts>, id: u64, move p: Option<Poke>) -> Option<
 
 priv fn poke(hub: opencvx.Hub, id: u64, move p: Option<Poke>) needs { std.sys.Clock } { if nudge(hub.acts, id, p) is .Some(dep) { queue(hub, .Step { act: id, dep }) } }
 
+/// The answer to call `id` of the action `act`, from outside.
+pub fn answered(hub: opencvx.Hub, act: u64, id: u64, r: Result<str, opencvx.UdfError>) needs { std.sys.Clock } { poke(hub, act, .Some(Poke { kind: REPLY, id, text: reply_text(r) })) }
+
 priv fn queue(hub: opencvx.Hub, move w: Work) needs { std.sys.Clock } { hub.actions.send(.Work(w)) }
 
 /// What there is to do for an action.
@@ -681,6 +684,7 @@ priv fn finish_act(hub: opencvx.Hub, call: opencvx.Call, move then: Then, ran: R
 /// Answers a call of an action. `None` if somebody else will.
 priv fn answer(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, call: opencvx.Call, mut logs: Vec<str>, mut bytes: Vec<u8>, act: u64, ask: Ask, depth: u64) -> Option<Result<str, opencvx.UdfError>> needs { Env } fails { opencvx.StoreError } {
     if is_about_files(ask.op) { return .Some(file_call(mut k, mut c, call, ask, mut bytes)?) }
+    if ask.op == "1.0/actions/analyticsQuery" { match opencvx.analytics.ask_in_action(hub, mut c, call, ask.args, act, ask.id)? { .Asked => return .None, .Refused(e) => return .Some(.Err(e)), .Off => () } }
     match action_call(mut k, mut c, call, ask, depth)? {
         .Now(r) => .Some(r)
         .Run(inner) => {
@@ -752,7 +756,11 @@ pub fn watch(hub: opencvx.Hub) needs { Jsx, std.sys.Poll, std.sys.Clock } fails 
         let _ = std.sys.Poll.wait(mut p, mut ready, .Some(if slow { SLOW_CLIENT_NS } else { 200_000_000 }))?
         let ids = [0u8; 4096]
         let n = Jsx.ready(mut ids)
-        for i in 0..std.num.min(n, 512) { poke(hub, std.bytes.load_u64_le(ids, i * 8), .None) }
+        for i in 0..std.num.min(n, 512) {
+            let tag = std.bytes.load_u64_le(ids, i * 8)
+            // Answers to analytics queries have the highest bit, and are not always for an action.
+            if tag >= 1 << 63 { opencvx.analytics.ready(hub, tag - (1 << 63)) } else { poke(hub, tag, .None) }
+        }
         let now = std.sys.Clock.now()
         if !slow && now - looked < 500_000_000 { continue }
         looked = now

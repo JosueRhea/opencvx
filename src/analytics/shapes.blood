@@ -1,0 +1,139 @@
+/// Which tables and columns a copy has.
+namespace opencvx.analytics
+
+/// A table of the copy. The kinds of columns are those of native/engine.cpp.
+struct Shape {
+    tablet: u32
+    /// `main`, or the path of a component.
+    schema: str
+    name: str
+    /// Whether all documents have `columns` and no others.
+    enforced: bool
+    columns: Vec<Column>
+    hidden: Vec<str>
+}
+
+struct Column { name: str, kind: u8 }
+
+const TEXT: u8 = 's'
+const NUMBER: u8 = 'n'
+const INTEGER: u8 = 'i'
+const FLAG: u8 = 'b'
+const BYTES: u8 = 'x'
+const ANY: u8 = 'j'
+/// Of a validator that allows nothing but null.
+const NOTHING: u8 = 0
+
+/// DuckDB's own schemas, and the names of the database itself.
+const TAKEN: [str; 8] = ["main", "information_schema", "pg_catalog", "temp", "system", "data", "memory", "_opencvx"]
+
+priv fn both(a: u8, b: u8) -> u8 { if a == b || b == NOTHING { a } else if a == NOTHING { b } else { ANY } }
+
+/// The kind of the values that a validator allows.
+priv fn kind_of(v: opencvx.Val) -> u8 {
+    match opencvx.store.text_of(v, "type") {
+        "string" | "id" => TEXT
+        "number" => NUMBER
+        "bigint" => INTEGER
+        "boolean" => FLAG
+        "bytes" => BYTES
+        "null" => NOTHING
+        "literal" => {
+            let .Some(x) = v.field("value") else { return ANY }
+            match x { .Str(_) => TEXT, .Num(_) => NUMBER, .Int(_) => INTEGER, .Bool(_) => FLAG, .Obj(_) => if x.field("$$integer") is .Some(_) { INTEGER } else { ANY }, _ => ANY }
+        }
+        "union" => {
+            let kind = NOTHING
+            if v.field("value") is .Some(all) && all.items() is .Some(all) { for i in 0..all.len() { kind = both(kind, kind_of(all[i])) } }
+            kind
+        }
+        _ => ANY
+    }
+}
+
+/// Adds the fields of the documents that a validator allows. False if it does not say which there are.
+priv fn add_columns(v: opencvx.Val, mut out: Vec<Column>) -> bool {
+    let .Some(value) = v.field("value") else { return false }
+    match opencvx.store.text_of(v, "type") {
+        "object" => {
+            let .Some(fields) = value.entries() else { return false }
+            for i in 0..fields.len() {
+                let kind = match fields[i].val.field("fieldType") { .Some(t) => kind_of(t), .None => ANY }
+                let at = out.len()
+                for n in 0..out.len() { if out[n].name == fields[i].key { at = n } }
+                if at < out.len() { out[at].kind = both(out[at].kind, kind) } else { out.push(Column { name: fields[i].key.clone(), kind }) }
+            }
+            true
+        }
+        "union" => {
+            let .Some(all) = value.items() else { return false }
+            for i in 0..all.len() { if !add_columns(all[i], mut out) { return false } }
+            true
+        }
+        _ => false
+    }
+}
+
+/// A name that no other has. DuckDB does not tell upper from lower case, but Convex does.
+priv fn free_name(mut taken: Set<str>, name: str) -> str {
+    let out = name.clone()
+    while !taken.insert(out.ascii_lower_str()) { out.push("/") }
+    out
+}
+
+/// The tables of a deployment without what is hidden.
+priv fn shapes(meta: opencvx.store.Meta, hidden: Vec<str>) -> Vec<Shape> {
+    let out: Vec<Shape> = []
+    let schemas: Set<str> = Set.new()
+    for t in TAKEN { let _ = schemas.insert(t.clone()) }
+    for c in 0..meta.components.len() {
+        let path = meta.components[c].path.clone()
+        let schema = if path == "" { "main" } else { free_name(mut schemas, path) }
+        // Later tables have higher numbers, so a new one never takes the name of an old one.
+        let order: Vec<(u32, u64)> = []
+        for t in 0..meta.components[c].tables.len() { if !meta.components[c].tables[t].name.starts_with("_") { order.push((meta.components[c].tables[t].tablet, t)) } }
+        order.sort_by({ a, b => a.0.cmp(b.0) })
+        let names: Set<str> = Set.new()
+        let raw = meta.raw_component(path)
+        for (tablet, t) in order {
+            let name = meta.components[c].tables[t].name.clone()
+            let full = if path == "" { name.clone() } else { "$path:$name" }
+            let shown = free_name(mut names, name)
+            if hidden.contains(full) { continue }
+            let without: Vec<str> = []
+            for h in hidden { if h.starts_with("$full.") { without.push(h[full.len() + 1..].clone()) } }
+            let columns: Vec<Column> = []
+            let enforced = false
+            if raw is .Some(raw) && raw.field("tables") is .Some(all) && all.field(name) is .Some(table) && table.field("doc") is .Some(doc) { enforced = add_columns(doc, mut columns) }
+            columns.retain({ x => !without.contains(x.name) && x.name != "_id" && x.name != "_creationTime" })
+            for x in 0..columns.len() { if columns[x].kind == NOTHING { columns[x].kind = ANY } }
+            out.push(Shape { tablet, schema: schema.clone(), name: shown, enforced, columns, hidden: without })
+        }
+    }
+    out
+}
+
+priv fn push_text(mut out: std.bytes.Bytes, t: str) {
+    out.push_u32_le(t.len().to_u32())
+    out.push_str(t)
+}
+
+/// The body of the frame `T`.
+priv fn shapes_frame(all: [Shape]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_u32_le(all.len().to_u32())
+    for s in all {
+        out.push_u32_le(s.tablet)
+        push_text(mut out, s.schema)
+        push_text(mut out, s.name)
+        out.push_byte(if s.enforced { 1 } else { 0 })
+        out.push_u32_le(s.columns.len().to_u32())
+        for c in s.columns {
+            push_text(mut out, c.name)
+            out.push_byte(c.kind)
+        }
+        out.push_u32_le(s.hidden.len().to_u32())
+        for h in s.hidden { push_text(mut out, h) }
+    }
+    out.into_vec()
+}

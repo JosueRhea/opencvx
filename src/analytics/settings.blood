@@ -1,0 +1,188 @@
+/// Analytics: SQL over a copy of a deployment's data that is kept in columns (native/engine.cpp), beside the database and not in it,
+/// so that a question about everything does not slow down the app. See docs/analytics.md.
+///
+/// `/api/v1/analytics...` is ours: the reference has no such routes. A deployment has analytics once somebody switches them on.
+namespace opencvx.analytics
+
+const MAX_HIDDEN: u64 = 1000
+const MAX_KEYS: u64 = 100
+const MAX_NAME: u64 = 100
+/// Its copies have to be made again when what is in them, or how, is not the same any more.
+const FORMAT: u64 = 1
+
+/// What stays out of the copy: `table`, `table.field`, and `component/path:` before it in a component. `None` while analytics are off.
+priv fn hidden_of(mut c: opencvx.store.Db, dep: u64) -> Option<Vec<str>> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "SELECT hidden FROM analytics WHERE dep = $$1", [opencvx.store.int(dep)])?
+    if r.rows.len() == 0 { return .None }
+    let v = opencvx.Val.empty_obj()
+    v.set("hidden", .Some(opencvx.Val.parse(opencvx.store.cell(r, 0, 0)) ?? .List([])))
+    .Some(opencvx.store.strings(v, "hidden"))
+}
+
+/// The name of a copy. Everything that decides what is in it is part of the name, so a node never answers from one with a field that
+/// has been hidden since.
+priv fn copy_name(dep: u64, hidden: [str]) -> str {
+    let text = "$FORMAT"
+    for h in hidden { text.push("\n$h") }
+    "$dep-${std.text.to_hex(std.crypto.sha256(text)[0..8].to_vec())}"
+}
+
+/// The deployment whose copy has this name.
+priv fn dep_of(name: str) -> u64 { std.num.parse_u64(name[0..name.find("-") ?? 0]) ?? 0 }
+
+/// The name of the copy that a deployment should have now, and what is hidden in it.
+priv fn copy_of(mut c: opencvx.store.Db, dep: u64) -> Option<(str, Vec<str>)> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let .Some(hidden) = hidden_of(mut c, dep)? else { return .None }
+    .Some((copy_name(dep, hidden), hidden))
+}
+
+/// Deletes the copies on this node that nobody may ask any more.
+pub fn tidy(mut c: opencvx.store.Db) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let text = [0u8; 65536]
+    let n = std.num.min(opencvx.exec.Jsx.an_names(mut text), text.len())
+    for name in std.text.from_utf8_lossy(text[0..n]).lines() {
+        let now = copy_of(mut c, dep_of(name))?
+        if !(now is .Some((is_now, _)) && is_now == name) { opencvx.exec.Jsx.an_drop(std.bytes.of_str(name)) }
+    }
+}
+
+// ---- Keys -------------------------------------------------------------------------------------
+
+/// What tells a key for analytics from one that administers. `opencvx.http.check_key` refuses it, because this is no number.
+const KEY: str = "|analytics."
+
+priv fn digest(key: str) -> Vec<u8> { std.crypto.sha256(key.ascii_lower_str()).to_vec() }
+
+/// The part of a key that does not depend on how it was written.
+priv fn secret_in(key: str) -> Option<str> {
+    let at = key.find(KEY) ?? return .None
+    .Some(key[at + KEY.len()..].clone())
+}
+
+/// Refuses everybody but administrators and those with a key for the analytics of this deployment.
+priv fn check_reader(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.store.Deployment needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    let t = opencvx.http.token_of(r)?
+    let given: Option<str> = match t { .Admin { key, .. } => secret_in(key), _ => .None }
+    let .Some(secret) = given else { return opencvx.http.administered(hub, mut c, mut f, r)? }
+    let d = f.find(hub, mut c, r, t.key())?
+    let known = opencvx.store.query(mut c, "SELECT id, used < clock_ns() / 1000000 - 60000 FROM analytics_keys WHERE dep = $$1 AND hash = $$2", [opencvx.store.int(d.id), opencvx.store.bytea(digest(secret))])?
+    if known.rows.len() == 0 { fail opencvx.ApiError { status: 401, code: "BadAnalyticsKey", message: "This key does not open the analytics of this deployment, or not any more." } }
+    if opencvx.store.cell(known, 0, 1) == "t" { let _ = opencvx.store.query(mut c, "UPDATE analytics_keys SET used = clock_ns() / 1000000 WHERE dep = $$1 AND id = $$2", [opencvx.store.int(d.id), opencvx.store.int(opencvx.store.num(known, 0, 0))])? }
+    d
+}
+
+priv fn keys_of(mut c: opencvx.store.Db, dep: u64) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "SELECT id, name, made, used FROM analytics_keys WHERE dep = $$1 ORDER BY id", [opencvx.store.int(dep)])?
+    let out: Vec<opencvx.Val> = []
+    for i in 0..r.rows.len() {
+        let used = opencvx.store.num(r, i, 3)
+        out.push(obj([("id", .Str(opencvx.store.cell(r, i, 0))), ("name", .Str(opencvx.store.cell(r, i, 1))), ("creationTime", .Num(opencvx.store.num(r, i, 2).to_f64())), ("lastUsedTime", if used == 0 { .Null } else { .Num(used.to_f64()) })]))
+    }
+    .List(out)
+}
+
+// ---- Routes -----------------------------------------------------------------------------------
+
+priv fn obj(fields: [(str, opencvx.Val)]) -> opencvx.Val {
+    let out = opencvx.Val.empty_obj()
+    for f in fields { out.set(f.0, .Some(f.1.clone())) }
+    out
+}
+
+priv fn texts(all: [str]) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
+    for t in all { out.push(.Str(t.clone())) }
+    .List(out)
+}
+
+priv fn state_of(mut c: opencvx.store.Db, dep: u64) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let .Some((name, hidden)) = copy_of(mut c, dep)? else { return obj([("enabled", .Bool(false)), ("hidden", .List([]))]) }
+    let why = [0u8; 1000]
+    let at = opencvx.exec.Jsx.an_state(std.bytes.of_str(name), mut why)
+    let n = 0u64
+    while n < why.len() && why[n] != 0 { n += 1 }
+    // Of the node that answers this. Others have copies of their own.
+    obj([("enabled", .Bool(true)), ("hidden", texts(hidden)), ("asOf", if at == 0 { .Null } else { .Num(at.to_f64()) }), ("problem", if n == 0 { .Null } else { .Str(std.text.from_utf8_lossy(why[0..n])) })])
+}
+
+/// What a request wants to be hidden, in order and once.
+priv fn hidden_in(v: Option<view opencvx.Val>) -> Vec<str> fails { opencvx.ApiError } {
+    let bad = opencvx.http.bad("InvalidAnalyticsSettings", "`hidden` is a list of tables and fields, like \"users\", \"users.email\" or \"component/path:users.email\"")
+    let out: Vec<str> = []
+    let .Some(given) = v else { return out }
+    let .Some(all) = given.items() else { fail bad }
+    if all.len() > MAX_HIDDEN { fail opencvx.http.bad("InvalidAnalyticsSettings", "At most $MAX_HIDDEN tables and fields can be hidden") }
+    for i in 0..all.len() {
+        let .Some(t) = all[i].as_str() else { fail bad }
+        if t.len() == 0 || t.len() > 1000 || t.contains("\n") { fail bad }
+        if !out.contains(t.to_owned()) { out.push(t.to_owned()) }
+    }
+    out.sort()
+    out
+}
+
+priv fn switch(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, on: bool, hidden: [str]) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    if on {
+        let _ = opencvx.store.query(mut c, "INSERT INTO analytics VALUES ($$1, $$2) ON CONFLICT (dep) DO UPDATE SET hidden = excluded.hidden", [opencvx.store.int(dep), pg.Param.text(texts(hidden).json())])?
+    } else {
+        let _ = opencvx.store.query(mut c, "DELETE FROM analytics WHERE dep = $$1", [opencvx.store.int(dep)])?
+    }
+    opencvx.files.note(mut k, mut c, dep, "update_analytics", [("enabled", .Bool(on)), ("hidden", texts(hidden))])?
+}
+
+priv fn add_key(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, d: opencvx.store.Deployment, name: str) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    if name == "" || name.len() > MAX_NAME { fail opencvx.http.bad("InvalidAnalyticsKey", "A key needs a name of up to $MAX_NAME characters") }
+    let secret = std.text.to_hex(std.sys.Random.bytes(32) ?? fail opencvx.StoreError { why: "no entropy", unknown: false })
+    let r = opencvx.store.query(mut c, "INSERT INTO analytics_keys (dep, hash, name, made) SELECT $$1, $$2, $$3, clock_ns() / 1000000 WHERE (SELECT count(*) FROM analytics_keys WHERE dep = $$1) < $MAX_KEYS ON CONFLICT (dep, hash) DO UPDATE SET name = excluded.name RETURNING id", [opencvx.store.int(d.id), opencvx.store.bytea(digest(secret)), pg.Param.text(name)])?
+    if r.rows.len() == 0 { fail opencvx.http.bad("TooManyAnalyticsKeys", "A deployment has at most $MAX_KEYS keys for analytics") }
+    opencvx.files.note(mut k, mut c, d.id, "create_analytics_key", [("name", .Str(name.clone()))])?
+    // This is the only time that anybody sees it.
+    obj([("id", .Str(opencvx.store.cell(r, 0, 0))), ("name", .Str(name.clone())), ("key", .Str("${d.name}$KEY$secret"))])
+}
+
+/// Answers `/api/v1/analytics...`. `None` if the answer comes later.
+pub fn route(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> Option<opencvx.http.Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let path = r.path()
+    if path == "/api/v1/analytics/query" {
+        let d = check_reader(hub, mut c, mut f, r)?
+        let got = opencvx.http.read_body(r, "AnalyticsQueryRequest", [opencvx.http.need("sql", .Text), opencvx.http.may("parameters", .Any), opencvx.http.may("timeoutMs", .Whole)])?
+        let given = opencvx.http.opt_text_at(got, 1)
+        let with: opencvx.Val = match given { .Some(text) => opencvx.Val.parse(text) ?? fail opencvx.http.bad("InvalidAnalyticsQuery", BAD_PARAMETERS), .None => .Null }
+        let head = opencvx.net.Head.new(200)
+        head.add("content-type", "application/json")
+        opencvx.http.add_cors(mut head, r)
+        ask(hub, mut c, d.id, opencvx.http.text_at(got, 0), with, opencvx.http.whole_at(got, 2), .Http { conn: r.conn, head })?
+        return .None
+    }
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
+    .Some(match path {
+        "/api/v1/analytics" => {
+            if r.method == "PUT" {
+                let got = opencvx.http.read_body(r, "AnalyticsSettings", [opencvx.http.need("enabled", .Flag), opencvx.http.may("hidden", .Any)])?
+                let on = opencvx.http.text_at(got, 0) == "true"
+                let hidden = match opencvx.http.opt_text_at(got, 1) {
+                    .Some(text) => {
+                        let v = opencvx.Val.parse(text) ?? .Null
+                        hidden_in(.Some(v))?
+                    }
+                    // What was hidden stays hidden unless somebody says otherwise.
+                    .None => hidden_of(mut c, d.id)? ?? []
+                }
+                switch(mut k, mut c, d.id, on, hidden)?
+                tidy(mut c)?
+            }
+            opencvx.http.json(state_of(mut c, d.id)?)
+        }
+        "/api/v1/analytics/keys" => if r.method == "POST" {
+            let got = opencvx.http.read_body(r, "AnalyticsKeyRequest", [opencvx.http.need("name", .Text)])?
+            opencvx.http.json(add_key(mut k, mut c, d, opencvx.http.text_at(got, 0).trim())?)
+        } else { opencvx.http.json(obj([("keys", keys_of(mut c, d.id)?)])) }
+        _ => {
+            let id = std.num.parse_u64(path["/api/v1/analytics/keys/".len()..]) ?? 0
+            let gone = opencvx.store.query(mut c, "DELETE FROM analytics_keys WHERE dep = $$1 AND id = $$2 RETURNING name", [opencvx.store.int(d.id), opencvx.store.int(std.num.min(id, 0x7fff_ffff_ffff_ffff))])?
+            if gone.rows.len() == 0 { fail opencvx.ApiError { status: 404, code: "AnalyticsKeyNotFound", message: "There is no such key" } }
+            opencvx.files.note(mut k, mut c, d.id, "delete_analytics_key", [("name", .Str(opencvx.store.cell(gone, 0, 0)))])?
+            opencvx.http.empty(200)
+        }
+    })
+}
