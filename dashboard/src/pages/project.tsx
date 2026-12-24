@@ -1,39 +1,48 @@
 import { KeyRound, Plus, Settings, Trash2 } from "lucide-react"
 import { useState } from "react"
-import { useNavigate, useParams } from "react-router"
-import { Act, Ask, Confirm, Failed, KindBadge, Loading, Nothing, Once, Page, Row, Rows, Section, Time } from "@/components/common"
+import { Link, useNavigate, useParams } from "react-router"
+import { Act, Ask, Confirm, Failed, KindBadge, Loading, Nothing, Once, Page, Row, Rows, Said, Section, Time } from "@/components/common"
+import { Doing, Door, usePulses } from "@/components/door"
 import { Ring } from "@/components/marks"
-import { Badge } from "@/components/ui/badge"
+import { Connect, ConnectAnother } from "@/components/start"
 import { Button } from "@/components/ui/button"
-import { post, refresh, useApi, useMembers, type Deployment, type Kind, type Page as List, type Project, type Token } from "@/lib/api"
-import { CommandLine, Tokens } from "@/pages/account"
+import { post, refresh, useApi, useMe, useMembers, type Deployment, type Kind, type Page as List, type Project, type Token } from "@/lib/api"
+import { Tokens } from "@/pages/account"
 
 function useProject() {
   const { team = "", project = "" } = useParams()
   return { team, slug: project, ...useApi<Project>(`/v1/teams/${team}/projects/${project}`) }
 }
 
-const ORDER: Kind[] = ["prod", "dev", "preview", "custom"]
+const ORDER: Kind[] = ["prod", "custom", "dev", "preview"]
 
 export function ProjectPage() {
   const { team, slug, data: p, error } = useProject()
   const go = useNavigate()
   const base = p && `/v1/projects/${p.id}`
-  const all = useApi<Deployment[]>(base ? `${base}/list_deployments` : null)
+  const me = useMe().data
+  const [waiting, setWaiting] = useState(true)
+  // While somebody connects a folder, this page notices.
+  const all = useApi<Deployment[]>(base ? `${base}/list_deployments` : null, waiting ? 3000 : 0)
+  const pulses = usePulses(all.data?.map((d) => d.name) ?? [], waiting ? 3000 : undefined)
   const members = useMembers(team).data?.items ?? []
   if (error ?? all.error) return <Failed error={error ?? all.error} />
-  if (!p || !all.data) return <Loading />
+  if (!p || !all.data || !me) return <Loading />
   const list = all.data.toSorted((a, b) => ORDER.indexOf(a.deploymentType) - ORDER.indexOf(b.deploymentType) || a.createTime - b.createTime)
+  const prod = list.find((d) => d.deploymentType === "prod" && d.isDefault), dev = list.find((d) => d.deploymentType === "dev" && d.isDefault && d.creator === me.id)
+  const others = list.filter((d) => d !== prod && d !== dev)
+  const connected = !!dev && !!pulses?.[dev.name]?.deployed
+  if (pulses && waiting === connected) setWaiting(!connected)
   const create = (
     <Ask
-      trigger={<Button size="sm"><Plus />New deployment</Button>}
+      trigger={<Button size="sm" variant="outline"><Plus />New deployment</Button>}
       title="New deployment"
       about="Each deployment has its own data, functions, files and settings."
       fields={[
         {
           name: "type",
           label: "Kind",
-          value: list.some((d) => d.deploymentType === "prod") ? "custom" : "prod",
+          value: prod ? "custom" : "prod",
           of: [
             { value: "prod", label: "Production" },
             { value: "dev", label: "Development" },
@@ -51,52 +60,47 @@ export function ProjectPage() {
       }}
     />
   )
+  const missing = "flex flex-col justify-center gap-0.5 rounded-lg border border-dashed p-3.5"
   return (
     <Page
       title={p.name}
       actions={
         <>
-          <Button size="sm" variant="outline" onClick={() => go(`/t/${team}/p/${slug}/settings`)}>
-            <Settings />Settings
-          </Button>
+          {connected && <ConnectAnother to={`${team}/${slug}`} />}
           {create}
+          <Button size="sm" variant="outline" asChild><Link to={`/t/${team}/p/${slug}/settings`}><Settings />Settings</Link></Button>
         </>
       }
     >
-      {list.length === 0 ? (
-        <Nothing title="No deployments yet" action={create} />
-      ) : (
-        <Rows>
-          {list.map((d) => (
-            <Row
-              key={d.id}
-              icon={<Ring kind={d.deploymentType} />}
-              to={`/d/${d.name}`}
-              title={
-                <>
-                  {d.name}
-                  <KindBadge kind={d.deploymentType} />
-                  {d.isDefault && <Badge variant="outline">Default</Badge>}
-                </>
-              }
-              about={
-                <>
-                  {d.reference} · made <Time at={d.createTime} />
-                  {d.creator && ` by ${members.find((m) => m.id === d.creator)?.email ?? "somebody who left"}`}
-                  {d.expiresAt && (
-                    <>
-                      , ends <Time at={d.expiresAt} />
-                    </>
-                  )}
-                </>
-              }
-            />
-          ))}
-        </Rows>
+      <div className="grid gap-4 md:grid-cols-2">
+        {prod ? <Door name={prod.name} kind="prod" title="Production" pulses={pulses} /> : <div className={missing}><span className="font-medium">Production</span><span className="text-muted-foreground"><Said>The first `opencvx deploy` makes it.</Said></span></div>}
+        {dev ? <Door name={dev.name} kind="dev" title="Your development" pulses={pulses} /> : <div className={missing}><span className="font-medium">Your development</span><span className="text-muted-foreground">A deployment of your own to try things in. It is made when you connect a folder.</span></div>}
+      </div>
+      {pulses && !connected && (
+        <Section title="Connect your app" about="Then every change you save is deployed to your development.">
+          <div className="rounded-lg border bg-card p-4"><Connect to={`${team}/${slug}`} /></div>
+        </Section>
       )}
-      <Section title="Work on this project" about="Run this in the folder of the app. The CLI asks for the project, and gives you a development deployment of your own.">
-        <CommandLine />
-      </Section>
+      {others.length > 0 && (
+        <Section title="Other deployments">
+          <Rows>
+            {others.map((d) => {
+              const pulse = pulses?.[d.name], by = d.creator ? (members.find((m) => m.id === d.creator)?.email ?? "somebody who left") : null
+              return (
+                <Row
+                  key={d.id}
+                  icon={<Ring kind={d.deploymentType} />}
+                  to={pulses && !pulse ? undefined : `/d/${d.name}`}
+                  title={<>{d.deploymentType === "dev" && d.isDefault ? `Development of ${by}` : d.reference}<KindBadge kind={d.deploymentType} /></>}
+                  about={<>{d.name}, made <Time at={d.createTime} />{by && !(d.deploymentType === "dev" && d.isDefault) && ` by ${by}`}{d.expiresAt && <>, ends <Time at={d.expiresAt} /></>}</>}
+                >
+                  <span className="hidden text-xs sm:block">{pulse ? <Doing pulse={pulse} /> : pulses && <span className="text-muted-foreground">Only for admins</span>}</span>
+                </Row>
+              )
+            })}
+          </Rows>
+        </Section>
+      )}
     </Page>
   )
 }
@@ -192,7 +196,7 @@ export function ProjectSettings() {
             run={async (given) => {
               const made = await post<{ previewDeployKey: string }>(`${base}/create_preview_deploy_key`, given)
               await refresh(`${base}/list_preview`)
-              return <Once text={made.previewDeployKey}>Set CONVEX_DEPLOY_KEY to this. It is not shown again.</Once>
+              return <Once text={made.previewDeployKey}>Set CONVEX_DEPLOY_KEY to this, and CONVEX_PROVISION_HOST to {location.origin}. The key is not shown again.</Once>
             }}
           />
         }

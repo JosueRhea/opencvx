@@ -7,11 +7,15 @@ opencvx login https://cloud.example.com
 
 It is one file in `~/.local/bin`, for macOS on Apple silicon and for Linux, and needs `curl`. The same line brings it to the newest version. (On a server, `opencvx` is the server's own program.)
 
+In the folder of an app, `opencvx dev --project my-team/my-app` connects it to a project and deploys whatever you save. The page of a new project
+in the dashboard shows these commands with its name, and notices when each is done.
+
 It uses the login and the `.env.local` of Convex's CLI. What it does not know itself, such as `opencvx dev`, `deploy` or `env set`, it hands to `npx convex` with
 the address of your server, so nobody has to set `CONVEX_PROVISION_HOST`. `npx convex` by itself works as before.
 
 | | |
 |---|---|
+| `opencvx status` | What this folder is connected to, when that and its production were deployed, and what ran and failed in the last hour |
 | `opencvx logs` | The last 50 runs, and back to the prompt. `-f` goes on with what comes |
 | `opencvx logs orders:pay --failed --since 1h` | Of one function or one file (`orders`), only what failed, since when. Also `--level warn`, `--text TEXT`, `--kind action` |
 | `opencvx logs --request ID` | One request and all that it called |

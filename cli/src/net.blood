@@ -210,6 +210,12 @@ priv fn token(server: str) -> str needs { std.sys.Env, std.sys.Fs } {
 const NO_SERVER: str = "No server is known yet. Log in to yours first: opencvx login https://cloud.example.com"
 const NO_APP: str = "This folder has no deployment. Go to the folder of your app, run `opencvx dev` to make one, or name one with --deployment"
 
+/// The name of the deployment of this folder, which is kept as `dev:happy-otter-123`. Empty if there is none.
+priv fn own_deployment() -> str needs { std.sys.Env, std.sys.Fs } {
+    let here = known("CONVEX_DEPLOYMENT")
+    match (try here.find(":")).ok() { .Some(i) => here[i + 1..].clone(), .None => here.clone() }
+}
+
 /// Finds the deployment that is meant and a key to it.
 pub fn target(w: Wish) -> Target needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
     let url = known("CONVEX_SELF_HOSTED_URL")
@@ -229,9 +235,7 @@ pub fn target(w: Wish) -> Target needs { std.sys.Env, std.sys.Fs, std.sys.Proces
     let token = token(server)
     if token == "" { fail trouble("You are not logged in to $server. Run: opencvx login") }
     let auth = "Bearer $token"
-    // `dev:happy-otter-123`, perhaps with a comment behind it.
-    let here = known("CONVEX_DEPLOYMENT")
-    let own: str = match (try here.find(":")).ok() { .Some(i) => here[i + 1..].clone(), .None => here.clone() }
+    let own = own_deployment()
     if w.prod || w.deployment == "prod" {
         if own == "" { fail trouble(NO_APP) }
         return opened(ask("POST", "$server/api/deployment/authorize_prod", auth, .Some("{\"deploymentName\":${quoted(own)}}"))?)

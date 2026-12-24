@@ -47,6 +47,8 @@ priv fn session(hub: opencvx.Hub, mut c: opencvx.store.Db, r: opencvx.net.Reques
             let m = opencvx.store.query(mut c, "SELECT json_build_object('id', id, 'email', email, 'name', nullif(name, '')) FROM members WHERE id = $$1", [opencvx.store.int(w.member)])?
             opencvx.http.json_text(opencvx.store.cell(m, 0, 0))
         }
+        // Also for the command line, which brings a token.
+        "GET pulse" => opencvx.http.json_text(pulse(mut c, who(mut c, url, r)?, r.query())?)
         "POST login" => {
             let b = opencvx.deploy.read_body(text, "{email:s,password:s}")?
             match try_password(hub, mut c, opencvx.store.text_of(b, "email").trim().ascii_lower_str(), opencvx.store.text_of(b, "password"))? {

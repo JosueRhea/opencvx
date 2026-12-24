@@ -82,7 +82,7 @@ export function DeploymentSettings() {
             run={async (given) => {
               const made = await post<{ deployKey: string }>(`${base}/create_deploy_key`, given)
               await keys.mutate()
-              return <Once text={made.deployKey}>Set CONVEX_DEPLOY_KEY to this. It is not shown again.</Once>
+              return <Once text={made.deployKey}>Set CONVEX_DEPLOY_KEY to this, and CONVEX_PROVISION_HOST to {location.origin}. The key is not shown again.</Once>
             }}
           />
         }

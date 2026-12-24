@@ -1,16 +1,13 @@
 import { KeyRound, Users } from "lucide-react"
 import { useState } from "react"
 import { useNavigate, useSearchParams } from "react-router"
-import { Ask, Code, Confirm, Failed, Loading, Once, Page, Row, Rows, Section, Time, attempt } from "@/components/common"
+import { Ask, Confirm, Failed, Loading, Once, Page, Row, Rows, Section, Time, attempt } from "@/components/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { post, refresh, useApi, useMe, useTeams, type Page as List, type Token, type Team } from "@/lib/api"
 import { NEW_PASSWORD } from "@/pages/sign-in"
-
-/// What to type to use this server from a command line.
-export const CommandLine = () => <Code>{`export CONVEX_PROVISION_HOST=${location.origin}\nnpx convex login --override-auth-url ${location.origin}\nnpx convex dev`}</Code>
 
 /// Tokens of a person or of a team, and a way to take them back.
 export const Tokens = ({ rows, remove }: { rows: Token[]; remove: (id: number) => Promise<unknown> }) => (
@@ -59,9 +56,6 @@ export function Account() {
         />
       }
     >
-      <Section title="Command line" about="Run this once in the folder of an app. The login opens a page here that asks you to confirm.">
-        <CommandLine />
-      </Section>
       <Section
         title="Teams"
         actions={

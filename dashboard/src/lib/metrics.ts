@@ -1,5 +1,5 @@
 // What the server has counted. It keeps the last hour, by the minute.
-import { useMemo } from "react"
+import { useCallback, useMemo } from "react"
 import useSWR from "swr"
 import { useDeployment, useSystem, type Component, type Open } from "@/lib/deployment"
 import { plainPath } from "@/lib/format"
@@ -159,8 +159,10 @@ export function useUsage() {
 type Fault = { identifier: string; componentPath: string | null; timestamp: number; error: string }
 export type Issue = { fn: string; error: string; last: number }
 /// The errors of the last hour, the newest first. Of those that repeat the server keeps only some, so they are not counted.
-export function useIssues() {
+/// The server writes a failure down a moment before its reason: with `failed` there must be one, and it is asked for again soon.
+export function useIssues(failed = false) {
   const d = useDeployment()
+  const pause = useCallback((known?: Issue[]) => (failed && !known?.length ? 3000 : 30_000), [failed])
   return useSWR(
     [d.name, "issues"],
     async () => {
@@ -173,7 +175,7 @@ export function useIssues() {
       }
       return [...by.values()].sort((a, b) => b.last - a.last)
     },
-    { refreshInterval: 30_000 }
+    { refreshInterval: pause }
   )
 }
 

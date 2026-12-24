@@ -1,0 +1,25 @@
+/// How deployments are doing, for the pages and commands that show several at once: a page that shows one asks the
+/// deployment itself.
+namespace opencvx.control
+
+/// So many are told of in one answer.
+const MAX_PULSES: u64 = 100
+/// The last hour, in pieces of so many minutes.
+const PIECE: u64 = 5
+const PIECES: u64 = 12
+
+/// `GET /app/pulse?of=NAME,NAME`: when each was deployed last, in milliseconds, or `null` if it never was, and its calls of the last
+/// hour. Those that the caller may not administer are left out, like those that do not exist.
+priv fn pulse(mut c: opencvx.store.Db, w: Who, query: str) -> str needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let names: Vec<Option<str>> = []
+    for n in given(opencvx.http.parameters(query, ["of"])?, 0).split(",") { if n != "" { names.push(.Some(n.clone())) } }
+    if names.len() > MAX_PULSES { fail refuse(400, "TooMany", "`of` takes at most $MAX_PULSES deployments") }
+    if names.len() == 0 { return "{}" }
+    let r = opencvx.store.query(mut c, "SELECT x.id, x.name, s.calls, s.failed FROM access a, deployments x JOIN placed d ON d.dep = x.id JOIN projects p ON p.id = d.project, LATERAL (SELECT json_agg(coalesce(n, 0) ORDER BY i) AS calls, coalesce(sum(bad), 0) AS failed FROM generate_series(0, ${PIECES - 1}) i LEFT JOIN (SELECT (minute - (clock_ns() / 60000000000 - ${PIECE * PIECES - 1})) / $PIECE AS b, sum(n) FILTER (WHERE what = 'calls') AS n, sum(n) FILTER (WHERE what = 'errors') AS bad FROM stats WHERE dep = x.id AND what IN ('calls', 'errors') AND minute > clock_ns() / 60000000000 - ${PIECE * PIECES} GROUP BY 1) m ON m.b = i) s WHERE a.id = $$1 AND x.name = ANY($$2::text[]) AND $HOLDS", [opencvx.store.int(w.access), pg.Param.text(pg.encode_text_array(names))])?
+    let out: Vec<str> = []
+    for i in 0..r.rows.len() {
+        let at = opencvx.ops.last_push(mut c, opencvx.store.num(r, i, 0))?
+        out.push("${opencvx.sync.quote(opencvx.store.cell(r, i, 1))}:{\"deployed\":${if at is .Some(ms) { "${ms.to_u64()}" } else { "null" }},\"calls\":${opencvx.store.cell(r, i, 2)},\"failed\":${opencvx.store.num(r, i, 3)}}")
+    }
+    "{${std.text.join(out, ",")}}"
+}

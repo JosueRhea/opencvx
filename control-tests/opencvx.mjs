@@ -33,8 +33,11 @@ export const both: any = action(async (ctx) => { await ctx.runMutation((api as a
   ok("the version is that of the server", (await cvx(["version"])).out === version);
 
   // ---- Handing over ------------------------------------------------------------------------------------
-  let r = await cvx(["dev", "--once", "--configure", "new", "--project", "Shop", "--dev-deployment", "cloud", "--team", "ada"]);
-  ok("opencvx dev is convex dev, at our server", r.code === 0 && fs.readFileSync(path.join(shop, ".env.local"), "utf8").includes("CONVEX_DEPLOYMENT=dev:"), r.text);
+  let r = await cvx(["status"]);
+  ok("a folder without a deployment says what to do", r.code === 1 && r.err.includes("opencvx dev"), r.text);
+  await ask(ada, "POST", "/v1/teams/ada/create_project", { projectName: "Shop", deploymentType: "prod" });
+  r = await cvx(["dev", "--project", "ada/shop", "--once"]);
+  ok("opencvx dev is convex dev, at our server, for a project in one word", r.code === 0 && fs.readFileSync(path.join(shop, ".env.local"), "utf8").includes("CONVEX_DEPLOYMENT=dev:"), r.text);
   const name = fs.readFileSync(path.join(shop, ".env.local"), "utf8").match(/^CONVEX_DEPLOYMENT=dev:(\S+)/m)[1];
   r = await cvx(["env", "set", "GREETING", "hi"]);
   ok("opencvx env", r.code === 0, r.text);
@@ -44,6 +47,11 @@ export const both: any = action(async (ctx) => { await ctx.runMutation((api as a
   ok("its exit code comes back", r.code !== 0, r.text);
   r = await cvx(["login", "status"]);
   ok("opencvx login status", r.code === 0 && /logged in/i.test(r.text), r.text);
+
+  r = await cvx(["status"]);
+  ok("status: this folder, and its production", r.code === 0 && /^ada\/shop on localhost/.test(r.out) && new RegExp(`development +${name} +deployed just now, \\d+ calls`).test(r.out) && /production .*nothing is deployed yet/.test(r.out) && r.out.includes(`${control}/d/${name}`), r.text);
+  r = await cvx(["status", "--json"]);
+  ok("status as JSON", r.code === 0 && JSON.parse(r.out).deployments.length === 2 && JSON.parse(r.out).deployments[0].here && Date.now() - JSON.parse(r.out).deployments[0].lastDeploy < 60000 && JSON.parse(r.out).deployments[1].lastDeploy === null, r.text);
 
   // ---- Functions, data and queries -------------------------------------------------------------------------
   r = await cvx(["run", "hello:who"]);

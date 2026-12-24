@@ -3,7 +3,7 @@
 // It needs bin/opencvx and the development Postgres, and cleans up after itself, as do the others here.
 import fs from "node:fs";
 import path from "node:path";
-import { app, ask, control, convex, direct, member, ok, port, run, sql } from "./rig.mjs";
+import { app, ask, control, convex, direct, member, ok, port, run, sql, until } from "./rig.mjs";
 
 await run(async () => {
   const ada = member("Ada@example.com");
@@ -90,6 +90,13 @@ await run(async () => {
   ok("a developer has a dev deployment of their own", his.status === 200 && his.json.deploymentName !== dev, his);
   const bobKey = his.json.adminKey;
   ok("whose key works", (await admin(bobKey, his.json.deploymentName)) === 200);
+  const pulse = async (as, ...of) => (await ask(as, "GET", `/app/pulse?of=${of.join(",")}`));
+  const beat = await until(async () => (await pulse(ada, dev, prod, "nobody-here-1")).json, (x) => x?.[dev]?.calls.reduce((a, b) => a + b, 0) > 0);
+  ok("how several deployments are doing", Object.keys(beat).sort().join() === [dev, prod].sort().join() && beat[dev].calls.length === 12 && beat[dev].failed === 0 && Math.abs(Date.now() - beat[prod].deployed) < 300000, beat);
+  const seen = (await pulse(bob, dev, prod, his.json.deploymentName)).json;
+  ok("of production a developer learns nothing, and of what was never deployed to there is no time", !(prod in seen) && seen[his.json.deploymentName].deployed === null, seen);
+  ok("a stranger learns nothing", (await pulse("0123", dev)).status === 401);
+  ok("and nobody asks for too many", (await pulse(ada, ...Array(101).fill("x"))).status === 400);
   ok("a developer may not open production", (await ask(bob, "POST", "/api/deployment/authorize_prod", { deploymentName: prod })).status === 403);
   ok("nor delete the project", (await ask(bob, "POST", `/v1/projects/${project.id}/delete`)).status === 403);
   ok("nor read the audit log", (await ask(bob, "GET", `/v1/teams/${team}/list_audit_log_events`)).status === 403);

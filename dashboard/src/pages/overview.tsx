@@ -1,24 +1,25 @@
 import { Activity as Pulse, CalendarClock, CircleAlert, Database, Lightbulb, DatabaseZap, FileStack, PencilLine, Phone, PlugZap, Rows3, Table2, Timer } from "lucide-react"
 import { useMemo, useState } from "react"
 import { Link } from "react-router"
-import { Bars, Empty, Fact, Facts, over, Panel, Plot } from "@/components/charts"
-import { Code, Loading, Section, Time } from "@/components/common"
+import { Bars, Fact, Facts, over, Panel, Plot } from "@/components/charts"
+import { Loading, Time } from "@/components/common"
 import { Dot, hue, KindMark, Stack } from "@/components/marks"
+import { Undeployed } from "@/components/start"
 import { fnHref, tableHref } from "@/components/workbench"
 import { Button } from "@/components/ui/button"
-import { useDeployment, useSystem } from "@/lib/deployment"
+import { useDeployment, useLastPush, useSystem } from "@/lib/deployment"
 import { hm, lasted, num, plural } from "@/lib/format"
 import { COLUMNS, STEP, sum, useBusiest, useCalls, useClients, useDelay, useFunctions, useInsights, useIssues, useTook, type Calls, type Fn, type Took } from "@/lib/metrics"
 import { cn } from "@/lib/utils"
 
 export function Overview() {
   const d = useDeployment()
-  const pushed = useSystem<{ _creationTime: number } | null>("deploymentEvents:lastPushEvent")
+  const pushed = useLastPush()
   const documents = useSystem<number>("tableSize:sizeOfAllTables")
   const files = useSystem<number>("fileStorageV2:numFiles")
   const all = useFunctions()
   const calls = useCalls()
-  const issues = useIssues().data ?? []
+  const issues = useIssues(!!calls.data?.rows.some((r) => sum(r.failed) > 0)).data ?? []
   const insights = useInsights().data ?? []
   const clients = useClients().data
   const delay = useDelay().data
@@ -27,14 +28,7 @@ export function Overview() {
   const known = calls.data?.rows
   const took = useTook(all && known ? known.map((r) => ({ name: r.name, query: fns.get(r.name)?.kind === "query" })) : []).data
   if (pushed === undefined || (!calls.data && !calls.error)) return <Loading />
-  if (pushed === null)
-    return (
-      <div className="mx-auto w-full max-w-3xl p-6">
-        <Section title="Nothing is deployed here yet" about="Make a deploy key in the settings of this deployment, and run this in the folder of your app.">
-          <Code>{"export CONVEX_DEPLOY_KEY='the key'\nnpx convex deploy"}</Code>
-        </Section>
-      </div>
-    )
+  if (pushed === null) return <Undeployed />
   const from = calls.data?.from ?? 0, rest = calls.data?.rest ?? []
   const failed = sum((known ?? []).flatMap((r) => r.failed)), total = sum((known ?? []).flatMap((r) => r.calls)) + sum(rest)
   // Of each query it is known which share came from memory, so the busiest count for more.
@@ -48,18 +42,18 @@ export function Overview() {
   const written = rows?.written ?? []
   const slowest = (known ?? []).flatMap((r) => { const n = took?.get(r.name)?.slow, f = fns.get(r.name); return n && f ? [{ name: r.name, n, color: hue(f.kind), icon: <KindMark kind={f.kind} />, to: fnHref(d.name, f) }] : [] }).sort((a, b) => b.n - a.n).slice(0, 5)
   const busiest = (rows?.read ?? []).map((t) => ({ ...t, icon: <Table2 className="size-4 shrink-0 text-muted-foreground" aria-hidden />, to: tableHref(d.name, t.name) })).filter((t) => t.n > 0).slice(0, 5)
+  const rowsWritten = sum(written), late = delay?.late.some((n) => (n ?? 0) > 0), online = clients?.over.some((n) => (n ?? 0) > 0)
   return (
     <div className="flex flex-col gap-4 p-4">
       <h1 className="sr-only">Overview of {d.name}</h1>
       <Facts>
         <Fact icon={Phone} name="Calls this hour" value={num(total)} />
         <Fact icon={CircleAlert} name="Failed" value={num(failed)} bad={failed > 0} />
-        <Fact icon={DatabaseZap} name="From the cache" about="How many calls of the busiest queries were answered from memory" value={asked ? `${Math.round(sum(queries.map((x) => x.n * x.c)) / asked)} %` : "–"} />
+        {asked > 0 && <Fact icon={DatabaseZap} name="From the cache" about="How many calls of the busiest queries were answered from memory" value={`${Math.round(sum(queries.map((x) => x.n * x.c)) / asked)} %`} />}
         <Fact icon={PlugZap} name="Connected now" value={clients ? num(clients.now) : "–"} />
         <Fact icon={Rows3} name="Documents" value={documents === undefined ? "–" : num(documents)} />
-        <Fact icon={FileStack} name="Files" value={files === undefined ? "–" : num(files)} />
+        {!!files && <Fact icon={FileStack} name="Files" value={num(files)} />}
       </Facts>
-      <Activity from={from} rows={known ?? []} fns={fns} took={took} deployed={pushed._creationTime} />
       {issues.slice(0, 5).map((i) => { const f = fns.get(i.fn); return (
         <section key={`${i.fn} ${i.error}`} className="flex flex-col gap-2">
           <h2>{f ? <Link to={fnHref(d.name, f)} className="font-medium outline-none hover:underline focus-visible:underline">{i.fn}</Link> : <span className="font-medium">{i.fn}</span>} failed, the last time <Time at={i.last} /></h2>
@@ -76,15 +70,38 @@ export function Overview() {
           </ul>
         </section>
       )}
-      <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
-        <Panel icon={Pulse} title="Calls by kind" value={num(total)}>{total ? <Plot title="Calls by kind" data={over(from, STEP, lists)} series={series} /> : <Empty>Nothing was called in the last hour.</Empty>}</Panel>
-        <Panel icon={Timer} title="Slowest functions" about="95 of 100 calls are faster than this"><Bars show={lasted} of={slowest} none="Nothing was called in the last hour." /></Panel>
-        <Panel icon={Database} title="Busiest tables" about="Rows read this hour"><Bars of={busiest} none={rows ? "No rows were read in the last hour." : "…"} /></Panel>
-        <Panel icon={PencilLine} title="Rows written" value={rows && num(sum(written))}>{sum(written) ? <Plot title="Rows written" data={over(rows!.from, STEP, [written])} series={[{ name: "rows", color: hue("mutation") }]} /> : <Empty>{rows ? "No rows were written in the last hour." : "…"}</Empty>}</Panel>
-        <Panel icon={PlugZap} title="Connected clients" value={clients && num(clients.now)}>{clients ? <Plot kind="lines" title="Connected clients" data={over(clients.from, STEP, [clients.over])} series={[{ name: "clients", color: hue("query") }]} /> : <Empty>…</Empty>}</Panel>
-        <Panel icon={CalendarClock} title="Delay of scheduled functions" value={delay && lasted((delay.late.at(-1) ?? 0) * 1000)}>{delay ? <Plot kind="lines" title="Delay of scheduled functions" show={(v) => lasted(v * 1000)} data={over(delay.from, STEP, [delay.late])} series={[{ name: "late", color: hue("action") }]} /> : <Empty>…</Empty>}</Panel>
+      {calls.data && known!.length === 0 ? <Quiet fns={all ?? []} deployed={pushed._creationTime} others={total > 0} /> : <Activity from={from} rows={known ?? []} fns={fns} took={took} deployed={pushed._creationTime} />}
+      {/* What has nothing to show is not here. */}
+      <div className="grid gap-4 empty:hidden md:grid-cols-2 2xl:grid-cols-3">
+        {total > 0 && <Panel icon={Pulse} title="Calls by kind" value={num(total)}><Plot title="Calls by kind" data={over(from, STEP, lists)} series={series} /></Panel>}
+        {slowest.length > 0 && <Panel icon={Timer} title="Slowest functions" about="95 of 100 calls are faster than this"><Bars show={lasted} of={slowest} none="" /></Panel>}
+        {busiest.length > 0 && <Panel icon={Database} title="Busiest tables" about="Rows read this hour"><Bars of={busiest} none="" /></Panel>}
+        {rowsWritten > 0 && <Panel icon={PencilLine} title="Rows written" value={num(rowsWritten)}><Plot title="Rows written" data={over(rows!.from, STEP, [written])} series={[{ name: "rows", color: hue("mutation") }]} /></Panel>}
+        {online && <Panel icon={PlugZap} title="Connected clients" value={num(clients!.now)}><Plot kind="lines" title="Connected clients" data={over(clients!.from, STEP, [clients!.over])} series={[{ name: "clients", color: hue("query") }]} /></Panel>}
+        {late && <Panel icon={CalendarClock} title="Delay of scheduled functions" value={lasted((delay!.late.at(-1) ?? 0) * 1000)}><Plot kind="lines" title="Delay of scheduled functions" show={(v) => lasted(v * 1000)} data={over(delay!.from, STEP, [delay!.late])} series={[{ name: "late", color: hue("action") }]} /></Panel>}
       </div>
     </div>
+  )
+}
+
+/// So many functions are offered to try.
+const OFFERED = 8
+
+/// Instead of charts of nothing: what one can do here.
+function Quiet({ fns, deployed, others }: { fns: Fn[]; deployed: number; others: boolean }) {
+  const d = useDeployment()
+  const own = fns.filter((f) => f.component === "" && f.kind !== "http").sort((a, b) => Number(a.internal) - Number(b.internal))
+  return (
+    <section className="flex flex-col gap-3 rounded-lg border bg-card p-3.5">
+      <h2 className="font-medium">{others ? "None of your functions ran in the last hour" : "Nothing ran in the last hour"}<span className="ml-3 text-xs font-normal text-muted-foreground">Last deploy: <Time at={deployed} /></span></h2>
+      {own.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-muted-foreground">Try one:</span>
+          {own.slice(0, OFFERED).map((f) => <Button key={f.full} size="sm" variant="outline" asChild><Link to={fnHref(d.name, f)}><KindMark kind={f.kind} />{f.id}</Link></Button>)}
+          {own.length > OFFERED && <Button size="sm" variant="ghost" asChild><Link to={`/d/${d.name}/functions`}>All {num(own.length)}</Link></Button>}
+        </div>
+      )}
+    </section>
   )
 }
 
@@ -123,7 +140,7 @@ function Activity({ from, rows, fns, took, deployed }: { from: number; rows: Cal
           )}
         </p>
       </div>
-      {rows.length === 0 ? <Empty>No function ran in the last hour. HTTP actions are only in the logs.</Empty> : (
+      {rows.length > 0 && (
         <div onPointerLeave={() => setOn(null)}>
           <div aria-hidden className={cn(GRID, "pb-1.5 text-xs text-muted-foreground")}>
             <span />

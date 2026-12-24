@@ -7,6 +7,12 @@ const VERSION: str = "0.1.7"
 const USAGE: str = """
 opencvx: your Convex deployments, on your own server
 
+Begin
+  login https://cloud.example.com            log in, and remember the server
+  dev --project TEAM/PROJECT                 connect the app in this folder to a project, and deploy as you type
+  deploy                                     to production
+  status                                     what this folder is connected to, and how that is doing
+
 See what happens
   logs [FUNCTION]            the last runs of functions, and what they said
                              -f, --follow     go on with what comes
@@ -27,14 +33,13 @@ Ask and do
 
 Go somewhere
   open [data|logs|functions|...]             the dashboard
-  login [https://cloud.example.com]          log in, and remember the server
 
 Which deployment
   The one of the app in this folder. --prod is its production, --deployment NAME another one.
   --json prints JSON for programs, in every command above.
 
 Everything else goes to Convex's own CLI, which finds your server by itself this way:
-  opencvx dev, opencvx deploy, opencvx env set NAME VALUE, opencvx import ...
+  opencvx env set NAME VALUE, opencvx import, opencvx export ...
 """
 
 priv fn among(all: [str], one: str) -> bool {
@@ -86,7 +91,7 @@ fn Args.only(a: Args, command: str, names: [str]) fails { Trouble } {
     }
 }
 
-const OWN: [str; 10] = ["logs", "errors", "insights", "query", "data", "run", "open", "dashboard", "dash", "login"]
+const OWN: [str; 11] = ["status", "logs", "errors", "insights", "query", "data", "run", "open", "dashboard", "dash", "login"]
 /// Those that the CLI of Convex has too.
 const SHARED: [str; 4] = ["logs", "insights", "data", "run"]
 
@@ -114,6 +119,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
         if first == "login" { return login(all[1..])? }
         let a = read_args(all[1..])?
         match first {
+            "status" => status(a)?
             "logs" => logs(a)?
             "errors" => errors(mut a)?
             "insights" => insights(a)?
@@ -148,6 +154,71 @@ priv fn look() -> Look needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
 }
 
 priv fn now_s() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+// ---- Where one is -----------------------------------------------------------------------------------------------
+
+/// How long ago something was, in one unit.
+pub fn ago(seconds: i64) -> str {
+    if seconds < 60 { return "just now" }
+    let (n, unit) = if seconds < 3600 { (seconds / 60, "minute") } else if seconds < 86_400 { (seconds / 3600, "hour") } else { (seconds / 86_400, "day") }
+    "$n $unit${if n == 1 { "" } else { "s" }} ago"
+}
+
+/// The deployment of this folder and the production of its project, and how both are doing.
+priv fn status(a: Args) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    a.only("status", [])?
+    if a.has("--prod") || a.options.contains("--deployment") { fail trouble("`opencvx status` is about the app in this folder, and shows its production too") }
+    let l = look()
+    let server = server()
+    if server == "" { fail trouble(NO_SERVER) }
+    let token = token(server)
+    if token == "" { fail trouble("You are not logged in to $server. Run: opencvx login") }
+    let own = own_deployment()
+    if own == "" { fail trouble("You are logged in to ${host_of(server)}, but this folder has no deployment. In the folder of an app: opencvx dev") }
+    let auth = "Bearer $token"
+    let place = ask("GET", "$server/api/deployment/${escaped(own)}/team_and_project", auth, .None)?
+    let all = ask("GET", "$server/v1/projects/${number_in(place, "projectId").to_u64()}/list_deployments", auth, .None)?
+    let shown: Vec<std.json.Value> = []
+    for prod in [false, true] {
+        for i in 0..all.len() {
+            let .Some(v) = all.at_view(i) else { continue }
+            let d = v.to_owned()
+            let mine = text_in(d, "name") == own
+            let default = match d.get_view("isDefault") { .Some(x) => x.encode() == "true", .None => false }
+            if if prod { !mine && default && text_in(d, "deploymentType") == "prod" } else { mine } { shown.push(d) }
+        }
+    }
+    let names: Vec<str> = []
+    for d in shown { names.push(escaped(text_in(d, "name"))) }
+    let pulses = ask("GET", "$server/app/pulse?of=${std.text.join(names, ",")}", auth, .None)?
+    let rows: Vec<str> = []
+    let now = now_s()
+    if !a.has("--json") { let _ = say("${l.paint(BOLD, tame("${text_in(place, "team")}/${text_in(place, "project")}"))} on ${host_of(server)}\n") }
+    for d in shown {
+        let name = text_in(d, "name")
+        let kind = match text_in(d, "deploymentType") { "prod" => "production", "dev" => "development", x => x }
+        let calls = 0.0f64
+        let (failed, deployed, known): (f64, f64, bool) = match pulses.get_view(name) {
+            .Some(p) => {
+                let one = p.to_owned()
+                if one.get_view("calls") is .Some(c) { for i in 0..c.len() { if c.at_view(i) is .Some(n) { calls += n.as_f64() ?? 0.0 } } }
+                (number_in(one, "failed"), number_in(one, "deployed"), true)
+            }
+            .None => (0.0, 0.0, false)
+        }
+        if a.has("--json") {
+            rows.push("{\"name\":${quoted(name)},\"kind\":${quoted(text_in(d, "deploymentType"))},\"here\":${name == own},\"url\":${quoted(text_in(d, "deploymentUrl"))},\"mayOpen\":$known,\"lastDeploy\":${if deployed > 0.0 { "${deployed.to_u64()}" } else { "null" }},\"callsLastHour\":${calls.to_u64()},\"failedLastHour\":${failed.to_u64()}}")
+            continue
+        }
+        let state = if !known { l.paint(DIM, "only admins of the team may open it") } else if deployed <= 0.0 { l.paint(DIM, "nothing is deployed yet") } else {
+            let bad = if failed > 0.0 { ", ${l.paint(RED, "${failed.to_u64()} failed")}" } else { "" }
+            "deployed ${ago(now - (deployed / 1000.0).to_i64())}, ${calls.to_u64()} calls in the last hour$bad"
+        }
+        let _ = say("  ${left(tame(kind), 11)}  ${l.paint(BOLD, left(tame(name), 24))}  $state")
+    }
+    if a.has("--json") { let _ = say("{\"server\":${quoted(server)},\"team\":${quoted(text_in(place, "team"))},\"project\":${quoted(text_in(place, "project"))},\"deployments\":[${std.text.join(rows, ",")}]}"); return }
+    let _ = say("\n  ${l.paint(DIM, "$server/d/$own")}")
+}
 
 // ---- Logs ---------------------------------------------------------------------------------------------------
 
@@ -456,15 +527,38 @@ priv fn login(all: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process
     if status != 200 { fail trouble("$url is not an opencvx server: it answered $status") }
     for a in ["--override-auth-url", url.clone()] { args.push(a.clone()) }
     let code = convex(url, args)
-    if code == 0 { remember(url)? }
+    if code == 0 {
+        remember(url)?
+        // Convex's CLI speaks of Convex, and somebody could think that they are logged in there.
+        std.sys.Stdio.eprintln("You are logged in to ${host_of(url)}. In the folder of an app: opencvx dev")
+    }
     code
+}
+
+/// `dev --project TEAM/PROJECT` in the words of Convex's CLI, where it takes four options and otherwise asks. A project of Convex has no slash.
+pub fn spelled_out(args: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    let i = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        i += 1
+        let name = if a.starts_with("--project=") { a["--project=".len()..].clone() } else if a == "--project" && i < args.len() { args[i].clone() } else { "" }
+        let parts = name.split("/")
+        if args[0] != "dev" || parts.len() != 2 || parts[0] == "" || parts[1] == "" { out.push(a); continue }
+        if a == "--project" { i += 1 }
+        for x in ["--configure", "existing", "--team", parts[0].clone(), "--project", parts[1].clone()] { out.push(x.clone()) }
+        let where_to = false
+        for x in args { if x.starts_with("--dev-deployment") { where_to = true } }
+        if !where_to { for x in ["--dev-deployment", "cloud"] { out.push(x.clone()) } }
+    }
+    out
 }
 
 priv fn hand_over(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
     let server = server()
     // Without one, Convex's CLI would go to Convex's own cloud, where nobody meant to go with this command.
     if server == "" && known("CONVEX_SELF_HOSTED_URL") == "" { std.sys.Stdio.eprintln("opencvx: $NO_SERVER"); return 1 }
-    convex(server, args)
+    convex(server, spelled_out(args))
 }
 
 /// Runs the CLI of Convex, as it is, and waits for its end.

@@ -5,10 +5,11 @@ import { Empty, Fact, Facts, over, Panel, Plot } from "@/components/charts"
 import { Loading, Nothing, Page, Row, Rows, Time } from "@/components/common"
 import { Runner } from "@/components/runner"
 import { hue, KindMark, kindName, Stack } from "@/components/marks"
+import { Undeployed } from "@/components/start"
 import { fnHref } from "@/components/workbench"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import { useComponent, useDeployment, useSystem } from "@/lib/deployment"
+import { useComponent, useDeployment, useLastPush, useSystem } from "@/lib/deployment"
 import { lasted, num, plural } from "@/lib/format"
 import { STEP, sum, useCalls, useCallsOf, useFunctions, useIssues, useTimes, useTook, type Fn } from "@/lib/metrics"
 
@@ -18,8 +19,10 @@ export function Functions() {
   const component = useComponent()
   const all = useFunctions()
   const calls = useCalls().data
+  const pushed = useLastPush()
   const [q, setQ] = useState("")
-  if (!all) return <Loading />
+  if (!all || pushed === undefined) return <Loading />
+  if (pushed === null) return <Undeployed />
   const own = all.filter((f) => f.component === component.path), shown = own.filter((f) => f.id.toLowerCase().includes(q.toLowerCase()))
   return (
     <Page title="Functions" about={component.path ? `Of the component ${component.path}` : undefined}>
@@ -29,7 +32,7 @@ export function Functions() {
           <Input type="search" aria-label="Find a function" placeholder="Find a function" className="pl-8" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
       )}
-      {shown.length === 0 ? <Nothing title={q ? "No function is called that" : "Nothing is deployed here yet"} /> : (
+      {shown.length === 0 ? <Nothing title={q ? "No function is called that" : "There are no functions here"} /> : (
         <Rows>
           {shown.map((f) => {
             const c = calls?.rows.find((r) => r.name === f.full), failed = c ? sum(c.failed) : 0
@@ -79,7 +82,7 @@ function Http({ f }: { f: Fn }) {
 
 /// The last hour of one function.
 function Numbers({ f }: { f: Fn }) {
-  const pushed = useSystem<{ _creationTime: number } | null>("deploymentEvents:lastPushEvent")
+  const pushed = useLastPush()
   const calls = useCallsOf(f.full).data
   const times = useTimes(f.full).data
   const took = useTook([{ name: f.full, query: f.kind === "query" }]).data?.get(f.full)

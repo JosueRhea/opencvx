@@ -17,7 +17,7 @@ the password. Nobody can register by themselves.
 
 ## Logging in the CLI
 
-[`opencvx`](cli.md) does this with `opencvx login https://cloud.example.com`. With Convex's own CLI alone:
+[`opencvx`](cli.md) does this with `opencvx login https://cloud.example.com` and `opencvx dev --project my-team/my-app`. With Convex's own CLI alone:
 
 ```sh
 export CONVEX_PROVISION_HOST=https://cloud.example.com

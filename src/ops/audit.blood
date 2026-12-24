@@ -76,6 +76,21 @@ pub fn described(name: str) -> Option<(opencvx.UdfKind, str)> {
 
 const ALL: u64 = 100_000
 
+/// Leaves only the entries of deploys.
+priv fn is_push() -> opencvx.Val { map_of([("filter", either([same(field_named("action"), .Str("push_config")), same(field_named("action"), .Str("push_config_with_components"))]))]) }
+
+/// When the code of a deployment was deployed last, in milliseconds.
+pub fn last_push(mut c: opencvx.store.Db, dep: u64) -> Option<f64> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let (begin, m) = opencvx.store.meta_now(mut c, dep)?
+    let meta = m.with({ meta => meta.clone() })
+    std.sync.Shared.release(move m)
+    let tx = opencvx.data.Tx.new(dep, begin, "", 0.0, .Query, .None)
+    let _ = tx.step_aside("")
+    let found = try { tx.look_up(meta, mut c, AUDIT, "by_creation_time", [], [is_push()], "desc", 1)? } catch { opencvx.UdfError { message, .. } => fail opencvx.StoreError { why: message, unknown: false }, _ => ? }
+    if found.len() == 0 { return .None }
+    if part(found[0], "_creationTime") is .Num(ms) { .Some(ms) } else { .None }
+}
+
 /// Runs a system function that `described` knows.
 pub fn answer(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, name: str, a: opencvx.Val) -> Option<str> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     if described(name) is .None { return .None }
@@ -84,8 +99,7 @@ pub fn answer(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.
     let time = "_creationTime"
     let out: opencvx.Val = match name {
         "frontend/deploymentEvents.js:lastPushEvent" => {
-            let is_push: opencvx.Val = map_of([("filter", either([same(field_named("action"), .Str("push_config")), same(field_named("action"), .Str("push_config_with_components"))]))])
-            let all = tx.look_up(meta, mut c, AUDIT, "by_creation_time", [], [is_push], "desc", 1)?
+            let all = tx.look_up(meta, mut c, AUDIT, "by_creation_time", [], [is_push()], "desc", 1)?
             if all.len() == 0 { .Null } else { all[0].clone() }
         }
         "frontend/listConfiguredSinks.js:default" => .List(tx.look_up(meta, mut c, SINKS, "by_creation_time", [], [], "asc", MOST)?)

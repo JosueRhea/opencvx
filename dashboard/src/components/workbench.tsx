@@ -9,7 +9,7 @@ import { useFrame } from "@/components/shell"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
-import { DeploymentProvider, useComponent, useDeployment, useSystem, useSystemMutation } from "@/lib/deployment"
+import { DeploymentProvider, useComponent, useDeployment, useLastPush, useSystem, useSystemMutation } from "@/lib/deployment"
 import { num } from "@/lib/format"
 import { EVERYTHING, type Look as Wanted } from "@/lib/logs"
 import { sum, useCalls, useFunctions, useTables, type Fn } from "@/lib/metrics"
@@ -27,16 +27,18 @@ export function useBench() {
 
 const SECTIONS: [path: string, label: string, icon: LucideIcon][] = [
   ["query", "Query", Terminal],
-  ["usage", "Usage", Gauge],
   ["logs", "Logs", ScrollText],
   ["files", "Files", FileStack],
   ["schedules", "Schedules", CalendarClock],
+  ["usage", "Usage", Gauge],
   ["backups", "Backups", Archive],
   ["domains", "Domains", Globe],
   ["log-streams", "Log streams", Radio],
   ["history", "History", History],
   ["settings", "Settings", Settings],
 ]
+/// Those that people open all the time stand above everything.
+const ABOVE = 2
 const withComponent = (component: string) => (component ? `?component=${encodeURIComponent(component)}` : "")
 export const tableHref = (deployment: string, table: string, component = "") => `/d/${deployment}/data/${encodeURIComponent(table)}${withComponent(component)}`
 export const fnHref = (deployment: string, f: { id: string; component: string }) => `/d/${deployment}/functions/${encodeURIComponent(f.id)}${withComponent(f.component)}`
@@ -103,6 +105,7 @@ function Workbench() {
   const [look, setLook] = useState<(Look & { at: string }) | null>(null)
   const fns = useFunctions()
   const calls = useCalls().data
+  const pushed = useLastPush()
   const state = useSystem<{ state: string }>("deploymentState:deploymentState")?.state
   const failing = useMemo(() => new Set(calls?.rows.filter((r) => sum(r.failed) > 0).map((r) => r.name)), [calls])
   const shown = look && (look.stays || look.at === pathname) ? look : null
@@ -150,7 +153,7 @@ function Workbench() {
             </aside>
           )}
         </div>
-        {!pathname.endsWith("/logs") && <Bottom fn={open?.fn} />}
+        {!pathname.endsWith("/logs") && pushed !== null && <Bottom fn={open?.fn} />}
       </div>
       <Finder open={finding} set={setFinding} component={component} fns={fns} />
     </Here.Provider>
@@ -201,6 +204,7 @@ function Explorer({ className, here, component, fns, failing }: { className: str
       </div>
       <div className="min-h-0 flex-1 overflow-auto pb-6">
         <Link to={home + withComponent(component)} aria-current={here === home ? "page" : undefined} className={cn(LINE, "pl-2.5 font-medium", here === home ? "bg-accent" : "hover:bg-foreground/4")}><LayoutDashboard className="size-4 shrink-0 text-muted-foreground" aria-hidden />Overview</Link>
+        {SECTIONS.slice(0, ABOVE).map(([path, name, I]) => { const href = `${home}/${path}${withComponent(component)}`; return <Link key={path} to={href} aria-current={here === href ? "page" : undefined} className={cn(LINE, "pl-2.5 font-medium", here === href ? "bg-accent" : "hover:bg-foreground/4")}><I className="size-4 shrink-0 text-muted-foreground" aria-hidden />{name}</Link> })}
         {group("Tables", Database, found?.length === 0 ? none("None yet") : found?.map((t) => line(tableHref(d.name, t, component), <Table2 className="size-4 shrink-0 text-muted-foreground" aria-hidden />, t, tables!.length <= 50 && <Size table={t} componentId={chosen.id} />)),
           <Ask trigger={<Button size="icon-xs" variant="ghost" aria-label="New table" title="New table"><Plus /></Button>} title="New table" fields={[{ name: "table", label: "Name", placeholder: "messages" }]} action="Create" run={async ({ table }) => { await create({ table, componentId: chosen.id }); void go(tableHref(d.name, table, component)) }} />
         )}
@@ -217,7 +221,7 @@ function Explorer({ className, here, component, fns, failing }: { className: str
         }) : mine?.map((f) => of(f)),
           <Button size="icon-xs" variant="ghost" aria-label="All functions" title="All functions" asChild><Link to={`${home}/functions${withComponent(component)}`}><SquareArrowOutUpRight /></Link></Button>
         )}
-        {group("Deployment", HardDrive, SECTIONS.map(([path, name, I]) => line(`${home}/${path}${withComponent(component)}`, <I className="size-4 shrink-0 text-muted-foreground" aria-hidden />, name)))}
+        {group("Deployment", HardDrive, SECTIONS.slice(ABOVE).map(([path, name, I]) => line(`${home}/${path}${withComponent(component)}`, <I className="size-4 shrink-0 text-muted-foreground" aria-hidden />, name)))}
       </div>
     </nav>
   )

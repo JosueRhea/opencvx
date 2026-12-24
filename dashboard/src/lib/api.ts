@@ -34,8 +34,9 @@ export const get = async <T>(path: string) => read<T>(await fetch(path, { header
 export const post = async <T = null>(path: string, body: unknown = {}, method = "POST") =>
   read<T>(await fetch(path, { method, headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify(body) }))
 
-/// What `path` answers, kept and shared between screens. `null` asks nothing.
-export const useApi = <T>(path: string | null) => useSWR<T, ApiError>(path, get, { shouldRetryOnError: (e: ApiError) => !(e.status >= 400 && e.status < 500) })
+/// What `path` answers, kept and shared between screens. `null` asks nothing. With `every` it is asked again after so many milliseconds,
+/// as long as somebody looks.
+export const useApi = <T>(path: string | null, every = 0) => useSWR<T, ApiError>(path, get, { refreshInterval: every, shouldRetryOnError: (e: ApiError) => !(e.status >= 400 && e.status < 500) })
 
 /// Asks again for everything whose path begins like this.
 export const refresh = (start: string) => mutate((key) => typeof key === "string" && key.startsWith(start))

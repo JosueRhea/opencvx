@@ -66,7 +66,7 @@ await run(async () => {
     await field("New password").fill(password);
     await button("Continue").click();
     await p.waitForURL("**/t/ada");
-    await see("No projects yet");
+    await see("What are you building?");
   });
   await step("signs out, and in", async () => {
     await p.getByRole("button", { name: /ada@example.com/ }).click();
@@ -82,14 +82,26 @@ await run(async () => {
     await button("Sign in").click();
     await p.waitForURL("**/account");
   });
+  let production;
   await step("makes a project", async () => {
     await p.goto(`${control}/t/ada`);
-    await button("New project").first().click();
-    await field("Name").fill("Shop");
-    await button("Create").click();
+    await field("Name of the project").fill("Shop");
+    await button("Create the project").click();
     await p.waitForURL("**/t/ada/p/shop");
   });
+  await step("which says how to begin", async () => { await see(`opencvx login ${control}`); await see("opencvx dev --project ada/shop"); await see("Waiting for your login"); });
+  await step("its production is empty, and gives a key to change that", async () => {
+    await p.getByRole("link", { name: /^Production, / }).click();
+    await see("Nothing is deployed here yet");
+    production = p.url().split("/d/")[1];
+    await see("opencvx deploy");
+    if (await p.getByRole("region", { name: "Logs" }).count()) throw new Error("the logs of nothing");
+    await button("Make a deploy key").click();
+    await see(/CONVEX_DEPLOY_KEY='prod:/);
+    await see(`CONVEX_PROVISION_HOST=${control}`);
+  });
   await step("which has production, and gets a deployment for staging", async () => {
+    await p.goto(`${control}/t/ada/p/shop`);
     await see("Production");
     await button("New deployment").first().click();
     await p.getByLabel(/^Reference/).fill("staging");
@@ -116,10 +128,29 @@ await run(async () => {
     await button("Log it in").click();
     if ((await ended) !== 0) throw new Error(said);
   });
+  await step("which the project has noticed", async () => { await p.goto(`${control}/t/ada/p/shop`); await see("Waiting for the first deploy"); if (await p.getByText(`opencvx login ${control}`).count()) throw new Error("it still asks for a login"); });
   await step("whose token is in the account", async () => { await p.goto(`${control}/account`); await see(/laptop/); });
+  await p.goto(`${control}/t/ada/p/shop`);
   const pushed = await convex(shop, ["dev", "--once", "--configure", "existing", "--project", "shop", "--dev-deployment", "cloud", "--team", "ada"]);
   ok("which deploys", pushed.code === 0, pushed.text);
   const name = fs.readFileSync(path.join(shop, ".env.local"), "utf8").match(/dev:([\w-]+)/)[1], at = `${control}/d/${name}`;
+
+  await step("which the open page notices", async () => {
+    await p.getByRole("link", { name: `Your development, ${name}` }).waitFor();
+    await gone("Connect your app");
+    await button("Connect a folder").click();
+    await see("opencvx dev --project ada/shop", dialog());
+    const box = await dialog().boundingBox(), code = await dialog().locator("pre").first().boundingBox();
+    if (code.x + code.width > box.x + box.width) throw new Error("the commands do not fit into the dialog");
+    await p.keyboard.press("Escape");
+  });
+  await step("a quiet overview offers functions instead of empty charts", async () => {
+    await p.goto(at);
+    await see("Nothing ran in the last hour");
+    if (await p.getByText(/Calls by kind|Slowest functions|Rows written/).count()) throw new Error("charts of nothing");
+    await p.locator("main").getByRole("link", { name: "hello:who" }).click();
+    await p.waitForURL("**/functions/hello%3Awho");
+  });
 
   // ---- A deployment ------------------------------------------------------------------------------------
   await step("its overview, which counts what the CLI has called", async () => {
@@ -128,7 +159,7 @@ await run(async () => {
     // The node writes its counts down after a moment, and the page asks again after half a minute.
     await until(async () => { await p.goto(at); return p.getByRole("link", { name: /^hello:who: \d+ calls?, 0 failed$/ }).waitFor({ timeout: 1500 }).then(() => true, () => false); }, (x) => x);
     await see("Calls this hour");
-    await see("Connected clients");
+    await see("Connected now");
   });
   await step("documents: one is added", async () => {
     await p.goto(`${at}/data/notes`);
@@ -311,9 +342,15 @@ await run(async () => {
     await see(/no more stock/, p.locator("main"));
     // Everything that the server counted comes in a few requests: it may be far away.
     const asked = [];
-    p.on("request", (r) => r.method() !== "OPTIONS" && r.url().includes("/api/app_metrics/") && asked.push(r.url()));
+    let answered = 0;
+    const counts = (r) => r.method() !== "OPTIONS" && r.url().includes("/api/app_metrics/");
+    p.on("request", (r) => counts(r) && asked.push(r.url()));
+    p.on("requestfinished", (r) => counts(r) && answered++);
     await p.reload();
-    await see("No rows were read in the last hour.");
+    await see("Calls by kind");
+    // What there is nothing of has no chart. The answers that say so have come by then.
+    await until(async () => { const n = asked.length; await p.waitForTimeout(300); return n > 0 && n === asked.length && n === answered; }, (x) => x);
+    if (await p.getByText("Busiest tables").count()) throw new Error("a chart of nothing");
     if (asked.length > 5 || asked.some((u) => !u.endsWith("/many"))) throw new Error(asked.join("\n"));
     await p.getByRole("link", { name: /^hello:fail: / }).click();
     await see("100 %", p.locator("main"));
@@ -540,8 +577,11 @@ await run(async () => {
   await step("but may not touch production", async () => {
     await p.goto(`${control}/t/ada/p/shop`);
     await see("Production");
-    await p.getByRole("link").filter({ hasText: "Production" }).first().click();
-    await see(/not|admin/i, p.locator("main"));
+    await see("Only admins of the team may open it");
+    if (await p.getByRole("link").filter({ hasText: "Production" }).count()) throw new Error("a door that is shut looks open");
+    // The server decides, whatever the page shows.
+    await p.goto(`${control}/d/${production}`);
+    await see(/do not have permission/i, p.locator("main"));
   });
   p = mine;
   await step("until they are removed", async () => {
@@ -600,7 +640,7 @@ await run(async () => {
     await dialog().getByRole("textbox").fill("store");
     await button("Delete everything", dialog()).click();
     await p.waitForURL("**/t/ada");
-    await see("No projects yet");
+    await see("What are you building?");
   });
   await step("what is not there says so", async () => { await p.goto(`${control}/d/nobody-here-1`); await see(/not found|no deployment|not exist|find/i); });
   await step("the password is changed", async () => {

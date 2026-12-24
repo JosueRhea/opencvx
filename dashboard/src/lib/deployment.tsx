@@ -64,6 +64,9 @@ const query = (name: string) => makeFunctionReference<"query", DefaultFunctionAr
 /// What a function of the system says, live. `undefined` until it has.
 export const useSystem = <T,>(name: string, args: Record<string, Value | undefined> | "skip" = {}) => useQuery(query(name), args as DefaultFunctionArgs | "skip") as T | undefined
 
+/// The last deploy, live. `null` if there was none yet.
+export const useLastPush = () => useSystem<{ _creationTime: number } | null>("deploymentEvents:lastPushEvent")
+
 /// The same, page by page.
 export function useSystemPages<T>(name: string, args: Record<string, Value | undefined> | "skip", size = 50) {
   const got = usePaginatedQuery(query(name) as never, args as never, { initialNumItems: size })

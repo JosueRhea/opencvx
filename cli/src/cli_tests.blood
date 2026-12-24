@@ -76,3 +76,14 @@ test "what follows is filtered as the server does it" {
     for good in [["orders"], ["orders:pay"], ["--level=warn"], ["--text=say \"NO"], ["--kind=http"], ["--request=r1"], ["--component=shop"]] { assert matches(args_of(good), run) }
     for bad in [["order"], ["--level=error"], ["--failed"], ["--text=messages"], ["--kind=query"], ["--request=r"]] { assert !matches(args_of(bad), run) }
 }
+
+test "a project is named in one word" {
+    assert std.text.join(spelled_out(["dev", "--project", "ada/shop", "--once"]), " ") == "dev --configure existing --team ada --project shop --dev-deployment cloud --once"
+    assert std.text.join(spelled_out(["dev", "--project=ada/shop", "--dev-deployment", "local"]), " ") == "dev --configure existing --team ada --project shop --dev-deployment local"
+    // What Convex's CLI understands by itself stays as it is, and so does what is about something else.
+    for same in ["dev --project shop", "dev --project", "dev --project /shop", "import --project a/b", "dev --once"] { assert std.text.join(spelled_out(same.split(" ")), " ") == same }
+}
+
+test "how long ago" {
+    assert ago(5) == "just now" && ago(60) == "1 minute ago" && ago(7300) == "2 hours ago" && ago(90_000) == "1 day ago"
+}
