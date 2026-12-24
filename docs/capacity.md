@@ -55,8 +55,12 @@ After a call that went well, the next one may go on where it ended, with everyth
 | without the option | 10.3 ms | 5.9 ms |
 | with it | 0.9 ms | 0.4 ms |
 
-**The price:** variables at the top level of the module, and globals, keep what earlier calls put there, also calls by other users of the app. Use it only
-where nothing about a caller is kept in them. Whether a call finds anything there is chance. Actions always begin anew, and so does everything
+All modules of an app that have the option share what is loaded, so code that many of them import is there once. That is what counts in a large
+app: a thread has room for one copy of everything, but not for one copy per file. (In Convex each module has its own.) Put the option in every
+module with queries or mutations that is called often, not only in one.
+
+**The price:** variables at the top level of the modules, and globals, keep what earlier calls put there, also calls by other users of the app, and
+calls of other modules with the option. Use it only where nothing about a caller is kept in them. Whether a call finds anything there is chance. Actions always begin anew, and so does everything
 after a call that failed, a push or a changed environment variable. Contexts of two deployments are never in one isolate.
 
 ## Connections to Postgres

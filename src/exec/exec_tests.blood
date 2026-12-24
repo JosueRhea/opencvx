@@ -56,10 +56,10 @@ priv fn value(mut k: Caches, expression: str) -> str needs { Env } {
     match evaluate(mut k, pack_of("export const run = { async invokeAction() { return String($expression); } };"), "f.js", "", "{}", 1000) { .Ok(s) => s, .Err(e) => "! $e" }
 }
 
-/// Runs the query of the module in `bundle` as `name`, on an isolate of `pool`.
-priv fn ask(mut pool: Pool, bundle: str, name: str, args: str) -> str needs { Env } {
+/// Runs the query of the module `path` in `bundle` as `name`, on an isolate of `pool`.
+priv fn ask(mut pool: Pool, bundle: str, name: str, args: str, path: str = "f.js") -> str needs { Env } {
     let h = pool_take(mut pool, name)
-    let t = Target { path: "f.js", name: "q", bundle: bundle.clone(), env: "{\"A\":\"1\"}", pushed: 5.0, about: .Null }
+    let t = Target { path: path.clone(), name: "q", bundle: bundle.clone(), env: "{\"A\":\"1\"}", pushed: 5.0, about: .Null }
     let st = Jsx.begin(h, bundle, init_text("query", args, t, "", ""), 1000, 0, name)
     let out: Option<Result<str, Fault>> = .None
     let asked = ""
@@ -248,6 +248,23 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
                 if said.starts_with("9[") { most += 1 }
             }
             assert most > 1
+            for h in pool.idle { Jsx.free(h) }
+            pool.idle = []
+            // Files of one app share what they load. Each sees the clock of its push while it loads, the later one too, and
+            // answers for the variables of all.
+            let pack: Vec<u8> = []
+            push_module(mut pack, "deep.js", "globalThis.loads = (globalThis.loads ?? 0) + 1; export let n = 0; export const more = () => ++n;")
+            for (f, word) in [("a", "A"), ("b", "B")] {
+                push_module(mut pack, "$f.js", "import { more } from './deep.js'; const at = Date.now(), w = process.env.$word; export const q = { async invokeQuery() { return [more(), loads, at].join(); } };")
+            }
+            push_module(mut pack, "bad.js", "import './deep.js'; throw new Error('not loaded');")
+            assert Jsx.bundle_put("1/two", pack) == 0
+            assert ask(mut pool, "1/two", "1/two/x", "[]", "a.js") == "1,1,5[\"A\"]"
+            assert ask(mut pool, "1/two", "1/two/x", "[]", "b.js") == "2,1,5[\"A\",\"B\"]"
+            assert ask(mut pool, "1/two", "1/two/x", "[]", "a.js") == "3,1,5[\"A\",\"B\"]"
+            // One that cannot be loaded takes what is there with it.
+            assert ask(mut pool, "1/two", "1/two/x", "[]", "bad.js") == "! Uncaught Error: not loaded"
+            assert ask(mut pool, "1/two", "1/two/x", "[]", "b.js") == "1,1,5[\"B\"]"
             for h in pool.idle { Jsx.free(h) }
         }
         .Positions => {

@@ -4093,33 +4093,36 @@
   };
   // The variables that the modules have asked for while they were loaded. Later runs depend on them too.
   let loadedWith = [];
+  // Every import of a module sees the same clock and the same randomness: those of its push.
+  const load = () => {
+    N.clock(init.pushed);
+    N.seed(init.bundle);
+    began = now();
+    importing = true;
+    const module = N.load(init.path);
+    importing = false;
+    loadedWith = [...asked];
+    return module;
+  };
   const start = (kind, id, text) => {
     tidyWebAssembly();
     init = parse(text);
     vars = init.env ?? {};
     N.setContext(undefined);
     try {
-      // Every import of a module sees the same clock and the same randomness: those of its push.
-      if (init.kind === "analyze") {
-        N.mayImport(true);
-        define(G, "__position", N.position);
-        define(G, "__frames", framesOf);
-      } else {
-        N.clock(init.pushed);
-        N.seed(init.bundle);
-      }
+      if (init.kind !== "analyze") return go(load());
+      N.mayImport(true);
+      define(G, "__position", N.position);
+      define(G, "__frames", framesOf);
       began = now();
-      importing = init.kind !== "analyze";
-      const module = N.load(init.path);
-      importing = false;
-      loadedWith = [...asked];
-      go(module);
+      go(N.load(init.path));
     } catch (e) {
       failed(e);
     }
   };
   // Only queries and mutations come back, and only after one that went well. The app finds what it has left in its
   // modules and globals; what belongs to a run is new. Numbers of calls go on, so that those of old runs stay unknown.
+  // The run may be of another module of the app, which then loads what the others have not.
   const again = (kind, id, text) => {
     init = parse(text);
     vars = init.env ?? {};
@@ -4132,7 +4135,7 @@
     for (const k of loadedWith) known.add(k);
     asked = [...loadedWith];
     try {
-      go(N.load(init.path));
+      go(load());
     } catch (e) {
       failed(e);
     }

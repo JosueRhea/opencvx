@@ -124,7 +124,8 @@ priv fn resolve(m: opencvx.store.Meta, call: opencvx.Call) -> Target fails { Fau
     if pushed == 0 { pushed = m.ts / 1_000_000 }
     let bundle = opencvx.store.text_of(component, "bundle")
     let env = environment(m, call.component)
-    let shared = if opencvx.store.flag_of(about, "reuse") && (call.kind is .Query || call.kind is .Mutation) { "${m.dep}/$bundle\n$pushed\n${call.component}\n$path\n$env" } else { "" }
+    // Without the path: most of what a file of a large app loads, its other files load too.
+    let shared = if opencvx.store.flag_of(about, "reuse") && (call.kind is .Query || call.kind is .Mutation) { "${m.dep}/$bundle\n$pushed\n${call.component}\n$env" } else { "" }
     Target { path, name, bundle, env, pushed: pushed.to_f64(), about, shared }
 }
 

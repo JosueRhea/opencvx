@@ -209,6 +209,7 @@ struct Kept {
   std::shared_ptr<Bundle> bundle;
   std::unordered_map<std::string, Global<Module>> modules;
   std::unordered_multimap<int, std::string> module_names;
+  size_t coded;
 };
 
 struct Runner {
@@ -219,6 +220,8 @@ struct Runner {
   std::shared_ptr<Bundle> bundle;
   std::unordered_map<std::string, Global<Module>> modules;
   std::unordered_multimap<int, std::string> module_names;
+  // How many modules this context had when their compiled code was last taken.
+  size_t coded = 0;
   // Under what name this run may leave its context, and what others have left: all of one deployment, the newest last.
   std::string name;
   std::vector<Kept> kept;
@@ -574,7 +577,8 @@ MaybeLocal<Module> load_module(Local<Context> ctx, const std::string& path) {
 
 // Functions that a run compiled lazily are in the cache too, so it is taken when a run succeeded.
 void keep_code(Runner* r) {
-  if (!r->bundle) return;
+  if (!r->bundle || r->coded == r->modules.size()) return;
+  r->coded = r->modules.size();
   HandleScope hs(r->iso);
   for (auto& [path, g] : r->modules) {
     auto mod = find_module(r, path);
@@ -2068,6 +2072,7 @@ void reset_run(Runner* r) {
   r->blobs.clear();
   r->modules.clear();
   r->module_names.clear();
+  r->coded = 0;
   r->api.Reset();
   r->ctx.Reset();
   r->bundle.reset();
@@ -2092,7 +2097,7 @@ void keep_context(Runner* r) {
     if (alone || r->alloc->used > kMaxKeptBuffers) return;
   }
   if (r->kept.size() == kMaxKept) r->kept.erase(r->kept.begin());
-  r->kept.push_back({std::move(r->name), std::move(r->ctx), std::move(r->api), std::move(r->bundle), std::move(r->modules), std::move(r->module_names)});
+  r->kept.push_back({std::move(r->name), std::move(r->ctx), std::move(r->api), std::move(r->bundle), std::move(r->modules), std::move(r->module_names), r->coded});
 }
 
 // Names of runs and of bundles begin with their deployment.
@@ -2602,6 +2607,7 @@ int32_t jsx_begin(int64_t h, const char* bundle, size_t bn, const char* init, si
     r->bundle = std::move(k.bundle);
     r->modules = std::move(k.modules);
     r->module_names = std::move(k.module_names);
+    r->coded = k.coded;
     return enter(r, "again", 0, 0, std::string(init, in), nullptr);
   }
   r->name.assign(name, nn);
