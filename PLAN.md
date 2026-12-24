@@ -178,7 +178,7 @@ Added by wave 3:
 
 | Package | Owns | Builds | Inventory | Scenarios to turn green |
 |---|---|---|---|---|
-| `analytics` | `src/analytics/` | A copy of each deployment in columns, SQL over it, and a read-only link for other tools ([design](docs/analytics.md)) | none | analytics\*, of our own, because the reference cannot run it |
+| `analytics` | `src/analytics/` | A copy of each deployment in columns on the nodes that do analytics, SQL over it, and an HTTP interface for other tools ([design](docs/analytics.md)) | none | analytics\*, of our own, because the reference cannot run it |
 
 The inventory column adds up to 275. `conformance/owners.json` assigns each item, and the harness
 refuses to run if one has no owner.
