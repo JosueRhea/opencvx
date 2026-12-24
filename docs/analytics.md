@@ -78,7 +78,7 @@ Nothing has to be set up. Every node makes the copies of the deployments that as
 - **Disk:** `OPENCVX_ANALYTICS_DIR` says where, `/var/cache/opencvx/analytics` in our packages. A million small orders took 177 MB there and 346 MB in Postgres. Copies that nobody has asked for in 7 days are deleted. Nothing is written
   when less than 5 % or 5 GiB of the disk is free, whichever is less. It needs no backup: what is lost is made again. Every directory above it must let other users pass (`x`).
 - **History:** while a copy is followed, and up to 25 hours after, Postgres keeps the old versions of that deployment's documents for it.
-- **Several nodes** each make a copy of their own of a deployment that asks them. When a node starts again it goes on with the copies it had.
+- **Several nodes** each make a copy of their own of a deployment that asks them. When a node starts again it goes on with the copies it had, and what a node has left behind for five minutes goes to another one on that machine.
 
 ## How it works
 

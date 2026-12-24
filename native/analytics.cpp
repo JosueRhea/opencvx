@@ -24,6 +24,8 @@ constexpr size_t kAnEngines = 3, kAnLeast = 256;
 constexpr auto kAnTurn = std::chrono::seconds(1);
 constexpr size_t kAnWaiting = 200, kAnMaxSaid = size_t{10} << 20;
 constexpr int kAnSlots = 64;
+// A node that is only being restarted finds its copies again. The file `lock` says when it was last there.
+constexpr auto kAnAway = std::chrono::minutes(5);
 
 struct AnEngine {
   int fd = -1;
@@ -103,6 +105,11 @@ void an_adopt() {
     if (from == g_an_dir) continue;
     int lock = an_lock(from);
     if (lock < 0) continue;
+    struct stat last;
+    if (fstat(lock, &last) != 0 || time(nullptr) - last.st_mtime < std::chrono::duration_cast<std::chrono::seconds>(kAnAway).count()) {
+      close(lock);
+      continue;
+    }
     for (auto& name : an_list(from)) {
       std::error_code none;
       if (g_an_copies.contains(name) || rename((from + "/" + name).c_str(), (g_an_dir + "/" + name).c_str()) != 0) std::filesystem::remove_all(from + "/" + name, none);
@@ -130,7 +137,7 @@ bool an_begin() {
     std::string slot = root + "/" + std::to_string(i);
     if (!make_dirs(slot)) break;
     // It stays locked until this process is gone.
-    if (an_lock(slot) >= 0) g_an_dir = slot;
+    if (an_lock(slot) >= 0) g_an_dir = slot, utimes((slot + "/lock").c_str(), nullptr);
   }
   if (g_an_dir.empty()) {
     fprintf(stderr, "opencvx: no directory for analytics can be made in %s (%s): see docs/analytics.md\n", root.c_str(), strerror(errno));
@@ -464,6 +471,7 @@ size_t jsx_an_names(uint8_t* dst, size_t n) {
   // A node that nobody asks makes no directory. But it takes over what is there.
   if (g_an_state == 0 && access(an_root().c_str(), F_OK) != 0) return 0;
   if (!an_begin()) return 0;
+  utimes((g_an_dir + "/lock").c_str(), nullptr);
   an_adopt();
   std::string out;
   for (auto& name : an_list(g_an_dir)) {

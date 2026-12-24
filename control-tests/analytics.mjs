@@ -224,7 +224,10 @@ await run(async () => {
   await second.end("SIGKILL");
   const still = await until(() => engines.filter((p) => { try { process.kill(p, 0); return true; } catch { return false; } }), (x) => x.length === 0);
   ok("when a node is killed its processes end too", engines.length === 2 && still.length === 0, [engines, still]);
-  // Once a minute, and whenever settings change.
+  await them("PUT", "/api/v1/analytics", { enabled: true });
+  ok("not at once, because it may only be restarted", files("1").includes(lone));
+  // Each node looks once a minute, and whenever settings change.
+  fs.utimesSync(path.join(work, "analytics/1/lock"), 0, Date.now() / 1000 - 301);
   await them("PUT", "/api/v1/analytics", { enabled: true });
   const taken = await query("SELECT 1", undefined, {}, them);
   ok("and another node takes over the copy", taken.status === 200 && lone && files().includes(lone) && !files("1").includes(lone), [taken, lone, files(), files("1")]);
