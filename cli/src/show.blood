@@ -1,0 +1,204 @@
+/// How things look in a terminal: a line for each run, tables, and times of this place.
+namespace opencvx.cli
+
+@derive(Copy)
+pub struct Look {
+    pub color: bool = false
+    /// Seconds east of Greenwich.
+    pub zone: i64 = 0
+    /// Of the terminal, or 0 if there is none.
+    pub width: u64 = 0
+}
+
+const RED: str = "31"
+const GREEN: str = "32"
+const YELLOW: str = "33"
+const BLUE: str = "34"
+const CYAN: str = "36"
+const DIM: str = "2"
+const BOLD: str = "1"
+
+pub fn Look.paint(l: Look, how: str, s: str) -> str { if l.color && s != "" { "\x1b[${how}m$s\x1b[0m" } else { s.clone() } }
+
+/// What came from outside, without anything that a terminal obeys.
+pub fn tame(s: str) -> str {
+    let plain = true
+    for i in 0..s.len() { if s.byte(i) < 32 && s.byte(i) != '\n' && s.byte(i) != '\t' || s.byte(i) == 127 { plain = false } }
+    // The second set of control characters is two bytes long: 0xc2 and 0x80 to 0x9f.
+    for i in 1..s.len() { if s.byte(i - 1) == 0xc2 && s.byte(i) < 0xa0 { plain = false } }
+    if plain { return s.clone() }
+    let out: str = ""
+    let from = 0u64
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        let second = b == 0xc2 && i + 1 < s.len() && s.byte(i + 1) < 0xa0
+        if b < 32 && b != '\n' && b != '\t' || b == 127 || second {
+            out.push(s[from..i])
+            from = i + if second { 2 } else { 1 }
+        }
+    }
+    if from < s.len() { out.push(s[from..]) }
+    out
+}
+
+/// How many characters a text has.
+priv fn wide(s: str) -> u64 {
+    let n = 0u64
+    for i in 0..s.len() { if (s.byte(i) & 0xc0) != 0x80 { n += 1 } }
+    n
+}
+
+/// At most `most` characters of a text.
+priv fn clipped(s: str, most: u64) -> str {
+    if wide(s) <= most { return s.clone() }
+    let (at, n) = (0u64, 0u64)
+    while at < s.len() {
+        if (s.byte(at) & 0xc0) != 0x80 {
+            if n + 1 == most { break }
+            n += 1
+        }
+        at += 1
+    }
+    "${s[0..at]}…"
+}
+
+priv fn left(s: str, width: u64) -> str { "$s${" ".repeat(width.saturating_sub(wide(s)))}" }
+priv fn right(s: str, width: u64) -> str { "${" ".repeat(width.saturating_sub(wide(s)))}$s" }
+
+priv fn two(n: i64) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// The time of day, and the date before it if that is another one than `today`'s.
+pub fn Look.time(l: Look, seconds: f64, now: i64) -> str {
+    let s = seconds.max(0.0).min(100_000_000_000.0).to_i64() + l.zone
+    let of_day = s % 86400
+    let time = "${two(of_day / 3600)}:${two(of_day / 60 % 60)}:${two(of_day % 60)}"
+    if s / 86400 == (now + l.zone) / 86400 { return time }
+    "${std.time.format_date(std.time.civil_from_days(s / 86400))} $time"
+}
+
+/// `+0200` in seconds.
+pub fn zone_of(s: str) -> i64 {
+    if s.len() != 5 { return 0 }
+    let h = std.num.parse_i64(s[1..3].clone()) ?? 0
+    let m = std.num.parse_i64(s[3..5].clone()) ?? 0
+    (h * 3600 + m * 60) * if s.starts_with("-") { -1 } else { 1 }
+}
+
+pub fn lasted(ms: f64) -> str {
+    if ms < 1.0 { return "<1 ms" }
+    let n = ms.max(0.0).min(1_000_000_000_000.0)
+    if n < 1000.0 { return "${n.to_u64()} ms" }
+    if n < 60_000.0 { return "${(n / 1000.0).to_u64()}.${(n / 100.0).to_u64() % 10} s" }
+    "${(n / 60_000.0).to_u64()} min ${(n / 1000.0).to_u64() % 60} s"
+}
+
+/// Text that was logged comes in quotes. Without them it reads as it was written.
+priv fn bare(s: str) -> str { if s.len() > 1 && s.starts_with("'") && s.ends_with("'") && !s.contains("\\") { s[1..s.len() - 1].clone() } else { s.clone() } }
+
+/// An error without the number of the request, which has its own place, and the words that every one begins with.
+pub fn told(error: str) -> str {
+    let e = error.clone()
+    if e.starts_with("[Request ID: ") { e = e[(e.find("]") ?? 0) + 1..].clone().trim() }
+    if e.starts_with("Server Error\n") { e = e["Server Error\n".len()..].clone() }
+    if e.starts_with("Uncaught Error: ") { e = e["Uncaught Error: ".len()..].clone() } else if e.starts_with("Uncaught ") { e = e["Uncaught ".len()..].clone() }
+    tame(e.trim())
+}
+
+priv fn first_line(s: str) -> str {
+    let end = s.find("\n") ?? s.len()
+    s[0..end].clone()
+}
+
+/// What people call the function of a run, with its component.
+pub fn fn_of(run: std.json.Value) -> str {
+    let component = text_in(run, "componentPath")
+    let name = tame(text_in(run, "identifier"))
+    if component == "" { name } else { "${tame(component)}/$name" }
+}
+
+/// One run: a line of its own, and what it said below.
+pub fn Look.run(l: Look, run: std.json.Value, now: i64, stacks: bool) -> str {
+    let (kind, hue) = match text_in(run, "udfType") { "Query" => ("query", BLUE), "Mutation" => ("mutation", YELLOW), "Action" => ("action", CYAN), _ => ("http", DIM) }
+    let time = l.paint(DIM, l.time(number_in(run, "timestamp"), now))
+    let out = ""
+    if text_in(run, "kind") != "Progress" {
+        let error = told(text_in(run, "error"))
+        let cached = match run.get_view("cachedResult") { .Some(c) => c.as_bool() ?? false, .None => false }
+        out = "$time  ${l.paint(hue, left(kind, 8))}  ${l.paint(BOLD, left(fn_of(run), 32))} ${l.paint(DIM, right(if cached { "cached" } else { lasted(number_in(run, "executionTime") * 1000.0) }, 9))}"
+        if error != "" {
+            out.push("  ${l.paint(RED, "failed: ${first_line(error)}")}  ${l.paint(DIM, text_in(run, "requestId"))}")
+            if stacks { for line in error.lines() { if line != first_line(error) { out.push("\n    ${l.paint(DIM, line.trim())}") } } }
+        }
+    }
+    let .Some(lines) = run.get_view("logLines") else { return out }
+    for i in 0..lines.len() {
+        let .Some(one) = lines.at_view(i) else { continue }
+        let level = text_in(one, "level").ascii_lower_str()
+        let said = ""
+        if one.get_view("messages") is .Some(parts) {
+            for j in 0..parts.len() { if parts.at_view(j) is .Some(p) && p.as_str_view() is .Some(s) {
+                if j > 0 { said.push(" ") }
+                said.push(bare(s.to_owned()))
+            } }
+        }
+        let of = if text_in(run, "kind") == "Progress" { "  ${l.paint(DIM, fn_of(run))}" } else { "" }
+        if out != "" { out.push("\n") }
+        out.push("${if of == "" { "         " } else { "$time$of" }} ${l.paint(if level == "error" { RED } else if level == "warn" { YELLOW } else { DIM }, left(level, 5))} ${tame(said).replace("\n", "\n               ")}")
+    }
+    out
+}
+
+/// A value in the cell of a table.
+priv fn cell(v: std.json.Value) -> str { tame(match v.as_str_view() { .Some(s) => s.to_owned(), .None => v.encode() }).replace("\n", "⏎") }
+
+/// Objects as a table, as wide as the terminal at most. `None` for anything else.
+pub fn Look.table(l: Look, v: std.json.Value) -> Option<str> {
+    if !v.is_array() || v.len() == 0 { return .None }
+    let names: Vec<str> = []
+    for i in 0..v.len() {
+        let .Some(row) = v.at_view(i) else { return .None }
+        if row is .Object { keys, .. } { for j in 0..keys.len() { if !names.contains(keys.get(j)) { names.push(keys.get(j).clone()) } } } else { return .None }
+    }
+    // The ID comes first and the time of creation last: people look for what is theirs.
+    let columns: Vec<str> = []
+    if names.contains("_id") { columns.push("_id") }
+    for n in names { if n != "_id" && n != "_creationTime" { columns.push(n.clone()) } }
+    if names.contains("_creationTime") { columns.push("_creationTime") }
+    let rows: Vec<Vec<str>> = []
+    let widths: Vec<u64> = []
+    for c in columns { widths.push(wide(tame(c))) }
+    for i in 0..v.len() {
+        let row: Vec<str> = []
+        for j in 0..columns.len() {
+            let text = match v.at_view(i) { .Some(r) => match r.get_view(columns[j]) { .Some(x) => clipped(if columns[j] == "_creationTime" { l.time((x.as_f64() ?? 0.0) / 1000.0, 0) } else { cell(x.to_owned()) }, 40), .None => "" }, .None => "" }
+            widths[j] = std.num.max(widths[j], wide(text))
+            row.push(text)
+        }
+        rows.push(row)
+    }
+    let most = columns.len()
+    if l.width > 0 {
+        let (used, n) = (0u64, 0u64)
+        while n < columns.len() && (n == 0 || used + widths[n] <= l.width) { used += widths[n] + 2; n += 1 }
+        most = n
+    }
+    let head = ""
+    for j in 0..most { head.push("${left(tame(columns[j]), widths[j])}  ") }
+    let out = l.paint(DIM, head.trim_end())
+    for row in rows {
+        let line = ""
+        for j in 0..most { line.push("${left(row[j], widths[j])}  ") }
+        out.push("\n${line.trim_end()}")
+    }
+    if most < columns.len() { out.push("\n${l.paint(DIM, "${columns.len() - most} more fields do not fit: ${std.text.join(columns[most..].to_vec(), ", ")}. See them with --json")}") }
+    .Some(out)
+}
+
+/// `90s`, `10m`, `2h` or `3d` in seconds, or nothing.
+pub fn span(s: str) -> Option<u64> {
+    if s.len() < 2 { return .None }
+    let each: u64 = match s.byte(s.len() - 1) { 's' => 1, 'm' => 60, 'h' => 3600, 'd' => 86400, _ => return .None }
+    let n = std.num.parse_u64(s[0..s.len() - 1].clone()) ?? return .None
+    if n > 100_000 { return .None }
+    .Some(n * each)
+}

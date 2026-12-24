@@ -1,0 +1,474 @@
+/// `opencvx` on the computer of a developer: logs, queries and functions of deployments, shorter than with the CLI of Convex, which does
+/// everything else. What this program does not know itself it hands to `npx convex`, with the address of the server.
+namespace opencvx.cli
+
+const VERSION: str = "0.1.5"
+
+const USAGE: str = """
+opencvx: your Convex deployments, on your own server
+
+See what happens
+  logs [FUNCTION]            the last runs of functions, and what they said
+                             -f, --follow     go on with what comes
+                             --failed         only what failed
+                             --level warn     only what warned or failed (or: error)
+                             --since 10m      s, m, h or d
+                             --text TEXT      that has this text in it
+                             --request ID     one request and all that it called
+                             -n, --limit 50
+                             --stack          with the way through the code
+  errors                     what failed in the last day, each error once
+  insights                   write conflicts, and functions near the limits of reading
+
+Ask and do
+  query 'db.query("orders").take(5)'         any code that reads; it cannot write
+  data [TABLE] [FIELD=VALUE ...]             the tables, or the newest documents of one
+  run FUNCTION [NAME=VALUE ...]              or with arguments as JSON: '{"name":"Ada"}'
+
+Go somewhere
+  open [data|logs|functions|...]             the dashboard
+  login [https://cloud.example.com]          log in, and remember the server
+
+Which deployment
+  The one of the app in this folder. --prod is its production, --deployment NAME another one.
+  --json prints JSON for programs, in every command above.
+
+Everything else goes to Convex's own CLI, which finds your server by itself this way:
+  opencvx dev, opencvx deploy, opencvx env set NAME VALUE, opencvx import ...
+"""
+
+priv fn among(all: [str], one: str) -> bool {
+    for x in all { if x == one { return true } }
+    false
+}
+
+/// The arguments: words, `--flags` and `--options VALUE`.
+pub struct Args {
+    pub words: Vec<str> = []
+    pub flags: Vec<str> = []
+    pub options: Map<str, str>
+}
+
+const WITH_VALUE: [str; 9] = ["--deployment", "--level", "--since", "--text", "--request", "--limit", "--fn", "--component", "--kind"]
+const ALONE: [str; 6] = ["--prod", "--json", "--follow", "--failed", "--stack", "--no-open"]
+
+pub fn read_args(all: [str]) -> Args fails { Trouble } {
+    let out = Args { options: Map.new() }
+    let i = 0u64
+    while i < all.len() {
+        let a = match all[i] { "-f" => "--follow", "-n" => "--limit", x => x.clone() }
+        i += 1
+        if !a.starts_with("--") { out.words.push(a); continue }
+        let at = a.find("=") ?? a.len()
+        let name: str = a[0..at].clone()
+        if among(ALONE, a) { out.flags.push(a); continue }
+        if !among(WITH_VALUE, name) { fail trouble("There is no option $name here. `opencvx --help` lists them") }
+        if at < a.len() { out.options.insert(name, a[at + 1..].clone()); continue }
+        if i == all.len() { fail trouble("$name needs a value") }
+        out.options.insert(name, all[i].clone())
+        i += 1
+    }
+    out
+}
+
+fn Args.has(a: Args, flag: str) -> bool { a.flags.contains(flag) }
+fn Args.option(a: Args, name: str) -> str { a.options.get_cloned(name) ?? "" }
+fn Args.wish(a: Args) -> Wish { Wish { prod: a.has("--prod"), deployment: a.option("--deployment") } }
+
+/// A command does not take an option in silence that it does nothing with.
+fn Args.only(a: Args, command: str, names: [str]) fails { Trouble } {
+    let given = a.flags.clone()
+    for n in a.options.keys_view() { given.push(n.clone()) }
+    for g in given {
+        let fits = g == "--json" || g == "--prod" || g == "--deployment"
+        for n in names { if n == g { fits = true } }
+        if !fits { fail trouble("`opencvx $command` does nothing with $g") }
+    }
+}
+
+const OWN: [str; 10] = ["logs", "errors", "insights", "query", "data", "run", "open", "dashboard", "dash", "login"]
+/// Those that the CLI of Convex has too.
+const SHARED: [str; 4] = ["logs", "insights", "data", "run"]
+
+/// Whether the CLI of Convex is to do this. What people know of it goes on working here: `run --watch`, `logs --history 20`,
+/// `data --order asc`.
+pub fn is_theirs(first: str, rest: [str]) -> bool {
+    if !among(OWN, first) { return true }
+    if !among(SHARED, first) { return false }
+    for a in rest {
+        let name: str = a[0..a.find("=") ?? a.len()].clone()
+        if name.starts_with("--") && name != "--help" && !among(WITH_VALUE, name) && !among(ALONE, name) { return true }
+    }
+    false
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let all: Vec<str> = []
+    while std.sys.Env.arg(all.len()) is .Some(a) { all.push(a) }
+    let first = all.get_cloned(0) ?? "help"
+    if first == "help" || first == "--help" || first == "-h" { say(USAGE.trim()); return 0 }
+    if first == "version" || first == "--version" || first == "-v" { say(VERSION); return 0 }
+    if is_theirs(first, all[1..]) { return hand_over(all) }
+    if all.contains("--help") || all.contains("-h") { say(USAGE.trim()); return 0 }
+    try {
+        if first == "login" { return login(all[1..])? }
+        let a = read_args(all[1..])?
+        match first {
+            "logs" => logs(a)?
+            "errors" => errors(mut a)?
+            "insights" => insights(a)?
+            "query" => query(a)?
+            "data" => data(a)?
+            "run" => run(a)?
+            // Convex's CLI opens a dashboard on this computer here, where there is none.
+            _ => open(a)?
+        }
+        0
+    } catch { Trouble { why } => { std.sys.Stdio.eprintln("opencvx: ${tame(why)}"); 1 } }
+}
+
+/// Prints a line. Nobody listens any more after `| head`, and then there is nothing left to do but to be quiet.
+priv fn say(line: str) -> bool needs { std.sys.Stdio } { std.sys.Stdio.write_out_or_broken_pipe(std.bytes.of_str("$line\n")) ?? false }
+
+/// Something beside the result, which `| jq` must not get.
+priv fn aside(l: Look, line: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln(l.paint(DIM, line)) }
+
+priv fn look() -> Look needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let tty = std.sys.Stdio.is_tty(1)
+    let cmd = std.sys.command("sh")
+    cmd.args = ["-c", "date +%z; stty size </dev/tty 2>/dev/null"]
+    // Without it the times are those of Greenwich, and tables are as wide as they like.
+    let out = match (try std.sys.Process.run(cmd)).ok() { .Some(r) => r.stdout, .None => "" }
+    let lines = out.lines()
+    let zone = zone_of((lines.get_cloned(0) ?? "").trim())
+    let size = (lines.get_cloned(1) ?? "").trim()
+    let at = (size.find(" ") ?? 0) + 1
+    let width = if tty && at < size.len() { std.num.parse_u64(size[at..].clone()) ?? 0 } else { 0 }
+    Look { color: tty && std.sys.Env.var("NO_COLOR") is .None, zone, width }
+}
+
+priv fn now_s() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+// ---- Logs ---------------------------------------------------------------------------------------------------
+
+/// What the server is asked for. The function may have its component before it, as the dashboard writes it.
+priv fn wanted(a: Args, now: i64) -> str fails { Trouble } {
+    let out = ""
+    let add = ""
+    let name = if a.option("--fn") != "" { a.option("--fn") } else { a.words.get_cloned(0) ?? "" }
+    if name != "" { add = "&fn=${escaped(name)}"; out.push(add) }
+    for (option, param) in [("--component", "component"), ("--level", "level"), ("--text", "text"), ("--request", "request"), ("--kind", "kind")] {
+        if a.options.contains(option) { add = "&$param=${escaped(a.option(option))}"; out.push(add) }
+    }
+    if a.has("--failed") { out.push("&failed=true") }
+    if a.options.contains("--since") {
+        let s = span(a.option("--since")) ?? fail trouble("--since is a number with s, m, h or d, like 10m")
+        out.push("&since=${std.num.max(now - s.to_i64(), 0) * 1000}")
+    }
+    out
+}
+
+priv fn limit_of(a: Args, otherwise: u64) -> u64 fails { Trouble } {
+    if !a.options.contains("--limit") { return otherwise }
+    let n = std.num.parse_u64(a.option("--limit")) ?? fail trouble("--limit is a number")
+    std.num.min(std.num.max(n, 1), 50_000)
+}
+
+/// The runs that match, the newest first, and the place from which on there are new ones.
+priv fn find(t: Target, q: str, limit: u64) -> (Vec<std.json.Value>, f64) needs { std.sys.Process } fails { Trouble } {
+    let out: Vec<std.json.Value> = []
+    let (cursor, before) = (0.0f64, "")
+    loop {
+        let page = t.ask("GET", "/_opencvx/logs?limit=${std.num.min(limit - out.len(), 500)}$q$before", .None)?
+        if before == "" { cursor = number_in(page, "cursor") }
+        if page.get_view("entries") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(e) { out.push(e.to_owned()) } } }
+        let next = number_in(page, "before")
+        if next <= 0.0 || out.len() >= limit { return (out, cursor) }
+        before = "&before=${next.to_u64()}"
+    }
+}
+
+/// Whether a run that has just come is one of those that somebody looks for, as the server decides it.
+pub fn matches(a: Args, run: std.json.Value) -> bool {
+    let name = if a.option("--fn") != "" { a.option("--fn") } else { a.words.get_cloned(0) ?? "" }
+    let id = text_in(run, "identifier")
+    if name != "" && id != name && !id.starts_with("$name:") { return false }
+    if a.options.contains("--component") && text_in(run, "componentPath") != a.option("--component") { return false }
+    if a.options.contains("--request") && text_in(run, "requestId") != a.option("--request") { return false }
+    if a.options.contains("--kind") && text_in(run, "udfType").ascii_lower_str().replace("httpaction", "http") != a.option("--kind") { return false }
+    let failed = text_in(run, "error") != ""
+    if a.has("--failed") && !failed { return false }
+    let lines = match run.get_view("logLines") { .Some(l) => l.encode(), .None => "" }
+    match a.option("--level") {
+        "error" => if !failed && !lines.contains("\"level\":\"ERROR\"") { return false }
+        "warn" => if !failed && !lines.contains("\"level\":\"ERROR\"") && !lines.contains("\"level\":\"WARN\"") { return false }
+        _ => ()
+    }
+    let text = a.option("--text").ascii_lower_str()
+    if text == "" { return true }
+    if "$id ${text_in(run, "requestId")} ${text_in(run, "error")}".ascii_lower_str().contains(text) { return true }
+    let .Some(said) = run.get_view("logLines") else { return false }
+    for i in 0..said.len() {
+        let .Some(line) = said.at_view(i) else { continue }
+        let .Some(parts) = line.get_view("messages") else { continue }
+        let words = parts.to_owned()
+        for j in 0..words.len() { if text_at(words, j).ascii_lower_str().contains(text) { return true } }
+    }
+    false
+}
+
+priv fn shown(a: Args, l: Look, run: std.json.Value, now: i64) -> str { if a.has("--json") { run.encode() } else { l.run(run, now, a.has("--stack")) } }
+
+priv fn logs(a: Args) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    a.only("logs", ["--follow", "--failed", "--level", "--since", "--text", "--request", "--limit", "--stack", "--fn", "--component", "--kind"])?
+    let q = wanted(a, now_s())?
+    // All of one request belongs together, and so does what somebody wants since a moment.
+    let most = limit_of(a, if a.options.contains("--since") || a.options.contains("--request") { 2000 } else { 50 })?
+    let t = target(a.wish())?
+    let l = look()
+    let (found, cursor) = find(t, q, most)?
+    let at = found.len()
+    while at > 0 {
+        at -= 1
+        if !say(shown(a, l, found[at], now_s())) { return }
+    }
+    if found.len() == 0 { aside(l, if q == "" { "Nothing has run on ${t.name} lately." } else { "Nothing on ${t.name} matches." }) }
+    if !a.has("--follow") { return }
+    aside(l, "Waiting for more from ${t.name}. Ctrl-C ends it.")
+    let failures = 0u64
+    loop {
+        let page = try { t.ask("GET", "/api/stream_function_logs?cursor=$cursor", .None)? } catch { Trouble { why } => {
+            failures += 1
+            if failures == 1 { aside(l, "${tame(why)}. Trying again.") }
+            std.sys.Clock.sleep(std.time.seconds(std.num.min(failures, 10).to_i64()))
+            continue
+        } }
+        failures = 0
+        cursor = number_in(page, "newCursor")
+        let .Some(all) = page.get_view("entries") else { continue }
+        for i in 0..all.len() { if all.at_view(i) is .Some(e) && matches(a, e.to_owned()) && !say(shown(a, l, e.to_owned(), now_s())) { return } }
+    }
+}
+
+priv struct Fault { name: str, error: str, n: u64 = 0, last: f64, request: str }
+
+priv fn errors(mut a: Args) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    a.only("errors", ["--since", "--fn", "--limit", "--component"])?
+    let now = now_s()
+    if !a.options.contains("--since") { a.options.insert("--since", "1d") }
+    let q = wanted(a, now)?
+    let t = target(a.wish())?
+    let l = look()
+    let (found, _) = find(t, "$q&failed=true", limit_of(a, 5000)?)?
+    let all: Vec<Fault> = []
+    for run in found {
+        let (name, error) = (fn_of(run), told(text_in(run, "error")))
+        let known = false
+        for f in mut all { if f.name == name && f.error == error { f.n += 1; known = true } }
+        if !known { all.push(Fault { name, error, n: 1, last: number_in(run, "timestamp"), request: text_in(run, "requestId") }) }
+    }
+    if a.has("--json") {
+        let out: Vec<str> = []
+        for f in all { out.push("{\"function\":${quoted(f.name)},\"count\":${f.n},\"last\":${f.last},\"lastRequestId\":${quoted(f.request)},\"error\":${quoted(f.error)}}") }
+        let _ = say("[${std.text.join(out, ",\n ")}]")
+        return
+    }
+    if all.len() == 0 { let _ = say(l.paint(GREEN, "Nothing failed on ${t.name} in the last ${a.option("--since")}.")); return }
+    for f in all {
+        let lines = f.error.lines()
+        let _ = say("${l.paint(RED, right("${f.n}x", 5))}  ${l.paint(BOLD, f.name)}  ${lines.get_cloned(0) ?? ""}\n       ${l.paint(DIM, "last ${l.time(f.last, now)}, opencvx logs --request ${f.request}")}")
+        for i in 1..std.num.min(std.num.max(lines.len(), 1), 4) { let _ = say("       ${l.paint(DIM, lines[i].trim())}") }
+    }
+}
+
+priv fn text_at(v: std.json.Value, i: u64) -> str {
+    let .Some(x) = v.at_view(i) else { return "" }
+    match x.as_str_view() { .Some(s) => s.to_owned(), .None => "" }
+}
+
+priv fn insights(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    a.only("insights", [])?
+    let t = target(a.wish())?
+    let all = t.ask("GET", "/_opencvx/insights", .None)?
+    if a.has("--json") { let _ = say(all.encode()); return }
+    let l = look()
+    if all.len() == 0 { let _ = say(l.paint(GREEN, "Nothing stands out on ${t.name} in the last three days.")); return }
+    for i in 0..all.len() {
+        let .Some(row) = all.at_view(i) else { continue }
+        let more: std.json.Value = std.json.Value.parse(text_at(row.to_owned(), 3)) ?? .Null
+        let table = text_in(more, "occTableName")
+        let (hue, what) = match text_at(row.to_owned(), 0) {
+            "occFailedPermanently" => (RED, "gave up after conflicts with other writes")
+            "occRetried" => (YELLOW, "had to run again because of other writes")
+            "documentsReadLimit" => (RED, "stopped: it read too many documents")
+            "bytesReadLimit" => (RED, "stopped: it read too much")
+            "documentsReadThreshold" => (YELLOW, "read nearly as many documents as it may")
+            _ => (YELLOW, "read nearly as much as it may")
+        }
+        let n = number_in(more, "occCalls") + number_in(more, "count")
+        let _ = say("${l.paint(hue, right("${n.to_u64()}x", 7))}  ${l.paint(BOLD, "${if text_at(row.to_owned(), 2) == "-root-component-" { "" } else { "${tame(text_at(row.to_owned(), 2))}/" }}${tame(text_at(row.to_owned(), 1))}")}  $what${if table == "" { "" } else { ", in ${tame(table)}" }}")
+    }
+}
+
+// ---- Queries and functions --------------------------------------------------------------------------------------
+
+/// The module that runs `code`: an expression, some statements with a `return`, or a module that is whole already. `db` is there without
+/// `ctx`, and a query that nobody has run yet gives its first documents.
+pub fn source_of(code: str) -> str {
+    let c = code.trim()
+    while c.ends_with(";") { c = c[0..c.len() - 1].clone().trim() }
+    let before = "import { query, internalQuery } from \"convex:/_system/repl/wrappers.js\";\n"
+    if c.contains("export default") { return "$before$c" }
+    let words = false
+    for w in ["const ", "let ", "var ", "if ", "if(", "for ", "for(", "while ", "while(", "return ", "try ", "try{", "switch ", "throw "] { if c.starts_with(w) { words = true } }
+    let body = if words { c } else { "return (\n$c\n);" }
+    "${before}export default query({ handler: async (ctx) => {\nconst { db, auth, storage } = ctx;\nconst out = await (async () => {\n$body\n})();\nreturn out && typeof out.take === \"function\" && typeof out.collect === \"function\" ? await out.take(50) : out;\n} });"
+}
+
+priv fn evaluate(t: Target, code: str) -> std.json.Value needs { std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    result_of(t.ask("POST", "/api/run_test_function", .Some("{\"adminKey\":${quoted(t.key)},\"args\":{},\"bundle\":{\"path\":\"testQuery.js\",\"source\":${quoted(source_of(code))}},\"format\":\"json\"}"))?)?
+}
+
+/// What a function returned. What it said goes beside it.
+priv fn result_of(r: std.json.Value) -> std.json.Value needs { std.sys.Stdio } fails { Trouble } {
+    if r.get_view("logLines") is .Some(lines) { for i in 0..lines.len() { if lines.at_view(i) is .Some(x) && x.as_str_view() is .Some(s) { std.sys.Stdio.eprintln(tame(s.to_owned())) } } }
+    if text_in(r, "status") != "success" {
+        let more = match r.get_view("errorData") { .Some(d) => if d.is_null() { "" } else { "\n${d.encode()}" }, .None => "" }
+        fail trouble("${told(text_in(r, "errorMessage"))}$more")
+    }
+    match r.get_view("value") { .Some(v) => v.to_owned(), .None => .Null }
+}
+
+/// Prints a value: documents as a table, unless a program reads it.
+priv fn print(v: std.json.Value, json: bool) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let text = v.encode()
+    let l = look()
+    if !json && std.sys.Stdio.is_tty(1) {
+        if l.table(v) is .Some(t) { let _ = say(t); return }
+        if v.as_str_view() is .Some(s) { let _ = say(tame(s.to_owned())); return }
+    }
+    let _ = say(std.json.format_pretty(text) ?? text)
+}
+
+priv fn query(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    a.only("query", [])?
+    let code = std.text.join(a.words, " ")
+    if code == "-" || code == "" && !std.sys.Stdio.is_tty(0) {
+        let b = std.sys.Stdio.read_all_bytes(1_000_000) ?? fail trouble("cannot read the query")
+        code = b.into_str_lossy()
+    }
+    if code.trim() == "" { fail trouble("What should it ask? For example: opencvx query 'db.query(\"orders\").take(5)'") }
+    print(evaluate(target(a.wish())?, code)?, a.has("--json"))
+}
+
+/// A value as people type it: JSON if it is that, and text otherwise.
+pub fn value_of(s: str) -> str {
+    let v: Option<std.json.Value> = try { .Some(std.json.Value.parse(s)?) } catch { std.json.Bad { .. } => .None }
+    if v is .Some(_) { s.clone() } else { quoted(s) }
+}
+
+/// `NAME=VALUE ...` or one object, as an object in JSON.
+pub fn object_of(words: [str]) -> str fails { Trouble } {
+    if words.len() == 0 { return "{}" }
+    if words.len() == 1 && words[0].trim().starts_with("{") {
+        let v: std.json.Value = std.json.Value.parse(words[0]) ?? fail trouble("These arguments are not JSON: ${words[0]}")
+        return v.encode()
+    }
+    let out: Vec<str> = []
+    for w in words {
+        let at = w.find("=") ?? fail trouble("$w is not NAME=VALUE")
+        if at == 0 { fail trouble("$w has no name before the =") }
+        out.push("${quoted(w[0..at].clone())}:${value_of(w[at + 1..].clone())}")
+    }
+    "{${std.text.join(out, ",")}}"
+}
+
+priv fn run(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    a.only("run", ["--component"])?
+    let name = a.words.get_cloned(0) ?? fail trouble("Which function? For example: opencvx run messages:list")
+    let args = object_of(a.words[1..])?
+    let component = if a.option("--component") == "" { "" } else { ",\"componentPath\":${quoted(a.option("--component"))}" }
+    let r = target(a.wish())?.ask("POST", "/api/function", .Some("{\"path\":${quoted(name)},\"args\":$args,\"format\":\"json\"$component}"))?
+    let v = result_of(r)?
+    // A mutation most often returns nothing, and there is nothing to say about it.
+    if !v.is_null() || a.has("--json") { print(v, a.has("--json")) }
+}
+
+priv fn data(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    a.only("data", ["--limit"])?
+    let limit = std.num.min(limit_of(a, 20)?, 8000)
+    let t = target(a.wish())?
+    if a.words.len() == 0 {
+        let page = result_of(t.ask("POST", "/api/query", .Some("{\"path\":\"_system/cli/tables\",\"args\":{\"paginationOpts\":{\"numItems\":10000,\"cursor\":null}},\"format\":\"json\"}"))?)?
+        let names: Vec<str> = []
+        if page.get_view("page") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(x) { names.push(text_in(x.to_owned(), "name")) } } }
+        names.sort()
+        if a.has("--json") {
+            let out: Vec<str> = []
+            for n in names { out.push(quoted(n)) }
+            let _ = say("[${std.text.join(out, ",")}]")
+        } else { let _ = say(if names.len() == 0 { "There are no tables yet." } else { tame(std.text.join(names, "\n")) }) }
+        return
+    }
+    let filter = ""
+    for w in a.words[1..] {
+        let at = w.find("=") ?? fail trouble("$w is not FIELD=VALUE")
+        filter.push(".filter((q) => q.eq(q.field(${quoted(w[0..at].clone())}), ${value_of(w[at + 1..].clone())}))")
+    }
+    print(evaluate(t, "db.query(${quoted(a.words[0])}).order(\"desc\")$filter.take($limit)")?, a.has("--json"))
+}
+
+// ---- Going somewhere ----------------------------------------------------------------------------------------------
+
+priv fn open(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    a.only("open", ["--no-open"])?
+    let server = server()
+    if server == "" { fail trouble(NO_SERVER) }
+    let t = target(a.wish())?
+    let page = a.words.get_cloned(0) ?? ""
+    let url = "$server/d/${escaped(t.name)}${if page == "" { "" } else { "/${escaped(page)}" }}"
+    let _ = say(url)
+    if a.has("--no-open") || a.has("--json") { return }
+    let cmd = std.sys.command(if std.sys.Fs.exists("/System/Library") ?? false { "open" } else { "xdg-open" })
+    cmd.args = [url]
+    // Without a browser the address is there to copy.
+    let _ = (try std.sys.Process.run(cmd)).ok()
+}
+
+/// The login of Convex's own CLI, with all its options, at the server that is named or known.
+priv fn login(all: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    let url = server()
+    let args: Vec<str> = ["login"]
+    for i in 0..all.len() {
+        if i == 0 && (all[i].contains(".") || all[i].contains(":")) { url = all[i].clone() } else { args.push(all[i].clone()) }
+    }
+    while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+    if url == "" { fail trouble("Which server? For example: opencvx login https://cloud.example.com") }
+    if !url.contains("://") { url = "https://$url" }
+    if all.len() > 0 && all[0] == "status" { return convex(url, args) }
+    let (status, _) = send("GET", "$url/version", "", .None)?
+    if status != 200 { fail trouble("$url is not an opencvx server: it answered $status") }
+    for a in ["--override-auth-url", url.clone()] { args.push(a.clone()) }
+    let code = convex(url, args)
+    if code == 0 { remember(url)? }
+    code
+}
+
+priv fn hand_over(args: [str]) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let server = server()
+    // Without one, Convex's CLI would go to Convex's own cloud, where nobody meant to go with this command.
+    if server == "" && known("CONVEX_SELF_HOSTED_URL") == "" { std.sys.Stdio.eprintln("opencvx: $NO_SERVER"); return 1 }
+    convex(server, args)
+}
+
+/// Runs the CLI of Convex, as it is, and waits for its end.
+priv fn convex(server: str, args: [str]) -> u8 needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command("env")
+    cmd.args = if server == "" { [] } else { ["CONVEX_PROVISION_HOST=$server"] }
+    for a in ["npx", "convex"] { cmd.args.push(a.clone()) }
+    for a in args { cmd.args.push(a.clone()) }
+    try {
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+        match child.wait()? { .Code { code } => code, _ => 1 }
+    } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("opencvx: npx cannot be started. Convex's own CLI needs Node.js"); 1 } }
+}
