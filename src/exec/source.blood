@@ -48,7 +48,7 @@ pub fn run_source(mut k: Caches, mut c: opencvx.store.Db, home: opencvx.Val, ask
     let now = wall_ms()
     let loose: Option<Target> = .Some(Target { path, name: "default", bundle, env, pushed: pushed.to_f64(), about })
     let tx = new_tx(call, begin, now)
-    let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0, loose })?
+    let ran = in_tx(k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0, loose })?
     Settled { ran, ts: begin }.outcome(call)
 }
 

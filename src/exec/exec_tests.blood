@@ -57,8 +57,8 @@ priv fn value(mut k: Caches, expression: str) -> str needs { Env } {
 }
 
 /// Runs the query of the module `path` in `bundle` as `name`, on an isolate of `pool`.
-priv fn ask(mut pool: Pool, bundle: str, name: str, args: str, path: str = "f.js") -> str needs { Env } {
-    let h = pool_take(mut pool, name)
+priv fn ask(pool: Pool, bundle: str, name: str, args: str, path: str = "f.js") -> str needs { Env } {
+    let h = pool_take(pool, name)
     let t = Target { path: path.clone(), name: "q", bundle: bundle.clone(), env: "{\"A\":\"1\"}", pushed: 5.0, about: .Null }
     // What is asked here is about memory, and a virtual machine can take a second to hand that out.
     let st = Jsx.begin(h, bundle, init_text("query", args, t, "", ""), 10_000, 0, name)
@@ -73,7 +73,7 @@ priv fn ask(mut pool: Pool, bundle: str, name: str, args: str, path: str = "f.js
         st = OK
     }
     let healthy = st == OK
-    pool_give(mut pool, h, healthy, out is .Some(.Ok(_)))
+    pool_give(pool, h, healthy, out is .Some(.Ok(_)))
     match out { .Some(.Ok(v)) => "$v$asked", .Some(.Err(f)) => "! ${f.text}", .None => "" }
 }
 
@@ -158,7 +158,7 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             for h in hs { Jsx.end(h, 0); Jsx.free(h) }
         }
         .Warm => {
-            // A thread has three, for functions that call others. What may wait counts with all that does.
+            // What may wait counts with all that does, and is not warm.
             let pack = pack_of("export default { invokeQuery: async () => 'x', invokeAction: async () => { await new Promise((r) => setTimeout(r, 60000)); } };")
             assert Jsx.bundle_put("warm", pack) == 0
             let t = Target { path: "f.js", name: "default", bundle: "warm", env: "{}", pushed: 0.0, about: .Null }
@@ -168,22 +168,18 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
                 let _ = Jsx.begin(h, "warm", init_text("query", "[]", t, "", ""), 1000, 0, "")
                 hs.push(h)
             }
-            let (a, b, c, d) = (hs[0], hs[1], hs[2], hs[3])
-            assert Jsx.keep(a) == 2 && Jsx.keep(b) == 2 && Jsx.keep(c) == 2 && Jsx.keep(d) != 2
-            Jsx.end(d, 0)
-            assert Jsx.keep(d) != 2
+            let (a, d) = (hs[0], hs[3])
+            for h in hs { assert Jsx.keep(h) == 2 }
             let _ = Jsx.begin(a, "warm", init_text("action", "[]", t, "", ""), 1000, 7, "")
             assert Jsx.keep(a) != 2
-            Jsx.end(d, 0)
-            assert Jsx.keep(d) == 2
             Jsx.end(a, 0)
-            assert Jsx.keep(a) != 2
+            assert Jsx.keep(a) == 2
             let pool = Pool.new()
-            pool_give(mut pool, d, true)
-            pool_give(mut pool, a, true)
-            // What an action leaves behind does not take the place of a warm one.
-            assert pool_take(mut pool, "") == d
-            assert pool_take(mut pool, "") == a
+            pool_give(pool, d, true)
+            pool_give(pool, a, true)
+            // The one that has ended last is the warmest.
+            assert pool_take(pool, "") == a
+            assert pool_take(pool, "") == d
             for h in hs { Jsx.free(h) }
         }
         .Litter => {
@@ -216,41 +212,42 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             let source = "let n = 0; const a = process.env.A; const kept = []; export const q = { async invokeQuery(args) { const [how, x] = JSON.parse(args); if (how === 'leak') kept.push(new Array(2e5).fill(0).map((_, i) => i + 0.5)); if (how === 'fail') { n = 100; throw new Error('no'); } if (how === 'need') return String(new Array(x).fill(0).map((_, i) => i + 0.5).length); return String(++n); } };"
             for b in ["1/b", "1/c", "2/b"] { assert Jsx.bundle_put(b, pack_of(source)) == 0 }
             // The variable that loading the module has read is reported each time.
-            assert ask(mut pool, "1/b", "1/b/x", "[]") == "1[\"A\"]"
-            assert ask(mut pool, "1/b", "1/b/x", "[]") == "2[\"A\"]"
+            assert ask(pool, "1/b", "1/b/x", "[]") == "1[\"A\"]"
+            assert ask(pool, "1/b", "1/b/x", "[]") == "2[\"A\"]"
             // Another name, as after a push, and none.
-            assert ask(mut pool, "1/c", "1/c/x", "[]") == "1[\"A\"]"
-            assert ask(mut pool, "1/b", "", "[]") == "1[\"A\"]"
-            assert ask(mut pool, "1/b", "", "[]") == "1[\"A\"]"
-            assert ask(mut pool, "1/b", "1/b/x", "[]") == "3[\"A\"]"
+            assert ask(pool, "1/c", "1/c/x", "[]") == "1[\"A\"]"
+            assert ask(pool, "1/b", "", "[]") == "1[\"A\"]"
+            assert ask(pool, "1/b", "", "[]") == "1[\"A\"]"
+            assert ask(pool, "1/b", "1/b/x", "[]") == "3[\"A\"]"
             // What failed has left nothing.
-            assert ask(mut pool, "1/b", "1/b/x", "[\"fail\"]") == "! Uncaught Error: no"
-            assert ask(mut pool, "1/b", "1/b/x", "[]") == "1[\"A\"]"
+            assert ask(pool, "1/b", "1/b/x", "[\"fail\"]") == "! Uncaught Error: no"
+            assert ask(pool, "1/b", "1/b/x", "[]") == "1[\"A\"]"
             // One isolate never holds contexts of two deployments, and has room for a run that needs what it may use.
-            for h in pool.idle { Jsx.free(h) }
+            let _ = Jsx.drain(pool.at)
             let h = Jsx.new(HEAP_MB)
-            pool.idle = [h]
-            for i in 0..40u64 { let _ = ask(mut pool, "1/b", "1/b/$i", "[\"leak\"]") }
-            assert pool.idle.len() == 1 && Jsx.kept(h, "1/b/39") == 3 && Jsx.kept(h, "1/b/new") == 2 && Jsx.kept(h, "2/b/39") == 1
-            assert ask(mut pool, "1/b", "1/b/39", "[\"need\",5000000]").starts_with("5000000")
-            for h in pool.idle { Jsx.free(h) }
+            pool_give(pool, h, true)
+            for i in 0..40u64 { let _ = ask(pool, "1/b", "1/b/$i", "[\"leak\"]") }
+            assert pool_take(pool, "1/b/39") == h && Jsx.drain(pool.at) == 0
+            pool_give(pool, h, true)
+            assert Jsx.kept(h, "1/b/39") == 3 && Jsx.kept(h, "1/b/new") == 2 && Jsx.kept(h, "2/b/39") == 1
+            assert ask(pool, "1/b", "1/b/39", "[\"need\",5000000]").starts_with("5000000")
+            let _ = Jsx.drain(pool.at)
             let h = Jsx.new(HEAP_MB)
             let t = Target { path: "f.js", name: "q", bundle: "2/b", env: "{}", pushed: 5.0, about: .Null }
-            pool.idle = [h]
-            assert ask(mut pool, "1/b", "1/b/x", "[]").starts_with("1")
+            pool_give(pool, h, true)
+            assert ask(pool, "1/b", "1/b/x", "[]").starts_with("1")
             let _ = Jsx.begin(h, "2/b", init_text("query", "[]", t, "", ""), 1000, 0, "2/b/x")
             Jsx.end(h, 1)
             assert Jsx.kept(h, "1/b/x") == 1 && Jsx.kept(h, "2/b/x") == 3
             // An app that collects things for ever begins anew from time to time, and never runs out of memory.
             let most = 0u64
             for i in 0..150u64 {
-                let said = ask(mut pool, "1/b", "1/b/leak", "[\"leak\"]")
+                let said = ask(pool, "1/b", "1/b/leak", "[\"leak\"]")
                 assert !said.starts_with("!")
                 if said.starts_with("9[") { most += 1 }
             }
             assert most > 1
-            for h in pool.idle { Jsx.free(h) }
-            pool.idle = []
+            let _ = Jsx.drain(pool.at)
             // Files of one app share what they load. Each sees the clock of its push while it loads, the later one too, and
             // answers for the variables of all.
             let pack: Vec<u8> = []
@@ -260,12 +257,12 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             }
             push_module(mut pack, "bad.js", "import './deep.js'; throw new Error('not loaded');")
             assert Jsx.bundle_put("1/two", pack) == 0
-            assert ask(mut pool, "1/two", "1/two/x", "[]", "a.js") == "1,1,5[\"A\"]"
-            assert ask(mut pool, "1/two", "1/two/x", "[]", "b.js") == "2,1,5[\"A\",\"B\"]"
-            assert ask(mut pool, "1/two", "1/two/x", "[]", "a.js") == "3,1,5[\"A\",\"B\"]"
+            assert ask(pool, "1/two", "1/two/x", "[]", "a.js") == "1,1,5[\"A\"]"
+            assert ask(pool, "1/two", "1/two/x", "[]", "b.js") == "2,1,5[\"A\",\"B\"]"
+            assert ask(pool, "1/two", "1/two/x", "[]", "a.js") == "3,1,5[\"A\",\"B\"]"
             // One that cannot be loaded takes what is there with it.
-            assert ask(mut pool, "1/two", "1/two/x", "[]", "bad.js") == "! Uncaught Error: not loaded"
-            assert ask(mut pool, "1/two", "1/two/x", "[]", "b.js") == "1,1,5[\"B\"]"
+            assert ask(pool, "1/two", "1/two/x", "[]", "bad.js") == "! Uncaught Error: not loaded"
+            assert ask(pool, "1/two", "1/two/x", "[]", "b.js") == "1,1,5[\"B\"]"
             // One thread loads a bundle, the others wait. If it cannot, another one does.
             assert Jsx.bundle_claim("1/two") == 1 && Jsx.bundle_claim("1/one") == 0 && Jsx.bundle_claim("1/one") == 2
             Jsx.bundle_claimed("1/one")
@@ -278,15 +275,15 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             push_module(mut next, "deep.js", "globalThis.loads = 7; export const more = () => 'new';")
             push_module(mut next, "b.js", "import { more } from './deep.js'; const at = Date.now(), w = process.env.B; export const q = { async invokeQuery() { return [more(), loads, at].join(); } };")
             assert Jsx.bundle_put("1/next", next) == 0
-            assert ask(mut pool, "1/next", "1/next/x", "[]", "b.js") == "new,7,5[\"B\"]"
-            assert ask(mut pool, "1/two", "1/two/x", "[]", "b.js") == "2,1,5[\"B\"]"
+            assert ask(pool, "1/next", "1/next/x", "[]", "b.js") == "new,7,5[\"B\"]"
+            assert ask(pool, "1/two", "1/two/x", "[]", "b.js") == "2,1,5[\"B\"]"
             // What a push has replaced goes when the new code comes, and that of other components stays.
-            for h in pool.idle { Jsx.free(h) }
+            let _ = Jsx.drain(pool.at)
             let h = Jsx.new(HEAP_MB)
-            pool.idle = [h]
-            for name in ["1/b\n1\n\n{}", "1/b\n1\nauth\n{}", "1/c\n2\n\n{}"] { assert ask(mut pool, name[0..3].clone(), name, "[]").starts_with("1[") }
+            pool_give(pool, h, true)
+            for name in ["1/b\n1\n\n{}", "1/b\n1\nauth\n{}", "1/c\n2\n\n{}"] { assert ask(pool, name[0..3].clone(), name, "[]").starts_with("1[") }
             assert Jsx.kept(h, "1/b\n1\n\n{}") == 2 && Jsx.kept(h, "1/b\n1\nauth\n{}") == 3 && Jsx.kept(h, "1/c\n2\n\n{}") == 3
-            for h in pool.idle { Jsx.free(h) }
+            let _ = Jsx.drain(pool.at)
         }
         .Positions => {
             let source = "export const run = { async invokeAction() { return JSON.stringify(globalThis.__position(run.invokeAction, 'f.js') ?? null); } };"
@@ -304,16 +301,44 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
     }
 }
 
+priv fn share() needs { Env, std.test.Asserts, std.tasks.Tasks } {
+    Jsx.init(0)
+    // What one thread has loaded is there for all, and never for two at a time: then one would see the count of the other.
+    let pool = Pool.new()
+    let source = "let n = 0; export const q = { async invokeQuery() { const mine = ++n; for (let i = 0; i < 2e5; i++) globalThis.x = i; return mine === n ? 'ok' : 'shared'; } };"
+    assert Jsx.bundle_put("1/shared", pack_of(source)) == 0
+    let bad = std.sync.Atomic.new<u64>(0)
+    for threads in [1u64, 6] {
+        scope {
+            let tasks: Vec<std.tasks.Task<(), std.tasks.NoError>> = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+            for _i in 0..threads {
+                tasks.push_linear(fork { for _j in 0..50u64 { if ask(pool, "1/shared", "1/shared/x", "[]") != "ok" { let _ = bad.fetch_add(1, .SeqCst) } } })
+            }
+            for t in move tasks { std.tasks.Task.join_ok(move t) }
+        }
+        assert bad.load(.SeqCst) == 0
+        if threads == 1 {
+            // This is another thread than the one that has loaded it.
+            let h = pool_take(pool, "1/shared/x")
+            assert Jsx.kept(h, "1/shared/x") == 3
+            pool_give(pool, h, true)
+        }
+    }
+    let left = Jsx.drain(pool.at)
+    assert left >= 1 && left <= 6
+}
+
 test "nothing a function calls brings the process down" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Hostile) } }
 test "evaluating gives a string or an error" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Values) } }
 test "a greedy function is stopped, and the next one runs" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Limits) } }
 test "a run leaves nothing behind" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Leaks) } }
 test "the host takes any bytes" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Garbage) } }
 test "waiting costs no thread" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Waiting) } }
-test "a thread keeps a few isolates warm" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Warm) } }
+test "isolates stay warm, and the last one is taken first" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Warm) } }
 test "actions that wait do not keep their garbage" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Litter) } }
 test "code may be in any alphabet" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Letters) } }
 test "modules that allow it stay loaded" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Reuse) } }
+test "threads share what they have loaded" { provide { std.sys.Host, opencvx.exec.Jsx, std.tasks.PoolTasks } { share() } }
 test "positions come from source maps" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Positions) } }
 
 test "paths of functions" {

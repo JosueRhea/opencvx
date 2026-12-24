@@ -12,7 +12,9 @@ pub struct Caches {
     pub used: Option<(u64, opencvx.ops.Used)> = .None
 }
 
-pub fn Caches.new() -> Caches { Caches { pool: Pool.new() } }
+pub fn Caches.new() -> Caches needs { Jsx } { Caches.sharing(Pool.new()) }
+/// For a thread that uses the isolates of others.
+pub fn Caches.sharing(pool: Pool) -> Caches { Caches { pool } }
 
 const QUERY_CPU_MS: u64 = 1000
 pub const MAX_DEPTH: u64 = 8
@@ -284,7 +286,7 @@ priv struct Frame {
 }
 
 /// Runs a query or mutation inside `tx`. Functions it calls share `tx`.
-priv fn in_tx(mut pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db, mut tx: opencvx.data.Tx, f: Frame) -> Ran needs { Env } fails { opencvx.StoreError } {
+priv fn in_tx(pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db, mut tx: opencvx.data.Tx, f: Frame) -> Ran needs { Env } fails { opencvx.StoreError } {
     if f.call.path.starts_with("_system/") {
         return match system(mut tx, meta, mut c, f.call)? {
             .Ok(json) => Ran { result: .Ok(opencvx.Val.parse(json) ?? .Null) }
@@ -305,7 +307,7 @@ priv fn in_tx(mut pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db,
     push_field(mut more, "snapshot", opencvx.version_text(tx.txn.begin))
     more.push_str(",\"tables\":${table_numbers(tx, meta)},\"admin\":${f.call.caller is .Admin(_)}")
     let made = tables_made(tx)
-    let h = pool_take(mut pool, t.shared)
+    let h = pool_take(pool, t.shared)
     let ran = Ran { result: .Err(refused("")) }
     let result: Option<Result<str, Fault>> = .None
     let healthy = true
@@ -346,10 +348,10 @@ priv fn in_tx(mut pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db,
                 "stream" => if open_stream(mut tx, meta, id, args) is .Some(e) { st = Jsx.event(h, REPLY, id.to_i64(), reply_text(.Err(e)), []) }
                 "cleanup" => close_stream(mut tx, id)
                 "sys" => {
-                    let r: Result<str, opencvx.UdfError> = try { .Ok(tx_call(mut pool, meta, mut c, mut tx, f, mut ran, opencvx.store.text_of(m, "op"), args, id)?) } catch {
+                    let r: Result<str, opencvx.UdfError> = try { .Ok(tx_call(pool, meta, mut c, mut tx, f, mut ran, opencvx.store.text_of(m, "op"), args, id)?) } catch {
                         opencvx.UdfError { message, data } => .Err(opencvx.UdfError { message, data })
                         opencvx.StoreError { why, unknown } => {
-                            pool_give(mut pool, h, true)
+                            pool_give(pool, h, true)
                             fail opencvx.StoreError { why, unknown }
                         }
                     }
@@ -363,7 +365,7 @@ priv fn in_tx(mut pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db,
             }
         }
     }
-    pool_give(mut pool, h, healthy, result is .Some(.Ok(_)))
+    pool_give(pool, h, healthy, result is .Some(.Ok(_)))
     if !healthy { ran.saw_time = true }
     ran.take(t, result ?? .Err(refused("no result")))
     if ran.result is .Ok(v) {
@@ -384,9 +386,9 @@ priv fn overflow(most: u64) -> str { "Log overflow (maximum $most). Remaining lo
 priv fn own_line(level: str, text: str) -> str needs { std.sys.Clock } { opencvx.ops.line(level, "[${opencvx.sync.quote(text)}]", false, wall_ms()) }
 
 /// Answers a system call of a query or mutation.
-priv fn tx_call(mut pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db, mut tx: opencvx.data.Tx, f: Frame, mut ran: Ran, op: str, args: str, id: u64) -> str needs { Env } fails { opencvx.StoreError, opencvx.UdfError } {
+priv fn tx_call(pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db, mut tx: opencvx.data.Tx, f: Frame, mut ran: Ran, op: str, args: str, id: u64) -> str needs { Env } fails { opencvx.StoreError, opencvx.UdfError } {
     match op {
-        "1.0/runUdf" => nested(mut pool, meta, mut c, mut tx, f, mut ran, args, id)?
+        "1.0/runUdf" => nested(pool, meta, mut c, mut tx, f, mut ran, args, id)?
         "1.0/getUserIdentity" => {
             ran.saw_identity = true
             identity_json(f.call.caller)
@@ -411,7 +413,7 @@ priv fn tx_call(mut pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.D
 
 /// `ctx.runQuery` and `ctx.runMutation` in a query or mutation. What a mutation that fails has
 /// written is undone, and the caller goes on.
-priv fn nested(mut pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db, mut tx: opencvx.data.Tx, f: Frame, mut ran: Ran, args: str, id: u64) -> str needs { Env } fails { opencvx.StoreError, opencvx.UdfError } {
+priv fn nested(pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db, mut tx: opencvx.data.Tx, f: Frame, mut ran: Ran, args: str, id: u64) -> str needs { Env } fails { opencvx.StoreError, opencvx.UdfError } {
     let a = read_call(args, "runUdf")?
     let word = opencvx.store.text_of(a, "udfType")
     let kind: opencvx.UdfKind = match word {
@@ -428,12 +430,12 @@ priv fn nested(mut pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db
     let r: Ran = if snapshot {
         // It sees the database as it was when the mutation began, and does not depend on it.
         let apart = new_tx(inner.call, tx.txn.begin, f.now)
-        in_tx(mut pool, meta, mut c, mut apart, inner)?
+        in_tx(pool, meta, mut c, mut apart, inner)?
     } else {
         let m = mark(mut tx, kind)
         note_component(mut tx, inner.call.component)
         let home = std.mem.replace(mut tx.component, inner.call.component.clone())
-        let r = in_tx(mut pool, meta, mut c, mut tx, inner)?
+        let r = in_tx(pool, meta, mut c, mut tx, inner)?
         tx.component = home
         if r.result is .Ok(_) { keep(mut tx, move m)? } else { undo(mut tx, move m) }
         r
@@ -583,7 +585,7 @@ priv fn attempt(mut k: Caches, mut c: opencvx.store.Db, meta: opencvx.store.Meta
     if recalled(mut c, mut tx, call)? is .Some(s) { return .Some(s) }
     let began = std.sys.Clock.now()
     if !enter_job(mut tx, meta, mut c, call)? { return .Some(Settled { ran: Ran { result: .Err(refused("")) }, ts: begin, gone: true }) }
-    let ran = in_tx(mut k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0 })?
+    let ran = in_tx(k.pool, meta, mut c, mut tx, Frame { call: call.clone(), now, seed: random_hex(16)?, depth: 0 })?
     if ran.result is .Ok(_) { tx.fail_trials(mut c)? }
     if ran.result is .Ok(v) { leave_job(mut tx, meta, mut c, call, v, ran.logs, began)? }
     // Written down with the commit's timestamp still missing: the commit fills it in here too.

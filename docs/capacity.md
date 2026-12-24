@@ -56,7 +56,7 @@ After a call that went well, the next one may go on where it ended, with everyth
 | with it | 0.9 ms | 0.4 ms |
 
 All modules of an app that have the option share what is loaded, so code that many of them import is there once. That is what counts in a large
-app: a thread has room for one copy of everything, but not for one copy per file. (In Convex each module has its own.) Put the option in every
+app: a node has room for a few copies of everything, but not for one copy per file. (In Convex each module has its own.) Put the option in every
 module with queries or mutations that is called often, not only in one.
 
 **The price:** variables at the top level of the modules, and globals, keep what earlier calls put there, also calls by other users of the app, and
@@ -78,12 +78,12 @@ are not enough, nodes keep trying for 20 seconds, and then requests fail.
 ## Memory
 
 - A fresh node has 45 MB, and grows by about **20 MB per worker** as they get to work.
-- Functions can need much more: each may use 96 MB of JavaScript heap at a time. Threads keep up to 3 warm contexts each, together no more
-  than a quarter of the node's memory and 2.5 GB. Waiting actions may take another quarter, up to 1.4 GB. A search
+- Functions can need much more: each may use 96 MB of JavaScript heap at a time. What has run stays warm for the next call, whichever
+  worker takes it, up to a quarter of the node's memory and 2.5 GB. Waiting actions may take another quarter, up to 1.4 GB. A search
   index is kept in memory too, up to 1 GB for all of them. During the conformance suite, with many apps and large values, a node
   with 10 workers reached 2.9 GB on Linux. Running the same load again and again, it levels off: these are caches, not a leak.
-- A context of a large app (13 MB of code, 9 MB of metadata) takes 30 to 100 MB. With 10 workers it needs **at least 4 GB**, and 8 GB so that all
-  threads stay warm.
+- A context of a large app (13 MB of code, 9 MB of metadata) takes 30 to 100 MB. With 10 workers it needs **at least 4 GB**, and 8 GB so that as
+  many stay warm as may run at once.
 - The hardest moment is the second after a push, when all threads load the new code for its scheduled functions. From three quarters of its memory on, a
   node keeps warm only what is no garbage, and loads one app at a time. An app with 4,366 functions and 77 crons, pushed and called at once, needed up to 2.7 GB with 8
   workers. With 2.3 GB, two of three such runs went well and in one the kernel killed the node. The installer gives a node 30% of the machine; for

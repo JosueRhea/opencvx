@@ -247,7 +247,7 @@ struct Runner {
   bool may_import = false;
   double clock = std::numeric_limits<double>::quiet_NaN();
   bool looked = false;
-  // What this isolate has of `g_code`, and of `g_warm` if it is a warm one of a thread or else of
+  // What this isolate has of `g_code`, and of `g_warm` if it is a warm one or else of
   // `g_memory`.
   size_t code = 0, memory = 0;
   bool warm = false;
@@ -2220,15 +2220,17 @@ size_t max_memory() {
 }
 std::atomic<size_t> g_code{0}, g_memory{0};
 
-// The thread inside V8 has room of its own, so the isolates that it uses again and again for what never waits
+// The threads inside V8 have room of their own, so the isolates that they use again and again for what never waits
 // do not count with those that do. If they did, a dozen busy threads with a large app would fill `max_memory`,
-// and each run would end with a collection that forgets all compiled code. A thread needs one for each level of
-// functions that call others. There are limits to this too: many threads, or a small machine. What only comes
-// back from an action gets no more than half, so that the threads for queries and mutations always find room.
-constexpr int kWarm = 3;
+// and each run would end with a collection that forgets all compiled code. There is a limit to this too. What only
+// comes back from an action gets no more than half, so that queries and mutations always find room.
 constexpr size_t kMaxWarm = size_t{2560} << 20;
 std::atomic<size_t> g_warm{0};
-thread_local int t_warm = 0;
+
+size_t max_warm() {
+  static const size_t n = std::min(kMaxWarm, machine_memory() / 4);
+  return n;
+}
 
 void count(Runner* r, size_t code, size_t memory) {
   g_code += code - r->code;
@@ -2237,12 +2239,10 @@ void count(Runner* r, size_t code, size_t memory) {
   r->memory = memory;
 }
 
-// Makes `r` a warm isolate of this thread if there is room, or lets it count with the others.
+// Makes `r` a warm isolate if there is room, or lets it count with the others.
 void set_warm(Runner* r, bool warm, bool idle = false) {
-  static const size_t most = std::min(kMaxWarm, machine_memory() / 4);
-  if (warm && !r->warm && (t_warm >= kWarm || g_warm + r->memory > (idle ? most / 2 : most))) warm = false;
+  if (warm && !r->warm && g_warm + r->memory > (idle ? max_warm() / 2 : max_warm())) warm = false;
   if (warm == r->warm) return;
-  t_warm += warm ? 1 : -1;
   (r->warm ? g_warm : g_memory) -= r->memory;
   r->warm = warm;
   (r->warm ? g_warm : g_memory) += r->memory;
@@ -2630,7 +2630,7 @@ void jsx_free(int64_t h) {
 // Whether there is room for the native code of another run that may wait for long.
 int32_t jsx_room() { return g_code < kMaxCode; }
 
-// Whether its thread keeps an isolate that has ended: 2 if it is a warm one, 1 if there is plenty of room, and none
+// Whether an isolate that has ended is kept: 2 if it is a warm one, 1 if there is plenty of room, and none
 // when the node is short of memory: the next run is slower then, but the node lives.
 // Idle ones that count with the waiting actions would take their room for ever.
 int32_t jsx_keep(int64_t h) {
@@ -2796,6 +2796,65 @@ uint64_t jsx_blob_len(int64_t h, uint64_t i) {
 void jsx_blob_copy(int64_t h, uint64_t i, uint8_t* dst, size_t n) {
   auto* r = reinterpret_cast<Runner*>(h);
   if (i < r->blobs.size()) memcpy(dst, r->blobs[i].data(), std::min(n, r->blobs[i].size()));
+}
+
+// The isolates that wait for a run, for all threads of a node. If each thread had its own, a large app would be loaded once
+// for each of them, although only as many run at a time as there are processors. That did not fit, and was loaded again and
+// again. The one that has ended last is at the back.
+struct Idle {
+  std::mutex mu;
+  std::vector<int64_t> all;
+};
+
+// There is one for each node, and it lives as long.
+int64_t jsx_pool() { return reinterpret_cast<int64_t>(new Idle); }
+
+// An isolate for a run called `name`: the one that has its modules already, or else one where they may stay, or 0 if there
+// should be another one. A run without a name leaves those alone that have something to lose.
+int64_t jsx_take(int64_t pool, const char* name, size_t n) {
+  auto* p = reinterpret_cast<Idle*>(pool);
+  std::lock_guard<std::mutex> l(p->mu);
+  size_t best = p->all.size();
+  for (size_t i = p->all.size(); i-- > 0;) {
+    int32_t kept = jsx_kept(p->all[i], name, n);
+    if (kept == 3) {
+      best = i;
+      break;
+    }
+    if (best == p->all.size() && (kept == 0 || (kept == 2 && n))) best = i;
+  }
+  if (best == p->all.size()) {
+    if (p->all.empty() || g_warm < max_warm()) return 0;
+    // All belong to others, and there is no room for more: the one that has waited longest.
+    best = 0;
+  }
+  int64_t h = p->all[best];
+  p->all.erase(p->all.begin() + static_cast<long>(best));
+  return h;
+}
+
+// Ends the run and takes its isolate back, or frees it if it died of a timeout or a full heap, or if there is no room.
+// `well`: the run may leave what it has loaded to the next one with its name.
+void jsx_give(int64_t pool, int64_t h, int32_t healthy, int32_t well) {
+  jsx_end(h, well);
+  int32_t keep = healthy && jsx_room() ? jsx_keep(h) : 0;
+  if (!keep) return jsx_free(h);
+  auto* p = reinterpret_cast<Idle*>(pool);
+  std::lock_guard<std::mutex> l(p->mu);
+  // Warm ones go to the back. Any other would be used in their place, and lose its compiled code each time.
+  p->all.insert(keep == 2 ? p->all.end() : p->all.begin(), h);
+}
+
+// Frees all that wait, and tells how many.
+uint64_t jsx_drain(int64_t pool) {
+  auto* p = reinterpret_cast<Idle*>(pool);
+  std::vector<int64_t> all;
+  {
+    std::lock_guard<std::mutex> l(p->mu);
+    all.swap(p->all);
+  }
+  for (int64_t h : all) jsx_free(h);
+  return all.size();
 }
 
 uint64_t jsx_wrappers_len() { return sizeof kWrappersText; }

@@ -12,9 +12,17 @@ pub shareable extern service Jsx {
     /// The bytes that an isolate holds. For 0: 1 if those that may wait hold so much that no more should
     /// begin, 2 if one has to go.
     fn held(h: i64) -> u64 = "jsx_held"
-    /// Whether this thread keeps the isolate for its next run, whatever all of them hold.
+    /// 2 if the isolate stays for the next run whatever all of them hold, 1 if there is plenty of room, or else 0.
     fn keep(h: i64) -> i32 = "jsx_keep"
     fn free(h: i64) = "jsx_free"
+    /// The isolates that wait for a run, for all threads that share them.
+    fn pool() -> i64 = "jsx_pool"
+    /// One for a run called so, or 0 if there should be another one.
+    fn take(pool: i64, name: [u8]) -> i64 = "jsx_take"
+    /// Ends the run, and keeps the isolate for others if it may. `well` is that of `end`.
+    fn give(pool: i64, h: i64, healthy: i32, well: i32) = "jsx_give"
+    /// Frees all that wait, and tells how many.
+    fn drain(pool: i64) -> u64 = "jsx_drain"
     fn begin(h: i64, bundle: [u8], init: [u8], cpu_ms: u64, tag: u64, name: [u8]) -> i32 = "jsx_begin"
     /// 3 if the isolate has a context that a run called so can go on in, 2 if it has others of its deployment, 1 if it
     /// has some of another one, or else 0.
@@ -120,39 +128,22 @@ pub fn schema_sql() -> str needs { Jsx } {
     std.text.from_utf8_lossy(v)
 }
 
-/// Idle isolates of one worker thread. An isolate that died of a timeout or a full heap is freed.
-pub struct Pool { pub idle: Vec<i64> }
+/// The idle isolates of a node. All its threads share them.
+@derive(Copy)
+pub struct Pool { at: i64 }
 
-pub fn Pool.new() -> Pool { Pool { idle: [] } }
+pub fn Pool.new() -> Pool needs { Jsx } { Pool { at: Jsx.pool() } }
 
 /// V8 needs room besides what it lets a function use, so that a copy during garbage collection fits.
 const HEAP_MB: u64 = 96
-const MAX_IDLE: u64 = 8
 
-/// As many as stay warm on a thread.
-const MANY: u64 = 3
-
-/// An isolate for a run called `name`: the one that has its modules already, or else one where they may stay. A run
-/// without a name leaves those alone that have something to lose.
-priv fn pool_take(mut p: Pool, name: str) -> i64 needs { Jsx } {
-    let n = p.idle.len()
-    let best = n
-    let i = n
-    while i > 0 {
-        i -= 1
-        let kept = Jsx.kept(p.idle[i], name)
-        if kept == 3 { best = i; break }
-        if (kept == 0 || (kept == 2 && name != "")) && best == n { best = i }
-    }
-    if best == n && n < MANY { return Jsx.new(HEAP_MB) }
-    // If all belong to others, the one that has waited longest.
-    match (try p.idle.remove(if best == n { 0 } else { best })).ok() { .Some(h) => h, .None => Jsx.new(HEAP_MB) }
+/// An isolate for a run called `name`, which has its modules already if there is one that does.
+priv fn pool_take(p: Pool, name: str) -> i64 needs { Jsx } {
+    let h = Jsx.take(p.at, name)
+    if h == 0 { Jsx.new(HEAP_MB) } else { h }
 }
 
 /// `well`: the run may leave what it has loaded to the next one with its name.
-priv fn pool_give(mut p: Pool, h: i64, healthy: bool, well: bool = false) needs { Jsx } {
-    Jsx.end(h, if well { 1 } else { 0 })
-    let keep = if healthy && p.idle.len() < MAX_IDLE && Jsx.room() != 0 { Jsx.keep(h) } else { 0 }
-    // Warm ones go on top. Any other would be used in their place, and lose its compiled code each time.
-    if keep == 2 { p.idle.push(h) } else if keep == 1 { try { p.idle.insert(0, h)? } catch { NotFound { .. } => Jsx.free(h) } } else { Jsx.free(h) }
+priv fn pool_give(p: Pool, h: i64, healthy: bool, well: bool = false) needs { Jsx } {
+    Jsx.give(p.at, h, if healthy { 1 } else { 0 }, if well { 1 } else { 0 })
 }

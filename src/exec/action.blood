@@ -498,7 +498,7 @@ priv fn open_with(mut k: Caches, mut c: opencvx.store.Db, meta: opencvx.store.Me
         }
     }
     let bundle = load_bundle(mut c, call.dep, t.bundle)?
-    let h = pool_take(mut k.pool, "")
+    let h = pool_take(k.pool, "")
     let begun = Jsx.begin(h, bundle, init_text(if call.kind is .Action { "action" } else { "http" }, call.args.json(), t, call.request_id, more), ACTION_CPU_MS, tag, "")
     .Ok(Act { call: call.clone(), t, h, depth, then: then.clone(), begun: .Some(begun), sending: Sending { parts: std.VecDeque.new() }, began: std.time.wall_ns(), entered: std.sys.Clock.now() })
 }
@@ -628,7 +628,7 @@ priv fn step(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, id: u64) 
             tell_of(mut k.notes, a.progress())
             for ask in said.asks { queue(hub, .Answer { act: id, ask: ask.clone(), call: a.call.clone(), depth: a.depth }) }
             if said.over is .Some(over) {
-                pool_give(mut k.pool, a.h, said.healthy)
+                pool_give(k.pool, a.h, said.healthy)
                 a.h = 0
                 let ran = try { a.result_of(mut c, over)? } catch { e => {
                     leave(hub, id)
@@ -651,7 +651,7 @@ priv fn step(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, id: u64) 
             // A client may be slow, but not for ever.
             if slow && late { site_cut(hub, conn) }
             if fate is .Gone || slow && late || fate is .Fine && a.h == 0 {
-                if a.h != 0 { pool_give(mut k.pool, a.h, true) }
+                if a.h != 0 { pool_give(k.pool, a.h, true) }
                 leave(hub, id)
                 return
             }
@@ -784,7 +784,7 @@ priv fn action(mut k: Caches, mut c: opencvx.store.Db, asked: opencvx.Call, dept
         let said = a.go(std.mem.replace(mut pokes, []), std.sys.Clock.now() > end)
         tell_of(mut k.notes, a.progress())
         if said.over is .Some(over) {
-            pool_give(mut k.pool, a.h, said.healthy)
+            pool_give(k.pool, a.h, said.healthy)
             let ran = a.result_of(mut c, over)?
             a.warn(mut ran)
             tell_of(mut k.notes, a.end_note(ran))
