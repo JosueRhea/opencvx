@@ -1,5 +1,5 @@
-import { Check, ChevronRight, Copy } from "lucide-react"
-import { useState, type FormEvent, type ReactNode } from "react"
+import { Check, ChevronRight, Copy, type LucideIcon } from "lucide-react"
+import { isValidElement, useState, type FormEvent, type ReactElement, type ReactNode } from "react"
 import { Link } from "react-router"
 import { toast } from "sonner"
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "@/components/ui/alert-dialog"
@@ -34,7 +34,7 @@ export const Failed = ({ error }: { error: unknown }) => (
 )
 
 export const Nothing = ({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) => (
-  <Empty className="flex-1 border border-dashed">
+  <Empty className="flex-none border border-dashed">
     <EmptyHeader>
       <EmptyTitle>{title}</EmptyTitle>
       {children && <EmptyDescription>{children}</EmptyDescription>}
@@ -43,16 +43,16 @@ export const Nothing = ({ title, children, action }: { title: string; children?:
   </Empty>
 )
 
-/// The frame of a page with text and forms. Pages that are tools fill the window instead.
 /// Text with `commands` in it.
 export const Said = ({ children }: { children: string }) => <>{children.split("`").map((part, i) => (i % 2 ? <code key={i} className="rounded bg-muted px-1 py-0.5 font-mono text-[0.9em]">{part}</code> : part))}</>
 
+/// The frame of a page with text and forms. Pages that are tools fill the window instead.
 export const Page = ({ title, about, actions, children }: { title: string; about?: ReactNode; actions?: ReactNode; children: ReactNode }) => (
-  <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-4 md:p-8">
+  <div className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 p-4 pb-10 md:px-6">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="flex min-w-0 flex-col gap-1">
-        <h1 className="text-xl font-semibold tracking-tight text-balance">{title}</h1>
-        {about && <div className="max-w-2xl text-sm text-muted-foreground">{typeof about === "string" ? <Said>{about}</Said> : about}</div>}
+        <h1 className="text-base font-semibold tracking-tight text-balance">{title}</h1>
+        {about && <div className="max-w-2xl text-[13px] text-muted-foreground">{typeof about === "string" ? <Said>{about}</Said> : about}</div>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
@@ -65,7 +65,7 @@ export const Section = ({ title, about, actions, children }: { title: string; ab
     <div className="flex flex-wrap items-end justify-between gap-3">
       <div className="flex min-w-0 flex-col gap-0.5">
         <h2 className="font-medium">{title}</h2>
-        {about && <div className="max-w-2xl text-sm text-muted-foreground">{typeof about === "string" ? <Said>{about}</Said> : about}</div>}
+        {about && <div className="max-w-2xl text-[13px] text-muted-foreground">{typeof about === "string" ? <Said>{about}</Said> : about}</div>}
       </div>
       {actions && <div className="flex items-center gap-2">{actions}</div>}
     </div>
@@ -74,24 +74,29 @@ export const Section = ({ title, about, actions, children }: { title: string; ab
 )
 
 /// Rows with a line between them.
-export const Rows = ({ children }: { children: ReactNode }) => <div className="divide-y overflow-hidden rounded-xl border bg-card">{children}</div>
-export const Row = ({ to, title, about, children }: { to?: string; title: ReactNode; about?: ReactNode; children?: ReactNode }) => {
+export const Rows = ({ children }: { children: ReactNode }) => <div className="divide-y overflow-hidden rounded-lg border bg-card">{children}</div>
+/// `icon` is a sign, or a picture that is given its place here.
+export const Row = ({ to, icon, title, about, children }: { to?: string; icon?: LucideIcon | ReactElement; title: ReactNode; about?: ReactNode; children?: ReactNode }) => {
+  const I = icon && !isValidElement(icon) ? (icon as LucideIcon) : null
   const text = (
-    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-      <div className="flex min-w-0 flex-wrap items-center gap-2 text-sm font-medium">{title}</div>
-      {about && <div className="text-xs break-words text-muted-foreground">{about}</div>}
-    </div>
+    <>
+      {icon && <span className="flex w-5 shrink-0 justify-center text-muted-foreground">{I ? <I className="size-4" aria-hidden /> : (icon as ReactElement)}</span>}
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 font-medium [overflow-wrap:anywhere]">{title}</div>
+        {about && <div className="text-xs break-words text-muted-foreground">{about}</div>}
+      </div>
+    </>
   )
   if (to)
     return (
-      <Link to={to} className="flex items-center gap-4 px-4 py-3 outline-none hover:bg-muted/50 focus-visible:bg-muted">
+      <Link to={to} className="flex items-center gap-3 px-3.5 py-2 outline-none hover:bg-muted focus-visible:bg-accent">
         {text}
         {children}
-        <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
+        <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       </Link>
     )
   return (
-    <div className="flex items-center gap-4 px-4 py-3">
+    <div className="flex items-center gap-3 px-3.5 py-2">
       {text}
       <div className="flex shrink-0 items-center gap-2">{children}</div>
     </div>

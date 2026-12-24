@@ -1,3 +1,4 @@
+import { Globe, Plus } from "lucide-react"
 import { Act, Ask, Code, Confirm, Failed, Loading, Nothing, Page, Row, Rows, Section } from "@/components/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -16,7 +17,7 @@ export function Domains() {
   const target = (x: Domain) => (x.requestDestination === "convexSite" && site ? new URL(site).hostname : cloud)
   const add = (
     <Ask
-      trigger={<Button>Add a domain</Button>}
+      trigger={<Button size="sm"><Plus />Add a domain</Button>}
       title="Add a domain"
       fields={[
         { name: "domain", label: "Domain", placeholder: "api.your-app.com" },
@@ -40,7 +41,7 @@ export function Domains() {
           <Rows>
             {all.data.domains.map((x) => (
               <div key={x.domain}>
-                <Row title={x.verificationTime ? <a className="underline-offset-4 hover:underline" href={`https://${x.domain}`} target="_blank" rel="noreferrer">{x.domain}</a> : x.domain} about={x.requestDestination === "convexSite" ? "HTTP actions" : "The functions"}>
+                <Row icon={Globe} title={x.verificationTime ? <a className="underline-offset-4 hover:underline" href={`https://${x.domain}`} target="_blank" rel="noreferrer">{x.domain}</a> : x.domain} about={x.requestDestination === "convexSite" ? "HTTP actions" : "The functions"}>
                   {x.verificationTime ? <Badge>Works</Badge> : (
                     <Act size="sm" variant="outline" run={async () => {
                       await post(`${base}/validate_custom_domains`)
@@ -53,7 +54,7 @@ export function Domains() {
                   </Confirm>
                 </Row>
                 {!x.verificationTime && (
-                  <div className="flex flex-col gap-2 px-4 pb-4 text-sm">
+                  <div className="flex flex-col gap-2 px-3.5 pb-3.5">
                     <p className="text-muted-foreground">Add this record where you manage the DNS of the domain:</p>
                     <Table className="font-mono text-xs">
                       <TableHeader><TableRow><TableHead>Type</TableHead><TableHead>Name</TableHead><TableHead>Value</TableHead></TableRow></TableHeader>

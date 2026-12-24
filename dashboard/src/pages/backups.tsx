@@ -1,7 +1,9 @@
-import { Download, MoreHorizontal } from "lucide-react"
+import { CalendarClock, DatabaseBackup, Download, HardDrive, MoreHorizontal, RotateCcw } from "lucide-react"
 import { useState } from "react"
 import { useNavigate } from "react-router"
 import useSWR from "swr"
+import { hue } from "@/components/marks"
+import { Panel, Plot } from "@/components/charts"
 import { Act, Ask, attempt, Confirm, Failed, Loading, Nothing, Page, Row, Rows, Section, Time } from "@/components/common"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -19,10 +21,13 @@ const HOURS = Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: `
 const DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 const capital = (s: string) => s[0].toUpperCase() + s.slice(1)
 
+const day = (b: Backup) => new Date(b.requestedTime).toLocaleDateString(undefined, { day: "numeric", month: "short" })
+
 export function Backups() {
   const d = useDeployment()
   const list = useSWR([d.name, "backups"], () => d.ask<{ backups: Backup[] }>("/api/v1/backups?limit=100"), { refreshInterval: (now) => (now?.backups.some((b) => b.state === "requested" || b.state === "inProgress") ? 1000 : 30_000) })
   const plan = useSWR([d.name, "backup plan"], () => d.ask<Plan | null>("/api/v1/backups/schedule"))
+  const sized = (list.data?.backups ?? []).filter((b) => b.state === "complete" && b.sizeBytes !== undefined).sort((a, b) => a.requestedTime - b.requestedTime).slice(-30)
   const make = (includeStorage: boolean) =>
     attempt(async () => {
       await d.ask("/api/v1/backups/request", { body: { includeStorage } })
@@ -34,7 +39,7 @@ export function Backups() {
       about="Each is a copy of all documents, and of the files if you want, at one moment."
       actions={
         <DropdownMenu>
-          <DropdownMenuTrigger asChild><Button>Back up now</Button></DropdownMenuTrigger>
+          <DropdownMenuTrigger asChild><Button size="sm"><DatabaseBackup />Back up now</Button></DropdownMenuTrigger>
           <DropdownMenuContent align="end" className="min-w-52">
             <DropdownMenuItem onSelect={() => make(true)}>With files</DropdownMenuItem>
             <DropdownMenuItem onSelect={() => make(false)}>Only documents</DropdownMenuItem>
@@ -68,14 +73,19 @@ export function Backups() {
       >
         <Rows>
           {plan.error ? <Failed error={plan.error} /> : plan.data ? (
-            <Row title={plan.data.frequency === "weekly" ? `Every ${capital(plan.data.dayOfWeek ?? "")}` : plan.data.frequency === "daily" ? "Every day" : <span className="font-mono">{plan.data.cronspec}</span>} about={`${plan.data.includeStorage ? "Documents and files" : "Only documents"}, kept for ${plan.data.expirationDeltaSecs / 86400} days`}>
+            <Row icon={CalendarClock} title={plan.data.frequency === "weekly" ? `Every ${capital(plan.data.dayOfWeek ?? "")}` : plan.data.frequency === "daily" ? "Every day" : <span className="font-mono">{plan.data.cronspec}</span>} about={`${plan.data.includeStorage ? "Documents and files" : "Only documents"}, kept for ${plan.data.expirationDeltaSecs / 86400} days`}>
               <span className="text-xs text-muted-foreground">Next {when(plan.data.nextRun)}</span>
             </Row>
           ) : (
-            <Row title={plan.data === null ? "Off" : "…"} about="Nobody makes backups of this deployment unless you do." />
+            <Row icon={CalendarClock} title={plan.data === null ? "Off" : "…"} about="Nobody makes backups of this deployment unless you do." />
           )}
         </Rows>
       </Section>
+      {sized.length > 1 && (
+        <Panel icon={HardDrive} title="Size of the backups" value={bytes(sized.at(-1)!.sizeBytes!)} about={`The last ${sized.length}, the newest at the right`}>
+          <Plot title="Size of the backups" show={bytes} ends={[day(sized[0]), day(sized.at(-1)!)]} data={sized.map((b) => ({ label: when(b.requestedTime), values: [b.sizeBytes!] }))} series={[{ name: "packed", color: hue("query") }]} />
+        </Panel>
+      )}
       <Section title="All backups">
         {list.error ? <Failed error={list.error} /> : !list.data ? <Loading /> : list.data.backups.length === 0 ? <Nothing title="No backups yet" /> : (
           <Rows>{list.data.backups.map((b) => <One key={b.id} b={b} again={() => list.mutate()} />)}</Rows>
@@ -99,6 +109,7 @@ function One({ b, again }: { b: Backup; again: () => Promise<unknown> }) {
     })
   return (
     <Row
+      icon={DatabaseBackup}
       title={when(b.requestedTime)}
       about={<>{b.includeStorage ? "Documents and files" : "Only documents"}{b.sizeBytes !== undefined && `, ${bytes(b.sizeBytes)}`}{b.expirationTime && b.state === "complete" && <>, kept until {when(b.expirationTime)}</>}</>}
     >
@@ -152,6 +163,7 @@ function Restores() {
           return (
             <div key={i._id}>
               <Row
+                icon={RotateCcw}
                 title={i.requestor.type === "restore" ? `Restore of ${i.requestor.sourceDeploymentName}, ${when(Number(i.requestor.sourceRequestedTime))}` : "Import"}
                 about={state === "failed" ? <span className="text-destructive">{i.state.error_message}</span> : (i.state.progress_message ?? <Time at={i._creationTime} />)}
               >

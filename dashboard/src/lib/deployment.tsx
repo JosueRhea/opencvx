@@ -50,7 +50,7 @@ export function DeploymentProvider({ name, children }: { name: string; children:
     [url, adminKey]
   )
   const error = lent.error ?? place.error
-  if (error) return <Failed error={error} />
+  if (error) return <main className="flex flex-1"><Failed error={error} /></main>
   if (!open || open.name !== name || !lent.data || !place.data) return <Loading />
   return (
     <Here.Provider value={{ name, url: lent.data.url, kind: lent.data.deploymentType, reference: place.data.reference, place: place.data, adminKey: lent.data.adminKey, ask }}>

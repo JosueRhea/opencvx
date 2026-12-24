@@ -122,41 +122,55 @@ await run(async () => {
   const name = fs.readFileSync(path.join(shop, ".env.local"), "utf8").match(/dev:([\w-]+)/)[1], at = `${control}/d/${name}`;
 
   // ---- A deployment ------------------------------------------------------------------------------------
-  await step("its health", async () => { await p.goto(at); await see(/Failures|Calls|calls/); });
+  await step("its overview, which counts what the CLI has called", async () => {
+    const called = await convex(shop, ["run", "hello:who"]);
+    if (called.code !== 0) throw new Error(called.text);
+    // The node writes its counts down after a moment, and the page asks again after half a minute.
+    await until(async () => { await p.goto(at); return p.getByRole("link", { name: /^hello:who: \d+ calls?, 0 failed$/ }).waitFor({ timeout: 1500 }).then(() => true, () => false); }, (x) => x);
+    await see("Calls this hour");
+    await see("Connected clients");
+  });
   await step("documents: one is added", async () => {
     await p.goto(`${at}/data/notes`);
     await see("This table is empty");
-    await button("Add").click();
+    await button("Add document").click();
     await field("Document").fill('[{ text: "first", n: 1n }, { text: "second", n: 2n }, { text: "third" }]');
     await button("Save").click();
     await see("3 documents");
-    await see('"second"');
+    await p.getByRole("cell", { name: "second", exact: true }).waitFor();
   });
   await step("what the schema forbids is refused, with the reason", async () => {
-    await button("Add").click();
+    await button("Add document").click();
     await field("Document").fill("{ text: 5 }");
     await button("Save").click();
     await see(/does not match/, p.getByRole("alert"));
     await button("Cancel").click();
   });
   await step("one is changed", async () => {
-    await p.getByRole("cell", { name: '"first"' }).click();
+    await p.getByRole("cell", { name: "first", exact: true }).click();
     await field("Document").fill('{ text: "changed", n: 1n }');
     await button("Save").click();
-    await see('"changed"');
+    await p.getByRole("cell", { name: "changed", exact: true }).waitFor();
   });
   await step("they are filtered", async () => {
-    await button("Filter").click();
-    await field("Field").fill("n");
-    await field("Value").fill("2n");
-    await button("Apply").click();
-    await gone('"changed"');
-    await see('"second"');
-    await field("Value").fill("Ada");
-    await button("Apply").click();
-    await see(/Write text in quotes/);
-    await button("Remove this condition").click();
-    await see('"changed"');
+    const cell = (name) => p.getByRole("cell", { name, exact: true });
+    const filter = async (text) => { await field("Filter").fill(text); await field("Filter").press("Enter"); };
+    // The field holds whole numbers of 64 bits, and nobody has to say so.
+    await filter("n = 2");
+    await cell("changed").waitFor({ state: "hidden" });
+    await cell("second").waitFor();
+    await button("Remove n = 2n").click();
+    await cell("changed").waitFor();
+    await filter("text = second");
+    await cell("changed").waitFor({ state: "hidden" });
+    await filter("n = undefined");
+    await see("Nothing matches");
+    await field("Filter").press("Backspace");
+    await field("Filter").press("Backspace");
+    await cell("changed").waitFor();
+    await filter("hello");
+    await see(/Write a field, a comparison and a value/);
+    await field("Filter").fill("");
   });
   await step("some are deleted", async () => {
     await p.getByRole("row", { name: /third/ }).getByRole("checkbox").click();
@@ -165,11 +179,12 @@ await run(async () => {
     await see("2 documents");
   });
   await step("the schema and the indexes", async () => {
-    await button("More about this table").click();
-    await p.getByRole("menuitem", { name: "Schema and indexes" }).click();
-    await see("by_n");
-    await see("int64", dialog());
-    await p.keyboard.press("Escape");
+    await button("Schema").click();
+    const details = p.getByRole("complementary", { name: "Details" });
+    await see("by_n", details);
+    await see("int64", details);
+    await button("Close the details").click();
+    await details.waitFor({ state: "hidden" });
   });
   await step("a table is made and deleted", async () => {
     await button("New table").click();
@@ -181,16 +196,39 @@ await run(async () => {
     ok("  only after typing its name", await button("Delete the table", dialog()).isDisabled());
     await dialog().getByRole("textbox").fill("extra");
     await button("Delete the table", dialog()).click();
-    await p.locator("nav").getByText("extra").waitFor({ state: "hidden" });
+    await gone("extra");
+    await p.getByRole("navigation", { name: "Open" }).getByRole("link", { name: "extra" }).waitFor({ state: "hidden" });
   });
-  const call = async (fn) => { await p.goto(`${at}/functions`); await p.getByRole("button", { name: new RegExp(`\\b${fn}\\b`) }).click(); await button("Run").click(); };
+  const call = async (fn) => { await p.goto(`${at}/functions`); await p.locator("main").getByRole("link", { name: new RegExp(`\\b${fn}\\b`) }).click(); await button("Run").click(); };
   await step("a function is run", async () => { await call("who"); await see(/hello from shop, 2 notes/); });
-  await step("one that fails says why, and what it logged", async () => { await call("fail"); await see(/no more stock/); await see(/careful now/); });
+  await step("one that fails says why, and what it logged", async () => { await call("fail"); await see(/no more stock/); await see(/careful now/, p.locator("main")); });
+  await step("it is counted as failed, there and in the overview", async () => {
+    await until(async () => { await p.goto(at); return p.getByRole("link", { name: /^hello:fail: 1 call, 1 failed$/ }).waitFor({ timeout: 1500 }).then(() => true, () => false); }, (x) => x);
+    await see(/no more stock/, p.locator("main"));
+    await p.getByRole("link", { name: /^hello:fail: / }).click();
+    await see("100 %", p.locator("main"));
+  });
+  await step("anything is found by its name", async () => {
+    await p.keyboard.press("ControlOrMeta+k");
+    await field("Find").fill("notes");
+    await field("Find").press("Enter");
+    await p.waitForURL("**/data/notes");
+    await p.getByRole("navigation", { name: "Open" }).getByRole("link", { name: "hello:fail" }).click();
+    await p.waitForURL("**/functions/hello%3Afail");
+    await button("Close hello:fail").click();
+    await p.getByRole("navigation", { name: "Open" }).getByRole("link", { name: "hello:fail" }).waitFor({ state: "hidden" });
+    if (p.url().includes("fail")) return false;
+  });
   await step("the logs have it", async () => {
     await p.goto(`${at}/logs`);
     await p.getByRole("button", { name: /hello:fail/ }).first().waitFor();
     await p.getByRole("button", { name: /hello:fail/ }).first().click();
-    await see(/careful now/);
+    await see(/careful now/, p.getByRole("complementary", { name: "Details" }));
+  });
+  await step("the logs are below every page, too", async () => {
+    await p.goto(`${at}/usage`);
+    await p.getByRole("region", { name: "Logs" }).getByRole("button", { name: /hello:fail/ }).first().waitFor();
+    await see("Function calls");
   });
   await step("a file is uploaded, opened and deleted", async () => {
     await p.goto(`${at}/files`);
@@ -222,7 +260,7 @@ await run(async () => {
   });
   await step("and restored, over what came later", async () => {
     await p.goto(`${at}/data/notes`);
-    await button("Add").click();
+    await button("Add document").click();
     await field("Document").fill('{ text: "too late" }');
     await button("Save").click();
     await see("3 documents");

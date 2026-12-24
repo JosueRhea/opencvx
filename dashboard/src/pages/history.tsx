@@ -1,4 +1,8 @@
+import { Archive, Clock, CloudUpload, Database, FileStack, History as Past, KeyRound, Power, Radio, type LucideIcon } from "lucide-react"
+import { useMemo } from "react"
+import { Panel, Plot } from "@/components/charts"
 import { Loading, More, Nothing, Page, Row, Rows, Time } from "@/components/common"
+import { hue } from "@/components/marks"
 import { useMembers } from "@/lib/api"
 import { useDeployment, useSystemPages } from "@/lib/deployment"
 
@@ -12,6 +16,23 @@ const WORDS: Record<string, string> = {
   create_integration: "Log stream added", update_integration: "Log stream changed", delete_integration: "Log stream deleted", request_export: "Backup made",
   pause_deployment: "Paused", unpause_deployment: "Goes on after a pause", download_export: "Backup downloaded",
   set_backup_schedule: "Backup schedule changed", delete_backup_schedule: "Backup schedule turned off",
+}
+
+const ICONS: [RegExp, LucideIcon][] = [[/^push_config/, CloudUpload], [/environment_variable/, KeyRound], [/export|import|backup/, Archive], [/integration/, Radio], [/pause|state/, Power], [/schedule/, Clock], [/file|upload/, FileStack], [/table|document|index/, Database]]
+const iconOf = (action: string) => ICONS.find(([r]) => r.test(action))?.[1] ?? Past
+
+const DAY = 86_400_000
+/// How many of the events fell on each of the last days, as far back as they are loaded, two weeks at most.
+function daily(rows: Event[], complete: boolean) {
+  const start = (at: number) => new Date(at).setHours(0, 0, 0, 0), by = new Map<number, number>()
+  for (const e of rows) by.set(start(e._creationTime), (by.get(start(e._creationTime)) ?? 0) + 1)
+  const today = start(rows[0]?._creationTime ?? 0), first = start(rows.at(-1)?._creationTime ?? 0), out = []
+  // Of the oldest day there may be more than is loaded. A day is not always 24 hours long, so its noon is asked.
+  for (let i = 13; i >= 0; i--) {
+    const at = start(today + DAY / 2 - i * DAY)
+    if (complete ? at >= first : at > first) out.push({ label: new Date(at).toLocaleDateString(undefined, { day: "numeric", month: "short" }), values: [by.get(at) ?? 0] })
+  }
+  return out
 }
 
 /// What changed, in a line.
@@ -42,12 +63,18 @@ export function History() {
   const d = useDeployment()
   const { rows, status, more } = useSystemPages<Event>("paginatedDeploymentEvents", { filters: { minDate: 0 } })
   const members = useMembers(d.place.teamId).data?.items ?? []
+  const days = useMemo(() => daily(rows, status === "Exhausted"), [rows, status])
   return (
     <Page title="History" about="Who deployed and what was changed by hand. A deploy changes the code and the schema, never the documents.">
+      {days.length > 1 && (
+        <Panel icon={Past} title="Changes a day">
+          <Plot title="Changes a day" ends={[days[0].label, days.at(-1)!.label]} data={days} series={[{ name: "changes", color: hue("action") }]} />
+        </Panel>
+      )}
       {status === "LoadingFirstPage" ? <Loading /> : rows.length === 0 ? <Nothing title="Nothing has happened yet" /> : (
         <Rows>
           {rows.map((e) => (
-            <Row key={e._id} title={WORDS[e.action] ?? e.action.replaceAll("_", " ")} about={details(e)}>
+            <Row key={e._id} icon={iconOf(e.action)} title={WORDS[e.action] ?? e.action.replaceAll("_", " ")} about={details(e)}>
               <div className="text-right text-xs text-muted-foreground">
                 <div>{members.find((m) => BigInt(m.id) === e.member_id)?.email}</div>
                 <Time at={e._creationTime} />

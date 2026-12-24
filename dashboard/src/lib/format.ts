@@ -3,6 +3,13 @@ import { convexToJson, type Value } from "convex/values"
 export const when = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })
 export const clock = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3 })
 
+export const num = (n: number) => n.toLocaleString(undefined, { notation: Math.abs(n) >= 100_000 ? "compact" : "standard", maximumFractionDigits: 1 })
+export const plural = (n: number, one: string, many = `${one}s`) => `${num(n)} ${n === 1 ? one : many}`
+/// Hours and minutes.
+export const hm = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" })
+/// A duration in milliseconds.
+export const lasted = (ms: number) => (ms >= 10_000 ? `${Math.round(ms / 1000)} s` : ms >= 1000 ? `${(ms / 1000).toFixed(1)} s` : ms > 0 && ms < 1 ? "under 1 ms" : `${Math.round(ms)} ms`)
+
 const STEPS: [number, Intl.RelativeTimeFormatUnit][] = [[60, "second"], [60, "minute"], [24, "hour"], [30, "day"], [12, "month"], [Infinity, "year"]]
 export function ago(ms: number) {
   let n = (ms - Date.now()) / 1000

@@ -1,3 +1,4 @@
+import { KeyRound, Users } from "lucide-react"
 import { useState } from "react"
 import { useNavigate, useSearchParams } from "react-router"
 import { Ask, Code, Confirm, Failed, Loading, Once, Page, Row, Rows, Section, Time, attempt } from "@/components/common"
@@ -17,6 +18,7 @@ export const Tokens = ({ rows, remove }: { rows: Token[]; remove: (id: number) =
     {rows.map((t) => (
       <Row
         key={t.id}
+        icon={KeyRound}
         title={t.name}
         about={
           <>
@@ -45,7 +47,7 @@ export function Account() {
       about={me.email}
       actions={
         <Ask
-          trigger={<Button variant="outline">Change password</Button>}
+          trigger={<Button size="sm" variant="outline">Change password</Button>}
           title="Change your password"
           about="Other browsers are signed out."
           fields={[{ name: "old", label: "Password until now", type: "password", autoComplete: "current-password" }, NEW_PASSWORD]}
@@ -77,7 +79,7 @@ export function Account() {
           />
         }
       >
-        <Rows>{teams.data?.map((t) => <Row key={t.id} to={`/t/${t.slug}`} title={t.name} about={t.slug} />)}</Rows>
+        <Rows>{teams.data?.map((t) => <Row key={t.id} icon={Users} to={`/t/${t.slug}`} title={t.name} about={t.slug} />)}</Rows>
       </Section>
       <Section
         title="Access tokens"

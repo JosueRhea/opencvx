@@ -1,4 +1,4 @@
-import { MoreHorizontal } from "lucide-react"
+import { FolderKanban, History, Mail, MoreHorizontal, Plus, UserRound } from "lucide-react"
 import { useState } from "react"
 import { useNavigate, useParams } from "react-router"
 import { Act, Ask, Confirm, Failed, Loading, Nothing, Once, Page, Row, Rows, Section, Time, attempt } from "@/components/common"
@@ -22,7 +22,7 @@ export function Projects() {
   const all = useApi<List<Project>>(`/v1/teams/${team}/projects?limit=100&q=${encodeURIComponent(q)}`)
   const create = (
     <Ask
-      trigger={<Button>New project</Button>}
+      trigger={<Button size="sm"><Plus />New project</Button>}
       title="New project"
       about="An app: its production, and a development deployment for everybody in the team."
       fields={[{ name: "projectName", label: "Name", placeholder: "Shop" }]}
@@ -57,6 +57,7 @@ export function Projects() {
           {all.data.items.map((p) => (
             <Row
               key={p.id}
+              icon={FolderKanban}
               to={`/t/${team}/p/${p.slug}`}
               title={p.name}
               about={
@@ -93,7 +94,7 @@ export function Members() {
       actions={
         admin && (
           <Ask
-            trigger={<Button>Invite</Button>}
+            trigger={<Button size="sm"><Plus />Invite</Button>}
             title="Invite somebody"
             about="You get a link to send to them. This server sends no email."
             fields={[
@@ -123,7 +124,7 @@ export function Members() {
         <Section title="Invited">
           <Rows>
             {invites.data.items.map((i) => (
-              <Row key={i.email} title={i.email} about={i.expired ? "The link is too old. Invite them again." : `As ${i.role}, not here yet`}>
+              <Row key={i.email} icon={Mail} title={i.email} about={i.expired ? "The link is too old. Invite them again." : `As ${i.role}, not here yet`}>
                 <Act
                   variant="outline"
                   size="sm"
@@ -147,7 +148,7 @@ function Person({ m, base, admin, mine, left }: { m: Member; base: string; admin
   const [asking, setAsking] = useState(false)
   const other = m.role === "admin" ? "developer" : "admin"
   return (
-    <Row title={m.name || m.email} about={[m.name && m.email, mine && "You"].filter(Boolean).join(" · ") || undefined}>
+    <Row icon={UserRound} title={m.name || m.email} about={[m.name && m.email, mine && "You"].filter(Boolean).join(" · ") || undefined}>
       <Badge variant={m.role === "admin" ? "default" : "secondary"}>{m.role === "admin" ? "Admin" : "Developer"}</Badge>
       {(admin || mine) && (
         <DropdownMenu>
@@ -267,6 +268,7 @@ export function Audit() {
               return (
                 <Row
                   key={`${i} ${j}`}
+                  icon={History}
                   title={<span className="font-mono text-xs">{d.action}</span>}
                   about={Object.entries(d.metadata ?? {})
                     .map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`)

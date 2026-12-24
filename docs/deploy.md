@@ -116,7 +116,8 @@ Postgres after about 90. Caddy and Prometheus are only started again when they e
 ## The dashboard
 
 It is at the address of the control plane (`OPENCVX_CONTROL_URL`), for people with an account: [projects.md](projects.md). Teams, members, projects and keys, and of every
-deployment its data, functions, logs, files, schedules, backups, domains, log streams, history and settings. The nodes serve it, from the directory in `OPENCVX_DASHBOARD`, which
+deployment its data, functions, logs, files, schedules, backups, domains, log streams, history and settings. What is open stays in tabs, `⌘K` goes to
+anything by its name, and the logs are below every page. Its charts show the last hour, which is how long the nodes keep their counts; HTTP actions are only in the logs. The nodes serve it, from the directory in `OPENCVX_DASHBOARD`, which
 the image and the installer set. Without a control plane there is none.
 
 A deployment has to be in a project to be seen there: `opencvx deployment place NAME TEAM/PROJECT prod` puts an old one into one.

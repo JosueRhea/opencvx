@@ -1,0 +1,140 @@
+import { Activity as Pulse, CalendarClock, CircleAlert, Database, DatabaseZap, FileStack, PencilLine, Phone, PlugZap, Rows3, Table2, Timer } from "lucide-react"
+import { useMemo, useState } from "react"
+import { Link } from "react-router"
+import { Bars, Empty, Fact, Facts, over, Panel, Plot } from "@/components/charts"
+import { Code, Loading, Section, Time } from "@/components/common"
+import { hue, KindMark, Stack } from "@/components/marks"
+import { fnHref, tableHref } from "@/components/workbench"
+import { Button } from "@/components/ui/button"
+import { useDeployment, useSystem } from "@/lib/deployment"
+import { hm, lasted, num, plural } from "@/lib/format"
+import { COLUMNS, STEP, sum, useCalls, useClients, useDelay, useFunctions, useIssues, useRows, useTables, useTook, type Calls, type Fn, type Took } from "@/lib/metrics"
+import { cn } from "@/lib/utils"
+
+/// Each table is asked for by itself, so an app with very many is not looked at whole.
+const TABLES = 100
+
+export function Overview() {
+  const d = useDeployment()
+  const pushed = useSystem<{ _creationTime: number } | null>("deploymentEvents:lastPushEvent")
+  const documents = useSystem<number>("tableSize:sizeOfAllTables")
+  const files = useSystem<number>("fileStorageV2:numFiles")
+  const all = useFunctions()
+  const calls = useCalls()
+  const issues = useIssues().data ?? []
+  const clients = useClients().data
+  const delay = useDelay().data
+  const tables = useTables(null)
+  const rows = useRows(useMemo(() => tables?.slice(0, TABLES) ?? [], [tables])).data
+  const fns = useMemo(() => new Map(all?.map((f) => [f.full, f])), [all])
+  const known = calls.data?.rows
+  const took = useTook(all && known ? known.map((r) => ({ name: r.name, query: fns.get(r.name)?.kind === "query" })) : []).data
+  if (pushed === undefined || (!calls.data && !calls.error)) return <Loading />
+  if (pushed === null)
+    return (
+      <div className="mx-auto w-full max-w-3xl p-6">
+        <Section title="Nothing is deployed here yet" about="Make a deploy key in the settings of this deployment, and run this in the folder of your app.">
+          <Code>{"export CONVEX_DEPLOY_KEY='the key'\nnpx convex deploy"}</Code>
+        </Section>
+      </div>
+    )
+  const from = calls.data?.from ?? 0, rest = calls.data?.rest ?? []
+  const failed = sum((known ?? []).flatMap((r) => r.failed)), total = sum((known ?? []).flatMap((r) => r.calls)) + sum(rest)
+  // Of each query it is known which share came from memory, so the busiest count for more.
+  const queries = (known ?? []).flatMap((r) => { const c = took?.get(r.name)?.cached; return c === null || c === undefined ? [] : [{ n: sum(r.calls), c }] })
+  const asked = sum(queries.map((x) => x.n))
+  const kinds = (["query", "mutation", "action"] as const).map((k) => ({ k, over: columns((known ?? []).filter((r) => fns.get(r.name)?.kind === k).map((r) => r.calls)) }))
+  const others = columns([rest, ...(known ?? []).filter((r) => !fns.has(r.name)).map((r) => r.calls)])
+  const series = [{ name: "Queries", color: hue("query") }, { name: "Mutations", color: hue("mutation") }, { name: "Actions", color: hue("action") }]
+  const lists = kinds.map((x) => x.over)
+  if (sum(others) > 0) { series.push({ name: "Others", color: hue("http") }); lists.push(others) }
+  const written = columns(rows?.tables.map((t) => t.written) ?? [])
+  const slowest = (known ?? []).flatMap((r) => { const n = took?.get(r.name)?.slow, f = fns.get(r.name); return n && f ? [{ name: r.name, n, color: hue(f.kind), icon: <KindMark kind={f.kind} />, to: fnHref(d.name, f) }] : [] }).sort((a, b) => b.n - a.n).slice(0, 5)
+  const busiest = (rows?.tables ?? []).map((t) => ({ name: t.name, n: sum(t.read), icon: <Table2 className="size-4 shrink-0 text-muted-foreground" aria-hidden />, to: tableHref(d.name, t.name) })).filter((t) => t.n > 0).sort((a, b) => b.n - a.n).slice(0, 5)
+  return (
+    <div className="flex flex-col gap-4 p-4">
+      <h1 className="sr-only">Overview of {d.name}</h1>
+      <Facts>
+        <Fact icon={Phone} name="Calls this hour" value={num(total)} />
+        <Fact icon={CircleAlert} name="Failed" value={num(failed)} bad={failed > 0} />
+        <Fact icon={DatabaseZap} name="From the cache" about="How many calls of the busiest queries were answered from memory" value={asked ? `${Math.round(sum(queries.map((x) => x.n * x.c)) / asked)} %` : "–"} />
+        <Fact icon={PlugZap} name="Connected now" value={clients ? num(clients.now) : "–"} />
+        <Fact icon={Rows3} name="Documents" value={documents === undefined ? "–" : num(documents)} />
+        <Fact icon={FileStack} name="Files" value={files === undefined ? "–" : num(files)} />
+      </Facts>
+      <Activity from={from} rows={known ?? []} fns={fns} took={took} deployed={pushed._creationTime} />
+      {issues.slice(0, 5).map((i) => { const f = fns.get(i.fn); return (
+        <section key={`${i.fn} ${i.error}`} className="flex flex-col gap-2">
+          <h2>{f ? <Link to={fnHref(d.name, f)} className="font-medium outline-none hover:underline focus-visible:underline">{i.fn}</Link> : <span className="font-medium">{i.fn}</span>} failed, the last time <Time at={i.last} /></h2>
+          <Stack>{i.error}</Stack>
+        </section>
+      ) })}
+      <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
+        <Panel icon={Pulse} title="Calls by kind" value={num(total)}>{total ? <Plot title="Calls by kind" data={over(from, STEP, lists)} series={series} /> : <Empty>Nothing was called in the last hour.</Empty>}</Panel>
+        <Panel icon={Timer} title="Slowest functions" about="95 of 100 calls are faster than this"><Bars show={lasted} of={slowest} none="Nothing was called in the last hour." /></Panel>
+        <Panel icon={Database} title="Busiest tables" about={tables && tables.length > TABLES ? `Rows read this hour, of the first ${TABLES} tables` : "Rows read this hour"}><Bars of={busiest} none={rows ? "No rows were read in the last hour." : "…"} /></Panel>
+        <Panel icon={PencilLine} title="Rows written" value={rows && num(sum(written))}>{sum(written) ? <Plot title="Rows written" data={over(rows!.from, STEP, [written])} series={[{ name: "rows", color: hue("mutation") }]} /> : <Empty>{rows ? "No rows were written in the last hour." : "…"}</Empty>}</Panel>
+        <Panel icon={PlugZap} title="Connected clients" value={clients && num(clients.now)}>{clients ? <Plot kind="lines" title="Connected clients" data={over(clients.from, STEP, [clients.over])} series={[{ name: "clients", color: hue("query") }]} /> : <Empty>…</Empty>}</Panel>
+        <Panel icon={CalendarClock} title="Delay of scheduled functions" value={delay && lasted((delay.late.at(-1) ?? 0) * 1000)}>{delay ? <Plot kind="lines" title="Delay of scheduled functions" show={(v) => lasted(v * 1000)} data={over(delay.from, STEP, [delay.late])} series={[{ name: "late", color: hue("action") }]} /> : <Empty>…</Empty>}</Panel>
+      </div>
+    </div>
+  )
+}
+
+/// Adds lists up, bucket by bucket.
+const columns = (lists: number[][]) => Array.from({ length: COLUMNS }, (_, i) => sum(lists.map((l) => l[i] ?? 0)))
+
+/// So many functions are shown at first.
+const SHOWN = 12
+const GRID = "grid grid-cols-[13rem_1fr_3.5rem_5rem_3.5rem] items-center gap-x-4 max-lg:grid-cols-[10rem_1fr_3.5rem] max-sm:grid-cols-[8rem_1fr_3rem]"
+
+/// A row for every function and a square for every two minutes. What is wrong is red, what is busy is dark.
+function Activity({ from, rows, fns, took, deployed }: { from: number; rows: Calls[]; fns: Map<string, Fn>; took?: Map<string, Took>; deployed: number }) {
+  const d = useDeployment()
+  const [on, setOn] = useState<{ fn: string; i: number } | null>(null)
+  const [all, setAll] = useState(false)
+  const sorted = rows.map((r) => ({ r, calls: sum(r.calls), failed: sum(r.failed) })).sort((a, b) => b.failed - a.failed || b.calls - a.calls)
+  const most = Math.max(1, ...rows.flatMap((r) => r.calls))
+  const place = deployed > from ? (100 * (deployed - from)) / (COLUMNS * STEP) : null
+  const now = on && rows.find((r) => r.name === on.fn)
+  return (
+    <section className="flex flex-col gap-3 rounded-lg border bg-card p-3.5">
+      <div className="flex min-h-5 flex-wrap items-baseline justify-between gap-2">
+        <h2 className="flex items-center gap-2 font-medium"><Pulse className="size-4 text-muted-foreground" aria-hidden />The last hour, two minutes to a square</h2>
+        <p className="text-xs text-muted-foreground tabular-nums" role="status">
+          {now ? <><span className="font-medium text-foreground">{now.name}</span>, {hm(from + on.i * STEP)} to {hm(from + (on.i + 1) * STEP)}: {plural(now.calls[on.i], "call")}{now.failed[on.i] > 0 && `, ${num(now.failed[on.i])} failed`}</> : (
+            <span className="flex items-center gap-3">
+              <span className="flex items-center gap-1">few{[0.12, 0.35, 0.65, 1].map((o) => <span key={o} className="size-2.5 rounded-[2px]" style={{ background: `color-mix(in oklab, var(--chart-calls) ${o * 100}%, var(--card))` }} />)}many</span>
+              <span className="flex items-center gap-1.5"><span className="size-2.5 rounded-[2px] bg-(--chart-bad)" />some failed</span>
+            </span>
+          )}
+        </p>
+      </div>
+      {rows.length === 0 ? <Empty>No function ran in the last hour. HTTP actions are only in the logs.</Empty> : (
+        <div onPointerLeave={() => setOn(null)}>
+          <div aria-hidden className={cn(GRID, "pb-1.5 text-xs text-muted-foreground")}>
+            <span />
+            <span className="relative flex h-4 justify-between tabular-nums"><span>{hm(from)}</span>{place !== null && <span className="absolute text-foreground max-sm:hidden" style={place > 85 ? { right: `${100 - place}%` } : { left: `${Math.max(12, place)}%` }}>Deploy</span>}{(place === null || place < 75) && <span>now</span>}</span>
+            <span className="text-right">Calls</span><span className="text-right max-lg:hidden">Slowest 5 %</span><span className="text-right max-lg:hidden">Failed</span>
+          </div>
+          {sorted.slice(0, all ? undefined : SHOWN).map(({ r, calls, failed }) => {
+            const f = fns.get(r.name), slow = took?.get(r.name)?.slow
+            return (
+              <Link key={r.name} to={f ? fnHref(d.name, f) : "functions"} aria-label={`${r.name}: ${plural(calls, "call")}, ${num(failed)} failed`} className={cn(GRID, "rounded-md py-0.5 outline-none hover:bg-muted focus-visible:ring-2 focus-visible:ring-ring")}>
+                <span className="flex min-w-0 items-center gap-2">{f && <KindMark kind={f.kind} />}<span className="truncate" title={r.name}>{r.name}</span></span>
+                <span className="relative flex gap-0.5 max-sm:gap-px">
+                  {r.calls.map((n, i) => <span key={i} onPointerEnter={() => setOn({ fn: r.name, i })} className={cn("h-6 min-w-0 flex-1 rounded-[3px] max-sm:rounded-[1px]", on?.fn === r.name && on.i === i && "ring-2 ring-foreground")} style={{ background: r.failed[i] ? "var(--chart-bad)" : n ? `color-mix(in oklab, var(--chart-calls) ${Math.round(12 + (88 * n) / most)}%, var(--card))` : "var(--muted)" }} />)}
+                  {place !== null && <span className="absolute -inset-y-0.5 w-px bg-foreground" style={{ left: `${place}%` }} />}
+                </span>
+                <span className="text-right tabular-nums">{num(calls)}</span>
+                <span className="text-right text-muted-foreground tabular-nums max-lg:hidden">{slow ? lasted(slow) : "–"}</span>
+                <span className={cn("text-right tabular-nums max-lg:hidden", failed ? "font-medium text-destructive" : "text-muted-foreground")}>{num(failed)}</span>
+              </Link>
+            )
+          })}
+          {sorted.length > SHOWN && <Button variant="ghost" size="xs" className="mt-1" onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${sorted.length}`}</Button>}
+        </div>
+      )}
+    </section>
+  )
+}

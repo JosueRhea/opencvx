@@ -1,23 +1,24 @@
 import { createBrowserRouter, Navigate, useRouteError } from "react-router"
 import { RouterProvider } from "react-router/dom"
 import { Failed, Nothing } from "@/components/common"
-import { Shell } from "@/components/shell"
+import { FirstTeam, Shell } from "@/components/shell"
+import { InDeployment } from "@/components/workbench"
 import { Account, Device } from "@/pages/account"
 import { Backups } from "@/pages/backups"
 import { Data } from "@/pages/data"
 import { DeploymentSettings } from "@/pages/deployment-settings"
 import { Domains } from "@/pages/domains"
 import { Files } from "@/pages/files"
-import { Functions } from "@/pages/functions"
-import { Health } from "@/pages/health"
+import { FunctionPage, Functions } from "@/pages/functions"
 import { History } from "@/pages/history"
 import { Logs } from "@/pages/logs"
 import { LogStreams } from "@/pages/log-streams"
+import { Overview } from "@/pages/overview"
 import { ProjectPage, ProjectSettings } from "@/pages/project"
 import { Schedules } from "@/pages/schedules"
 import { Invite, Login, Welcome } from "@/pages/sign-in"
 import { Audit, Members, Projects, TeamSettings } from "@/pages/team"
-import { InDeployment, FirstTeam } from "@/components/shell"
+import { Usage } from "@/pages/usage"
 
 const Broken = () => <Failed error={useRouteError()} />
 
@@ -48,10 +49,12 @@ const router = createBrowserRouter([
               {
                 errorElement: <Broken />,
                 children: [
-                  { index: true, element: <Health /> },
+                  { index: true, element: <Overview /> },
                   { path: "data", element: <Data /> },
                   { path: "data/:table", element: <Data /> },
                   { path: "functions", element: <Functions /> },
+                  { path: "functions/:fn", element: <FunctionPage /> },
+                  { path: "usage", element: <Usage /> },
                   { path: "logs", element: <Logs /> },
                   { path: "files", element: <Files /> },
                   { path: "schedules", element: <Schedules /> },

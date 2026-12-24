@@ -1,4 +1,4 @@
-import { Pencil, Trash2 } from "lucide-react"
+import { ArrowRightLeft, KeyRound, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react"
 import { useNavigate } from "react-router"
 import { Act, Ask, Code, Confirm, KindBadge, Loading, Nothing, Once, Page, Row, Rows, Section } from "@/components/common"
 import { Button } from "@/components/ui/button"
@@ -27,7 +27,7 @@ export function DeploymentSettings() {
       about={<span className="flex flex-wrap items-center gap-2">{d.name}<KindBadge kind={info.deploymentType} />{info.reference}</span>}
       actions={
         <Ask
-          trigger={<Button variant="outline">Change</Button>}
+          trigger={<Button size="sm" variant="outline">Change</Button>}
           title="Change this deployment"
           fields={[
             { name: "reference", label: "Reference", value: info.reference, about: "To choose it with: `npx convex deployment select`." },
@@ -52,14 +52,14 @@ export function DeploymentSettings() {
         actions={
           <>
             <Paste set={set} />
-            <Ask trigger={<Button size="sm" variant="outline">Add</Button>} title="Environment variable" fields={[{ name: "name", label: "Name", placeholder: "OPENAI_API_KEY" }, { name: "value", label: "Value" }]} action="Save" run={async ({ name, value }) => void (await set([{ name, value }]))} />
+            <Ask trigger={<Button size="sm" variant="outline"><Plus />Add</Button>} title="Environment variable" fields={[{ name: "name", label: "Name", placeholder: "OPENAI_API_KEY" }, { name: "value", label: "Value" }]} action="Save" run={async ({ name, value }) => void (await set([{ name, value }]))} />
           </>
         }
       >
         {vars.length === 0 ? <Nothing title="None yet" /> : (
           <Rows>
             {vars.map((v) => (
-              <Row key={v._id} title={<span className="font-mono text-xs">{v.name}</span>} about={<Hidden>{v.value}</Hidden>}>
+              <Row key={v._id} icon={KeyRound} title={<span className="font-mono text-xs">{v.name}</span>} about={<Hidden>{v.value}</Hidden>}>
                 <Ask trigger={<Button size="icon-sm" variant="ghost" aria-label={`Change ${v.name}`}><Pencil /></Button>} title={v.name} fields={[{ name: "value", label: "Value", value: v.value }]} action="Save" run={async ({ value }) => void (await set([{ name: v.name, value }]))} />
                 <Confirm trigger={<Button size="icon-sm" variant="ghost" aria-label={`Delete ${v.name}`}><Trash2 /></Button>} title={`Delete ${v.name}?`} action="Delete" run={() => set([{ name: v.name }])}>
                   Functions that read it get undefined.
@@ -74,7 +74,7 @@ export function DeploymentSettings() {
         about="For a build server: with CONVEX_DEPLOY_KEY set to one, `npx convex deploy` deploys here."
         actions={
           <Ask
-            trigger={<Button size="sm" variant="outline">New key</Button>}
+            trigger={<Button size="sm" variant="outline"><Plus />New key</Button>}
             title="New deploy key"
             about="It may do everything with this deployment."
             fields={[{ name: "name", label: "What it is for", placeholder: "GitHub" }]}
@@ -93,11 +93,11 @@ export function DeploymentSettings() {
       </Section>
       <Section title="Take care">
         <Rows>
-          <Row title={state === "paused" ? "It is paused" : "Pause"} about="While it is paused no function runs, crons neither. The data stays.">
+          <Row icon={state === "paused" ? Play : Pause} title={state === "paused" ? "It is paused" : "Pause"} about="While it is paused no function runs, crons neither. The data stays.">
             <Act variant="outline" size="sm" disabled={!state} run={() => d.ask(`/api/v1/${state === "paused" ? "unpause" : "pause"}_deployment`, { method: "POST" })}>{state === "paused" ? "Resume" : "Pause"}</Act>
           </Row>
           {projects.length > 0 && (
-            <Row title="Move to another project" about="Its address, data and keys stay the same.">
+            <Row icon={ArrowRightLeft} title="Move to another project" about="Its address, data and keys stay the same.">
               <Ask
                 trigger={<Button variant="outline" size="sm">Move</Button>}
                 title="Move this deployment"
@@ -111,7 +111,7 @@ export function DeploymentSettings() {
               />
             </Row>
           )}
-          <Row title="Delete this deployment" about="With all of its documents, files and backups.">
+          <Row icon={Trash2} title="Delete this deployment" about="With all of its documents, files and backups.">
             <Confirm
               trigger={<Button variant="destructive" size="sm">Delete</Button>}
               title={`Delete ${d.name}?`}

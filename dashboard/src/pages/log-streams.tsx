@@ -1,3 +1,4 @@
+import { Plus, Radio } from "lucide-react"
 import useSWR from "swr"
 import { Ask, Confirm, Failed, Loading, Nothing, Page, Row, Rows, type Asked } from "@/components/common"
 import { Badge } from "@/components/ui/badge"
@@ -24,7 +25,7 @@ export function LogStreams() {
   const all = useSWR([d.name, "log streams"], () => d.ask<Stream[]>("/api/v1/list_log_streams"), { refreshInterval: 10_000 })
   const add = (
     <DropdownMenu>
-      <DropdownMenuTrigger asChild><Button>Add a stream</Button></DropdownMenuTrigger>
+      <DropdownMenuTrigger asChild><Button size="sm"><Plus />Add a stream</Button></DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="flex min-w-52 flex-col">
         {Object.entries(SORTS).map(([sort, { label, fields, body }]) => (
           <Ask key={sort} trigger={<Button variant="ghost" size="sm" className="justify-start font-normal">{label}</Button>} title={`Send logs to ${label}`} fields={fields} action="Add" run={async (given) => { await d.ask("/api/v1/create_log_stream", { body: { logStreamType: sort, ...body(given) } }); await all.mutate() }} />
@@ -37,7 +38,7 @@ export function LogStreams() {
       {all.error ? <Failed error={all.error} /> : !all.data ? <Loading /> : all.data.length === 0 ? <Nothing title="No streams">Logs stay here for a while in any case.</Nothing> : (
         <Rows>
           {all.data.map((s) => (
-            <Row key={s.id} title={SORTS[s.logStreamType]?.label ?? s.logStreamType} about={<>{s.url ?? s.datasetName ?? s.siteLocation ?? s.host}{s.status.type === "failed" && <span className="text-destructive"> {s.status.reason}</span>}{s.hmacSecret && <> · signed with <span className="font-mono">{s.hmacSecret.slice(0, 4)}…</span></>}</>}>
+            <Row key={s.id} icon={Radio} title={SORTS[s.logStreamType]?.label ?? s.logStreamType} about={<>{s.url ?? s.datasetName ?? s.siteLocation ?? s.host}{s.status.type === "failed" && <span className="text-destructive"> {s.status.reason}</span>}{s.hmacSecret && <> · signed with <span className="font-mono">{s.hmacSecret.slice(0, 4)}…</span></>}</>}>
               <Badge variant={s.status.type === "failed" ? "destructive" : s.status.type === "active" ? "default" : "secondary"}>{s.status.type === "active" ? "Works" : s.status.type === "failed" ? "Fails" : s.status.type === "deleting" ? "Going away" : "Being tried"}</Badge>
               <Confirm trigger={<Button size="sm" variant="ghost">Remove</Button>} title="Remove this stream?" action="Remove" run={async () => { await d.ask(`/api/v1/delete_log_stream/${s.id}`, { method: "POST" }); await all.mutate() }}>
                 Nothing more is sent there.

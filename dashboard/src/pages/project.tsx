@@ -1,7 +1,8 @@
-import { Trash2 } from "lucide-react"
+import { KeyRound, Plus, Settings, Trash2 } from "lucide-react"
 import { useState } from "react"
 import { useNavigate, useParams } from "react-router"
 import { Act, Ask, Confirm, Failed, KindBadge, Loading, Nothing, Once, Page, Row, Rows, Section, Time } from "@/components/common"
+import { Ring } from "@/components/marks"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { post, refresh, useApi, useMembers, type Deployment, type Kind, type Page as List, type Project, type Token } from "@/lib/api"
@@ -25,7 +26,7 @@ export function ProjectPage() {
   const list = all.data.toSorted((a, b) => ORDER.indexOf(a.deploymentType) - ORDER.indexOf(b.deploymentType) || a.createTime - b.createTime)
   const create = (
     <Ask
-      trigger={<Button>New deployment</Button>}
+      trigger={<Button size="sm"><Plus />New deployment</Button>}
       title="New deployment"
       about="Each deployment has its own data, functions, files and settings."
       fields={[
@@ -55,8 +56,8 @@ export function ProjectPage() {
       title={p.name}
       actions={
         <>
-          <Button variant="outline" onClick={() => go(`/t/${team}/p/${slug}/settings`)}>
-            Settings
+          <Button size="sm" variant="outline" onClick={() => go(`/t/${team}/p/${slug}/settings`)}>
+            <Settings />Settings
           </Button>
           {create}
         </>
@@ -69,6 +70,7 @@ export function ProjectPage() {
           {list.map((d) => (
             <Row
               key={d.id}
+              icon={<Ring kind={d.deploymentType} />}
               to={`/d/${d.name}`}
               title={
                 <>
@@ -115,7 +117,7 @@ export function ProjectSettings() {
       about={p.name}
       actions={
         <Ask
-          trigger={<Button variant="outline">Rename</Button>}
+          trigger={<Button size="sm" variant="outline">Rename</Button>}
           title="Rename the project"
           fields={[
             { name: "name", label: "Name", value: p.name },
@@ -158,7 +160,7 @@ export function ProjectSettings() {
         ) : (
           <Rows>
             {env.data.items.map((v) => (
-              <Row key={v.name + v.value} title={<span className="font-mono text-xs">{v.name}</span>} about={<Hidden>{v.value}</Hidden>}>
+              <Row key={v.name + v.value} icon={KeyRound} title={<span className="font-mono text-xs">{v.name}</span>} about={<Hidden>{v.value}</Hidden>}>
                 {v.deploymentTypes.map((k) => (
                   <KindBadge key={k} kind={k} />
                 ))}
