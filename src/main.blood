@@ -1,7 +1,7 @@
 /// `opencvx serve` runs a node; `opencvx deployment` manages the deployments of a database.
 namespace opencvx
 
-const USAGE: str = "usage: opencvx serve [--db URL] [--host IP] [--port N] [--site-port N] [--url URL] [--site-url URL] [--control-url URL] [--workers N] [--deployment NAME] [--notice SECONDS] [--write-limit MIB]\n                  --write-limit: what a deployment may write in a second, 4 MiB unless told otherwise, 0 for any amount\n                  --control-url: where `npx convex login` and projects are; its host must be one that leads here\n       opencvx deployment create NAME [--db URL]   prints its admin key, also when it exists\n       opencvx deployment pause|resume|delete NAME [--db URL]\n       opencvx deployment rotate-key NAME [--db URL]\n       opencvx deployment list [--db URL]\n       opencvx member create EMAIL [--db URL]      somebody who may log in; prints a token\n       The address of the database is better given in the variable OPENCVX_DB: others can see arguments.\n"
+const USAGE: str = "usage: opencvx serve [--db URL] [--host IP] [--port N] [--site-port N] [--url URL] [--site-url URL] [--control-url URL] [--workers N] [--deployment NAME] [--notice SECONDS] [--write-limit MIB]\n                  --write-limit: what a deployment may write in a second, 4 MiB unless told otherwise, 0 for any amount\n                  --control-url: where `npx convex login` and projects are; its host must be one that leads here\n       opencvx deployment create NAME [--db URL]   prints its admin key, also when it exists\n       opencvx deployment pause|resume|delete NAME [--db URL]\n       opencvx deployment rotate-key NAME [--db URL]\n       opencvx deployment place NAME TEAM/PROJECT prod|dev|custom [--db URL]   puts it into a project\n       opencvx deployment list [--db URL]\n       opencvx member create EMAIL [--db URL]      somebody who may log in; prints a token\n       opencvx member link EMAIL --control-url URL [--db URL]   prints the address where they choose a password\n       The address of the database is better given in the variable OPENCVX_DB: others can see arguments.\n"
 
 const ACTION_THREADS: u64 = 16
 
@@ -48,6 +48,7 @@ fn misuse(args: [str], from: u64, texts: [str], numbers: [str]) -> Option<str> {
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Signals } {
     let db = option("--db", std.sys.Env.var("OPENCVX_DB") ?? "postgres://opencvx@127.0.0.1:54329/postgres")
+    let control = option("--control-url", std.sys.Env.var("OPENCVX_CONTROL_URL") ?? "")
     let verb = std.sys.Env.arg(0) ?? ""
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a) }
@@ -57,8 +58,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
     }
     let wrong = if verb == "serve" {
         misuse(args, 1, ["--db", "--host", "--url", "--site-url", "--control-url", "--deployment"], ["--port", "--site-port", "--workers", "--notice", "--write-limit"])
+    } else if verb == "member" {
+        misuse(args, 3, ["--db", "--control-url"], [])
     } else {
-        misuse(args, if args.len() > 1 && args[1] == "list" { 2 } else { 3 }, ["--db"], [])
+        misuse(args, if args.len() < 2 { 3 } else { match args[1] { "list" => 2, "place" => 5, _ => 3 } }, ["--db"], [])
     }
     if wrong is .Some(why) {
         std.sys.Stdio.eprintln("opencvx: $why\n$USAGE")
@@ -74,7 +77,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
                     return 2
                 }
                 let config = Config {
-                    db, host: host.bits(), port: port.to_u16(), site_port: site.to_u16(), url: option("--url", "http://127.0.0.1:$port"), site_url: option("--site-url", "http://127.0.0.1:$site"), control_url: option("--control-url", "")
+                    db, host: host.bits(), port: port.to_u16(), site_port: site.to_u16(), url: option("--url", "http://127.0.0.1:$port"), site_url: option("--site-url", "http://127.0.0.1:$site"), control_url: control
                     workers: std.num.parse_u64(option("--workers", "10")) ?? 10, deployment: option("--deployment", "")
                     write_limit: (std.num.parse_u64(option("--write-limit", "4")) ?? 4).saturating_mul(1_048_576)
                 }
@@ -83,12 +86,12 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
                 0
             } else if verb == "deployment" {
                 let c = opencvx.store.connect(db)?
-                let r = manage(mut c, std.sys.Env.arg(1) ?? "", std.sys.Env.arg(2) ?? "")
+                let r = manage(mut c, std.sys.Env.arg(1) ?? "", std.sys.Env.arg(2) ?? "", (std.sys.Env.arg(3) ?? "", std.sys.Env.arg(4) ?? ""))
                 c.close()
                 r?
             } else if verb == "member" {
                 let c = opencvx.store.connect(db)?
-                let r = welcome(mut c, std.sys.Env.arg(1) ?? "", std.sys.Env.arg(2) ?? "")
+                let r = welcome(mut c, control, std.sys.Env.arg(1) ?? "", std.sys.Env.arg(2) ?? "")
                 c.close()
                 r?
             } else {
@@ -103,7 +106,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
 }
 
 /// `opencvx deployment WHAT NAME`. Returns the exit code.
-priv fn manage(mut c: opencvx.store.Db, what: str, name: str) -> Result<u8, StoreError> needs { opencvx.exec.Env, std.sys.Stdio } {
+priv fn manage(mut c: opencvx.store.Db, what: str, name: str, place: (str, str)) -> Result<u8, StoreError> needs { opencvx.exec.Env, std.sys.Stdio } {
     try {
         opencvx.store.prepare(mut c, opencvx.exec.schema_sql())?
         if what == "list" {
@@ -132,6 +135,13 @@ priv fn manage(mut c: opencvx.store.Db, what: str, name: str) -> Result<u8, Stor
             say(opencvx.http.admin_key(d))
             return .Ok(0)
         }
+        if what == "place" {
+            try { opencvx.control.place(mut c, name, place.0, place.1)? } catch {
+                ApiError { message, .. } => return .Ok(complain(message))
+                _ => ?
+            }
+            return .Ok(0)
+        }
         if what != "delete" && what != "pause" && what != "resume" { return .Ok(complain(USAGE)) }
         let .Some(d) = opencvx.store.deployment(mut c, name)? else { return .Ok(complain("no deployment is called $name")) }
         if what == "delete" {
@@ -148,16 +158,17 @@ priv fn manage(mut c: opencvx.store.Db, what: str, name: str) -> Result<u8, Stor
     } catch { e => .Err(e) }
 }
 
-/// `opencvx member create EMAIL`. Returns the exit code.
-priv fn welcome(mut c: opencvx.store.Db, what: str, email: str) -> Result<u8, StoreError> needs { opencvx.exec.Env, std.sys.Stdio } {
+/// `opencvx member WHAT EMAIL`. Returns the exit code.
+priv fn welcome(mut c: opencvx.store.Db, control: str, what: str, email: str) -> Result<u8, StoreError> needs { opencvx.exec.Env, std.sys.Stdio } {
     try {
-        if what != "create" { return .Ok(complain(USAGE)) }
+        if what != "create" && what != "link" { return .Ok(complain(USAGE)) }
+        if what == "link" && control == "" { return .Ok(complain("a link needs --control-url, the address of the control plane")) }
         opencvx.store.prepare(mut c, opencvx.exec.schema_sql())?
-        let token = try { opencvx.control.admit(mut c, email)? } catch {
+        let given = try { if what == "link" { opencvx.control.invite(mut c, control, email)? } else { opencvx.control.admit(mut c, email)? } } catch {
             ApiError { message, .. } => return .Ok(complain(message))
             _ => ?
         }
-        say(token)
+        say(given)
         .Ok(0)
     } catch { e => .Err(e) }
 }
@@ -217,7 +228,7 @@ priv fn run(move config: Config, signals: std.sys.SignalWatcher, notice: u64) ne
     let waker = opencvx.net.waker(mut poll)?
     let hub = Hub {
         jobs: opencvx.cluster.Queue.new(config.workers), actions: opencvx.cluster.Queue.new(ACTION_THREADS), transfers: opencvx.cluster.Queue.new(TRANSFERS), outs: std.sync.Channel.unbounded<opencvx.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), filing: std.sync.Mutex.new<Vec<u64>>([]), echoes: std.sync.Mutex.new<u64>(0), flows: std.sync.Mutex.new<Map<u64, opencvx.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<opencvx.exec.Acts>(opencvx.exec.Acts.new()), node: node_with(config.write_limit), live: std.sync.Mutex.new<opencvx.sync.Live>(opencvx.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new()), database_seen: std.sync.Atomic.new(std.sys.Clock.now()), stopping: std.sync.Atomic.new(false), held: std.sync.Mutex.new<opencvx.sched.Held>(opencvx.sched.Held.new()), keys: std.sync.Mutex.new<opencvx.auth.Keys>(opencvx.auth.Keys.new()), book: std.sync.Mutex.new<opencvx.ops.Book>(opencvx.ops.Book.new())
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), filing: std.sync.Mutex.new<Vec<u64>>([]), hashing: std.sync.Mutex.new<u64>(0), echoes: std.sync.Mutex.new<u64>(0), flows: std.sync.Mutex.new<Map<u64, opencvx.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<opencvx.exec.Acts>(opencvx.exec.Acts.new()), node: node_with(config.write_limit), live: std.sync.Mutex.new<opencvx.sync.Live>(opencvx.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new()), database_seen: std.sync.Atomic.new(std.sys.Clock.now()), stopping: std.sync.Atomic.new(false), held: std.sync.Mutex.new<opencvx.sched.Held>(opencvx.sched.Held.new()), keys: std.sync.Mutex.new<opencvx.auth.Keys>(opencvx.auth.Keys.new()), book: std.sync.Mutex.new<opencvx.ops.Book>(opencvx.ops.Book.new())
     }
     let arrived = std.sync.Channel.unbounded<opencvx.net.In>()
     std.sys.Stdio.eprintln("opencvx: listening on ${hub.config.port} and ${hub.config.site_port}")
@@ -305,6 +316,7 @@ priv fn background(hub: Hub) needs { opencvx.exec.Env, std.sys.Stdio } {
             for dep in opencvx.store.tick(mut c)? { opencvx.deploy.check_documents(mut k, mut c, dep, std.sys.Clock.now() + 300_000_000)? }
             opencvx.files.sweep(mut c)?
             opencvx.control.expire(mut c)?
+            opencvx.files.back_up(mut k, mut c)?
             let _ = opencvx.cluster.reap(mut c, std.sys.Clock.now() + 300_000_000)?
             .None
         } catch { e => .Some(e) }

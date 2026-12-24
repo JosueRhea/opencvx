@@ -24,12 +24,18 @@ priv fn member_with(mut c: opencvx.store.Db, email: str) -> u64 needs { opencvx.
 /// `opencvx member create EMAIL`: a member with a team, and a token to log in with. For a member who exists it is only
 /// another token.
 pub fn admit(mut c: opencvx.store.Db, email: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    let member = settled(mut c, email)?
+    mint(mut c, "member", "command line of the server", member, 0, 0, member, 0)?
+}
+
+/// The member with an address, who is made if there is none, and has a team.
+priv fn settled(mut c: opencvx.store.Db, email: str) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
     let address = email_of(email)?
     let member = member_with(mut c, address)?
     if opencvx.store.query(mut c, "SELECT 1 FROM team_members WHERE member = $$1 LIMIT 1", [opencvx.store.int(member)])?.rows.len() == 0 {
         let _ = create_team(mut c, Who { access: 0, kind: "member", member }, address[0..address.find("@") ?? address.len()].clone())?
     }
-    mint(mut c, "member", "command line of the server", member, 0, 0, member, 0)?
+    member
 }
 
 /// Makes a team whose admin is the caller, and returns its number.

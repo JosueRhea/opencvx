@@ -1,0 +1,309 @@
+/// How people prove who they are: with a password, on pages of the control plane, which is also where they let a command
+/// line in. That is the device flow of RFC 8628: `convex login` shows a code, and somebody who is signed in in a browser
+/// confirms it.
+///
+/// The cookie of a browser holds a token like any other. Only the pages here read it, never the API, and they take forms
+/// only from themselves: apps run on neighbouring host names, and browsers send cookies along with what those pages do.
+namespace opencvx.control
+
+const SESSION_MS: u64 = 2_592_000_000
+const LINK_MS: u64 = 604_800_000
+/// How long somebody may take to confirm a code.
+const CODE_S: u64 = 600
+/// So many codes may be waiting. Anybody can ask for one.
+const MAX_CODES: u64 = 10_000
+/// So many wrong passwords in as many milliseconds, then nobody gets in with that address until they are over.
+const MAX_TRIES: u64 = 10
+const TRIES_MS: u64 = 900_000
+/// So many passwords does a node check at once. Each takes 19 MiB and a good part of a second.
+const MAX_HASHING: u64 = 2
+const MIN_PASSWORD: u64 = 10
+const MAX_PASSWORD: u64 = 256
+/// The name of the tokens that browsers hold.
+const BROWSER: str = "browser"
+const DEVICE_GRANT: str = "urn:ietf:params:oauth:grant-type:device_code"
+
+/// What is outside `/v1` and `/api`. `None` if the path is something else.
+priv fn pages(hub: opencvx.Hub, mut c: opencvx.store.Db, r: opencvx.net.Request) -> Option<opencvx.http.Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let get = r.method == "GET" || r.method == "HEAD"
+    let first = opencvx.http.segment(r.path(), 0)
+    let url = hub.config.control_url.clone()
+    if first == ".well-known" {
+        let all = ["issuer", "device_authorization_endpoint", "token_endpoint", "authorization_endpoint", "jwks_uri"]
+        let at = ["", "/oauth/device", "/oauth/token", "/login", "/oauth/keys"]
+        let out = "{"
+        for i in 0..all.len() { out.push("${opencvx.sync.quote(all[i])}:${opencvx.sync.quote("$url${at[i]}")},") }
+        out.push("\"grant_types_supported\":[\"$DEVICE_GRANT\"],\"response_types_supported\":[\"none\"],\"subject_types_supported\":[\"public\"],\"id_token_signing_alg_values_supported\":[\"RS256\"]}")
+        return .Some(opencvx.http.json_text(out))
+    }
+    if first == "oauth" { return .Some(if opencvx.http.segment(r.path(), 1) == "device" { new_code(mut c, url)? } else { exchange(mut c, form(r)?)? }) }
+    if !["login", "logout", "device", "welcome", "account"].any({ x => x == first }) { return .None }
+    // An answer to one form of another site would be too late to refuse.
+    if !get && (r.header("origin") ?? "") != origin_in(url) { return .Some(sorry(403, "This form does not come from this site.")) }
+    let me = browser_of(mut c, url, r)?
+    .Some(try { match first {
+        "login" => if get { login_page(code_in(r.query())?, "") } else { sign_in(hub, mut c, url, form(r)?)? }
+        "welcome" => welcome_page(hub, mut c, url, r, get)?
+        "logout" => {
+            if get { return .Some(to("/account")) }
+            if me is .Some(w) { let _ = opencvx.store.query(mut c, "DELETE FROM access WHERE id = $$1", [opencvx.store.int(w.access)])? }
+            let a = to("/login")
+            a.head.add("set-cookie", cookie(url, "", 0))
+            a
+        }
+        _ => {
+            let code = if first == "device" && get { code_in(r.query())? } else { "" }
+            let .Some(w) = me else { return .Some(to(if code == "" { "/login" } else { "/login?code=$code" })) }
+            if first == "device" { if get { device_page(code) } else { decide(mut c, w, form(r)?)? } } else { account(hub, mut c, w, url, if get { "" } else { form(r)? })? }
+        }
+    } } catch {
+        opencvx.ApiError { status, message, .. } => sorry(status, message)
+        _ => ?
+    })
+}
+
+/// The body of a form.
+priv fn form(r: opencvx.net.Request) -> str fails { opencvx.ApiError } { std.bytes.to_str(r.body) ?? fail refuse(400, "BadForm", "The form is not UTF-8") }
+
+/// `https://host:port` without what may follow it.
+priv fn origin_in(url: str) -> str { if url.ends_with("/") { url[0..url.len() - 1].clone() } else { url.clone() } }
+
+priv fn code_in(text: str) -> str fails { opencvx.ApiError } { code_of((opencvx.http.parameters(text, ["code"])?.get_cloned(0) ?? .None) ?? "") }
+
+// ---- Pages ----------------------------------------------------------------------------------------------
+
+const STYLE: str = "body{font:16px/1.5 system-ui,sans-serif;max-width:26rem;margin:12vh auto;padding:0 1rem;color:#1c1c1e;background:#fff}h1{font-size:1.4rem}label{display:block;margin:1rem 0 .25rem}input{font:inherit;width:100%;box-sizing:border-box;padding:.5rem .6rem;border:1px solid #b5b5bb;border-radius:6px;background:inherit;color:inherit}button{font:inherit;margin:1.25rem .5rem 0 0;padding:.5rem 1.1rem;border:1px solid #1c1c1e;border-radius:6px;background:#1c1c1e;color:#fff;cursor:pointer}button.plain{background:none;color:inherit}pre{overflow-x:auto;padding:.75rem;border:1px solid #d9d9de;border-radius:6px;font-size:.85rem}.code{font:600 1.6rem ui-monospace,monospace;letter-spacing:.12em}.wrong{color:#b3261e}@media(prefers-color-scheme:dark){body{color:#ececf0;background:#17171a}button{background:#ececf0;color:#17171a;border-color:#ececf0}input,pre{border-color:#4a4a52}.wrong{color:#ff8a80}}"
+
+/// Text inside of HTML.
+priv fn html(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;") }
+
+priv fn page(status: u16, title: str, body: str) -> opencvx.http.Answer {
+    let a = opencvx.http.answer(status, "text/html; charset=utf-8", "<!doctype html><html lang=en><meta charset=utf-8><meta name=viewport content=\"width=device-width\"><title>${html(title)}</title><style>$STYLE</style><h1>${html(title)}</h1>$body</html>")
+    a.head.add("content-security-policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+    a.head.add("referrer-policy", "same-origin")
+    a.head.add("cache-control", "no-store")
+    a
+}
+
+priv fn sorry(status: u16, why: str) -> opencvx.http.Answer { page(status, "That did not work", "<p>${html(why)}</p><p><a href=/account>Back</a></p>") }
+
+/// Sends a browser on. `path` is one of ours, never what a client gave.
+priv fn to(path: str) -> opencvx.http.Answer {
+    let a = opencvx.http.empty(303)
+    a.head.add("location", path)
+    a.head.add("cache-control", "no-store")
+    a
+}
+
+priv fn login_page(code: str, wrong: str) -> opencvx.http.Answer {
+    page(if wrong == "" { 200 } else { 400 }, "Sign in", "${if wrong == "" { "" } else { "<p class=wrong role=alert>${html(wrong)}</p>" }}<form method=post action=/login><input type=hidden name=code value=\"$code\"><label for=email>Email</label><input id=email name=email type=email autocomplete=username required autofocus><label for=password>Password</label><input id=password name=password type=password autocomplete=current-password required><button>Sign in</button></form><p>No password yet, or forgotten? Ask whoever runs this server for a link.</p>")
+}
+
+priv fn device_page(code: str) -> opencvx.http.Answer {
+    if code == "" { return page(200, "Log in a command line", "<form method=get action=/device><label for=code>The code that it shows</label><input id=code name=code autocomplete=off required autofocus><button>Continue</button></form>") }
+    page(200, "Log in a command line?", "<p>Continue only if you have just run <code>convex login</code> yourself and it shows this code:</p><p class=code>$code</p><p>It will be able to do everything that you can.</p><form method=post action=/device><input type=hidden name=code value=\"$code\"><button name=answer value=yes>Log it in</button><button class=plain name=answer value=no>Cancel</button></form>")
+}
+
+const NEW_PASSWORD: str = "<label for=password>New password, at least 10 characters</label><input id=password name=password type=password autocomplete=new-password minlength=10 maxlength=256 required>"
+
+/// `/account`: what somebody needs to begin, and their password.
+priv fn account(hub: opencvx.Hub, mut c: opencvx.store.Db, w: Who, url: str, given: str) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let r = opencvx.store.query(mut c, "SELECT m.email, coalesce((SELECT string_agg(t.name, ', ' ORDER BY t.id) FROM team_members x JOIN teams t ON t.id = x.team WHERE x.member = m.id), '') FROM members m WHERE m.id = $$1", [opencvx.store.int(w.member)])?
+    let said = ""
+    if given != "" {
+        let q = opencvx.http.parameters(given, ["old", "password"])?
+        let email = opencvx.store.cell(r, 0, 0)
+        said = match try_password(hub, mut c, email, (q.get_cloned(0) ?? .None) ?? "")? {
+            .Err(why) => "<p class=wrong role=alert>${html(why)}</p>"
+            .Ok(_) => {
+                set_password(hub, mut c, w.member, (q.get_cloned(1) ?? .None) ?? "", w.access)?
+                "<p role=status>The password is changed, and other browsers are signed out.</p>"
+            }
+        }
+    }
+    page(200, "Your account", "$said<p>Signed in as <b>${html(opencvx.store.cell(r, 0, 0))}</b>. Teams: ${html(opencvx.store.cell(r, 0, 1))}</p><p>To use this server from the command line:</p><pre>export CONVEX_PROVISION_HOST=${html(url)}\nnpx convex login --override-auth-url ${html(url)}\nnpx convex dev</pre><details><summary>Change the password</summary><form method=post action=/account><label for=old>Password until now</label><input id=old name=old type=password autocomplete=current-password required>$NEW_PASSWORD<button>Change it</button></form></details><form method=post action=/logout><button class=plain>Sign out</button></form>")
+}
+
+// ---- Browsers -------------------------------------------------------------------------------------------
+
+/// With `https` the name says to the browser that no other host may set this cookie.
+priv fn cookie_name(url: str) -> str { if url.starts_with("https:") { "__Host-session" } else { "session" } }
+
+priv fn cookie(url: str, token: str, seconds: u64) -> str { "${cookie_name(url)}=$token; Path=/; Max-Age=$seconds; HttpOnly; SameSite=Lax${if url.starts_with("https:") { "; Secure" } else { "" }}" }
+
+/// Who is signed in in the browser that sends `r`.
+priv fn browser_of(mut c: opencvx.store.Db, url: str, r: opencvx.net.Request) -> Option<Who> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let name = "${cookie_name(url)}="
+    for one in (r.header("cookie") ?? "").to_owned().split(";") {
+        let own = one.trim()
+        if own.starts_with(name) && own.len() > name.len() {
+            let found = holder(mut c, own[name.len()..].clone())?
+            if found is .Some(w) && w.kind == "member" { return found }
+        }
+    }
+    .None
+}
+
+/// Signs a browser in and sends it on.
+priv fn signed_in(mut c: opencvx.store.Db, url: str, member: u64, path: str) -> opencvx.http.Answer needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let end = now_ms(mut c)? + SESSION_MS
+    let token = mint(mut c, "member", BROWSER, member, 0, 0, member, end)?
+    let a = to(path)
+    a.head.add("set-cookie", cookie(url, token, SESSION_MS / 1000))
+    a
+}
+
+priv fn sign_in(hub: opencvx.Hub, mut c: opencvx.store.Db, url: str, given: str) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let q = opencvx.http.parameters(given, ["email", "password", "code"])?
+    let code = code_of((q.get_cloned(2) ?? .None) ?? "")
+    match try_password(hub, mut c, ((q.get_cloned(0) ?? .None) ?? "").trim().ascii_lower_str(), (q.get_cloned(1) ?? .None) ?? "")? {
+        .Err(why) => login_page(code, why)
+        .Ok(member) => signed_in(mut c, url, member, if code == "" { "/account" } else { "/device?code=$code" })?
+    }
+}
+
+// ---- Passwords ------------------------------------------------------------------------------------------
+
+/// Argon2id with 19 MiB and two passes, as OWASP recommends. What is stored begins with a number for this choice.
+priv fn hashed(hub: opencvx.Hub, password: str, salt: str) -> str fails { opencvx.ApiError } {
+    let free = hub.hashing.with({ mut n => if n >= MAX_HASHING { false } else { n += 1; true } })
+    if !free { fail refuse(503, "Busy", "Too many people are signing in right now. Try again in a moment.") }
+    let tag = try std.crypto.argon2id(std.bytes.of_str(password), std.bytes.of_str(salt), 19_456, 2, 1, 32)
+    hub.hashing.with({ mut n => { n -= 1 } })
+    match tag { .Ok(bytes) => "1$$$salt$$${std.text.to_hex(bytes)}", .Err(_) => fail opencvx.http.internal() }
+}
+
+/// The member with this address and password, or what to tell somebody who is not.
+priv fn try_password(hub: opencvx.Hub, mut c: opencvx.store.Db, email: str, password: str) -> Result<u64, str> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    if email.len() > 254 || password.len() > MAX_PASSWORD { return .Err(WRONG) }
+    // It is counted before it is checked, so that many at once are counted too, and for addresses that nobody has, so
+    // that nobody finds out which ones these are.
+    let tries = opencvx.store.query(mut c, "INSERT INTO login_tries VALUES ($$1, 1, $NOW + $$2::bigint) ON CONFLICT (email) DO UPDATE SET n = CASE WHEN login_tries.until < $NOW THEN 1 ELSE login_tries.n + 1 END, until = CASE WHEN login_tries.until < $NOW THEN excluded.until ELSE login_tries.until END RETURNING n", [pg.Param.text(email), opencvx.store.int(TRIES_MS)])?
+    if opencvx.store.num(tries, 0, 0) > MAX_TRIES { return .Err("Too many attempts. Try again in a quarter of an hour.") }
+    let r = opencvx.store.query(mut c, "SELECT id, password FROM members WHERE email = $$1 AND password IS NOT NULL", [pg.Param.text(email)])?
+    let kept = if r.rows.len() > 0 { opencvx.store.cell(r, 0, 1) } else { "1$$nobody has this$$" }
+    let parts = kept.split("$$")
+    if parts.len() != 3 { return .Err(WRONG) }
+    // It takes as long when there is no such member.
+    let same = std.crypto.ct_eq(hashed(hub, password, parts[1])?, kept)
+    if !same || r.rows.len() == 0 { return .Err(WRONG) }
+    let _ = opencvx.store.query(mut c, "DELETE FROM login_tries WHERE email = $$1", [pg.Param.text(email)])?
+    .Ok(opencvx.store.num(r, 0, 0))
+}
+
+const WRONG: str = "The email address or the password is wrong."
+
+/// Sets a password and signs out every browser but the one that holds the token `but`.
+priv fn set_password(hub: opencvx.Hub, mut c: opencvx.store.Db, member: u64, password: str, but: u64) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    check_password(password)?
+    let kept = hashed(hub, password, std.text.to_hex(secret_bytes()?)[0..32].clone())?
+    let _ = opencvx.store.execute(mut c, "WITH m AS (UPDATE members SET password = $$2 WHERE id = $$1) DELETE FROM access WHERE member = $$1 AND kind = 'member' AND name = '$BROWSER' AND id <> $$3", [opencvx.store.int(member), pg.Param.text(kept), opencvx.store.int(but)])?
+}
+
+priv fn check_password(password: str) fails { opencvx.ApiError } {
+    if password.len() < MIN_PASSWORD || password.len() > MAX_PASSWORD { fail refuse(400, "InvalidPassword", "A password has at least $MIN_PASSWORD characters, and at most $MAX_PASSWORD bytes.") }
+}
+
+/// The path of a page where a member chooses a password, once, within a week.
+priv fn link_for(mut c: opencvx.store.Db, member: u64) -> str needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let end = now_ms(mut c)? + LINK_MS
+    "/welcome/${mint(mut c, "link", "link", member, 0, 0, member, end)?}"
+}
+
+/// `opencvx member link EMAIL`: the address of such a page. Who has none yet becomes a member with a team.
+pub fn invite(mut c: opencvx.store.Db, url: str, email: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    let member = settled(mut c, email)?
+    "${origin_in(url)}${link_for(mut c, member)?}"
+}
+
+priv fn welcome_page(hub: opencvx.Hub, mut c: opencvx.store.Db, url: str, r: opencvx.net.Request, get: bool) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let token = opencvx.http.segment(r.path(), 1)
+    let which = opencvx.store.bytea(hash_of(token))
+    if get {
+        let found = opencvx.store.query(mut c, "SELECT m.email FROM access a JOIN members m ON m.id = a.member WHERE a.hash = $$1 AND a.kind = 'link' AND $FRESH", [which])?
+        if found.rows.len() == 0 { fail refuse(404, "LinkNotFound", GONE) }
+        return page(200, "Welcome", "<p>Choose a password for <b>${html(opencvx.store.cell(found, 0, 0))}</b>.</p><form method=post>$NEW_PASSWORD<button>Continue</button></form>")
+    }
+    let password = (opencvx.http.parameters(form(r)?, ["password"])?.get_cloned(0) ?? .None) ?? ""
+    check_password(password)?
+    let used = opencvx.store.execute(mut c, "DELETE FROM access a WHERE a.hash = $$1 AND a.kind = 'link' AND $FRESH RETURNING a.member", [which])?
+    if used.rows.len() == 0 { fail refuse(404, "LinkNotFound", GONE) }
+    let member = opencvx.store.num(used, 0, 0)
+    set_password(hub, mut c, member, password, 0)?
+    signed_in(mut c, url, member, "/account")?
+}
+
+const GONE: str = "This link has been used or is too old. Ask for a new one."
+
+// ---- Command lines --------------------------------------------------------------------------------------
+
+/// Letters that cannot be mistaken for others and do not make words.
+const LETTERS: str = "BCDFGHJKLMNPQRSTVWXZ"
+
+/// `BCDF-GHJK`, however somebody typed it. Empty if it cannot be a code.
+priv fn code_of(text: str) -> str {
+    let out = ""
+    for b in std.bytes.of_str(text.ascii_upper_str()) {
+        if b == '-' || b == ' ' { continue }
+        if out.len() >= 9 || b < 'A' || b > 'Z' || !std.bytes.of_str(LETTERS).any({ x => x == b }) { return "" }
+        if out.len() == 4 { out.push_byte('-') }
+        out.push_byte(b)
+    }
+    if out.len() == 9 { out } else { "" }
+}
+
+/// `POST /oauth/device`: a command line wants to be let in.
+priv fn new_code(mut c: opencvx.store.Db, url: str) -> opencvx.http.Answer needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    let device = std.text.to_hex(secret_bytes()?)
+    let raw = secret_bytes()?
+    let letters = ""
+    for i in 0..8u64 {
+        let at = std.bytes.load_u32_le(raw, i * 4).to_u64() % LETTERS.len()
+        letters.push(LETTERS[at..at + 1])
+    }
+    let code = code_of(letters)
+    let made = opencvx.store.execute(mut c, "INSERT INTO logins (device, code, expires) SELECT $$1, $$2, $NOW + $$3::bigint WHERE (SELECT count(*) FROM logins) < $MAX_CODES ON CONFLICT DO NOTHING RETURNING 1", [opencvx.store.bytea(hash_of(device)), pg.Param.text(code), opencvx.store.int(CODE_S * 1000)])?
+    if made.rows.len() == 0 { fail refuse(503, "Busy", "Too many logins are waiting. Try again in a moment.") }
+    let at = opencvx.sync.quote("${origin_in(url)}/device")
+    let whole = opencvx.sync.quote("${origin_in(url)}/device?code=$code")
+    unkept(opencvx.http.json_text("{\"device_code\":\"$device\",\"user_code\":\"$code\",\"verification_uri\":$at,\"verification_uri_complete\":$whole,\"expires_in\":$CODE_S,\"interval\":2}"))
+}
+
+/// `POST /device`: somebody answers whether the command line with a code may in.
+priv fn decide(mut c: opencvx.store.Db, w: Who, given: str) -> opencvx.http.Answer needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    let q = opencvx.http.parameters(given, ["code", "answer"])?
+    let yes = ((q.get_cloned(1) ?? .None) ?? "") == "yes"
+    let r = opencvx.store.execute(mut c, "UPDATE logins SET member = $$2, denied = $$3::boolean WHERE code = $$1 AND member IS NULL AND expires > $NOW RETURNING 1", [pg.Param.text(code_of((q.get_cloned(0) ?? .None) ?? "")), opencvx.store.int(w.member), pg.Param.text(if yes { "f" } else { "t" })])?
+    if r.rows.len() == 0 { fail refuse(404, "CodeNotFound", "There is no such code any more. Run the command again.") }
+    page(200, if yes { "It is logged in" } else { "It was not let in" }, "<p>You can close this window.</p>")
+}
+
+/// `POST /oauth/token`: the command line asks whether somebody has let it in. The token that it gets is good for ten
+/// minutes, in which it makes one that has a name.
+priv fn exchange(mut c: opencvx.store.Db, given: str) -> opencvx.http.Answer needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    let q = opencvx.http.parameters(given, ["grant_type", "device_code"])?
+    if ((q.get_cloned(0) ?? .None) ?? "") != DEVICE_GRANT { return no_token("unsupported_grant_type") }
+    let device: [pg.Param] = [opencvx.store.bytea(hash_of((q.get_cloned(1) ?? .None) ?? ""))]
+    let r = opencvx.store.execute(mut c, "DELETE FROM logins WHERE device = $$1 AND member IS NOT NULL AND expires > $NOW RETURNING member, denied", device)?
+    if r.rows.len() == 0 {
+        let waits = opencvx.store.query(mut c, "SELECT 1 FROM logins WHERE device = $$1 AND expires > $NOW", device)?
+        return no_token(if waits.rows.len() > 0 { "authorization_pending" } else { "expired_token" })
+    }
+    if opencvx.store.cell(r, 0, 1) == "t" { return no_token("access_denied") }
+    let member = opencvx.store.num(r, 0, 0)
+    let end = now_ms(mut c)? + CODE_S * 1000
+    let token = mint(mut c, "member", "login", member, 0, 0, member, end)?
+    unkept(opencvx.http.json_text("{\"access_token\":\"$token\",\"token_type\":\"Bearer\",\"expires_in\":$CODE_S}"))
+}
+
+priv fn no_token(why: str) -> opencvx.http.Answer { opencvx.http.answer(400, "application/json", "{\"error\":\"$why\"}") }
+
+priv fn unkept(move a: opencvx.http.Answer) -> opencvx.http.Answer {
+    a.head.add("cache-control", "no-store")
+    a
+}
+
+/// Forgets what is over. Every node does this once a second.
+priv fn forget(mut c: opencvx.store.Db) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let _ = opencvx.store.execute(mut c, "WITH a AS (DELETE FROM logins WHERE expires < $NOW), b AS (DELETE FROM login_tries WHERE until < $NOW) DELETE FROM access WHERE expires < $NOW - 604800000 OR expires < $NOW AND (kind = 'link' OR kind = 'member' AND name IN ('$BROWSER', 'login'))", [])?
+}

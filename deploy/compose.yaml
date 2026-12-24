@@ -5,9 +5,11 @@ name: opencvx
 x-node: &node
   image: ${OPENCVX_IMAGE:-opencvx}
   build: { context: .., dockerfile: deploy/Dockerfile }
-  command: [serve, --host, 0.0.0.0, --url, "${OPENCVX_URL}", --site-url, "${OPENCVX_SITE_URL}", --control-url, "${OPENCVX_CONTROL_URL:-}", --workers, "${OPENCVX_WORKERS:-10}"]
+  command: [serve, --host, 0.0.0.0, --url, "${OPENCVX_URL}", --site-url, "${OPENCVX_SITE_URL}", --workers, "${OPENCVX_WORKERS:-10}"]
   environment:
     OPENCVX_DB: postgres://opencvx:${POSTGRES_PASSWORD:?set it in .env}@postgres:5432/opencvx?sslmode=disable
+    # Read by the node, and by `opencvx member link`.
+    OPENCVX_CONTROL_URL: ${OPENCVX_CONTROL_URL:-}
     # Files go to Postgres unless there is a bucket.
     OPENCVX_S3_BUCKET: ${OPENCVX_S3_BUCKET:-}
     OPENCVX_S3_REGION: ${OPENCVX_S3_REGION:-}

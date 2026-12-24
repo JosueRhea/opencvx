@@ -11,7 +11,7 @@ A rewrite of the [Convex](https://www.convex.dev) backend in [Blood](https://git
 
 - **Drop-in:** the same answers as Convex's own backend, down to the error texts. A test suite runs both side by side and compares them.
 - **Scales out:** identical nodes that keep nothing that matters. Add them or kill them at any time.
-- **Many tenants:** one cluster holds many deployments, isolated from each other.
+- **Many tenants:** one cluster holds many deployments, isolated from each other, in [teams and projects](docs/projects.md) as with Convex's cloud.
 - **Your own machines:** it needs Postgres, and nothing else. Files can go to an S3-compatible store.
 
 ## How it works
@@ -33,6 +33,7 @@ the same but for two records that are not explained yet, at about the same speed
 ## Read on
 
 - [Quick start](docs/quickstart.md) with Docker
+- [Teams, projects, logging in and backups](docs/projects.md)
 - [Deploying](docs/deploy.md), [several machines](docs/machines.md), [monitoring](docs/monitoring.md), [capacity](docs/capacity.md), [backup](docs/backup.md), [upgrades](docs/upgrades.md)
 - [Architecture and plan](PLAN.md), [rules for changing the code](AGENTS.md)
 

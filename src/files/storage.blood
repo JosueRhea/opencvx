@@ -362,13 +362,20 @@ pub fn answer(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.
             tx.tell(meta, "generate_upload_url", [])?
             text_json(upload_url(meta, mut c, tx.component)?)
         }
-        "frontend/latestExport.js:default" | "cli/exports.js:getLatest" => {
-            let all = tx.select(meta, mut c, "_exports", "by_creation_time", .None, true, 1)?
-            if all.len() == 0 { "null" } else { opencvx.data.shown(all[0].clone()).json() }
+        "frontend/latestExport.js:default" | "cli/exports.js:getLatest" => exports_of(mut tx, meta, mut c, "snapshotExport", .None)?.json()
+        "frontend/latestExport.js:latestCloudExport" => exports_of(mut tx, meta, mut c, BACKUP, .None)?.json()
+        "frontend/latestExport.js:listCloudBackups" => {
+            let v = exports_of(mut tx, meta, mut c, BACKUP, .Some(a.clone()))?
+            let shown: Vec<opencvx.Val> = []
+            if v.field("page") is .Some(.List(page)) { for d in page {
+                let out = fields_of([("_id", field(d, "_id")), ("_creationTime", field(d, "_creationTime")), ("state", field(d, "state")), ("format", fields_of([("include_storage", field(field(d, "format"), "include_storage"))]))])
+                let more: [str] = match state_of(d) { "completed" => ["expiration_ts", "complete_ts"], "in_progress" => ["expiration_ts", "progress_message"], "requested" => ["expiration_ts"], _ => [] }
+                for m in more { out.set(m, .Some(field(d, m))) }
+                shown.push(out)
+            } }
+            v.set("page", .Some(.List(shown)))
+            v.json()
         }
-        // Backups in the cloud are a service of Convex, so there are none.
-        "frontend/latestExport.js:latestCloudExport" => "null"
-        "frontend/latestExport.js:listCloudBackups" => opencvx.data.call(mut tx, meta, mut c, "1.0/queryPage", no_backups(a).json())? ?? "null"
         // Files can be exported because `_storage` has the same number everywhere.
         "frontend/latestExport.js:canExportFileStorage" => "true"
         "cli/queryImport.js:list" | "frontend/snapshotImport.js:list" => {
@@ -397,9 +404,20 @@ priv fn page_args(query: opencvx.Val, a: opencvx.Val) -> opencvx.Val {
     fields_of([("query", query.clone()), ("cursor", field(o, "cursor")), ("endCursor", field(o, "endCursor")), ("pageSize", field(o, "numItems")), ("maximumRowsRead", field(o, "maximumRowsRead")), ("maximumBytesRead", field(o, "maximumBytesRead"))])
 }
 
-priv fn no_backups(a: opencvx.Val) -> opencvx.Val {
-    let none = fields_of([("type", .Str("FullTableScan")), ("tableName", .Str("no_backups")), ("order", .Str("desc"))])
-    page_args(fields_of([("source", none), ("operators", .List([]))]), a)
+/// The exports that somebody asked for as `who`, the newest first: a page as `a` asks for it, or only the first one.
+/// Exports belong to the app, whichever component the dashboard shows, and are hidden from every query of a user.
+priv fn exports_of(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, who: str, a: Option<opencvx.Val>) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let only = [opencvx.data.where_equal("requestor", who)]
+    let before = tx.step_aside("")
+    let r: Result<opencvx.Val, opencvx.UdfError> = try { .Ok(match a {
+        .Some(options) => tx.page_filtered(meta, mut c, "_exports", "by_creation_time", [], only, "desc", options)?
+        .None => {
+            let all = tx.look_up(meta, mut c, "_exports", "by_creation_time", [], only, "desc", 1)?
+            all.get_cloned(0) ?? .Null
+        }
+    }) } catch { opencvx.UdfError { message, data } => .Err(opencvx.UdfError { message, data }), _ => ? }
+    tx.step_back(move before)
+    r?
 }
 
 priv fn list_files(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, a: opencvx.Val) -> opencvx.Val needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {

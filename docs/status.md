@@ -4,7 +4,8 @@
 
 - **The writes of one deployment** go one after the other through one row in Postgres. More nodes do not raise that, only more
   deployments ([numbers](capacity.md)). All deployments of a cluster share one Postgres.
-- Teams, billing and Convex's hosted dashboard are not part of it.
+- Of Convex's own cloud there are teams, projects, deployments, previews, keys and backups ([projects.md](projects.md)). There is no billing, and none of these:
+  own roles, deploy keys that allow only some actions, tags, regions, getting back what was deleted, and Convex's hosted dashboard.
 - The two OpenAPI documents that Convex's backend serves are missing.
 - **`"use node"` actions of tenants you do not trust** need Linux and the rights in `compose.yaml`: only there a firewall keeps them out of
   your network. Elsewhere a guard inside the process does, which hostile code gets around ([details](deploy.md)).

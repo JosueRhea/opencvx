@@ -75,6 +75,12 @@ priv fn in_state(doc: opencvx.Val, state: str, more: [(str, opencvx.Val)]) -> op
     out
 }
 
+priv fn without_file(doc: opencvx.Val) -> opencvx.Val {
+    let out = doc.clone()
+    out.set("$$file", .None)
+    out
+}
+
 // ---- The job ----------------------------------------------------------------------------------
 
 /// The export was canceled, or it cannot be done.
@@ -99,7 +105,12 @@ priv fn work_on_export(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut 
     let s = Step.begin(mut k, mut c, j.dep, "")?
     let .Some(doc) = s.doc(mut c, j.id)? else { return .Missing }
     let over = match state_of(doc) {
-        "completed" => time_of(doc, "expiration_ts")
+        "completed" => {
+            let end = time_of(doc, "expiration_ts")
+            // The list still names one that has expired, but nobody can have its file any more.
+            if end <= now_ns() { let _ = change(mut k, mut c, j.dep, j.id, { d => if state_of(d) == "completed" && time_of(d, "expiration_ts") <= now_ns() && d.field("$$file") is .Some(_) { .To(without_file(d)) } else { .Keep } })? } else { return .After(std.num.min((end - now_ns()) / 1_000_000 + 1, 86_400_000)) }
+            end
+        }
         "failed" => time_of(doc, "failed_ts")
         "canceled" => time_of(doc, "canceled_ts")
         _ => {
@@ -441,16 +452,30 @@ priv fn ending_of(content_type: str) -> str {
 
 // ---- Requests ---------------------------------------------------------------------------------
 
+/// What an export is made for.
+@derive(Copy)
+enum Purpose {
+    Download
+    Backup { keep_ns: u64 }
+}
+
+/// How the audit log calls who asked for an export.
+priv fn asked_by(doc: opencvx.Val) -> opencvx.Val { .Str(if is_backup(doc) { "cloud_backup" } else { "snapshot_export" }) }
+
+priv fn is_backup(doc: opencvx.Val) -> bool { opencvx.store.text_of(doc, "requestor") == BACKUP }
+
 /// Asks for an export. `None` if one is on its way already.
-priv fn request_export(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, with_files: bool) -> Option<opencvx.DocId> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+priv fn request_export(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, with_files: bool, what: Purpose) -> Option<opencvx.DocId> needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, dep, "")?
         for state in ["requested", "in_progress"] { if s.list(mut c, "_exports", "by_state#system", .Some(.Str(state.clone())), 1)?.len() > 0 { return .None } }
-        let id = s.add("_exports", fields_of([
-            ("component", .Null), ("format", fields_of([("format", .Str("zip")), ("include_storage", .Bool(with_files))])), ("requestor", .Str("snapshotExport"))
-            ("state", .Str("requested")), ("expiration_ts", time_val(now_ns() + KEEP_NS))
-        ]))?
-        s.tell(k.by, "request_export", [("component", .Null), ("component_id", .Null), ("format", .Str(if with_files { "zip_with_storage" } else { "zip" })), ("id", .Str(id.encode())), ("requestor", .Str("snapshot_export"))])?
+        let (requestor, keep) = match what { .Download => ("snapshotExport", KEEP_NS), .Backup { keep_ns } => (BACKUP, keep_ns) }
+        let doc = fields_of([
+            ("component", .Null), ("format", fields_of([("format", .Str("zip")), ("include_storage", .Bool(with_files))])), ("requestor", .Str(requestor))
+            ("state", .Str("requested")), ("expiration_ts", time_val(now_ns() + keep))
+        ])
+        let id = s.add("_exports", doc.clone())?
+        s.tell(k.by, "request_export", [("component", .Null), ("component_id", .Null), ("format", .Str(if with_files { "zip_with_storage" } else { "zip" })), ("id", .Str(id.encode())), ("requestor", asked_by(doc))])?
         announce(mut c, dep, id, LEASE_MS)?
         if s.commit(mut c, tries)? {
             announce(mut c, dep, id, 0)?
@@ -486,7 +511,7 @@ pub fn exports(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.stor
             .Some(_) => fail opencvx.http.bad("BadQueryArgs", "Failed to deserialize query string: includeStorage: provided string was not `true` or `false`")
         }
         let d = opencvx.http.administered(hub, mut c, mut f, r)?
-        if request_export(mut k, mut c, d.id, with_files)? is .None { fail opencvx.http.bad("ExportInProgress", "There is already an export requested or in progress.") }
+        if request_export(mut k, mut c, d.id, with_files, .Download)? is .None { fail opencvx.http.bad("ExportInProgress", "There is already an export requested or in progress.") }
         return .Some(opencvx.http.empty(200))
     }
     let id = named(path, 4)
@@ -502,25 +527,36 @@ pub fn exports(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.stor
         let to = opencvx.http.whole_at(got, 0) ?? 0
         let d = opencvx.http.administered(hub, mut c, mut f, r)?
         let which = opencvx.DocId.decode(id) ?? fail opencvx.http.internal()
-        change_export(mut k, mut c, d.id, which, "set_export_expiration", [("expiration_ts_ms", time_val(to / 1_000_000))], { doc => if state_of(doc) == "completed" { expiring(doc, to) } else { .Keep } })?
+        change_export(mut k, mut c, d.id, which, "set_export_expiration", [("expiration_ts_ms", time_val(to / 1_000_000))], { doc => if state_of(doc) == "completed" && (time_of(doc, "expiration_ts") > now_ns() || doc.field("$$file") is .Some(_)) { expiring(doc, to) } else { .Keep } })?
         return .Some(opencvx.http.empty(200))
     }
     let d = opencvx.http.administered(hub, mut c, mut f, r)?
-    let now = now_ns()
     if path.starts_with("/api/export/cancel/") {
-        let which = opencvx.DocId.decode(id) ?? fail opencvx.http.internal()
-        change_export(mut k, mut c, d.id, which, "cancel_export", [], { doc => match state_of(doc) {
-            "requested" => .To(in_state(doc, "canceled", [("start_ts", .Null), ("canceled_ts", time_val(now))]))
-            "in_progress" => .To(in_state(doc, "canceled", [("start_ts", field(doc, "start_ts")), ("canceled_ts", time_val(now))]))
-            _ => .Keep
-        } })?
+        cancel_export(mut k, mut c, d.id, opencvx.DocId.decode(id) ?? fail opencvx.http.internal())?
         return .Some(opencvx.http.empty(200))
     }
     let which = opencvx.DocId.decode(id) ?? fail opencvx.http.bad("InvalidExportId", "Invalid export id")
     let doc = export_doc(mut k, mut c, d.id, which)? ?? fail export_error(404, "SnapshotNotFound", "Requested snapshot not found")
-    if state_of(doc) != "completed" { fail opencvx.http.bad("ExportNotCompleted", "Can only delete completed exports") }
-    change_export(mut k, mut c, d.id, which, "delete_export", [], { doc => if state_of(doc) == "completed" { expiring(doc, std.num.min(now, time_of(doc, "expiration_ts"))) } else { .Keep } })?
+    delete_export(mut k, mut c, d.id, which, doc)?
     .Some(opencvx.http.empty(200))
+}
+
+priv fn cancel_export(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: opencvx.DocId) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let now = now_ns()
+    change_export(mut k, mut c, dep, id, "cancel_export", [], { doc => match state_of(doc) {
+        "requested" => .To(in_state(doc, "canceled", [("start_ts", .Null), ("canceled_ts", time_val(now))]))
+        "in_progress" => .To(in_state(doc, "canceled", [("start_ts", field(doc, "start_ts")), ("canceled_ts", time_val(now))]))
+        _ => .Keep
+    } })?
+}
+
+/// Lets the export `doc` expire now.
+priv fn delete_export(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, id: opencvx.DocId, doc: opencvx.Val) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    if state_of(doc) != "completed" { fail opencvx.http.bad("ExportNotCompleted", "Can only delete completed exports") }
+    let now = now_ns()
+    change_export(mut k, mut c, dep, id, "delete_export", [], { doc => if state_of(doc) == "completed" { expiring(doc, std.num.min(now, time_of(doc, "expiration_ts"))) } else { .Keep } })?
+    // Now somebody can delete the file.
+    announce(mut c, dep, id, 0)?
 }
 
 priv fn expiring(doc: opencvx.Val, at: u64) -> Edit {
@@ -570,16 +606,21 @@ priv fn download_export(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: ope
             all.get_cloned(0)
         }
     }
-    let doc = found ?? fail export_error(404, "ExportNotFound", "The requested export $id was not found")
+    give_export(hub, mut k, mut c, r, d, id, found ?? fail export_error(404, "ExportNotFound", "The requested export $id was not found"))?
+}
+
+/// Sends the file of the export `doc`, which the request calls `id`.
+priv fn give_export(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, r: opencvx.net.Request, d: opencvx.store.Deployment, id: str, doc: opencvx.Val) -> Option<opencvx.http.Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     if state_of(doc) != "completed" { fail opencvx.http.bad("ExportNotComplete", "The requested export $id has not completed") }
     if time_of(doc, "expiration_ts") <= now_ns() { fail opencvx.http.bad("ExportExpired", "This export has expired and can no longer be downloaded.") }
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, d.id, "")?
-        s.tell(k.by, "download_export", [("component", .Null), ("component_id", .Null), ("format", .Str(if opencvx.store.flag_of(field(doc, "format"), "include_storage") { "zip_with_storage" } else { "zip" })), ("id", field(doc, "_id")), ("requestor", .Str("snapshot_export"))])?
+        s.tell(k.by, "download_export", [("component", .Null), ("component_id", .Null), ("format", .Str(if opencvx.store.flag_of(field(doc, "format"), "include_storage") { "zip_with_storage" } else { "zip" })), ("id", field(doc, "_id")), ("requestor", asked_by(doc))])?
         if s.commit(mut c, tries)? { break }
     }
     let head = opencvx.net.Head.new(200)
     head.add("content-disposition", "attachment; filename=snapshot_${d.name}_${time_of(doc, "start_ts")}.zip")
     head.add("cache-control", "private, max-age=2592000")
+    if is_backup(doc) { head.add("content-type", "application/octet-stream") }
     give(hub, mut c, r, head, d.id, opencvx.store.text_of(doc, "$$file"), 0, time_of(doc, "size"))?
 }

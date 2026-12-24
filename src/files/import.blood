@@ -94,13 +94,14 @@ priv fn work_on_import(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut 
     let .Some(doc) = look_at(mut k, mut c, j.dep, j.id)? else { return .Missing }
     let stage = stage_of(doc)
     let age = age_of(doc)
-    if stage == "uploading" || stage == "waiting_for_confirmation" {
+    let elsewhere = opencvx.store.text_of(doc, FROM)
+    if stage == "uploading" && elsewhere == "" || stage == "waiting_for_confirmation" {
         if age <= MAX_AGE_MS { return .After(MAX_AGE_MS - age + 1) }
         let why = if stage == "uploading" { "Import upload expired. Start a new import to try again." } else { "Import expired before confirmation. Start a new import to try again." }
         let _ = change(mut k, mut c, j.dep, j.id, { d => if stage_of(d) == stage { .To(failed_with(d, why)) } else { .Keep } })?
         return .After(0)
     }
-    if stage != "uploaded" && stage != "in_progress" {
+    if stage != "uploaded" && stage != "in_progress" && stage != "uploading" {
         clean_up(mut k, mut c, mut j)?
         if age < FORGET_MS { return .After(std.num.min(FORGET_MS - age, 86_400_000)) }
         let _ = change(mut k, mut c, j.dep, j.id, { _ => .Gone })?
@@ -108,6 +109,7 @@ priv fn work_on_import(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut 
     }
     let halted: Option<str> = try {
         if age > MAX_AGE_MS { fail hit("Import took too long. Try again or contact Convex.") }
+        if stage == "uploading" { return bring(mut k, mut c, mut j, elsewhere)? }
         let x = begin_import_run(mut k, mut c, j.dep, j.id, doc)?
         if stage == "uploaded" { x.look_through(mut k, mut c, mut j)? } else { x.perform(mut k, mut c, mut j)? }
         .None
@@ -120,6 +122,45 @@ priv fn work_on_import(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut 
         }
     }
     if halted is .Some(why) { let _ = change(mut k, mut c, j.dep, j.id, { d => if stage_of(d) == stage { .To(failed_with(d, why)) } else { .Keep } })? }
+    .After(0)
+}
+
+/// In an import that restores the backup of another deployment: where its file is, as `DEPLOYMENT KEY SIZE`.
+const FROM: str = "$$from"
+
+/// Copies the file of a backup into this deployment. The other one may be gone before the import is over.
+priv fn bring(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job, from: str) -> Next needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let at = from.split(" ")
+    if at.len() != 3 { fail trouble("a restore from nowhere") }
+    let (dep, size) = (std.num.parse_u64(at[0]) ?? 0, std.num.parse_u64(at[2]) ?? 0)
+    let w = Writer.open(mut c, j.dep)?
+    let done = try {
+        while w.size < size {
+            j.renew(mut c)?
+            let some = read(mut c, dep, at[1], w.size, std.num.min(size - w.size, 4_194_304))?
+            if some.len() == 0 { fail trouble("a stored content is incomplete") }
+            w.push(mut c, some)?
+        }
+        let content = w.finish(mut c)?
+        let taken = false
+        for tries in 0..TRIES {
+            let s = Step.begin(mut k, mut c, j.dep, "")?
+            let .Some(doc) = s.doc(mut c, j.id)? else { break }
+            if stage_of(doc) != "uploading" { break }
+            let piece = Piece { number: 1, key: content.key.clone(), size: content.size }
+            let _ = s.add(PARTS, part_doc(j.id, piece))?
+            let new = staged(doc, "uploaded", [])
+            new.set(FROM, .None)
+            new.set("fq_object_key", .Some(object_key([piece])))
+            s.put(mut c, j.id, .Some(new))?
+            if s.commit(mut c, tries)? { taken = true; break }
+        }
+        taken
+    } catch { e => {
+        discard(mut c, j.dep, w.key)?
+        fail e
+    } }
+    if !done { discard(mut c, j.dep, w.key)? }
     .After(0)
 }
 

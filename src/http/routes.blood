@@ -47,11 +47,14 @@ priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DE
 /// Every other host answers as if these were not there.
 priv fn control(move path: str) -> Route { api(path, "GET,HEAD,POST,PATCH", .Control, false) }
 
+/// Pages for people. No other site has any business with them. Checking a password takes a while.
+priv fn control_page(move path: str, move methods: str) -> Route { Route { path, methods, size: .Control, slow: true, cors: false } }
+
 /// These look at the token before they look at the method, so every method arrives.
 priv fn callback(move path: str, slow: bool) -> Route { api(path, "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", .Small, slow) }
 
 /// The first that fits counts.
-const ROUTES: [Route; 153] = [
+const ROUTES: [Route; 161] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -205,6 +208,14 @@ const ROUTES: [Route; 153] = [
     control("/api/check_opt_ins")
     control("/api/accept_opt_ins")
     control("/api/claim_preview_deployment")
+    control_page("/.well-known/openid-configuration", "GET,HEAD")
+    control_page("/oauth/device", "POST")
+    control_page("/oauth/token", "POST")
+    control_page("/login", "GET,HEAD,POST")
+    control_page("/logout", "GET,HEAD,POST")
+    control_page("/device", "GET,HEAD,POST")
+    control_page("/account", "GET,HEAD,POST")
+    control_page("/welcome/{}", "GET,HEAD,POST")
     // Everything that is not below /api.
     api("/", "GET,HEAD", .None, false)
     api("/api/check_admin_key", "GET,HEAD", .None, false)

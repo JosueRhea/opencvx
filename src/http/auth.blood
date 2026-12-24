@@ -103,6 +103,11 @@ pub fn check_key_of(mut c: opencvx.store.Db, dep: u64, key: str) needs { opencvx
     check_key(mut c, d, key)?
 }
 
+/// The row of `access` behind the admin key of `r`, which has been checked. `None` for the operator's key.
+pub fn access_of(d: opencvx.store.Deployment, r: opencvx.net.Request) -> Option<u64> fails { opencvx.ApiError } {
+    match token_of(r)? { .Admin { key, .. } => signed_for(d, key)?, _ => .None }
+}
+
 priv fn bad_key() -> opencvx.ApiError { opencvx.ApiError { status: 401, code: "BadAdminKey", message: "The provided admin key was invalid for this instance" } }
 
 /// Finds out who makes a claim. When the keys of an auth provider are missing, the request `r` is put

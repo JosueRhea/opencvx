@@ -57,6 +57,7 @@ priv fn delete_project(mut c: opencvx.store.Db, w: Who, p: Project) needs { open
 pub fn expire(mut c: opencvx.store.Db) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let r = opencvx.store.query(mut c, "SELECT x.name FROM placed d JOIN deployments x ON x.id = d.dep WHERE d.expires < $NOW ORDER BY d.expires LIMIT 100", [])?
     for i in 0..r.rows.len() { let _ = opencvx.cluster.doom(mut c, opencvx.store.cell(r, i, 0))? }
+    forget(mut c)?
 }
 
 struct Plan {
@@ -84,6 +85,23 @@ priv fn create(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, w: Who, p: P
     for i in 0..vars.rows.len() { all.push((opencvx.store.cell(vars, i, 0), opencvx.store.cell(vars, i, 1))) }
     if all.len() > 0 { opencvx.deploy.set_variables(mut k, mut c, dep, all)? }
     .Some(dep)
+}
+
+/// `opencvx deployment place NAME TEAM/PROJECT KIND`: puts a deployment that was made by a command into a project, which
+/// is made if the team has none of that name.
+pub fn place(mut c: opencvx.store.Db, name: str, where_to: str, kind: str) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    if !["prod", "dev", "custom"].any({ x => x == kind }) { fail refuse(400, "InvalidDeploymentType", "a deployment is placed as prod, dev or custom") }
+    let parts = where_to.split("/")
+    if parts.len() != 2 || slug_of(parts[1]) != parts[1] { fail refuse(400, "InvalidProject", "say where to as TEAM/PROJECT, as both stand in addresses") }
+    let dep = (opencvx.store.deployment(mut c, name)? ?? fail refuse(404, "DeploymentNotFound", "no deployment is called $name")).id
+    if is_placed(mut c, dep)? { fail refuse(400, "DeploymentPlaced", "$name belongs to a project already") }
+    let team = opencvx.store.query(mut c, "SELECT id FROM teams WHERE slug = $$1", [pg.Param.text(parts[0])])?
+    if team.rows.len() == 0 { fail refuse(404, "TeamNotFound", "no team is called ${parts[0]}") }
+    let id = opencvx.store.int(opencvx.store.num(team, 0, 0))
+    let _ = opencvx.store.query(mut c, "INSERT INTO projects (team, name, slug, made) VALUES ($$1, $$2, $$2, $NOW) ON CONFLICT DO NOTHING", [id.clone(), pg.Param.text(parts[1])])?
+    let ref = if kind == "prod" { "production" } else { "$kind/$name" }
+    let made = opencvx.store.execute(mut c, "INSERT INTO placed (dep, project, kind, ref, is_default, creator, made) SELECT $$3, id, $$4, $$5, $$4 = 'prod', 0, $NOW FROM projects WHERE team = $$1 AND slug = $$2 ON CONFLICT DO NOTHING RETURNING 1", [id, pg.Param.text(parts[1]), opencvx.store.int(dep), pg.Param.text(kind), pg.Param.text(ref)])?
+    if made.rows.len() == 0 { fail refuse(400, "DefaultDeploymentExists", "$where_to has a production deployment already") }
 }
 
 /// The default deployment of a kind, which is made if there is none.

@@ -46,9 +46,14 @@ priv fn who(mut c: opencvx.store.Db, r: opencvx.net.Request) -> Who needs { open
     // `project:TEAM:PROJECT|TOKEN` and `preview:TEAM:PROJECT|TOKEN` say what they are for only for people to read.
     let from = match (try given.find("|")).ok() { .Some(bar) => bar + 1, .None => 0 }
     let token: str = given[from..].clone()
-    let found = opencvx.store.query(mut c, "UPDATE access a SET used = $NOW WHERE a.hash = $$1 AND $FRESH RETURNING a.id, a.kind, a.member", [opencvx.store.bytea(hash_of(token))])?
-    if found.rows.len() == 0 { fail stranger() }
-    Who { access: opencvx.store.num(found, 0, 0), kind: opencvx.store.cell(found, 0, 1), member: opencvx.store.num(found, 0, 2) }
+    holder(mut c, token)? ?? fail stranger()
+}
+
+/// On whose behalf somebody comes who has this token. A link to choose a password is for nothing else.
+priv fn holder(mut c: opencvx.store.Db, token: str) -> Option<Who> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let found = opencvx.store.query(mut c, "UPDATE access a SET used = $NOW WHERE a.hash = $$1 AND a.kind <> 'link' AND $FRESH RETURNING a.id, a.kind, a.member", [opencvx.store.bytea(hash_of(token))])?
+    if found.rows.len() == 0 { return .None }
+    .Some(Who { access: opencvx.store.num(found, 0, 0), kind: opencvx.store.cell(found, 0, 1), member: opencvx.store.num(found, 0, 2) })
 }
 
 /// Makes a token for a member, a team or a project, and returns it. Nobody can read it again.
@@ -63,6 +68,18 @@ priv fn mint(mut c: opencvx.store.Db, kind: str, name: str, member: u64, team: u
 pub fn still_opens(mut c: opencvx.store.Db, dep: u64, access: u64) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError } {
     // Noting each use would write for every request.
     opencvx.store.query(mut c, "WITH ok AS (SELECT a.id, a.used FROM access a LEFT JOIN placed d ON d.dep = $$2 LEFT JOIN projects p ON p.id = d.project WHERE a.id = $$1 AND $FRESH AND (a.dep = $$2 OR $HOLDS)), u AS (UPDATE access SET used = $NOW WHERE id IN (SELECT id FROM ok WHERE used IS NULL OR used < $NOW - 60000)) SELECT 1 FROM ok", [opencvx.store.int(access), opencvx.store.int(dep)])?.rows.len() > 0
+}
+
+/// Whether a deployment belongs to a project.
+pub fn is_placed(mut c: opencvx.store.Db, dep: u64) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    opencvx.store.query(mut c, "SELECT 1 FROM placed WHERE dep = $$1", [opencvx.store.int(dep)])?.rows.len() > 0
+}
+
+/// The deployment `name`, if whoever the row `access` speaks for may administer it.
+pub fn also_opens(mut c: opencvx.store.Db, access: u64, name: str) -> Option<opencvx.store.Deployment> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "SELECT x.id, x.name, x.secret FROM access a, deployments x JOIN placed d ON d.dep = x.id JOIN projects p ON p.id = d.project WHERE a.id = $$1 AND x.name = $$2 AND $FRESH AND $HOLDS", [opencvx.store.int(access), pg.Param.text(name)])?
+    if r.rows.len() == 0 { return .None }
+    .Some(opencvx.store.Deployment { id: opencvx.store.num(r, 0, 0), name: opencvx.store.cell(r, 0, 1), secret: opencvx.store.bytes_of(r, 0, 2) })
 }
 
 /// Something that a statement does and writes down. `team` and `details` are SQL.

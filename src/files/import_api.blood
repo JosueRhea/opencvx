@@ -260,6 +260,11 @@ priv fn finish_upload(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: openc
 priv fn add_import(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, want: Options, pieces: [Piece], whole: bool) -> opencvx.DocId needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let doc = new_import(want, fields_of([("state", .Str(if whole { "uploaded" } else { "uploading" }))]))
     if whole { doc.set("fq_object_key", .Some(object_key(pieces))) }
+    begin_import(mut k, mut c, dep, doc, pieces)?
+}
+
+/// Adds the document `doc` of a new import, and the parts of its file that are here.
+priv fn begin_import(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, doc: opencvx.Val, pieces: [Piece]) -> opencvx.DocId needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     for tries in 0..TRIES {
         let s = Step.begin(mut k, mut c, dep, "")?
         let id = s.add(IMPORTS, doc.clone())?

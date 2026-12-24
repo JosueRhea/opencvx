@@ -328,7 +328,23 @@ CREATE TABLE members (
   id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   email text   NOT NULL UNIQUE,
   name  text   NOT NULL DEFAULT '',
-  made  bigint NOT NULL
+  made  bigint NOT NULL,
+  -- a hash, or NULL for who has not chosen one (src/control/login.blood)
+  password text
+);
+-- Command lines that wait for somebody to let them in. `member` is who has answered.
+CREATE TABLE logins (
+  device  bytea   PRIMARY KEY,
+  code    text    NOT NULL UNIQUE,
+  member  bigint,
+  denied  boolean NOT NULL DEFAULT false,
+  expires bigint  NOT NULL
+);
+-- Attempts to sign in with an address, whether somebody has it or not.
+CREATE TABLE login_tries (
+  email text   PRIMARY KEY,
+  n     int    NOT NULL,
+  until bigint NOT NULL
 );
 CREATE TABLE teams (
   id      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -372,7 +388,7 @@ CREATE UNIQUE INDEX placed_prod ON placed (project) WHERE is_default AND kind = 
 CREATE UNIQUE INDEX placed_dev ON placed (project, creator) WHERE is_default AND kind = 'dev';
 CREATE INDEX placed_expires ON placed (expires) WHERE expires IS NOT NULL;
 -- What lets somebody in. `kind` says for whom it speaks: a member, a whole team, a project, the previews of a
--- project, or one deployment. Only a hash of the token is kept. A key of a deployment has none: it is signed with the deployment's secret.
+-- project, or one deployment. A `link` only lets a member choose a password. Only a hash of the token is kept. A key of a deployment has none: it is signed with the deployment's secret.
 CREATE TABLE access (
   id      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   kind    text   NOT NULL,
@@ -388,6 +404,7 @@ CREATE TABLE access (
   used    bigint,
   expires bigint
 );
+CREATE INDEX access_expires ON access (expires) WHERE expires IS NOT NULL;
 CREATE INDEX access_member ON access (member, id);
 CREATE INDEX access_team ON access (team, id);
 CREATE INDEX access_project ON access (project, id);
@@ -400,6 +417,15 @@ CREATE TABLE project_env (
   value   text   NOT NULL,
   PRIMARY KEY (project, name, kind)
 );
+-- When a deployment backs itself up (src/files/backups.blood). `keep` is in seconds, `next` a time.
+CREATE TABLE backup_plans (
+  dep      bigint  PRIMARY KEY,
+  cronspec text    NOT NULL,
+  keep     bigint  NOT NULL,
+  files    boolean NOT NULL,
+  next     bigint  NOT NULL
+);
+CREATE INDEX backup_plans_next ON backup_plans (next);
 -- Who did what in a team.
 CREATE TABLE team_log (
   team    bigint NOT NULL,

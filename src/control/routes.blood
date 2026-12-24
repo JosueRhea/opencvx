@@ -13,6 +13,7 @@ pub fn answer(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store
         .None => ()
         _ => fail refuse(400, "BadJsonBody", "The body is too large, or did not arrive")
     }
+    if pages(hub, mut c, r)? is .Some(a) { return a }
     let text = std.bytes.to_str(r.body) ?? fail refuse(400, "BadJsonBody", "The body is not UTF-8")
     let at: Vec<str> = []
     for i in 0..7u64 { at.push(opencvx.http.segment(r.path(), i)) }
