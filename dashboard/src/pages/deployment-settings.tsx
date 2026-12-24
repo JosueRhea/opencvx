@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button"
 import { post, refresh, useApi, useIsAdmin, type Page as List, type Project, type Token } from "@/lib/api"
 import { useDeployment, useDeploymentInfo, useSystem } from "@/lib/deployment"
 import { Tokens } from "@/pages/account"
+import { Analytics } from "@/pages/analytics"
 import { Hidden } from "@/pages/project"
 
 export function DeploymentSettings() {
@@ -91,6 +92,7 @@ export function DeploymentSettings() {
           <Tokens rows={keys.data} remove={async (id) => { await post(`${base}/delete_deploy_key`, { id: String(id) }); await keys.mutate() }} />
         )}
       </Section>
+      <Analytics />
       <Section title="Take care">
         <Rows>
           <Row icon={state === "paused" ? Play : Pause} title={state === "paused" ? "It is paused" : "Pause"} about="While it is paused no function runs, crons neither. The data stays.">

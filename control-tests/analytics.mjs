@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { app, command, convex, direct, ok, on, pid, run, sql, until, work } from "./rig.mjs";
+import { another, app, command, convex, direct, ok, on, pid, run, sql, until, work } from "./rig.mjs";
 
 const schema = (more = "", tables = "") => `import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
@@ -94,7 +94,11 @@ await run(async () => {
   // ---- Changes
   for (let i = 1; i <= 15; i++) await call("mutation", "stir", { seed: i * 7919 });
   await equal("what has changed is there soon", "invoices");
-  const children = () => { try { return execFileSync("pgrep", ["-P", `${pid}`, "-f", "opencvx-analytics"]).toString().trim().split("\n").map(Number); } catch { return []; } };
+  if (process.platform === "linux") {
+    const status = fs.readFileSync(`/proc/${execFileSync("pgrep", ["-P", `${pid}`, "-f", "opencvx-analytics"]).toString().trim()}/status`, "utf8");
+    ok("its process may do nothing but its work", /^Seccomp:\s+2$/m.test(status) && /^NoNewPrivs:\s+1$/m.test(status) && (process.getuid() !== 0 || /^Uid:\s+2300000\d+\s/m.test(status)), status);
+  }
+  const children = (of = pid) => { try { return execFileSync("pgrep", ["-P", `${of}`, "-f", "opencvx-analytics"]).toString().trim().split("\n").map(Number); } catch { return []; } };
   for (let i = 0; i < 3; i++) {
     await call("mutation", "stir", { seed: 104729 + i });
     for (const p of children()) process.kill(p, "SIGKILL");
@@ -133,7 +137,7 @@ await run(async () => {
 
   // ---- What is hidden
   for (const text of ["SELECT email FROM companies", "SELECT * FROM companies WHERE email = 'e'"]) { const r = await query(text); ok(`hidden: ${text}`, r.status === 400 && /email/.test(r.json.message), r); }
-  const files = () => fs.readdirSync(path.join(work, "analytics/0")).filter((n) => n !== "lock");
+  const files = (slot = "0") => fs.readdirSync(path.join(work, "analytics", slot)).filter((n) => n !== "lock");
   const before = files();
   ok("what is hidden can be more", same((await api("PUT", "/api/v1/analytics", { enabled: true, hidden: ["invoices", "companies.email"] })).json?.hidden, ["companies.email", "invoices"]));
   const gone = await query("SELECT count(*) FROM invoices");
@@ -196,7 +200,7 @@ await run(async () => {
   await api("PUT", "/api/v1/analytics", { enabled: false });
   await sql(`INSERT INTO docs SELECT ${dep}, ${tablet}, decode(md5(i::text), 'hex'), 2, '{"_creationTime":' || i || ',"_id":"' || md5(i::text) || '","email":"e","name":"n' || i % 7 || '","size":"small"}' FROM generate_series(1, ${N}) i`);
   await sql(`UPDATE docs SET body = (split_part(body, ' ', 1)::bigint + ${N}) || ' ' || (split_part(body, ' ', 2)::bigint + ${N * 90}) WHERE dep = ${dep} AND tbl = 4 AND id = decode(lpad(to_hex(${tablet}), 8, '0') || repeat('0', 24), 'hex')`);
-  await sql(`INSERT INTO docs VALUES (${dep}, 2, decode(repeat('0', 32), 'hex'), 0, '3')`);
+  await sql(`INSERT INTO docs VALUES (${dep}, 2, decode(repeat('0', 32), 'hex'), 0, '3') ON CONFLICT (dep, tbl, id, ts) DO UPDATE SET body = greatest(docs.body::bigint, 3)::text`);
   await sql("ANALYZE docs");
   await api("PUT", "/api/v1/analytics", { enabled: true });
   const many = await query("SELECT count(*), sum(_creationTime) FILTER (WHERE length(_id) = 32 AND _creationTime <= 120000), count(DISTINCT name) FILTER (WHERE name LIKE 'n_') FROM companies", undefined, { timeoutMs: 60000 });
@@ -204,6 +208,26 @@ await run(async () => {
   await call("mutation", "seed", { from: 500, n: 3 });
   const later = await until(() => rows("SELECT count(*) FROM companies"), (x) => same(x, [[N + 33]]));
   ok("and those that come later", same(later, [[N + 33]]), later);
+
+  // ---- Two nodes on one machine
+  const second = await another(), there = on("shop", key, second.port);
+  const two = await Promise.all([query("SELECT count(*) FROM companies"), query("SELECT count(*) FROM companies", undefined, { timeoutMs: 60000 }, there)]);
+  ok("each node has a copy of its own", same(two.map((r) => r.json?.rows), [[[N + 33]], [[N + 33]]]) && files("1").length === 1, two);
+  await call("mutation", "seed", { from: 600, n: 2 });
+  const both = await until(async () => [await rows("SELECT count(*) FROM companies"), (await query("SELECT count(*) FROM companies", undefined, {}, there)).json?.rows], (x) => x.every((r) => same(r, [[N + 35]])));
+  ok("and both follow", both.every((r) => same(r, [[N + 35]])), both);
+  await them("PUT", "/api/v1/analytics", { enabled: false });
+  await them("PUT", "/api/v1/analytics", { enabled: true });
+  ok("a copy that only the second node has", (await query("SELECT 1", undefined, {}, on("other", other, second.port))).status === 200);
+  const lone = files("1").find((n) => !n.startsWith(`${dep}-`));
+  const engines = children(second.pid);
+  await second.end("SIGKILL");
+  const still = await until(() => engines.filter((p) => { try { process.kill(p, 0); return true; } catch { return false; } }), (x) => x.length === 0);
+  ok("when a node is killed its processes end too", engines.length === 2 && still.length === 0, [engines, still]);
+  // Once a minute, and whenever settings change.
+  await them("PUT", "/api/v1/analytics", { enabled: true });
+  const taken = await query("SELECT 1", undefined, {}, them);
+  ok("and another node takes over the copy", taken.status === 200 && lone && files().includes(lone) && !files("1").includes(lone), [taken, lone, files(), files("1")]);
 
   // ---- The end
   ok("they are switched off", same((await api("PUT", "/api/v1/analytics", { enabled: false })).json, { enabled: false, hidden: [] }));

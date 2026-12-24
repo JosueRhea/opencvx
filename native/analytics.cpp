@@ -31,6 +31,8 @@ struct AnEngine {
   size_t memory = 0;
   // It gets no more questions, and ends after those that it has.
   bool leaving = false, dead = false;
+  // It runs, and has opened its copy.
+  bool spoke = false;
   AnClock::time_point since;
   // A long frame holds up only those who send to the same process.
   std::mutex write;
@@ -205,6 +207,7 @@ void an_read(AnProcess e, std::string name) {
     std::string said(n - 9, 0);
     if (!all(said.data(), said.size())) break;
     std::lock_guard<std::mutex> l(g_an_mu);
+    e->spoke = true;
     auto it = g_an_tasks.find(id);
     // One deployment's process cannot answer for another.
     if (it != g_an_tasks.end() && it->second.engine == e && !it->second.done) an_finish(id, it->second, std::move(said));
@@ -220,7 +223,9 @@ void an_read(AnProcess e, std::string name) {
     c->second.fresh = {};
     c->second.due = AnClock::now();
   }
-  for (auto& [id, t] : g_an_tasks) if (t.engine == e && !t.done) an_finish(id, t, an_refusal("AnalyticsQueryFailed", "The process for analytics has ended while it worked on this. A query that needs less memory may help."));
+  for (auto& [id, t] : g_an_tasks) if (t.engine == e && !t.done) {
+    an_finish(id, t, e->spoke ? an_refusal("AnalyticsQueryFailed", "The process for analytics has ended while it worked on this. A query that needs less memory may help.") : an_refusal("AnalyticsNotReady", "The process for analytics does not start. The server's log says why."));
+  }
 }
 
 bool an_start(const std::string& name, AnCopy& c, uint64_t user, size_t memory) {

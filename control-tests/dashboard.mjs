@@ -507,6 +507,35 @@ await run(async () => {
     await button("Done").click();
     await see("GitHub");
   });
+  await step("analytics, with a key that only reads", async () => {
+    await p.goto(`${at}/settings`);
+    await button("Turn on").click();
+    await see("api/v1/analytics/query");
+    await button("New key").nth(1).click();
+    await field("What it is for").fill("Reports");
+    await button("Create", dialog()).click();
+    const key = await dialog().locator("pre").innerText();
+    await button("Done").click();
+    await see("Reports");
+    const [line] = (await p.locator("pre", { hasText: "analytics/query" }).innerText()).split("\n");
+    const r = await fetch(line.split(" ")[1], { method: "POST", headers: { authorization: `Convex ${key}`, "content-type": "application/json" }, body: JSON.stringify({ sql: "SELECT count(*) > 0 AS some FROM notes" }) });
+    const answer = await r.text();
+    if (!answer.includes("[[true]]")) throw new Error(answer);
+  });
+  await step("analytics without some fields, and off again", async () => {
+    const list = () => p.getByLabel(/^Tables and fields/);
+    const change = () => row("Left out").getByRole("button", { name: "Change" }).click();
+    await change();
+    await list().fill("notes.secret\n");
+    await button("Save", dialog()).click();
+    await see("notes.secret");
+    await change();
+    if (await list().inputValue() !== "notes.secret") throw new Error("the list is not there to change");
+    await button("Cancel", dialog()).click();
+    await button("Turn off").click();
+    await button("Turn off", dialog()).click();
+    await button("Turn on").waitFor();
+  });
   await step("it is paused, and goes on", async () => {
     await button("Pause").click();
     if (await dialog().isVisible().catch(() => false)) await dialog().getByRole("button").last().click();

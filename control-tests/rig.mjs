@@ -18,6 +18,7 @@ const server = process.env.OPENCVX_PG ?? "postgres://opencvx@127.0.0.1:54329";
 const database = `opencvx_control_${process.pid}`;
 const db = `${server}/${database}?sslmode=disable`;
 export const work = fs.mkdtempSync(path.join(os.tmpdir(), "control-"));
+fs.chmodSync(work, 0o711); // As root, what runs for a deployment is another user.
 
 let failed = 0;
 export const ok = (name, yes, seen) => {
@@ -68,8 +69,8 @@ export const member = (email) => command("member", "create", email);
 export const until = async (what, done) => { for (let i = 0; i < 200; i++) { const x = await what(); if (done(x)) return x; await new Promise((f) => setTimeout(f, 100)); } return what(); };
 
 /// Requests to a deployment with a key.
-export const on = (name, key) => async (method, where, body) => {
-  const x = await fetch(`http://${name}.localhost:${port}${where}`, { method, headers: { authorization: `Convex ${key}`, ...(body ? { "content-type": "application/json" } : {}) }, body: body && JSON.stringify(body) });
+export const on = (name, key, at = port) => async (method, where, body) => {
+  const x = await fetch(`http://${name}.localhost:${at}${where}`, { method, headers: { authorization: `Convex ${key}`, ...(body ? { "content-type": "application/json" } : {}) }, body: body && JSON.stringify(body) });
   const bytes = Buffer.from(await x.arrayBuffer());
   let json;
   try { json = JSON.parse(bytes); } catch { /* a file, or nothing */ }
@@ -79,13 +80,24 @@ export const on = (name, key) => async (method, where, body) => {
 /// The process of the node, while it runs.
 export let pid;
 
+const start = (port, sitePort) => {
+  const log = fs.openSync(path.join(work, "node.log"), "a");
+  return spawn(bin, ["serve", "--db", db, "--port", `${port}`, "--site-port", `${sitePort}`, "--url", url, "--site-url", `http://{}.localhost:${sitePort}`, "--control-url", control], { stdio: ["ignore", log, log], env: { ...process.env, OPENCVX_DASHBOARD: path.join(repo, "dashboard/dist"), OPENCVX_ANALYTICS_DIR: path.join(work, "analytics") } });
+};
+
+/// A second node beside it, on the same machine. Whoever starts it ends it.
+export async function another() {
+  const port = await freePort(), node = start(port, await freePort());
+  await until(() => fetch(`http://127.0.0.1:${port}/version`).catch(() => null), (x) => x?.ok);
+  return { port, pid: node.pid, end: async (signal = "SIGTERM") => { const done = once(node, "exit"); node.kill(signal); await done; } };
+}
+
 /// Starts the node, runs the checks and ends the process.
 export async function run(checks) {
   await sql(`CREATE DATABASE ${database}`, "postgres");
   fs.mkdirSync(path.join(work, "home"));
   command("member", "create", "first@example.com"); // This makes the tables.
-  const log = fs.openSync(path.join(work, "node.log"), "w");
-  const node = spawn(bin, ["serve", "--db", db, "--port", `${port}`, "--site-port", `${sitePort}`, "--url", url, "--site-url", `http://{}.localhost:${sitePort}`, "--control-url", control], { stdio: ["ignore", log, log], env: { ...process.env, OPENCVX_DASHBOARD: path.join(repo, "dashboard/dist"), OPENCVX_ANALYTICS_DIR: path.join(work, "analytics") } });
+  const node = start(port, sitePort);
   pid = node.pid;
   try {
     const up = await until(() => fetch(`${direct}/version`).catch(() => null), (x) => x?.ok);

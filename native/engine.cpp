@@ -1264,8 +1264,16 @@ void wall_in(const char* dir) {
       mine.allowed_access = all.handled_access_fs & ~uint64_t{1};
       mine.parent_fd = open(dir, O_PATH | O_CLOEXEC);
       syscall(SYS_landlock_add_rule, rules, LANDLOCK_RULE_PATH_BENEATH, &mine, 0);
-      syscall(SYS_landlock_restrict_self, rules, 0);
       close(mine.parent_fd);
+      // DuckDB asks how much memory and time the group of this process has, and does not start when it may not know. The first of
+      // these stays open, because a file in /proc is another one after it was forgotten.
+      for (const char* limits : {"/proc/self/cgroup", "/sys/fs/cgroup"}) {
+        landlock_path_beneath_attr read{};
+        read.allowed_access = LANDLOCK_ACCESS_FS_READ_FILE;
+        read.parent_fd = open(limits, O_PATH | O_CLOEXEC);
+        if (read.parent_fd >= 0) syscall(SYS_landlock_add_rule, rules, LANDLOCK_RULE_PATH_BENEATH, &read, 0);
+      }
+      syscall(SYS_landlock_restrict_self, rules, 0);
       close(rules);
     }
   }
@@ -1303,7 +1311,7 @@ void settle_in(const std::string& dir, unsigned long user) {
     uid_t id = static_cast<uid_t>(user);
     if (chown(dir.c_str(), id, id) != 0 || setgroups(0, nullptr) != 0 || setresgid(id, id, id) != 0 || setresuid(id, id, id) != 0) throw Trouble(std::string("cannot become another user: ") + strerror(errno));
   }
-  if (chdir(dir.c_str()) != 0) throw Trouble("cannot use " + dir);
+  if (chdir(dir.c_str()) != 0) throw Trouble("user " + std::to_string(user) + " cannot use " + dir + ". Every directory above it needs the permission x for others");
   wall_in(".");
 #else
   if (chdir(dir.c_str()) != 0) throw Trouble("cannot use " + dir);

@@ -246,7 +246,7 @@ export const Fields = ({ fields }: { fields: Asked[] }) =>
           </SelectContent>
         </Select>
       ) : f.type === "lines" ? (
-        <Textarea id={f.name} name={f.name} required={!f.optional} rows={8} className="font-mono text-xs" autoFocus={i === 0} />
+        <Textarea id={f.name} name={f.name} defaultValue={f.value} placeholder={f.placeholder} required={!f.optional} rows={8} className="font-mono text-xs" autoFocus={i === 0} />
       ) : (
         <Input id={f.name} name={f.name} type={f.type ?? "text"} defaultValue={f.value} required={!f.optional} placeholder={f.placeholder} autoFocus={i === 0} autoComplete={f.autoComplete ?? "off"} />
       )}
