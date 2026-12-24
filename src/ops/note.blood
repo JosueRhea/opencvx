@@ -15,8 +15,8 @@ pub struct Cost {
     pub file_bytes_written: u64 = 0
 }
 
-/// How many documents of one table a run has asked for by their ID, and has written.
-pub struct Touches { pub table: str, pub gets: u64 = 0, pub writes: u64 = 0 }
+/// How many documents of one table a run has asked for by their ID, and has written, and what it read there in all.
+pub struct Touches { pub table: str, pub gets: u64 = 0, pub writes: u64 = 0, pub docs: u64 = 0, pub bytes: u64 = 0 }
 
 pub struct Note {
     pub dep: u64

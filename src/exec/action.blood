@@ -82,7 +82,7 @@ struct Act {
     sending: Sending
     /// The request's body, until the action asks for it.
     body: Vec<u8> = []
-    /// For its note: when it began, by the clock on the wall and by this machine's, and its time in JavaScript.
+    /// For its note: when it began, by the clock on the wall and by this machine's, and the CPU time of its JavaScript.
     began: i64
     entered: u64
     user: u64 = 0
@@ -311,9 +311,8 @@ struct Said {
 
 /// Lets the action run until it waits.
 fn Act.go(mut a: Act, move pokes: Vec<Poke>, late: bool) -> Said needs { Jsx, std.sys.Clock } {
-    let entered = std.sys.Clock.now()
     let said = a.go_on(pokes, late)
-    a.user += std.sys.Clock.now() - entered
+    if a.h != 0 { a.user = Jsx.spent(a.h) }
     said
 }
 

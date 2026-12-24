@@ -459,3 +459,43 @@ CREATE TABLE team_log (
   details text   NOT NULL,
   PRIMARY KEY (team, id)
 );
+--@ 3 longer logs, and insights
+-- A deployment keeps its last 50,000 runs or 32 MB of them, whatever is less, and at most twice that for a moment.
+CREATE OR REPLACE FUNCTION put_logs(d bigint[], k smallint[], r text[], h text[], l text[], m text[]) RETURNS void LANGUAGE plpgsql SET enable_hashjoin = on SET enable_nestloop = off AS $$
+DECLARE
+  g record;
+  cut bigint;
+  t bigint := clock_ns() / 1000;
+BEGIN
+  -- One statement for all deployments: however many there are, the arrays are read once.
+  FOR g IN
+    WITH x AS MATERIALIZED (SELECT * FROM unnest(d, k, r, h, l, m) WITH ORDINALITY AS x(dep, kind, root, head, lines, more, o)),
+    n AS MATERIALIZED (SELECT x.dep, count(*) AS n, sum(octet_length(x.head) + octet_length(x.lines) + 200) AS size FROM x GROUP BY 1),
+    p AS (INSERT INTO log_heads AS p SELECT n.dep, t + n.n, n.n, n.size FROM n ORDER BY 1
+      ON CONFLICT (dep) DO UPDATE SET last = greatest(p.last, t) + excluded.rows, rows = p.rows + excluded.rows, size = p.size + excluded.size
+      RETURNING p.dep, p.last, p.rows, p.size),
+    put AS (INSERT INTO fnlogs SELECT x.dep, p.last - n.n + row_number() OVER (PARTITION BY x.dep ORDER BY x.o), x.kind, x.root, x.head, x.lines, x.more FROM x JOIN n ON n.dep = x.dep JOIN p ON p.dep = x.dep WHERE x.kind >= 0 OR EXISTS (SELECT 1 FROM sinks s WHERE s.dep = x.dep))
+    SELECT p.dep, p.rows AS have, p.size AS much FROM p WHERE p.rows > 100000 OR p.size > 64000000 ORDER BY 1
+  LOOP
+    cut := NULL;
+    SELECT w.seq INTO cut FROM (SELECT f.seq, row_number() OVER (ORDER BY f.seq DESC) AS n, sum(octet_length(f.head) + octet_length(f.lines) + 200) OVER (ORDER BY f.seq DESC) AS s FROM fnlogs f WHERE f.dep = g.dep) w WHERE w.n > 50000 OR w.s > 32000000 ORDER BY w.seq DESC LIMIT 1;
+    -- A log stream that is behind gets some time to catch up.
+    cut := least(cut, (SELECT CASE WHEN g.have > 200000 OR g.much > 128000000 THEN NULL ELSE min(s.seq) END FROM sinks s WHERE s.dep = g.dep AND s.seq > 0));
+    DELETE FROM fnlogs f WHERE f.dep = g.dep AND f.seq <= cut;
+    UPDATE log_heads p SET (rows, size) = (SELECT count(*), coalesce(sum(octet_length(f.head) + octet_length(f.lines) + 200), 0) FROM fnlogs f WHERE f.dep = g.dep) WHERE p.dep = g.dep;
+  END LOOP;
+END $$;
+-- What slows functions down or will soon stop them, by hour: conflicts between writes, and reads near the limits or over them. `tab` is
+-- the table of a conflict, `events` the last five as JSON.
+CREATE TABLE insights (
+  dep       bigint NOT NULL,
+  hour      bigint NOT NULL,
+  kind      text   NOT NULL,
+  component text   NOT NULL,
+  fn        text   NOT NULL,
+  tab       text   NOT NULL,
+  n         bigint NOT NULL,
+  events    jsonb  NOT NULL,
+  PRIMARY KEY (dep, hour, kind, component, fn, tab)
+);
+CREATE INDEX insights_old ON insights (hour);

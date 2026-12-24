@@ -63,8 +63,19 @@ COPY deploy/install.sh deploy/Caddyfile deploy/pg-backup.sh deploy/pg-restore.sh
 COPY deploy/native/*.service deploy/native/*.timer /tree/share/units/
 RUN cp /usr/share/common-licenses/Apache-2.0 /tree/licenses/Caddy && version=$(/tree/bin/opencvx version) && file=opencvx-$version-linux-$(dpkg --print-architecture).tar.gz \
   && mkdir /release && mv /tree /opencvx-$version && tar -C / --sort=name --owner=0 --group=0 --numeric-owner --mtime=2026-01-01 -c opencvx-$version | gzip -6n >/release/$file
+
+# The command for the computers of developers, which needs nothing but the C library.
+FROM tools AS cli
+WORKDIR /cli
+COPY cli ./
+RUN blood build -o /tmp/opencvx && version=$(/tmp/opencvx version) && mkdir /release \
+  && tar -C /tmp --owner=0 --group=0 --numeric-owner --mtime=2026-01-01 -c opencvx | gzip -6n >/release/opencvx-cli-$version-linux-$(dpkg --print-architecture).tar.gz
+FROM scratch AS cli-release
+COPY --from=cli /release/ /
+
 FROM scratch AS release
 COPY --from=packed /release/ /
+COPY --from=cli /release/ /
 
 FROM base
 RUN apt-get update -qq && apt-get install -y -qq ca-certificates libatomic1 libcurl4t64 libssl3t64 libstdc++6 nftables zlib1g && rm -rf /var/lib/apt/lists/* /var/cache/* /var/log/*

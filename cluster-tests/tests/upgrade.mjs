@@ -12,7 +12,7 @@ const repo = path.resolve(import.meta.dirname, "../..");
 /// opencvx as it is here, but with more steps in its schema.
 function version(dir, steps) {
   fs.mkdirSync(dir);
-  for (const d of ["native", "runtime", "sql", "node-executor"]) fs.cpSync(path.join(repo, d), path.join(dir, d), { recursive: true, filter: (p) => !p.startsWith(path.join(repo, "native/build/")) });
+  for (const d of ["native", "runtime", "sql", "node-executor", "deploy"]) fs.cpSync(path.join(repo, d), path.join(dir, d), { recursive: true, filter: (p) => !p.startsWith(path.join(repo, "native/build/")) });
   const schema = path.join(dir, "sql/schema.sql");
   let n = 1 + (fs.readFileSync(schema, "utf8").match(/^--@/gm)?.length ?? 0);
   for (const s of steps) fs.appendFileSync(schema, `--@ ${++n} ${s.replace("oldest=me", `oldest=${n}`)}\n`);

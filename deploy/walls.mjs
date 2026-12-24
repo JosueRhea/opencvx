@@ -36,8 +36,10 @@ export const self = action({ args: {}, handler: async () => [process.getuid!(), 
 
 // `closed`: addresses, `hidden`: files, `secrets`: texts, `strays`: how many processes `sleep 98765` there are, `meanwhile`: what
 // else to check during the minute that this takes. It must leave the nodes and their actions alone, which would end the processes.
+// The app with which all of this is tried.
+export const prepare = (url, key) => deploy(url, key, app);
 export const walls = async ({ url, key, check, closed, hidden = [], secrets, strays, meanwhile = async () => {} }) => {
-  await deploy(url, key, app);
+  await prepare(url, key);
   const works = await call(url, "action", "acts:works");
   check("an action calls back, uses a package and stores a file", JSON.stringify(works) === '[2,{"a":1,"b":2},"file"]', works);
   for (const to of closed) {

@@ -246,17 +246,27 @@ priv fn count(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, arg
 
 /// How many documents a table has.
 fn Tx.count(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, name: str) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
-    if name.starts_with("_") && !is_shown_system_table(name) { return 0 }
-    let .Some(r) = tx.table(meta, name) else { return 0 }
-    let tablet = at_ref(tx, meta, r).tablet
-    let lo = opencvx.store.id_prefix(tablet).into_vec()
-    let hi = past(lo)
-    try { tx.saw(opencvx.store.IX_BY_ID, lo, hi)? } catch { s => fail stopped(s) }
-    let n = if r is .New(_) { 0 } else { opencvx.store.count(mut c, tx.txn.dep, opencvx.KeyRange { ix: opencvx.store.IX_BY_ID, lo, hi: .Some(hi) }, tx.txn.begin)? }
+    tx.count_all(meta, mut c, [name.clone()])?
+}
+
+/// How many documents some tables have together.
+pub fn Tx.count_all(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, names: [str]) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let tablets: Set<u32> = Set.new()
+    let stored: Vec<u32> = []
+    for name in names {
+        if name.starts_with("_") && !is_shown_system_table(name) { continue }
+        let .Some(r) = tx.table(meta, name) else { continue }
+        let tablet = at_ref(tx, meta, r).tablet
+        let lo = opencvx.store.id_prefix(tablet).into_vec()
+        let hi = past(lo)
+        try { tx.saw(opencvx.store.IX_BY_ID, lo, hi)? } catch { s => fail stopped(s) }
+        if tablets.insert(tablet) && !(r is .New(_)) { stored.push(tablet) }
+    }
+    let n = opencvx.store.count_documents(mut c, tx.txn.dep, stored, tx.txn.begin)?.fold(0u64, { sum, x => sum + x })
     let more = 0u64
     let fewer = 0u64
     for w in tx.txn.writes {
-        if w.tablet != tablet { continue }
+        if !tablets.contains(w.tablet) { continue }
         if w.new is .Some(_) { more += 1 }
         if w.old is .Some(_) { fewer += 1 }
     }

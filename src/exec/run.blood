@@ -41,7 +41,7 @@ struct Ran {
     saw_time: bool = false
     /// The result as text, if its commit time is still missing in it.
     text: str = ""
-    /// JavaScript began, and spent so many nanoseconds.
+    /// JavaScript began, and spent so many nanoseconds of CPU time.
     ran: bool = false
     user: u64 = 0
 }
@@ -293,19 +293,17 @@ priv fn in_tx(mut pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db,
     let result: Option<Result<str, Fault>> = .None
     let healthy = true
     let noted = false
-    let entered = std.sys.Clock.now()
     ran.ran = true
     let st = Jsx.begin(h, bundle, init_text(if f.call.kind is .Query { "query" } else { "mutation" }, f.call.args.json(), t, f.call.request_id, more.into_str_lossy()), QUERY_CPU_MS, 0, t.shared)
     while result is .None {
         if st == OK { st = Jsx.pump(h) }
-        ran.user += std.sys.Clock.now() - entered
+        ran.user = Jsx.spent(h)
         if st != MESSAGES {
             result = .Some(.Err(death(st, h, QUERY_CPU_MS / 1000)))
             healthy = false
             break
         }
         st = OK
-        entered = std.sys.Clock.now()
         let ms = messages(h)
         result = ending(ms)
         for m in ms {

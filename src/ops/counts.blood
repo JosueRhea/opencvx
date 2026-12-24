@@ -82,6 +82,8 @@ fn Counts.count_note(mut c: Counts, n: Note) {
     if n.udf is .Query { c.add(if n.cached { HITS } else { MISSES }, n.name, 1) }
     c.time(n.name, n.took, 1)
     for t in n.touches {
+        // Read by ranges only, which the reference does not count.
+        if t.gets == 0 && t.writes == 0 { continue }
         c.add(ROWS_READ, t.table, t.gets)
         c.add(ROWS_WRITTEN, t.table, t.writes)
     }

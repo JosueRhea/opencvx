@@ -254,6 +254,8 @@ struct Runner {
   std::atomic<int64_t> deadline_ns{0}, latest_ns{0};
   std::atomic<pthread_t> thread{};
   int64_t budget_ns = 0;
+  // What the run has used of it.
+  int64_t spent_ns = 0;
   std::atomic<bool> timed_out{false};
   std::atomic<bool> oom{false};
   bool refused = false;
@@ -342,7 +344,9 @@ struct Armed {
   ~Armed() {
     r->deadline_ns = 0;
     r->looked = r->looked || t_looked;
-    r->budget_ns -= cpu_ns(pthread_self()) - start;
+    int64_t used = cpu_ns(pthread_self()) - start;
+    r->budget_ns -= used;
+    r->spent_ns += used;
   }
 };
 
@@ -2573,6 +2577,7 @@ int32_t jsx_begin(int64_t h, const char* bundle, size_t bn, const char* init, si
   }
   set_warm(r, !tag);
   r->budget_ns = static_cast<int64_t>(cpu_ms) * 1000000;
+  r->spent_ns = 0;
   r->timed_out = r->oom = r->refused = false;
   r->alloc->failed = 0;
   seed_rng(r, "");
@@ -2663,6 +2668,9 @@ void jsx_end(int64_t h, int32_t well) {
   reset_run(r);
   if (!r->warm) set_warm(r, true, true);
 }
+
+// The CPU time that the run has used so far, in nanoseconds: what its budget is about.
+uint64_t jsx_spent(int64_t h) { return static_cast<uint64_t>(std::max<int64_t>(reinterpret_cast<Runner*>(h)->spent_ns, 0)); }
 
 uint64_t jsx_out_len(int64_t h) { return reinterpret_cast<Runner*>(h)->out.size(); }
 

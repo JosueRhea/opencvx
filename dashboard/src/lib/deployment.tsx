@@ -6,12 +6,12 @@ import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/v
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react"
 import { useSearchParams } from "react-router"
 import useSWR from "swr"
-import { Failed, Loading } from "@/components/common"
+import { Failed, Loading, said } from "@/components/common"
 import { ApiError, post, read, type Deployment, type Kind, useApi } from "@/lib/api"
 
 type Lent = { adminKey: string; url: string; deploymentName: string; deploymentType: Kind; reference: string }
 type Place = { team: string; project: string; teamId: number; projectId: number; reference: string; isDefault: boolean }
-export type Open = { name: string; url: string; kind: Kind; reference: string; place: Place; adminKey: string; ask: <T>(path: string, init?: { method?: string; body?: unknown; raw?: BodyInit; signal?: AbortSignal }) => Promise<T> }
+export type Open = { name: string; url: string; kind: Kind; reference: string; place: Place; adminKey: string; ask: <T>(path: string, init?: { method?: string; body?: unknown; raw?: BodyInit; signal?: AbortSignal; as?: string }) => Promise<T> }
 
 const Here = createContext<Open | null>(null)
 export function useDeployment() {
@@ -45,8 +45,8 @@ export function DeploymentProvider({ name, children }: { name: string; children:
     }
   }, [adminKey, url, name])
   const ask = useCallback<Open["ask"]>(
-    async (path, { method, body, raw, signal } = {}) =>
-      read(await fetch(`${url}${path}`, { method: method ?? (body || raw ? "POST" : "GET"), signal, headers: { authorization: `Convex ${adminKey}`, "convex-client": "dashboard-1.0.0", ...(body ? { "content-type": "application/json" } : {}) }, body: raw ?? (body ? JSON.stringify(body) : undefined) })),
+    async (path, { method, body, raw, signal, as } = {}) =>
+      read(await fetch(`${url}${path}`, { method: method ?? (body || raw ? "POST" : "GET"), signal, headers: { authorization: `Convex ${adminKey}${as ? `:${btoa(String.fromCharCode(...new TextEncoder().encode(as)))}` : ""}`, "convex-client": "dashboard-1.0.0", ...(body ? { "content-type": "application/json" } : {}) }, body: raw ?? (body ? JSON.stringify(body) : undefined) })),
     [url, adminKey]
   )
   const error = lent.error ?? place.error
@@ -74,7 +74,8 @@ export function useSystemPages<T>(name: string, args: Record<string, Value | und
 export function useSystemMutation(name: string) {
   const change = useMutation(makeFunctionReference<"mutation", DefaultFunctionArgs, unknown>(`_system/frontend/${name.includes(":") ? name : `${name}:default`}`))
   return async (args: Record<string, Value | undefined>) => {
-    const out = (await change(args as DefaultFunctionArgs)) as { success?: boolean; error?: string; continueCursor?: string; hasMore?: boolean } | null
+    // The client puts the name of the system's function and more around the reason, which is all that people need.
+    const out = (await change(args as DefaultFunctionArgs).catch((e: unknown) => { throw new Error(said(e).replace(/^\[CONVEX [^\]]*\] ?/, "").replace(/^\[Request ID: \w+\] ?/, "").replace(/^Server Error\n/, "").replace(/^Uncaught (?:Convex)?Error: /, "").replace(/\s*Called by client$/, "")) })) as { success?: boolean; error?: string; continueCursor?: string; hasMore?: boolean } | null
     if (out?.success === false) throw new Error(out.error)
     return out
   }
@@ -82,9 +83,16 @@ export function useSystemMutation(name: string) {
 
 export type Ran = { status: "success"; value: Value; logLines: string[] } | { status: "error"; errorMessage: string; errorData?: Value; logLines: string[] }
 
-/// Runs a function of the app, public or internal, and tells what it logged.
-export async function run(d: Open, component: string, path: string, args: Record<string, Value>, signal?: AbortSignal): Promise<Ran> {
-  const r = await d.ask<{ status: string; value?: JSONValue; errorMessage?: string; errorData?: JSONValue; logLines?: string[] }>("/api/function", { signal, body: { path, componentPath: component || undefined, args: convexToJson(args), format: "convex_encoded_json" } })
+type Answer = { status: string; value?: JSONValue; errorMessage?: string; errorData?: JSONValue; logLines?: string[] }
+/// Runs a function of the app, public or internal, and tells what it logged. `as` is the user that it sees.
+export const run = async (d: Open, component: string, path: string, args: Record<string, Value>, signal?: AbortSignal, as?: Record<string, Value>) =>
+  ran(await d.ask<Answer>("/api/function", { signal, as: as && JSON.stringify(convexToJson(as)), body: { path, componentPath: component || undefined, args: convexToJson(args), format: "convex_encoded_json" } }))
+
+/// Runs a query that is not deployed. The server lets it read and nothing else.
+export const runSource = async (d: Open, componentId: string | null, source: string, signal?: AbortSignal) =>
+  ran(await d.ask<Answer>("/api/run_test_function", { signal, body: { adminKey: d.adminKey, componentId: componentId ?? undefined, args: {}, bundle: { path: "testQuery.js", source }, format: "convex_encoded_json" } }))
+
+function ran(r: Answer): Ran {
   const logLines = r.logLines ?? []
   if (r.status === "success") return { status: "success", value: jsonToConvex(r.value ?? null), logLines }
   return { status: "error", errorMessage: r.errorMessage ?? "", errorData: r.errorData === undefined ? undefined : jsonToConvex(r.errorData), logLines }

@@ -1,0 +1,51 @@
+/// `GET /_opencvx/logs`: the runs that somebody looks for, the newest first. Convex has nothing like it: its clients read the log from
+/// a cursor on and leave out what does not match. The dashboard and our own CLI use this one.
+namespace opencvx.ops
+
+/// So many runs are looked at for one answer, and it says where the next one goes on.
+const LOOKED_AT: u64 = 3000
+const MOST_FOUND: u64 = 500
+
+const PARAMS: [str; 11] = ["before", "since", "limit", "fn", "component", "request", "kind", "level", "failed", "said", "text"]
+
+// JSON has no quote inside of a text without a backslash before it, so names of fields are found as text: `Note.head` and `line` wrote them.
+const FIND: str = "WITH w AS MATERIALIZED (SELECT seq, head, lines FROM fnlogs WHERE dep = $$1 AND kind = 1 AND seq < $$2 AND seq > $$3 ORDER BY seq DESC LIMIT $LOOKED_AT), m AS (SELECT seq, head, lines, row_number() OVER o AS i, sum(octet_length(head) + octet_length(lines)) OVER o AS size FROM w WHERE ($$5 = '' OR strpos(head, $$5 || '\"') > 0 OR strpos(head, $$5 || ':') > 0) AND strpos(head, $$6) > 0 AND strpos(head, $$7) > 0 AND strpos(head, $$8) > 0 AND CASE $$9 WHEN 'failed' THEN strpos(head, '\"error\":null') = 0 WHEN 'error' THEN strpos(head, '\"error\":null') = 0 OR strpos(lines, '\"level\":\"ERROR\"') > 0 WHEN 'warn' THEN strpos(head, '\"error\":null') = 0 OR lines ~ '\"level\":\"(WARN|ERROR)\"' WHEN 'said' THEN lines <> '[]' OR strpos(head, '\"error\":null') = 0 ELSE true END AND ($$10 = '' OR strpos(lower(head || lines), lower($$10)) > 0 AND strpos(lower(concat_ws(' ', substring(head from '\"componentPath\":\"([^\"]*)\"'), substring(head from '\"identifier\":\"(.*?)\",\"requestId\"'), substring(head from '\"requestId\":\"([^\"]*)\"'), substring(head from '\"error\":\"(.*)\",\"usageStats\"'), regexp_replace(lines, '\"messages\":|,\"isTruncated\":[^{}]*,\"systemMetadata\":null', '', 'g'))), lower($$10)) > 0) WINDOW o AS (ORDER BY seq DESC)), p AS (SELECT * FROM m WHERE i <= $$4 AND (i = 1 OR size < $PAGE_SIZE)) SELECT p.seq, p.head, p.lines, s.low, s.n, (SELECT count(*) FROM m), (SELECT count(*) FROM p) FROM (SELECT coalesce(min(seq), 0) AS low, count(*) AS n FROM w) s LEFT JOIN p ON true ORDER BY p.seq DESC"
+
+/// The text of a field as it stands in JSON, without its quotes.
+priv fn inside(s: str) -> str {
+    let q = opencvx.sync.quote(s)
+    q[1..q.len() - 1].clone()
+}
+
+priv fn find_runs(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let d = opencvx.http.administered(hub, mut c, mut f, r)?
+    let q = opencvx.http.parameters(r.query(), PARAMS)?
+    let given: Vec<str> = []
+    for i in 0..PARAMS.len() { given.push(plain((q.get_cloned(i) ?? .None) ?? "")) }
+    let last = last_row(mut c, d.id)?
+    // What comes while this is answered is after `cursor`, from which `/api/stream_function_logs` goes on.
+    let before = if given[0] == "" { last + 1 } else { number(given[0], "before")? }
+    let since = if given[1] == "" { 0 } else { number(given[1], "since")?.saturating_mul(1000) }
+    let limit = if given[2] == "" { 100 } else { std.num.min(std.num.max(number(given[2], "limit")?, 1), MOST_FOUND) }
+    let kind = match given[6] { "" => "", "query" => "Query", "mutation" => "Mutation", "action" => "Action", "http" => "HttpAction", _ => fail bad_query("kind: one of query, mutation, action, http") }
+    let level = if given[8] == "true" { "failed" } else if given[9] == "true" { "said" } else { given[7].clone() }
+    if level != "" && level != "failed" && level != "said" && level != "warn" && level != "error" { fail bad_query("level: one of warn, error") }
+    let found = opencvx.store.query(mut c, FIND, [
+        opencvx.store.int(d.id), opencvx.store.int(std.num.min(before, MOST_TIME)), opencvx.store.int(std.num.min(since, MOST_TIME)), opencvx.store.int(limit)
+        pg.Param.text(if given[3] == "" { "" } else { "\"identifier\":\"${inside(given[3])}" })
+        // Without a condition it is what every run has.
+        pg.Param.text(if q.get_cloned(4) is .Some(x) && x is .Some(_) { if given[4] == "" { "\"componentPath\":null," } else { "\"componentPath\":\"${inside(given[4])}\"," } } else { "\"componentPath\":" })
+        pg.Param.text(if given[5] == "" { "\"requestId\":" } else { "\"requestId\":\"${inside(given[5])}\"" })
+        pg.Param.text(if kind == "" { "\"udfType\":" } else { "\"udfType\":\"$kind\"" })
+        pg.Param.text(level), pg.Param.text(inside(given[10]))
+    ])?
+    let all = opencvx.store.num(found, 0, 6)
+    let out: Vec<str> = []
+    for i in 0..all { out.push("${opencvx.store.cell(found, i, 1)},\"logLines\":${opencvx.store.cell(found, i, 2)}}") }
+    let next = if opencvx.store.num(found, 0, 5) > all { "${opencvx.store.num(found, all - 1, 0)}" } else if opencvx.store.num(found, 0, 4) == LOOKED_AT { "${opencvx.store.num(found, 0, 3)}" } else { "null" }
+    opencvx.http.json_text("{\"entries\":[${std.text.join(out, ",")}],\"before\":$next,\"cursor\":${opencvx.http.number_text(last.to_f64() / 1000.0)}}")
+}
+
+const MOST_TIME: u64 = 9_000_000_000_000_000
+
+priv fn number(s: str, name: str) -> u64 fails { opencvx.ApiError } { std.num.parse_u64(s) ?? fail bad_query("$name: not a whole number") }

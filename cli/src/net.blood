@@ -1,0 +1,255 @@
+/// Which deployment is meant, and how to speak to it. It is found where the CLI of Convex keeps it, so one login serves both.
+///
+/// `curl` carries the requests: every Mac and nearly every Linux has it, with the certificates of the system. It reads
+/// what to do from its standard input, so that no key is among the arguments, which others on the machine can see.
+namespace opencvx.cli
+
+/// What went wrong, for people.
+pub struct Trouble { pub why: str }
+priv fn trouble(why: str) -> Trouble { Trouble { why: why.clone() } }
+
+pub struct Target { pub name: str, pub url: str, pub key: str }
+
+/// What the arguments say about the deployment.
+pub struct Wish { pub prod: bool = false, pub deployment: str = "" }
+
+const CLIENT: str = "dashboard-1.0.0"
+
+/// A text in quotes, for the configuration of curl.
+priv fn curl_text(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for i in 0..s.len() {
+        match s.byte(i) {
+            '"' => out.push_str("\\\"")
+            '\\' => out.push_str("\\\\")
+            '\n' => out.push_str("\\n")
+            '\r' => out.push_str("\\r")
+            '\t' => out.push_str("\\t")
+            b => out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+    out.into_str_lossy()
+}
+
+/// Sends a request and returns the status and the body.
+priv fn send(method: str, url: str, auth: str, body: Option<str>) -> (u64, str) needs { std.sys.Process } fails { Trouble } {
+    let config = "silent\nshow-error\ngloboff\nmax-time = 120\nconnect-timeout = 15\nrequest = ${curl_text(method)}\nurl = ${curl_text(url)}\nheader = \"convex-client: $CLIENT\"\nwrite-out = \"\\n%{http_code}\"\n"
+    if auth != "" { config.push("header = ${curl_text("authorization: $auth")}\n") }
+    if body is .Some(b) { config.push("header = \"content-type: application/json\"\ndata-raw = ${curl_text(b)}\n") }
+    let out = try {
+        // `-q` leaves out what the person has set for curl in general.
+        let cmd = std.sys.command("curl")
+        cmd.args = ["-q", "-K", "-"]
+        let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions.piped())?
+        let sent = (try child.write_all(std.bytes.of_str(config))).ok() is .Some(_)
+        child.close_stdin()
+        let got = child.close()?
+        if !sent && got.stdout == "" { fail trouble("curl did not take the request: ${got.stderr.trim()}") }
+        got
+    } catch {
+        std.sys.IoError { .. } => fail trouble("curl cannot be started. Is it installed?")
+        Trouble { why } => fail trouble(why)
+    }
+    let cut = last_line(out.stdout)
+    let status = std.num.parse_u64(out.stdout[cut..].clone()) ?? 0
+    if status == 0 { fail trouble("${host_of(url)} does not answer: ${out.stderr.trim()}") }
+    (status, out.stdout[0..std.num.max(cut, 1) - 1].clone())
+}
+
+/// Where the last line begins.
+priv fn last_line(s: str) -> u64 {
+    let at = s.len()
+    while at > 0 && s.byte(at - 1) != '\n' { at -= 1 }
+    at
+}
+
+priv fn host_of(url: str) -> str {
+    let from = match (try url.find("://")).ok() { .Some(i) => i + 3, .None => 0 }
+    let rest: str = url[from..].clone()
+    let end = rest.find("/") ?? rest.len()
+    rest[0..end].clone()
+}
+
+/// The same, but anything other than success is trouble, in the words of the server.
+priv fn ask(method: str, url: str, auth: str, body: Option<str>) -> std.json.Value needs { std.sys.Process } fails { Trouble } {
+    let (status, text) = send(method, url, auth, body)?
+    let v: std.json.Value = std.json.Value.parse(text) ?? .Null
+    if status >= 200 && status < 300 { return v }
+    let message = text_in(v, "message")
+    fail trouble(if message != "" { message } else if status == 404 { "${host_of(url)} does not know ${path_of(url)}. Is its version of opencvx older than this one?" } else { "${host_of(url)} answered $status" })
+}
+
+priv fn path_of(url: str) -> str {
+    let host = host_of(url)
+    let at = url.find(host) ?? 0
+    let path: str = url[at + host.len()..].clone()
+    let end = path.find("?") ?? path.len()
+    path[0..end].clone()
+}
+
+pub fn Target.ask(t: Target, method: str, path: str, body: Option<str>) -> std.json.Value needs { std.sys.Process } fails { Trouble } { ask(method, "${t.url}$path", "Convex ${t.key}", body)? }
+
+// ---- JSON, small things ---------------------------------------------------------------------------------
+
+priv fn text_in(v: std.json.Value, name: str) -> str {
+    let .Some(x) = v.get_view(name) else { return "" }
+    match x.as_str_view() { .Some(s) => s.to_owned(), .None => "" }
+}
+
+priv fn number_in(v: std.json.Value, name: str) -> f64 {
+    let .Some(x) = v.get_view(name) else { return 0.0 }
+    x.as_f64() ?? 0.0
+}
+
+pub fn quoted(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    std.json.push_str(mut out, s)
+    out.into_str_lossy()
+}
+
+/// `s` as a part of a query in an address.
+pub fn escaped(s: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..s.len() {
+        let b = s.byte(i)
+        if b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' || b >= '0' && b <= '9' || b == '-' || b == '.' || b == '_' { out.push_byte(b); continue }
+        out.push_byte('%')
+        out.push_byte("0123456789ABCDEF".byte((b >> 4).to_u64()))
+        out.push_byte("0123456789ABCDEF".byte((b & 15).to_u64()))
+    }
+    out.into_str_lossy()
+}
+
+// ---- Where things are kept --------------------------------------------------------------------------------
+
+/// The value of `name` in a file such as `.env.local`, without quotes and what follows a `#`.
+pub fn setting(text: str, name: str) -> str {
+    let found = ""
+    for line in text.lines() {
+        let l = line.trim()
+        if l.starts_with("export ") { l = l["export ".len()..].clone().trim() }
+        if !l.starts_with(name) { continue }
+        let rest = l[name.len()..].clone().trim()
+        if !rest.starts_with("=") { continue }
+        let v = rest[1..].clone().trim()
+        if v.len() > 1 && (v.byte(0) == '"' || v.byte(0) == '\'') {
+            let quote: str = v[0..1].clone()
+            let end = v.find_from(quote, 1) ?? v.len()
+            found = v[1..end].clone()
+        } else {
+            let end = v.find(" #") ?? v.len()
+            found = v[0..end].clone().trim()
+        }
+    }
+    found
+}
+
+priv fn read_file(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
+
+/// The folder of the app: this one, or the next above it that has an `.env.local`.
+priv fn app_folder() -> str needs { std.sys.Fs } {
+    let here = std.sys.Fs.resolve(".") ?? "."
+    let at = here.clone()
+    loop {
+        if std.sys.Fs.exists("$at/.env.local") ?? false { return at }
+        let up = std.path.parent(at) ?? return here
+        if up == at || up == "" { return here }
+        at = up
+    }
+}
+
+/// A variable of the environment, or else what the files of the app say.
+priv fn known(name: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var(name) is .Some(v) && v != "" { return v }
+    let dir = app_folder()
+    let v = setting(read_file("$dir/.env.local"), name)
+    if v != "" { v } else { setting(read_file("$dir/.env"), name) }
+}
+
+priv fn home() -> str needs { std.sys.Env } { std.sys.Env.var("HOME") ?? "." }
+
+priv fn server_file() -> str needs { std.sys.Env } { "${home()}/.opencvx/server" }
+
+/// The address of the control plane, or nothing.
+pub fn server() -> str needs { std.sys.Env, std.sys.Fs } {
+    let s = known("CONVEX_PROVISION_HOST")
+    if s == "" { s = read_file(server_file()).trim() }
+    while s.ends_with("/") { s = s[0..s.len() - 1].clone() }
+    s
+}
+
+pub fn remember(server: str) needs { std.sys.Env, std.sys.Fs } fails { Trouble } {
+    try {
+        std.sys.Fs.make_dir_all("${home()}/.opencvx")?
+        std.sys.write_text(server_file(), "$server\n")?
+    } catch { std.sys.IoError { path, .. } => fail trouble("cannot write $path") }
+}
+
+/// The folder where the CLI of Convex keeps the login for a server that is not Convex's own.
+pub fn login_folder(server: str) -> str {
+    let parts = server.split(":")
+    if parts.len() < 3 || parts[2] == "8050" { ".convex-test" } else { ".convex-test-${parts[2]}" }
+}
+
+/// The token of the login, or nothing.
+priv fn token(server: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if std.sys.Env.var("CONVEX_OVERRIDE_ACCESS_TOKEN") is .Some(t) && t != "" { return t }
+    let dir = "${home()}/${login_folder(server)}"
+    let config: std.json.Value = std.json.Value.parse(read_file("$dir/config.json")) ?? .Null
+    let account = std.sys.Env.var("CONVEX_ACCOUNT") ?? text_in(config, "defaultAccount")
+    if account != "" {
+        let one: std.json.Value = std.json.Value.parse(read_file("$dir/accounts/${escaped(account)}.json")) ?? .Null
+        let t = text_in(one, "accessToken")
+        if t != "" { return t }
+    }
+    text_in(config, "accessToken")
+}
+
+const NO_SERVER: str = "No server is known yet. Log in to yours first: opencvx login https://cloud.example.com"
+const NO_APP: str = "This folder has no deployment. Go to the folder of your app, run `opencvx dev` to make one, or name one with --deployment"
+
+/// Finds the deployment that is meant and a key to it.
+pub fn target(w: Wish) -> Target needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Trouble } {
+    let url = known("CONVEX_SELF_HOSTED_URL")
+    let key = known("CONVEX_SELF_HOSTED_ADMIN_KEY")
+    if url != "" && key != "" && !w.prod && w.deployment == "" {
+        while url.ends_with("/") { url = url[0..url.len() - 1].clone() }
+        return Target { name: host_of(url), url, key }
+    }
+    let server = server()
+    if server == "" { fail trouble(NO_SERVER) }
+    let deploy_key = known("CONVEX_DEPLOY_KEY")
+    if deploy_key != "" && w.deployment == "" {
+        let at = ask("POST", "$server/api/deployment/url_for_key", "", .Some("{\"deployKey\":${quoted(deploy_key)}}"))?
+        let url = match at.as_str_view() { .Some(s) => s.to_owned(), .None => "" }
+        return Target { name: host_of(url), url, key: deploy_key }
+    }
+    let token = token(server)
+    if token == "" { fail trouble("You are not logged in to $server. Run: opencvx login") }
+    let auth = "Bearer $token"
+    // `dev:happy-otter-123`, perhaps with a comment behind it.
+    let here = known("CONVEX_DEPLOYMENT")
+    let own: str = match (try here.find(":")).ok() { .Some(i) => here[i + 1..].clone(), .None => here.clone() }
+    if w.prod || w.deployment == "prod" {
+        if own == "" { fail trouble(NO_APP) }
+        return opened(ask("POST", "$server/api/deployment/authorize_prod", auth, .Some("{\"deploymentName\":${quoted(own)}}"))?)
+    }
+    let name = own.clone()
+    if w.deployment != "" {
+        // A reference such as `staging` belongs to the project of this app. Otherwise it is a name.
+        let found = if own == "" { "" } else { (try by_reference(server, auth, own, w)).ok() ?? "" }
+        name = if found == "" { w.deployment.clone() } else { found }
+    }
+    if name == "" { fail trouble(NO_APP) }
+    let q = quoted(name)
+    opened(ask("POST", "$server/api/deployment/authorize_within_current_project", auth, .Some("{\"selectedDeploymentName\":$q,\"projectSelection\":{\"kind\":\"deploymentName\",\"deploymentName\":$q}}"))?)
+}
+
+priv fn by_reference(server: str, auth: str, own: str, w: Wish) -> str needs { std.sys.Process } fails { Trouble } {
+    let p = ask("GET", "$server/api/deployment/${escaped(own)}/team_and_project", auth, .None)?
+    text_in(ask("GET", "$server/v1/projects/${number_in(p, "projectId").to_u64()}/deployment?reference=${escaped(w.deployment)}", auth, .None)?, "name")
+}
+
+priv fn opened(v: std.json.Value) -> Target { Target { name: text_in(v, "deploymentName"), url: text_in(v, "url"), key: text_in(v, "adminKey") } }

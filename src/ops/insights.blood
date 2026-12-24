@@ -1,0 +1,96 @@
+/// What slows functions down or will soon stop them: mutations that lost to others, and functions that read nearly as
+/// much as they may, or more. `convex insights` shows it, and so do the dashboard and our own CLI.
+namespace opencvx.ops
+
+/// The report that `convex insights` asks for.
+pub const INSIGHTS_REPORT: str = "9ab3b74e-a725-480b-88a6-43e6bd70bd82"
+const INSIGHT_HOURS: u64 = 72
+/// From this part of a limit on, somebody should know.
+const NEAR: u64 = 80
+
+/// What `n` is a case of, with the table of a conflict.
+priv fn insight_of(n: Note) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if n.progress || n.file != "" || n.cached { return out }
+    if n.met is .Some(m) {
+        out.push((if n.again { "occRetried" } else { "occFailedPermanently" }, m.table.clone()))
+        return out
+    }
+    for (what, read, most, over) in [
+        ("documentsRead", n.cost.docs_read, opencvx.data.MAX_DOCS_READ, "Too many documents read in a single function execution")
+        ("bytesRead", n.cost.bytes_read, opencvx.data.MAX_BYTES_READ, "Too many bytes read in a single function execution")
+    ] {
+        let failed = match n.error { .Some(e) => e.contains(over), .None => false }
+        if failed { out.push(("${what}Limit", "")) } else if read >= most / 100 * NEAR { out.push(("${what}Threshold", "")) }
+    }
+    out
+}
+
+/// One case as `convex insights --details` shows it.
+priv fn insight_event(n: Note) -> str {
+    let out = std.bytes.Bytes.new()
+    push_text(mut out, "timestamp", iso((std.num.max(n.ended(), 0) / 1_000_000).to_u64()))
+    push_text(mut out, "id", n.execution)
+    push_text(mut out, "request_id", n.request)
+    if n.met is .Some(m) {
+        if m.id != "" { push_text(mut out, "occ_document_id", m.id) }
+        if m.source != "" { push_text(mut out, "occ_write_source", m.source) }
+        push_count(mut out, "occ_retry_count", n.tries)
+    } else {
+        let calls: Vec<str> = []
+        for t in n.touches {
+            if t.docs == 0 { continue }
+            let one = std.bytes.Bytes.new()
+            push_text(mut one, "table_name", t.table)
+            push_count(mut one, "bytes_read", t.bytes)
+            push_count(mut one, "documents_read", t.docs)
+            one.push_byte('}')
+            calls.push(one.into_str_lossy())
+        }
+        push_raw(mut out, "calls", "[${std.text.join(calls, ",")}]")
+        push_raw(mut out, "success", "${n.error is .None}")
+    }
+    out.push_byte('}')
+    out.into_str_lossy()
+}
+
+priv struct Insight { dep: u64, kind: str, component: str, fn_name: str, table: str, n: u64 = 0, events: Vec<str> = [] }
+
+const PUT_INSIGHTS: str = "INSERT INTO insights AS i SELECT d, clock_ns() / 3600000000000, k, c, f, t, n, e::jsonb FROM unnest($$1::bigint[], $$2::text[], $$3::text[], $$4::text[], $$5::text[], $$6::bigint[], $$7::text[]) AS u(d, k, c, f, t, n, e) ORDER BY 1, 3, 4, 5, 6 ON CONFLICT (dep, hour, kind, component, fn, tab) DO UPDATE SET n = i.n + excluded.n, events = jsonb_path_query_array(excluded.events || i.events, '$$[0 to 4]')"
+
+priv fn write_insights(mut c: opencvx.store.Db, notes: [Note]) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let by: Map<str, Insight> = Map.new()
+    let at = notes.len()
+    // The newest first.
+    while at > 0 {
+        at -= 1
+        for (kind, table) in insight_of(notes[at]) {
+            let n = notes[at].clone()
+            let key = "${n.dep}\n$kind\n${n.component}\n${n.shown}\n$table"
+            let i = by.remove(key) ?? Insight { dep: n.dep, kind: kind.clone(), component: n.component.clone(), fn_name: n.shown.clone(), table: table.clone() }
+            i.n += 1
+            if i.events.len() < 5 { i.events.push(plain(insight_event(n))) }
+            by.insert(key, i)
+        }
+    }
+    if by.len() == 0 { return }
+    let (deps, ns): (Vec<u64>, Vec<u64>) = ([], [])
+    let (kinds, components, fns, tables, events): (Vec<Option<str>>, Vec<Option<str>>, Vec<Option<str>>, Vec<Option<str>>, Vec<Option<str>>) = ([], [], [], [], [])
+    for (_, i) in move by.into_entries() {
+        deps.push(i.dep)
+        ns.push(i.n)
+        kinds.push(.Some(i.kind.clone()))
+        components.push(.Some(plain(i.component)))
+        fns.push(.Some(plain(i.fn_name)))
+        tables.push(.Some(plain(i.table)))
+        events.push(.Some("[${std.text.join(i.events, ",")}]"))
+    }
+    let _ = opencvx.store.query(mut c, PUT_INSIGHTS, [pg.Param.text(opencvx.store.ints_text(deps)), texts(kinds), texts(components), texts(fns), texts(tables), pg.Param.text(opencvx.store.ints_text(ns)), texts(events)])?
+}
+
+const READ_INSIGHTS: str = "SELECT coalesce(json_agg(json_build_array(kind, fn, CASE component WHEN '' THEN '-root-component-' ELSE component END, (CASE WHEN kind LIKE 'occ%' THEN json_build_object('occCalls', n, 'occTableName', nullif(tab, ''), 'recentEvents', events) ELSE json_build_object('count', n, 'recentEvents', events) END)::text) ORDER BY n DESC), '[]') FROM (SELECT kind, fn, component, tab, sum(n) AS n, jsonb_path_query_array(jsonb_path_query_array(jsonb_agg(events ORDER BY hour DESC), '$$[*][*]'), '$$[0 to 4]') AS events FROM insights WHERE dep = $$1 AND hour > clock_ns() / 3600000000000 - $$2 GROUP BY kind, fn, component, tab ORDER BY sum(n) DESC LIMIT 200) x"
+
+/// The rows of the report: the kind, the function, its component, and the rest as JSON in a text.
+pub fn insights_of(mut c: opencvx.store.Db, dep: u64) -> str needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    opencvx.store.cell(opencvx.store.query(mut c, READ_INSIGHTS, [opencvx.store.int(dep), opencvx.store.int(INSIGHT_HOURS)])?, 0, 0)
+}

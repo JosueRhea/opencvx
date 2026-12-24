@@ -6,6 +6,7 @@
 !runtime
 !sql
 !src
+!cli
 !package.blood
 !package.lock
 !deploy/toolchain.sh

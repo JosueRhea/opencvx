@@ -8,12 +8,14 @@ curl -fsSL https://github.com/JosueRhea/opencvx/releases/latest/download/install
 ```
 
 At the end it prints a link where you choose your password, and then you are in the dashboard, at `https://example.com`. With `localhost` instead of the domain you can try it without DNS and certificates.
-Then, on your computer, with the `convex` CLI as it is:
+Then, on your computer (macOS on Apple silicon, or Linux):
 
 ```sh
-export CONVEX_PROVISION_HOST=https://example.com
-npx convex login --override-auth-url https://example.com
+curl -fsSL https://github.com/JosueRhea/opencvx/releases/latest/download/cli.sh | sh
+opencvx login https://example.com
 ```
+
+[cli.md](cli.md) shows what this command can do. Convex's own CLI works too, [as it is](projects.md#logging-in-the-cli).
 
 [projects.md](projects.md) goes on from here. A deployment without a project is `opencvx deployment create NAME`, on the server.
 
@@ -58,5 +60,6 @@ This leaves the data. **These lines delete it**, with the backups: `sudo pg_drop
 
 ## Making a release
 
-Set the version in `package.blood` and `src/main.blood`, commit, and push a tag `vVERSION`. `.github/workflows/release.yml` builds it for both processors, installs it on new
-machines with Debian and Ubuntu (`deploy/test-install.mjs`), and publishes it if all of that works. After this no step in `sql/schema.sql` that was released may change.
+Set the version in `package.blood`, `src/main.blood`, `cli/package.blood` and `cli/src/main.blood`, commit, and push `main`. `.github/workflows/release.yml` builds it for
+both processors and installs it on new machines with Debian and Ubuntu (`deploy/test-install.mjs`). Then push a tag `vVERSION` for the same commit, which publishes what was
+built, as soon as all of that has worked. After this no step in `sql/schema.sql` that was released may change.

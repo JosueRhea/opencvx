@@ -1,0 +1,78 @@
+/// What can be decided without a server. The rest is in `control-tests/opencvx.mjs`.
+namespace opencvx.cli
+
+priv fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+priv fn args_of(all: [str]) -> Args { read_args(all) ?? Args { options: Map.new() } }
+
+test "arguments: words, flags and values, and nothing unknown" {
+    let a = args_of(["hello:say", "-f", "-n", "7", "--since=10m"])
+    assert a.words.len() == 1 && a.has("--follow") && a.option("--limit") == "7" && a.option("--since") == "10m"
+    assert (try read_args(["--nonsense"])).ok() is .None
+    assert (try read_args(["--limit"])).ok() is .None
+}
+
+test "what Convex's CLI knows and this one does not is for that one" {
+    assert is_theirs("deploy", []) && is_theirs("run", ["a:b", "--watch"]) && is_theirs("logs", ["--history=5"])
+    assert !is_theirs("logs", ["--failed", "-f"]) && !is_theirs("query", ["--nonsense"]) && !is_theirs("dashboard", [])
+}
+
+test "arguments of functions as people type them" {
+    assert (object_of([]) ?? "") == "{}"
+    assert (object_of(["name=Ada", "n=5", "on=true", "id=\"7\"", "eq=a=b"]) ?? "") == "{\"name\":\"Ada\",\"n\":5,\"on\":true,\"id\":\"7\",\"eq\":\"a=b\"}"
+    assert (object_of(["{\"a\":[1]}"]) ?? "") == "{\"a\":[1]}"
+    assert (try object_of(["{a:1}"])).ok() is .None
+    assert (try object_of(["=1"])).ok() is .None
+}
+
+test "settings are read as the tools of Node read them" {
+    let text = "# CONVEX_URL=no\nCONVEX_URL_X=no\nCONVEX_DEPLOYMENT=dev:a-1 # team: x\nexport CONVEX_URL = \"http://a#b\"\nEMPTY=\n"
+    assert setting(text, "CONVEX_DEPLOYMENT") == "dev:a-1"
+    assert setting(text, "CONVEX_URL") == "http://a#b"
+    assert setting(text, "EMPTY") == "" && setting(text, "NONE") == ""
+    assert setting("A=\"", "A") == "\""
+}
+
+test "the login is where Convex's CLI keeps it" {
+    assert login_folder("https://cloud.example.com") == ".convex-test"
+    assert login_folder("http://localhost:8050") == ".convex-test"
+    assert login_folder("http://localhost:4000") == ".convex-test-4000"
+}
+
+test "what was logged cannot move the cursor or change the colors" {
+    assert tame("a\x1b[2Jb\nc\r") == "a[2Jb\nc"
+    assert tame("é\u{9b}1mü") == "é1mü"
+}
+
+test "times" {
+    assert zone_of("+0530") == 19800 && zone_of("-0600") == -21600 && zone_of("") == 0
+    let l = Look { zone: 3600 }
+    assert l.time(0.0, 0) == "01:00:00"
+    assert l.time(86400.0, 0) == "1970-01-02 01:00:00"
+    assert lasted(0.2) == "<1 ms" && lasted(1234.0) == "1.2 s" && lasted(61_000.0) == "1 min 1 s"
+    assert span("2h") == .Some(7200) && span("h") == .None && span("5") == .None && span("-5m") == .None
+}
+
+test "a table shows every field, or says which do not fit" {
+    let v = json("[{\"_creationTime\":0,\"_id\":\"k1\",\"name\":\"Zoë\"},{\"_id\":\"k2\",\"n\":[1]}]")
+    let l = Look {}
+    assert (l.table(v) ?? "") == "_id  name  n    _creationTime\nk1   Zoë        00:00:00\nk2         [1]"
+    let narrow = Look { width: 8, ..l }.table(v) ?? ""
+    assert narrow.starts_with("_id\nk1\nk2\n") && narrow.contains("3 more fields")
+    assert l.table(json("[1]")) is .None && l.table(json("{}")) is .None && l.table(json("[]")) is .None
+}
+
+test "a query is an expression, statements or a module" {
+    assert source_of("db.query(\"a\") ; ").contains("return (\ndb.query(\"a\")\n);")
+    assert source_of("const a = 1; return a").contains("=> {\nconst a = 1; return a\n}")
+    assert source_of("// all of them\n/* yes */ const a = 1; return a").contains("=> {\n// all of them")
+    assert source_of("// all\ndb.query(\"a\")").contains("return (\n// all\ndb.query(\"a\")\n);")
+    assert source_of("// nothing").contains("return (")
+    assert source_of("export default query(async () => 1)").ends_with("export default query(async () => 1)")
+}
+
+test "what follows is filtered as the server does it" {
+    let run = json("{\"identifier\":\"orders:pay\",\"udfType\":\"HttpAction\",\"requestId\":\"r1\",\"componentPath\":\"shop\",\"error\":null,\"logLines\":[{\"level\":\"WARN\",\"messages\":[\"'Say \\\"no\\\"'\"]}]}")
+    for good in [["orders"], ["orders:pay"], ["--level=warn"], ["--text=say \"NO"], ["--kind=http"], ["--request=r1"], ["--component=shop"]] { assert matches(args_of(good), run) }
+    for bad in [["order"], ["--level=error"], ["--failed"], ["--text=messages"], ["--kind=query"], ["--request=r"]] { assert !matches(args_of(bad), run) }
+}

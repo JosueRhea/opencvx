@@ -47,6 +47,13 @@ priv fn last_row(mut c: opencvx.store.Db, dep: u64) -> u64 needs { opencvx.store
     if top.rows.len() == 0 { 0 } else { opencvx.store.num(top, 0, 0) }
 }
 
+const PAGE_BEFORE: str = "SELECT coalesce(min(seq), 1) - 1 FROM (SELECT seq, sum(size) OVER (ORDER BY seq DESC) AS size FROM (SELECT seq, octet_length(head) + octet_length(lines) AS size FROM fnlogs WHERE dep = $$1 AND kind >= $$2 ORDER BY seq DESC LIMIT $PAGE_ROWS) l) w WHERE size < $PAGE_SIZE"
+
+/// The place after which there is one page.
+priv fn newest_page(mut c: opencvx.store.Db, dep: u64, ends_only: bool) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    opencvx.store.num(opencvx.store.query(mut c, PAGE_BEFORE, [opencvx.store.int(dep), opencvx.store.int(if ends_only { 1 } else { 0 })])?, 0, 0)
+}
+
 /// The rows that come next, and the place up to which there are no others. `last` was the last row of the
 /// deployment before.
 priv fn next_rows(mut c: opencvx.store.Db, dep: u64, a: Asked, ends_only: bool, last: u64) -> (pg.QueryResult, u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
@@ -66,6 +73,8 @@ priv fn stream(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.Fi
     let d = opencvx.http.administered(hub, mut c, mut f, r)?
     if ends_only { a.root = "" }
     let last = last_row(mut c, d.id)?
+    // Who has seen nothing yet gets the newest, as many as one page has. The CLI shows the last of its first page.
+    if a.after == 0 && a.root == "" { a.after = newest_page(mut c, d.id, ends_only)? }
     let (rows, to) = next_rows(mut c, d.id, a, ends_only, last)?
     let n = rows.rows.len()
     if n == 0 && a.root == "" {
@@ -113,7 +122,7 @@ priv fn is_own(path: str) -> bool {
 
 /// Whether `path` is a route of this package.
 pub fn is_mine(path: str) -> bool {
-    path.starts_with("/api/app_metrics/") || is_own(opencvx.http.stem(path)) || path == "/api/stream_function_logs" || path == "/api/stream_udf_execution" || path == "/api/recent_errors"
+    path.starts_with("/api/app_metrics/") || is_own(opencvx.http.stem(path)) || path == "/api/stream_function_logs" || path == "/api/stream_udf_execution" || path == "/api/recent_errors" || path == "/_opencvx/logs" || path == "/_opencvx/insights"
 }
 
 /// Answers a request for one of them. `None` when it has to wait.
@@ -129,6 +138,9 @@ pub fn route(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.
         _ if path.starts_with("/api/v1/update_usage_limit/") => .Some(put_limit(hub, mut k, mut c, mut f, r, .Some(opencvx.http.segment(path, 3)))?)
         _ if path.starts_with("/api/v1/delete_usage_limit/") => .Some(delete_limit(hub, mut k, mut c, mut f, r, opencvx.http.segment(path, 3))?)
         _ if path.contains("log_stream") || path.starts_with("/api/v1/integrations") || path.starts_with("/api/v1/rotate_webhook_secret/") => .Some(sinks_route(hub, mut k, mut c, mut f, r)?)
+        "/_opencvx/logs" => .Some(find_runs(hub, mut c, mut f, r)?)
+        "/_opencvx/insights" => .Some(opencvx.http.json_text(insights_of(mut c, opencvx.http.administered(hub, mut c, mut f, r)?.id)?))
+        "/api/app_metrics/many" => .Some(many_metrics(hub, mut c, mut f, r)?)
         "/api/recent_errors" => .Some(recent_errors(hub, mut c, mut f, r)?)
         _ => .Some(metrics(hub, mut c, mut f, r, path["/api/app_metrics/".len()..].clone())?)
     }
