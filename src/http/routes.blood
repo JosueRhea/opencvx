@@ -51,7 +51,7 @@ priv fn control(move path: str) -> Route { api(path, "GET,HEAD,POST,PATCH", .Con
 priv fn callback(move path: str, slow: bool) -> Route { api(path, "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", .Small, slow) }
 
 /// The first that fits counts.
-const ROUTES: [Route; 152] = [
+const ROUTES: [Route; 153] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -213,6 +213,7 @@ const ROUTES: [Route; 152] = [
     api("/instance_version", "GET,HEAD", .None, false)
     api("/echo", "POST", .Stream, true)
     bare("/version", "GET,HEAD")
+    bare("/_opencvx/knows", "GET")
     site("/http/**")
 ]
 

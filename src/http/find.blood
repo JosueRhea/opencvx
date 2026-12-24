@@ -39,6 +39,16 @@ fn name_in_host(host: str, url: str) -> Option<str> {
     .Some(name[head.len()..name.len() - tail.len()].clone())
 }
 
+/// Whether something here is reached by the name `host`. The load balancer asks before it gets a certificate for it.
+priv fn knows(hub: opencvx.Hub, mut c: opencvx.store.Db, host: str) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    if hub.config.control_url != "" && host_in(host) == host_in(hub.config.control_url) { return true }
+    for url in [hub.config.url.clone(), hub.config.site_url.clone()] {
+        if name_in_host(host, url) is .Some(name) && opencvx.cluster.valid_name(name) && opencvx.store.deployment(mut c, name)? is .Some(_) { return true }
+        if !url.contains("{}") && host_in(host) == host_in(url) { return true }
+    }
+    false
+}
+
 /// The host of a URL or of a `host` header.
 pub fn host_in(url: str) -> str { host_of(authority(url)) }
 

@@ -77,6 +77,10 @@ pub fn handle(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store
         send(hub, r.conn, none(404))
         return
     }
+    if route.path == "/_opencvx/knows" && r.header("x-forwarded-for") is .Some(_) {
+        send(hub, r.conn, none(404))
+        return
+    }
     let version: Option<str> = if route.path == "/api/{}/sync" { .Some(segment(r.path(), 1)) } else { .None }
     let age: Option<(str, str)> = .None
     let cl = Client.unknown()
@@ -147,6 +151,10 @@ priv fn answer_for(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.
         "/" => .Some(answer(200, TEXT, "This Convex deployment is running. See https://docs.convex.dev/."))
         // The reference is not told its version either unless it is released.
         "/version" | "/instance_version" => .Some(answer(200, TEXT, "unknown"))
+        "/_opencvx/knows" => {
+            let host = (parameters(r.query(), ["domain"])?.get_cloned(0) ?? .None) ?? ""
+            .Some(empty(if knows(hub, mut c, host)? { 200 } else { 404 }))
+        }
         "/instance_name" => .Some(answer(200, TEXT, f.find(hub, mut c, r, .None)?.name))
         "/echo" => { echo(hub, r); .None }
         "/http/**" | "/**" => { run_action(hub, mut k, mut c, mut f, r)?; .None }

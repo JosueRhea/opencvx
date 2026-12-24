@@ -183,6 +183,11 @@ try {
     ok(`nonsense is refused: ${bad}`, seen.every((s) => s.status >= 400 && s.status < 500), seen);
   }));
 
+  const knows = (domain, headers = {}) => fetch(`${at()}/_opencvx/knows?domain=${domain}`, { headers }).then((x) => x.status);
+  ok("certificates are for names that are here", (await knows(`${prod}.localhost`)) === 200 && (await knows("localhost")) === 200);
+  ok("and for no others", (await Promise.all(["nobody.localhost", "example.com", "", `x.${prod}.localhost`, "%00"].map((d) => knows(d)))).every((s) => s === 404));
+  ok("strangers cannot ask", (await knows(`${prod}.localhost`, { "x-forwarded-for": "1.2.3.4" })) === 404);
+
   // ---- The end ------------------------------------------------------------------------------------------
   const gone = await ask(ada, "POST", `/v1/projects/${project.id}/delete`);
   ok("the project is deleted", gone.status === 200, gone);
