@@ -43,8 +43,8 @@ priv struct Query {
 priv fn nth(got: Vec<Option<str>>, i: u64) -> Option<str> { got.get_cloned(i) ?? .None }
 
 /// Reads them. `needed` are those without which the route does nothing, in the order it asks for them.
-priv fn query_of(r: opencvx.net.Request, needed: [str]) -> Query fails { opencvx.ApiError } {
-    let got = opencvx.http.parameters(r.query(), ["udfPath", "path", "udfType", "componentPath", "metric", "name", "percentiles", "k", "window"])?
+priv fn query_of(text: str, needed: [str]) -> Query fails { opencvx.ApiError } {
+    let got = opencvx.http.parameters(text, ["udfPath", "path", "udfType", "componentPath", "metric", "name", "percentiles", "k", "window"])?
     let path = nth(got, 0)
     if path is .None { path = nth(got, 1) }
     let k = whole(nth(got, 7), "k")?
@@ -264,21 +264,55 @@ priv fn quantile(h: Map<u64, u64>, p: u64) -> Option<f64> {
     .None
 }
 
+/// A dashboard shows a series for each of its functions.
+const MOST_AT_ONCE: u64 = 200
+const MOST_BYTES: u64 = 8_388_608
+
+/// Answers `POST /api/app_metrics/many`, which is ours: `{"ask": ["WHAT?QUERY", ..]}` is answered with a list of
+/// what those routes would say. A dashboard far away would wait for each of them otherwise.
+priv fn many_metrics(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let dep = opencvx.http.administered(hub, mut c, mut f, r)?.id
+    let body = opencvx.http.parse_json(r.body) ?? .Null
+    let .List(asked) = part(body, "ask") else { fail opencvx.http.bad("InvalidMetrics", "ask must be a list") }
+    if asked.len() > MOST_AT_ONCE { fail opencvx.http.bad("InvalidMetrics", "ask can have $MOST_AT_ONCE entries, got ${asked.len()}") }
+    let out = std.bytes.Bytes.new()
+    for x in asked {
+        let .Str(line) = x else { fail opencvx.http.bad("InvalidMetrics", "ask must be a list of strings") }
+        let at = line.find("?") ?? line.len()
+        let what = line[0..at].clone()
+        out.push_byte(if out.len() == 0 { '[' } else { ',' })
+        out.push_str(series(mut c, dep, what, query_of(line[std.num.min(at + 1, line.len())..].clone(), needed_by(what))?)?)
+        if out.len() > MOST_BYTES { fail opencvx.http.bad("InvalidMetrics", "The answer is too large") }
+    }
+    if out.len() == 0 { out.push_byte('[') }
+    out.push_byte(']')
+    opencvx.http.json_text(out.into_str_lossy())
+}
+
 /// Answers `GET /api/app_metrics/WHAT`.
 priv fn metrics(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.Finder, r: opencvx.net.Request, what: str) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
-    let needed: Vec<str> = match what {
+    let q = query_of(r.query(), needed_by(what))?
+    let dep = opencvx.http.administered(hub, mut c, mut f, r)?.id
+    opencvx.http.json_text(series(mut c, dep, what, q)?)
+}
+
+priv fn needed_by(what: str) -> Vec<str> {
+    match what {
         "udf_rate" => ["udfPath", "metric", "window"]
         "cache_hit_percentage" => ["udfPath", "window"]
         "latency_percentiles" => ["udfPath", "percentiles", "window"]
         "table_rate" => ["name", "metric", "window"]
+        "table_rate_top_k" => ["metric", "window"]
         _ => ["window"]
     }
-    let q = query_of(r, needed)?
-    let dep = opencvx.http.administered(hub, mut c, mut f, r)?.id
+}
+
+/// What the route `what` says, as JSON.
+priv fn series(mut c: opencvx.store.Db, dep: u64, what: str, q: Query) -> str needs { opencvx.store.Io, std.sys.Clock } fails { opencvx.StoreError, opencvx.ApiError } {
     let k = q.k ?? 5
     if what.ends_with("_top_k") && (k < 1 || k > 25) { fail opencvx.http.bad("InvalidTopKParameter", "k must be between 1 and 25, got $k") }
     let w = window_of(q.window)?
-    opencvx.http.json_text(match what {
+    match what {
         "udf_rate" => {
             let name = q.function()?
             match q.metric ?? "" {
@@ -308,6 +342,12 @@ priv fn metrics(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.F
                 _ => fail opencvx.http.internal()
             }
         }
+        // Ours: the busiest tables, and what was counted in all the others.
+        "table_rate_top_k" => match q.metric ?? "" {
+            "rowsRead" => top(mut c, dep, ROWS_READ, "", "", .Calls, k, w)?
+            "rowsWritten" => top(mut c, dep, ROWS_WRITTEN, "", "", .Calls, k, w)?
+            _ => fail opencvx.http.internal()
+        }
         "cache_hit_percentage_top_k" => top(mut c, dep, HITS, MISSES, "", .Hits, k, w)?
         "failure_percentage_top_k" => top(mut c, dep, ERRORS, CALLS, "", .Failures, k, w)?
         "function_call_count_top_k" => top(mut c, dep, CALLS, "", "", .Calls, k, w)?
@@ -335,5 +375,5 @@ priv fn metrics(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: opencvx.http.F
             "{\"timeseries\":${s.json(w)},\"current\":$n}"
         }
         _ => fail opencvx.http.internal()
-    })
+    }
 }

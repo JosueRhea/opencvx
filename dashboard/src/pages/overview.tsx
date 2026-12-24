@@ -8,11 +8,8 @@ import { fnHref, tableHref } from "@/components/workbench"
 import { Button } from "@/components/ui/button"
 import { useDeployment, useSystem } from "@/lib/deployment"
 import { hm, lasted, num, plural } from "@/lib/format"
-import { COLUMNS, STEP, sum, useCalls, useClients, useDelay, useFunctions, useIssues, useRows, useTables, useTook, type Calls, type Fn, type Took } from "@/lib/metrics"
+import { COLUMNS, STEP, sum, useBusiest, useCalls, useClients, useDelay, useFunctions, useIssues, useTook, type Calls, type Fn, type Took } from "@/lib/metrics"
 import { cn } from "@/lib/utils"
-
-/// Each table is asked for by itself, so an app with very many is not looked at whole.
-const TABLES = 100
 
 export function Overview() {
   const d = useDeployment()
@@ -24,8 +21,7 @@ export function Overview() {
   const issues = useIssues().data ?? []
   const clients = useClients().data
   const delay = useDelay().data
-  const tables = useTables(null)
-  const rows = useRows(useMemo(() => tables?.slice(0, TABLES) ?? [], [tables])).data
+  const rows = useBusiest().data
   const fns = useMemo(() => new Map(all?.map((f) => [f.full, f])), [all])
   const known = calls.data?.rows
   const took = useTook(all && known ? known.map((r) => ({ name: r.name, query: fns.get(r.name)?.kind === "query" })) : []).data
@@ -48,9 +44,9 @@ export function Overview() {
   const series = [{ name: "Queries", color: hue("query") }, { name: "Mutations", color: hue("mutation") }, { name: "Actions", color: hue("action") }]
   const lists = kinds.map((x) => x.over)
   if (sum(others) > 0) { series.push({ name: "Others", color: hue("http") }); lists.push(others) }
-  const written = columns(rows?.tables.map((t) => t.written) ?? [])
+  const written = rows?.written ?? []
   const slowest = (known ?? []).flatMap((r) => { const n = took?.get(r.name)?.slow, f = fns.get(r.name); return n && f ? [{ name: r.name, n, color: hue(f.kind), icon: <KindMark kind={f.kind} />, to: fnHref(d.name, f) }] : [] }).sort((a, b) => b.n - a.n).slice(0, 5)
-  const busiest = (rows?.tables ?? []).map((t) => ({ name: t.name, n: sum(t.read), icon: <Table2 className="size-4 shrink-0 text-muted-foreground" aria-hidden />, to: tableHref(d.name, t.name) })).filter((t) => t.n > 0).sort((a, b) => b.n - a.n).slice(0, 5)
+  const busiest = (rows?.read ?? []).map((t) => ({ ...t, icon: <Table2 className="size-4 shrink-0 text-muted-foreground" aria-hidden />, to: tableHref(d.name, t.name) })).filter((t) => t.n > 0).slice(0, 5)
   return (
     <div className="flex flex-col gap-4 p-4">
       <h1 className="sr-only">Overview of {d.name}</h1>
@@ -72,7 +68,7 @@ export function Overview() {
       <div className="grid gap-4 md:grid-cols-2 2xl:grid-cols-3">
         <Panel icon={Pulse} title="Calls by kind" value={num(total)}>{total ? <Plot title="Calls by kind" data={over(from, STEP, lists)} series={series} /> : <Empty>Nothing was called in the last hour.</Empty>}</Panel>
         <Panel icon={Timer} title="Slowest functions" about="95 of 100 calls are faster than this"><Bars show={lasted} of={slowest} none="Nothing was called in the last hour." /></Panel>
-        <Panel icon={Database} title="Busiest tables" about={tables && tables.length > TABLES ? `Rows read this hour, of the first ${TABLES} tables` : "Rows read this hour"}><Bars of={busiest} none={rows ? "No rows were read in the last hour." : "…"} /></Panel>
+        <Panel icon={Database} title="Busiest tables" about="Rows read this hour"><Bars of={busiest} none={rows ? "No rows were read in the last hour." : "…"} /></Panel>
         <Panel icon={PencilLine} title="Rows written" value={rows && num(sum(written))}>{sum(written) ? <Plot title="Rows written" data={over(rows!.from, STEP, [written])} series={[{ name: "rows", color: hue("mutation") }]} /> : <Empty>{rows ? "No rows were written in the last hour." : "…"}</Empty>}</Panel>
         <Panel icon={PlugZap} title="Connected clients" value={clients && num(clients.now)}>{clients ? <Plot kind="lines" title="Connected clients" data={over(clients.from, STEP, [clients.over])} series={[{ name: "clients", color: hue("query") }]} /> : <Empty>…</Empty>}</Panel>
         <Panel icon={CalendarClock} title="Delay of scheduled functions" value={delay && lasted((delay.late.at(-1) ?? 0) * 1000)}>{delay ? <Plot kind="lines" title="Delay of scheduled functions" show={(v) => lasted(v * 1000)} data={over(delay.from, STEP, [delay.late])} series={[{ name: "late", color: hue("action") }]} /> : <Empty>…</Empty>}</Panel>
