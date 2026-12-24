@@ -84,6 +84,19 @@ The rights after `--cap-drop ALL` and the `--tmpfs` are for [actions in Node.js]
 - **Files:** with more than a few gigabytes, use an S3-compatible store (`BLOD_S3_BUCKET`, `BLOD_S3_REGION`,
   `BLOD_S3_ENDPOINT`, `BLOD_S3_PREFIX`), the same for all nodes, from the start. Files do not move when this changes.
 
+## The dashboard
+
+Convex's dashboard for self-hosting works with blod. It is a program of its own that runs in your browser and speaks to one deployment at a time:
+
+```sh
+docker run -d -p 127.0.0.1:6791:6791 -e NEXT_PUBLIC_DEPLOYMENT_URL=https://main.example.com ghcr.io/convex/convex-dashboard:latest
+```
+
+Open `http://127.0.0.1:6791` and give it the admin key that `blod deployment create` printed. For another deployment, log out and change the address.
+**The admin key may do everything**, so do not put the dashboard, and never a key in its environment, where others can reach it. Nothing lists
+all deployments but `blod deployment list`. Tried on 23 December 2026, on one node: all its pages, and adding, changing, filtering, searching and deleting
+documents, new tables, running functions, logs, files, environment variables, cancelling scheduled functions, and pausing.
+
 ## What several nodes do differently
 
 Apps do not notice how many nodes there are. Whoever watches a deployment can:

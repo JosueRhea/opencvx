@@ -17,6 +17,7 @@ export default async (t) => {
     n.signal("SIGCONT");
     const said = await going;
     t.check("a run that could not go on for a while still ends well", said === "", said);
-    t.check("one that takes too long itself does not", /timed out/.test(await burn(3000 * scale)));
+    // Ten times what is needed: the machine may have been slower while it was measured. It ends after its second anyway.
+    t.check("one that takes too long itself does not", /timed out/.test(await burn(30_000 * scale)));
   } finally { await c.stop(); }
 };

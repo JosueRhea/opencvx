@@ -22,9 +22,48 @@ priv fn option(name: str, otherwise: str) -> str needs { std.sys.Env } {
     otherwise.clone()
 }
 
+fn knows(names: [str], name: str) -> bool {
+    for n in names { if n == name { return true } }
+    false
+}
+
+/// What is wrong with the options from the argument `from` on. A misspelled one must not start a node with other settings.
+fn misuse(args: [str], from: u64, texts: [str], numbers: [str]) -> Option<str> {
+    let i = from
+    while i < args.len() {
+        let a = args[i]
+        let number = knows(numbers, a)
+        if !number && !knows(texts, a) { return .Some("there is no option $a") }
+        if i + 1 == args.len() { return .Some("$a needs a value") }
+        let value = args[i + 1]
+        let readable = try { let _ = std.num.parse_u64(value)?; true } catch {
+            std.Overflow { .. } => false
+            std.Malformed { .. } => false
+        }
+        if number && !readable { return .Some("$a needs a number, not $value") }
+        i += 2
+    }
+    .None
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Signals } {
     let db = option("--db", std.sys.Env.var("BLOD_DB") ?? "postgres://blod@127.0.0.1:54329/postgres")
     let verb = std.sys.Env.arg(0) ?? ""
+    let args: Vec<str> = []
+    while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a) }
+    if knows(args, "--help") {
+        say(USAGE)
+        return 0
+    }
+    let wrong = if verb == "serve" {
+        misuse(args, 1, ["--db", "--host", "--url", "--site-url", "--deployment"], ["--port", "--site-port", "--workers", "--notice", "--write-limit"])
+    } else {
+        misuse(args, if args.len() > 1 && args[1] == "list" { 2 } else { 3 }, ["--db"], [])
+    }
+    if wrong is .Some(why) {
+        std.sys.Stdio.eprintln("blod: $why\n$USAGE")
+        return 2
+    }
     provide { blod.exec.Jsx } {
         try {
             if verb == "serve" {

@@ -1,0 +1,12 @@
+namespace blod
+
+test "options that nobody knows are refused" {
+    let texts = ["--db"]
+    let numbers = ["--port"]
+    assert(misuse(["serve"], 1, texts, numbers) is .None)
+    assert(misuse(["serve", "--db", "--port", "--port", "80"], 1, texts, numbers) is .None)
+    assert(misuse(["serve", "--prt", "80"], 1, texts, numbers) == .Some("there is no option --prt"))
+    assert(misuse(["serve", "--port"], 1, texts, numbers) == .Some("--port needs a value"))
+    assert(misuse(["serve", "--port", "eighty"], 1, texts, numbers) == .Some("--port needs a number, not eighty"))
+    assert(misuse(["serve", "80"], 1, texts, numbers) == .Some("there is no option 80"))
+}
