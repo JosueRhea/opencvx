@@ -37,7 +37,7 @@ services:
     volumes: ["postgres:/var/lib/postgresql", "backup:/backup"]
     # The volume for backups belongs to root when it is new.
     entrypoint: [sh, -c, 'mkdir -p /backup/wal && chown postgres:postgres /backup /backup/wal && exec docker-entrypoint.sh "$$@"', sh]
-    healthcheck: { test: [CMD, pg_isready, -U, blod, -h, 127.0.0.1], interval: 2s, retries: 30 }
+    healthcheck: { test: [CMD, pg_isready, -U, blod, -h, 127.0.0.1], interval: 2s, timeout: 5s, retries: 5, start_period: 60s }
     restart: unless-stopped
     shm_size: 256mb
     stop_grace_period: 60s
@@ -49,8 +49,17 @@ services:
     image: caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     environment: { API_HOSTS: "${API_HOSTS}", SITE_HOSTS: "${SITE_HOSTS}" }
     ports: ["${HTTP_PORT:-80}:80", "${HTTPS_PORT:-443}:443", "${HTTPS_PORT:-443}:443/udp"]
-    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./tls:/etc/caddy/tls:ro", "caddy:/data"]
+    volumes: ["./Caddyfile:/etc/caddy/Caddyfile:ro", "./tls:/etc/caddy/tls:ro", "./sites:/etc/caddy/sites:ro", "caddy:/data"]
     depends_on: [blod-1, blod-2]
+    restart: unless-stopped
+
+  # Convex's dashboard: docker compose --profile dashboard up -d. See docs/deploy.md.
+  dashboard:
+    profiles: [dashboard]
+    image: ghcr.io/convex/convex-dashboard@sha256:71803d854ab31f8a349e4fa3d3245dfb83434cb2bd40eda3f15161b51bb7db93
+    environment: { NEXT_PUBLIC_DEPLOYMENT_URL: "${DASHBOARD_DEPLOYMENT_URL:-}" }
+    ports: ["127.0.0.1:${DASHBOARD_PORT:-6791}:6791"]
+    mem_limit: 512m
     restart: unless-stopped
 
   # Monitoring: docker compose --profile monitoring up -d. See docs/monitoring.md.

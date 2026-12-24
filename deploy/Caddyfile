@@ -41,3 +41,6 @@
 {$SITE_HOSTS} {
 	import nodes blod-1:3211 blod-2:3211
 }
+
+# Other sites, such as the dashboard: docs/deploy.md.
+import sites/*.caddy

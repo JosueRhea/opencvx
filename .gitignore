@@ -15,3 +15,5 @@ cluster-tests/app/convex/_generated/
 .env
 deploy/tls/*
 !deploy/tls/README
+deploy/sites/*
+!deploy/sites/README
