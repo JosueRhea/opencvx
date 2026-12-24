@@ -123,12 +123,9 @@ priv fn answer(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, na
             if table == "" { "0" } else { rows_in(mut tx, meta, mut c, table)?.json() }
         }
         "frontend/tableSize.js:sizeOfAllTables" => {
-            let n = 0.0
-            for t in tx.numbered(meta) {
-                if t.1.starts_with("_") { continue }
-                if rows_in(mut tx, meta, mut c, t.1)? is .Num(x) { n += x }
-            }
-            let all: opencvx.Val = .Num(n)
+            let names: Vec<str> = []
+            for t in tx.numbered(meta) { if !t.1.starts_with("_") { names.push(t.1.clone()) } }
+            let all: opencvx.Val = .Num(tx.count_all(meta, mut c, names)?.to_f64())
             all.json()
         }
         "frontend/getTableMapping.js:default" => mapping(tx, meta).json()
