@@ -323,9 +323,18 @@ priv fn cli(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.D
         }
         "GET dashboard" => {
             if at[2] != "teams" { fail nothing() }
-            let _ = team_of(mut c, w, at[3])?
+            let t = team_of(mut c, w, at[3])?
             // The CLI warns when a plan is used up. Here there are no plans.
             match "${at[4]}/${at[5]}" {
+                // `convex insights` asks for what a deployment has had in the last three days, by the number of a report.
+                "usage/query" => {
+                    let q = opencvx.http.parameters(r.query(), ["queryId", "deploymentName"])?
+                    if given(q, 0) != opencvx.ops.INSIGHTS_REPORT { fail unsupported("this report") }
+                    let d = placed_named(mut c, w, given(q, 1))?
+                    d.for_holders()?
+                    if d.project.team != t.id { fail nothing() }
+                    opencvx.ops.insights_of(mut c, d.d.id)?
+                }
                 "usage/team_usage_state" => "{\"usageState\":\"Default\"}"
                 "get_spending_limits/" => "{\"disableThresholdCents\":null,\"state\":null}"
                 _ => fail nothing()

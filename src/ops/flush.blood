@@ -171,6 +171,7 @@ priv fn write_logs(mut c: opencvx.store.Db, notes: [Note]) needs { opencvx.store
         }
         let _ = opencvx.store.query(mut c, PUT_LOGS, [pg.Param.text(opencvx.store.ints_text(deps)), texts(kinds), texts(roots), texts(heads), texts(lines), texts(more)])?
     }
+    write_insights(mut c, notes)?
     if errors.len() == 0 { return }
     let (deps, ages): (Vec<u64>, Vec<u64>) = ([], [])
     let now = std.time.wall_ns()
@@ -270,6 +271,7 @@ priv fn wake(hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.store.Io
 priv fn forget(mut c: opencvx.store.Db) needs { opencvx.store.Io, std.sys.Clock } fails { opencvx.StoreError } {
     let _ = opencvx.store.query(mut c, "DELETE FROM usage WHERE day < clock_ns() / 86400000000000 - 32", [])?
     let _ = opencvx.store.query(mut c, "DELETE FROM stats WHERE minute < $$1", [opencvx.store.int((std.time.wall_ns().to_u64() / MINUTE).saturating_sub(MINUTES_KEPT))])?
+    let _ = opencvx.store.query(mut c, "DELETE FROM insights WHERE hour < clock_ns() / 3600000000000 - $$1", [opencvx.store.int(INSIGHT_HOURS)])?
     let old = opencvx.store.query(mut c, "SELECT dep FROM log_heads WHERE last < clock_ns() / 1000 - $$1 ORDER BY last LIMIT 100", [opencvx.store.int(REST_US)])?
     for i in 0..old.rows.len() {
         let dep = opencvx.store.int(opencvx.store.num(old, i, 0))

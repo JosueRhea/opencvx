@@ -60,8 +60,8 @@ pub struct Usage {
     pub file_bytes_read: u64 = 0
 }
 
-const MAX_DOCS_READ: u64 = 32000
-const MAX_BYTES_READ: u64 = 16_777_216
+pub const MAX_DOCS_READ: u64 = 32000
+pub const MAX_BYTES_READ: u64 = 16_777_216
 const MAX_DOCS_WRITTEN: u64 = 16000
 const MAX_BYTES_WRITTEN: u64 = 16_777_216
 const MAX_QUERIES: u64 = 4096
@@ -576,7 +576,7 @@ pub fn Tx.bill(tx: Tx, meta: opencvx.store.Meta) -> (opencvx.ops.Cost, Vec<openc
         let .Some(t) = tx.users_table(meta, s.tablet) else { continue }
         cost.docs_read += s.docs
         cost.bytes_read += s.bytes
-        if s.gets > 0 { touches.push(opencvx.ops.Touches { table: t.name.clone(), gets: s.gets }) }
+        if s.gets > 0 || s.docs > 0 { touches.push(opencvx.ops.Touches { table: t.name.clone(), gets: s.gets, docs: s.docs, bytes: s.bytes }) }
     }
     let last: Option<opencvx.store.Table> = .None
     for w in tx.txn.writes {

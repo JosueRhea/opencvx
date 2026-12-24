@@ -159,20 +159,21 @@ priv fn count_rows(mut c: opencvx.store.Db, dep: u64) -> (u64, u64) needs { open
 
 /// The log is trimmed, a stream that is behind gets time, and one that stays behind does not fill the disk.
 priv fn logs_are_kept(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError } {
+    // Each has 0.64 MB to say.
     let some: Vec<Note> = []
-    for i in 0..500i64 { some.push(a_note(dep, i, "m:f")) }
-    for _i in 0..8 { write_logs(mut c, some)? }
+    for i in 0..20i64 { some.push(Note { lines: [line("LOG", "[\"${"x".repeat(640_000)}\"]", false, 1.0)], ..a_note(dep, i, "m:f") }) }
+    for _i in 0..6 { write_logs(mut c, some)? }
     let (n, _) = count_rows(mut c, dep)?
-    assert n >= 1500 && n <= 3000
+    assert n >= 49 && n <= 100
     // Rows of files that were loaded are for streams only.
     write_logs(mut c, [Note { file: "f", ..a_note(dep, 1, "") }])?
     assert count_rows(mut c, dep)?.0 == n
     let (_, first) = count_rows(mut c, dep)?
     let _ = opencvx.store.query(mut c, "INSERT INTO sinks (dep, id, due, seq) VALUES ($$1, 'a', 0, $$2)", [opencvx.store.int(dep), opencvx.store.int(first)])?
-    for _i in 0..8 { write_logs(mut c, some)? }
+    for _i in 0..4 { write_logs(mut c, some)? }
     assert count_rows(mut c, dep)?.1 == first + 1
-    for _i in 0..20 { write_logs(mut c, some)? }
-    assert count_rows(mut c, dep)?.0 <= 12_500
+    for _i in 0..10 { write_logs(mut c, some)? }
+    assert count_rows(mut c, dep)?.0 <= 200
 }
 test "logs are trimmed, but not at once if a stream is behind" { provide { std.sys.Host } { in_rig(.Kept)? } }
 
