@@ -21,6 +21,8 @@ pub shareable extern service Jsx {
     fn kept(h: i64, name: [u8]) -> i32 = "jsx_kept"
     fn event(h: i64, kind: i32, id: i64, text: [u8], bytes: [u8]) -> i32 = "jsx_event"
     fn pump(h: i64) -> i32 = "jsx_pump"
+    /// The CPU time that the run has used so far, in nanoseconds. Its limit is about that, and so is what is said of it.
+    fn spent(h: i64) -> u64 = "jsx_spent"
     /// Leaves the names of the modules that the run has loaded for `out_copy`, one on each line.
     fn loaded(h: i64) = "jsx_loaded"
     /// `well`: what the run has loaded may stay for the next one with its name.
