@@ -1,0 +1,10 @@
+[Unit]
+Description=opencvx, tell the outside every ten minutes that this machine is well
+
+[Timer]
+OnActiveSec=1min
+OnBootSec=2min
+OnUnitInactiveSec=10min
+
+[Install]
+WantedBy=timers.target

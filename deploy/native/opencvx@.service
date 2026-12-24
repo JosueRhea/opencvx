@@ -9,6 +9,7 @@ StartLimitIntervalSec=0
 [Service]
 EnvironmentFile=/etc/opencvx/env
 Environment=PATH=/opt/opencvx/current/bin:/usr/sbin:/usr/bin:/sbin:/bin
+Environment=OPENCVX_DASHBOARD=/opt/opencvx/current/share/dashboard
 ExecStart=/opt/opencvx/current/bin/opencvx serve --port 32%i0 --site-port 32%i1 --url ${OPENCVX_URL} --site-url ${OPENCVX_SITE_URL} --workers ${OPENCVX_WORKERS}
 Restart=always
 RestartSec=1

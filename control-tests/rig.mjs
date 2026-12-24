@@ -82,7 +82,7 @@ export async function run(checks) {
   fs.mkdirSync(path.join(work, "home"));
   command("member", "create", "first@example.com"); // This makes the tables.
   const log = fs.openSync(path.join(work, "node.log"), "w");
-  const node = spawn(bin, ["serve", "--db", db, "--port", `${port}`, "--site-port", `${sitePort}`, "--url", url, "--site-url", `http://{}.localhost:${sitePort}`, "--control-url", control], { stdio: ["ignore", log, log] });
+  const node = spawn(bin, ["serve", "--db", db, "--port", `${port}`, "--site-port", `${sitePort}`, "--url", url, "--site-url", `http://{}.localhost:${sitePort}`, "--control-url", control], { stdio: ["ignore", log, log], env: { ...process.env, OPENCVX_DASHBOARD: path.join(repo, "dashboard/dist") } });
   try {
     const up = await until(() => fetch(`${direct}/version`).catch(() => null), (x) => x?.ok);
     if (!up?.ok) throw new Error("the node does not start");

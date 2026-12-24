@@ -18,11 +18,11 @@ priv fn ask_in(mut c: opencvx.store.Db, w: Who, t: Team, url: str, text: str) ->
     "${origin_in(url)}/invite/$token"
 }
 
-/// `/invite/TOKEN`. Whoever has the link is not yet the person who was invited, because it went through other hands: who has an account
-/// also has to be signed in to it, or give its password.
-priv fn invite_page(hub: opencvx.Hub, mut c: opencvx.store.Db, url: str, r: opencvx.net.Request, get: bool, me: Option<Who>) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
-    let which = opencvx.store.bytea(hash_of(opencvx.http.segment(r.path(), 1)))
-    let found = opencvx.store.query(mut c, "SELECT i.email, t.name, m.id, m.password IS NOT NULL FROM invites i JOIN teams t ON t.id = i.team LEFT JOIN members m ON m.email = i.email WHERE i.hash = $$1 AND i.expires > $NOW", [which.clone()])?
+/// `/app/invite/TOKEN`: says who is invited and what they have to give, or lets them in. Whoever has the link is not yet the person
+/// who was invited, because it went through other hands: who has an account also has to be signed in to it, or give its password.
+priv fn join(hub: opencvx.Hub, mut c: opencvx.store.Db, url: str, token: str, get: bool, text: str, me: Option<Who>) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let which = opencvx.store.bytea(hash_of(token))
+    let found = opencvx.store.query(mut c, "SELECT i.email, t.name, m.id, m.password IS NOT NULL, t.slug FROM invites i JOIN teams t ON t.id = i.team LEFT JOIN members m ON m.email = i.email WHERE i.hash = $$1 AND i.expires > $NOW", [which.clone()])?
     if found.rows.len() == 0 { fail refuse(404, "LinkNotFound", GONE) }
     let email = opencvx.store.cell(found, 0, 0)
     let member = opencvx.store.num(found, 0, 2)
@@ -31,11 +31,10 @@ priv fn invite_page(hub: opencvx.Hub, mut c: opencvx.store.Db, url: str, r: open
     // Otherwise whoever invites somebody could give their account a password.
     if member > 0 && !known && !here { fail refuse(403, "NoPassword", "$email has an account without a password. Whoever runs this server can make a link to choose one: opencvx member link $email") }
     if get {
-        let what = "<p><b>${html(email)}</b> is invited to the team <b>${html(opencvx.store.cell(found, 0, 1))}</b>.</p>"
-        let more = if here { "" } else if known { "<label for=password>Your password</label><input id=password name=password type=password autocomplete=current-password required>" } else { NEW_PASSWORD }
-        return page(200, "Join a team", "$what<form method=post>$more<button>Join</button></form>")
+        let needs = if here { "nothing" } else if known { "password" } else { "newPassword" }
+        return opencvx.http.json_text("{\"email\":${opencvx.sync.quote(email)},\"team\":${opencvx.sync.quote(opencvx.store.cell(found, 0, 1))},\"teamSlug\":${opencvx.sync.quote(opencvx.store.cell(found, 0, 4))},\"needs\":\"$needs\"}")
     }
-    let password = if here { "" } else { (opencvx.http.parameters(form(r)?, ["password"])?.get_cloned(0) ?? .None) ?? "" }
+    let password = opencvx.store.text_of(opencvx.deploy.read_body(text, "{password:s?}")?, "password")
     let joins = member
     if !here && known {
         joins = match try_password(hub, mut c, email, password)? { .Ok(id) => id, .Err(why) => fail refuse(403, "WrongPassword", why) }
@@ -47,7 +46,7 @@ priv fn invite_page(hub: opencvx.Hub, mut c: opencvx.store.Db, url: str, r: open
     }
     let done = opencvx.store.execute(mut c, "WITH i AS (DELETE FROM invites WHERE hash = $$1 AND expires > $NOW RETURNING team, role), m AS (INSERT INTO team_members (team, member, role) SELECT team, $$2, role FROM i ON CONFLICT DO NOTHING), l AS (INSERT INTO team_log (team, at, member, action, details) SELECT team, $NOW, $$2, 'member:join', json_build_object('memberId', $$2::bigint, 'role', role)::text FROM i) SELECT 1 FROM i", [which, opencvx.store.int(joins)])?
     if done.rows.len() == 0 { fail refuse(404, "LinkNotFound", GONE) }
-    if here { to("/account") } else { signed_in(mut c, url, joins, "/account")? }
+    if here { opencvx.http.json_text("{}") } else { signed_in(mut c, url, joins)? }
 }
 
 /// `POST /v1/teams/ID/remove_team_member`: by an admin, or by the member. A team always keeps an admin. What the member made in

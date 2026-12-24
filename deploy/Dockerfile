@@ -9,8 +9,16 @@ ARG DAY=20261220T000000Z
 RUN printf 'Types: deb\nURIs: http://snapshot.debian.org/archive/debian/%s\nSuites: trixie trixie-updates\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n\nTypes: deb\nURIs: http://snapshot.debian.org/archive/debian-security/%s\nSuites: trixie-security\nComponents: main\nSigned-By: /usr/share/keyrings/debian-archive-keyring.pgp\n' $DAY $DAY >/etc/apt/sources.list.d/debian.sources \
   && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\nAPT::Install-Recommends "false";\n' >/etc/apt/apt.conf.d/90snapshot
 
-# For actions in Node.js.
+# For actions in Node.js, and to build the dashboard.
 FROM node:26.15.1-trixie-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS node
+
+# Files for a browser, the same for every processor.
+FROM --platform=$BUILDPLATFORM node AS dashboard
+WORKDIR /dashboard
+COPY dashboard/package.json dashboard/package-lock.json ./
+RUN npm ci --no-audit --no-fund --ignore-scripts
+COPY dashboard ./
+RUN npm run build && mv dist/licenses.md . && find dist -type f ! -name '*.woff2' -exec gzip -9nk {} +
 
 FROM base AS tools
 RUN apt-get update -qq && apt-get install -y -qq ca-certificates clang curl git libcurl4-openssl-dev libssl-dev lld patchelf zlib1g-dev && rm -rf /var/lib/apt/lists/*
@@ -43,13 +51,15 @@ RUN mkdir -p /tree/bin /tree/lib /tree/licenses && cp bin/opencvx /tree/bin/ && 
 COPY --from=node /usr/local/bin/node /tree/bin/
 COPY --from=node /usr/local/lib/node_modules/npm /tree/lib/node_modules/npm
 COPY --from=node /usr/local/LICENSE /tree/licenses/Node.js
+COPY --from=dashboard /dashboard/dist /tree/share/dashboard
+COPY --from=dashboard /dashboard/licenses.md /tree/licenses/dashboard.md
 
 FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS caddy
 
 # For a server without containers: with the load balancer, and what systemd needs.
 FROM tree AS packed
 COPY --from=caddy /usr/bin/caddy /tree/bin/
-COPY deploy/install.sh deploy/Caddyfile deploy/pg-backup.sh deploy/pg-restore.sh deploy/native/*.sh /tree/share/
+COPY deploy/install.sh deploy/Caddyfile deploy/pg-backup.sh deploy/pg-restore.sh deploy/monitoring/alerts.yaml deploy/native/*.sh /tree/share/
 COPY deploy/native/*.service deploy/native/*.timer /tree/share/units/
 RUN cp /usr/share/common-licenses/Apache-2.0 /tree/licenses/Caddy && version=$(/tree/bin/opencvx version) && file=opencvx-$version-linux-$(dpkg --print-architecture).tar.gz \
   && mkdir /release && mv /tree /opencvx-$version && tar -C / --sort=name --owner=0 --group=0 --numeric-owner --mtime=2026-01-01 -c opencvx-$version | gzip -9n >/release/$file
@@ -60,6 +70,7 @@ FROM base
 RUN apt-get update -qq && apt-get install -y -qq ca-certificates libatomic1 libcurl4t64 libssl3t64 libstdc++6 nftables zlib1g && rm -rf /var/lib/apt/lists/* /var/cache/* /var/log/*
 COPY --from=tree /tree/ /opt/opencvx/
 RUN ln -s /opt/opencvx/bin/* /usr/local/bin/
+ENV OPENCVX_DASHBOARD=/opt/opencvx/share/dashboard
 # It runs as root, so that actions in Node.js of each deployment can be a user of their own, away from the
 # server's secrets. docs/deploy.md says which rights it needs. As another user, everything but these actions works.
 EXPOSE 3210 3211

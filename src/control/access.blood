@@ -38,8 +38,9 @@ priv fn hash_of(token: str) -> Vec<u8> {
 
 priv fn secret_bytes() -> Vec<u8> needs { std.sys.Random } fails { opencvx.StoreError } { std.sys.Random.bytes(32) ?? fail opencvx.StoreError { why: "no entropy", unknown: false } }
 
-/// Who sends `r`. A key of a deployment speaks for nobody here.
-priv fn who(mut c: opencvx.store.Db, r: opencvx.net.Request) -> Who needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+/// Who sends `r`. A key of a deployment speaks for nobody here. The dashboard sends no token but its cookie.
+priv fn who(mut c: opencvx.store.Db, url: str, r: opencvx.net.Request) -> Who needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    if r.header("authorization") is .None { return browser_of(mut c, url, r)? ?? fail stranger() }
     let h = (r.header("authorization") ?? fail stranger()).trim_view()
     if h.len() < 8 || h[0..7].clone().ascii_lower_str() != "bearer " { fail stranger() }
     let given = h[7..].trim_view().to_owned()

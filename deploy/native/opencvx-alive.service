@@ -1,0 +1,6 @@
+[Unit]
+Description=opencvx, tell the outside that this machine is well
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/opencvx/current/share/alive.sh

@@ -1,0 +1,108 @@
+// One deployment, opened with a key that the control plane lends to this browser session. The key stays in memory and ends
+// with the session.
+import { ConvexProvider, ConvexReactClient, useMutation, usePaginatedQuery, useQuery } from "convex/react"
+import { makeFunctionReference, type DefaultFunctionArgs } from "convex/server"
+import { convexToJson, jsonToConvex, type JSONValue, type Value } from "convex/values"
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react"
+import { useSearchParams } from "react-router"
+import useSWR from "swr"
+import { Failed, Loading } from "@/components/common"
+import { ApiError, post, read, type Deployment, type Kind, useApi } from "@/lib/api"
+
+type Lent = { adminKey: string; url: string; deploymentName: string; deploymentType: Kind; reference: string }
+type Place = { team: string; project: string; teamId: number; projectId: number; reference: string; isDefault: boolean }
+export type Open = { name: string; url: string; kind: Kind; reference: string; place: Place; adminKey: string; ask: <T>(path: string, init?: { method?: string; body?: unknown; raw?: BodyInit; signal?: AbortSignal }) => Promise<T> }
+
+const Here = createContext<Open | null>(null)
+export function useDeployment() {
+  const d = useContext(Here)
+  if (!d) throw new Error("There is no deployment here")
+  return d
+}
+
+export const usePlace = (name: string | undefined) => useApi<Place>(name ? `/api/deployment/${name}/team_and_project` : null)
+export const useDeploymentInfo = (name: string) => useApi<Deployment>(`/v1/deployments/${name}`)
+
+/// A key to a deployment for as long as this browser session lasts.
+export const lend = (name: string) => post<Lent>("/api/deployment/authorize_within_current_project", { selectedDeploymentName: name, projectSelection: { kind: "deploymentName", deploymentName: name } })
+
+export function DeploymentProvider({ name, children }: { name: string; children: ReactNode }) {
+  const place = usePlace(name)
+  const lent = useSWR<Lent, ApiError>(["key", name], () => lend(name), { revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false, shouldRetryOnError: false })
+  const [open, setOpen] = useState<{ client: ConvexReactClient; name: string } | null>(null)
+  const { adminKey, url } = lent.data ?? {}
+  useEffect(() => {
+    if (!adminKey || !url) return
+    const client = new ConvexReactClient(url, { unsavedChangesWarning: false })
+    // The client has this method for dashboards, without telling it in its types.
+    ;(client as unknown as { setAdminAuth(key: string): void }).setAdminAuth(adminKey)
+    // The connection is opened and closed with this effect, so it can only be known here.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    setOpen({ client, name })
+    return () => {
+      setOpen(null)
+      void client.close()
+    }
+  }, [adminKey, url, name])
+  const ask = useCallback<Open["ask"]>(
+    async (path, { method, body, raw, signal } = {}) =>
+      read(await fetch(`${url}${path}`, { method: method ?? (body || raw ? "POST" : "GET"), signal, headers: { authorization: `Convex ${adminKey}`, "convex-client": "dashboard-1.0.0", ...(body ? { "content-type": "application/json" } : {}) }, body: raw ?? (body ? JSON.stringify(body) : undefined) })),
+    [url, adminKey]
+  )
+  const error = lent.error ?? place.error
+  if (error) return <Failed error={error} />
+  if (!open || open.name !== name || !lent.data || !place.data) return <Loading />
+  return (
+    <Here.Provider value={{ name, url: lent.data.url, kind: lent.data.deploymentType, reference: place.data.reference, place: place.data, adminKey: lent.data.adminKey, ask }}>
+      <ConvexProvider client={open.client}>{children}</ConvexProvider>
+    </Here.Provider>
+  )
+}
+
+const query = (name: string) => makeFunctionReference<"query", DefaultFunctionArgs, unknown>(`_system/frontend/${name.includes(":") ? name : `${name}:default`}`)
+
+/// What a function of the system says, live. `undefined` until it has.
+export const useSystem = <T,>(name: string, args: Record<string, Value | undefined> | "skip" = {}) => useQuery(query(name), args as DefaultFunctionArgs | "skip") as T | undefined
+
+/// The same, page by page.
+export function useSystemPages<T>(name: string, args: Record<string, Value | undefined> | "skip", size = 50) {
+  const got = usePaginatedQuery(query(name) as never, args as never, { initialNumItems: size })
+  return { rows: got.results as T[], status: got.status, more: () => got.loadMore(size) }
+}
+
+/// A change by the system. Some say in their answer why they did nothing.
+export function useSystemMutation(name: string) {
+  const change = useMutation(makeFunctionReference<"mutation", DefaultFunctionArgs, unknown>(`_system/frontend/${name.includes(":") ? name : `${name}:default`}`))
+  return async (args: Record<string, Value | undefined>) => {
+    const out = (await change(args as DefaultFunctionArgs)) as { success?: boolean; error?: string; continueCursor?: string; hasMore?: boolean } | null
+    if (out?.success === false) throw new Error(out.error)
+    return out
+  }
+}
+
+export type Ran = { status: "success"; value: Value; logLines: string[] } | { status: "error"; errorMessage: string; errorData?: Value; logLines: string[] }
+
+/// Runs a function of the app, public or internal, and tells what it logged.
+export async function run(d: Open, component: string, path: string, args: Record<string, Value>, signal?: AbortSignal): Promise<Ran> {
+  const r = await d.ask<{ status: string; value?: JSONValue; errorMessage?: string; errorData?: JSONValue; logLines?: string[] }>("/api/function", { signal, body: { path, componentPath: component || undefined, args: convexToJson(args), format: "convex_encoded_json" } })
+  const logLines = r.logLines ?? []
+  if (r.status === "success") return { status: "success", value: jsonToConvex(r.value ?? null), logLines }
+  return { status: "error", errorMessage: r.errorMessage ?? "", errorData: r.errorData === undefined ? undefined : jsonToConvex(r.errorData), logLines }
+}
+
+export type Component = { id: string; path: string; name: string | null; state: string }
+
+/// The component that the page is about: the app itself is the one with no path.
+export function useComponent() {
+  const all = useSystem<Component[]>("components:list")
+  const [search, setSearch] = useSearchParams()
+  const path = search.get("component") ?? ""
+  const now = all?.find((c) => c.path === path)
+  return {
+    all: all ?? [],
+    path,
+    id: path === "" ? null : (now?.id ?? null),
+    ready: path === "" || !!now,
+    choose: (to: string) => setSearch(to === "" ? {} : { component: to }),
+  }
+}

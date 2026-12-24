@@ -1,0 +1,8 @@
+namespace opencvx.control
+
+test "a policy lets browsers connect to every deployment" {
+    assert reached("https://{}.example.com") == "https://*.example.com wss://*.example.com"
+    assert reached("http://{}.localhost:3210") == "http://*.localhost:3210 ws://*.localhost:3210"
+    assert reached("https://{}-api.example.com") == "https://*.example.com wss://*.example.com"
+    assert reached("https://one.example.com") == "https://one.example.com wss://one.example.com"
+}

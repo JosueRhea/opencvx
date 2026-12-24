@@ -71,7 +71,9 @@ database() {
   rm -f "$only"
   pg_lsclusters -h | grep -q '^18 *opencvx ' || pg_createcluster 18 opencvx --locale C -e UTF8 >/dev/null
   port=$(pg_lsclusters -h | awk '$1 == 18 && $2 == "opencvx" { print $3 }')
-  install -d -m 700 -o postgres -g postgres "$backups" "$backups/wal" "$backups/base"
+  # Others may see in `metrics` when the last backup was, and nothing else.
+  install -d -m 711 -o postgres -g postgres "$backups"
+  install -d -m 700 -o postgres -g postgres "$backups/wal" "$backups/base"
   megabytes=$(awk '/^MemTotal/ { print int($2 / 8192) }' /proc/meminfo)
   [ "$megabytes" -lt 4096 ] || megabytes=4096
   # docs/capacity.md says how many connections a node needs. The rest is what backups need (docs/backup.md).
@@ -178,6 +180,8 @@ if ! roll; then
 fi
 # Only when there is something new in it, because for a second nobody answers then.
 [ -n "$same" ] || systemctl restart opencvx-caddy
+# monitor.sh was run here, and there may be new rules.
+[ ! -d "$etc/monitoring" ] || systemctl restart prometheus
 # The version before stays, for the way back.
 for each in "$root"/[0-9]*; do [ "$each" = "$new" ] || [ "$each" = "$old" ] || rm -rf "$each"; done
 say "opencvx $version runs. The way back: opencvx upgrade ${old##*/}"

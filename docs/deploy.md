@@ -111,31 +111,17 @@ The rights after `--cap-drop ALL` and the `--tmpfs` are for [actions in Node.js]
 - **What hangs:** `* * * * * flock -n /run/opencvx-heal /srv/opencvx/deploy/heal.sh` in cron restarts Postgres and nodes that do not answer, one node at a time.
 
 On a server with 4 ARM cores all containers were back within 20 seconds of being killed, a machine that was restarted after 61, a frozen node after 86 and a frozen
-Postgres after about 90. Caddy, Prometheus and the dashboard are only started again when they end, not when they hang.
+Postgres after about 90. Caddy and Prometheus are only started again when they end, not when they hang.
 
 ## The dashboard
 
-Convex's dashboard for self-hosting works with opencvx. It is a program of its own that runs in your browser and speaks to one deployment at a time:
+It is at the address of the control plane (`OPENCVX_CONTROL_URL`), for people with an account: [projects.md](projects.md). Teams, members, projects and keys, and of every
+deployment its data, functions, logs, files, schedules, backups, domains, log streams, history and settings. The nodes serve it, from the directory in `OPENCVX_DASHBOARD`, which
+the image and the installer set. Without a control plane there is none.
 
-```sh
-docker compose --profile dashboard up -d       # DASHBOARD_DEPLOYMENT_URL in .env, then http://127.0.0.1:6791, also through ssh -L 6791:localhost:6791 SERVER
-```
+A deployment has to be in a project to be seen there: `opencvx deployment place NAME TEAM/PROJECT prod` puts an old one into one.
 
-To reach it from anywhere, give it a name and a password in `deploy/sites/dashboard.caddy`; `docker compose exec caddy caddy hash-password` makes the hash:
-
-```
-https://dashboard.example.com {
-	basic_auth {
-		admin HASH
-	}
-	reverse_proxy dashboard:6791
-}
-```
-
-Give it the admin key that `opencvx deployment create` printed. For another deployment, log out and change the address.
-**The admin key may do everything**, so never put a key into the dashboard's environment. Nothing lists
-all deployments but `opencvx deployment list`. Tried on 23 December 2026, on one node: all its pages, and adding, changing, filtering, searching and deleting
-documents, new tables, running functions, logs, files, environment variables, cancelling scheduled functions, and pausing.
+It is `dashboard/` in this repository, made with Vite and shadcn/ui. To work on it: `OPENCVX_NODE=http://localhost:3210 npm run dev`, with a node whose control address is the one of Vite.
 
 ## What several nodes do differently
 

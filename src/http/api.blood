@@ -69,7 +69,13 @@ priv fn busy(most: u64, what: str) -> Answer {
 /// became of it.
 pub fn handle(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: Finder, move r: opencvx.net.Request, done: Option<opencvx.Outcome>) needs { opencvx.exec.Env } {
     k.by = .Admin { from: origin_of(r) }
-    let .Some(route) = route_of(r) else {
+    let found = route_of(r)
+    // Where the control plane is, the rest is the dashboard.
+    if !r.site && (found is .None || r.path() == "/") && opencvx.control.is_mine(hub, r) && opencvx.control.wants_page(r) {
+        send(hub, r.conn, opencvx.control.page(hub, r))
+        return
+    }
+    let .Some(route) = found else {
         send(hub, r.conn, none(404))
         return
     }
@@ -148,11 +154,6 @@ priv fn send(hub: opencvx.Hub, conn: u64, a: Answer) { hub.send(.Reply { conn, h
 priv fn answer_for(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut f: Finder, r: opencvx.net.Request, route: Route, cl: Client, done: Option<opencvx.Outcome>) -> Option<Answer> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     if route.size == .Control { return .Some(opencvx.control.answer(hub, mut k, mut c, r)?) }
     match route.path {
-        "/" if opencvx.control.is_mine(hub, r) => {
-            let a = empty(303)
-            a.head.add("location", "/account")
-            .Some(a)
-        }
         "/" => .Some(answer(200, TEXT, "This Convex deployment is running. See https://docs.convex.dev/."))
         // The reference is not told its version either unless it is released.
         "/version" | "/instance_version" => .Some(answer(200, TEXT, "unknown"))

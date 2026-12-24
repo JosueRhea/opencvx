@@ -14,3 +14,7 @@
 !deploy/pg-backup.sh
 !deploy/pg-restore.sh
 !deploy/native
+!deploy/monitoring/alerts.yaml
+!dashboard
+dashboard/node_modules
+dashboard/dist

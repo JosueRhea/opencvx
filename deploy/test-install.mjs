@@ -51,7 +51,9 @@ try {
   check("it installs", code === 0 && /\nhttp:\/\/localhost\/welcome\/\S+$/.test(said), said);
   if (code !== 0) throw new Error("not installed");
   const page = await fetch(said.split("\n").at(-1).replace("localhost", `localhost:${port}`));
-  check("the link leads to a page", page.status === 200, page.status);
+  const html = await page.text(), script = /src="(\/assets\/[^"]+)"/.exec(html)?.[1];
+  const code2 = await fetch(`http://localhost:${port}${script}`);
+  check("the link leads to the dashboard, packed", page.status === 200 && code2.status === 200 && code2.headers.get("content-encoding") === "gzip", [page.status, html.slice(0, 200), code2.status]);
   const [, password, dbPort] = /opencvx:(\w+)@127\.0\.0\.1:(\d+)/.exec(sh("cat /etc/opencvx/env"));
   check("only root can read the settings", sh("stat -c %a%U /etc/opencvx/env") === "600root");
   check("systemd understands every line, and limits the memory", sh("systemd-analyze verify /etc/systemd/system/opencvx* 2>&1 | grep opencvx || true") === "" && +sh("systemctl show -P MemoryMax opencvx@1") < 0.4 * 1024 * +sh("awk '/^MemTotal/ { print $2 }' /proc/meminfo"), sh("systemd-analyze verify /etc/systemd/system/opencvx* 2>&1; systemctl show -P MemoryMax opencvx@1"));
@@ -61,6 +63,27 @@ try {
   sh(`runuser -u postgres -- psql -qd opencvx -c "INSERT INTO domains SELECT id, 'api.friend.test', false, 0, 1 FROM deployments"`);
   const other = (host) => sh(`curl -s -o /dev/null -w '%{http_code}' -H 'Host: ${host}' http://127.0.0.1/instance_name`);
   check("a domain of somebody's own leads to the deployment", await until(() => other("api.friend.test") === "200", 5000, 200) && other("stranger.test") === "404", other("stranger.test"));
+
+  // Whoever gets the alerts: it writes down what arrives.
+  sh(`mkdir -p /srv/phone && cat >/srv/phone/phone.mjs <<'JS'
+import fs from "node:fs";
+import http from "node:http";
+http.createServer((q, r) => { let body = ""; q.on("data", (d) => (body += d)); q.on("end", () => { fs.appendFileSync("/srv/phone/got", JSON.stringify({ url: decodeURIComponent(q.url), title: q.headers["x-title"], body }) + "\\n"); r.end("{}"); }); }).listen(9999);
+JS
+    systemd-run -q --unit phone /opt/opencvx/current/bin/node /srv/phone/phone.mjs`);
+  const got = () => sh("cat /srv/phone/got 2>/dev/null || true").split("\n").filter(Boolean).map((x) => JSON.parse(x));
+  const watched = await later("sh /opt/opencvx/current/share/monitor.sh http://127.0.0.1:9999/topic http://127.0.0.1:9999/beat");
+  check("the monitoring starts, and says so", watched[0] === 0 && got().some((x) => x.title === "opencvx is being watched"), [watched, got()]);
+  check("it listens for nobody else", sh("ss -Hltn | awk '{ print $4 }' | grep -E ':(9090|9093|9100|9187)$' | sort | tr '\\n' ' '") === "127.0.0.1:9090 127.0.0.1:9093 127.0.0.1:9100 127.0.0.1:9187", sh("ss -Hltnp"));
+  const about = (x, status) => x.url.startsWith("/topic?template=yes") && x.body.includes('"NodeDown"') && x.body.includes(`"status":"${status}"`);
+  sh("systemctl start opencvx-backup opencvx-alive; systemctl stop opencvx@2");
+  check("a node that is down is told", await until(() => got().find((x) => about(x, "firing") && x.body.includes("opencvx@2")), 60000, 1000), [got(), sh("curl -s http://127.0.0.1:9090/api/v1/alerts; journalctl -u prometheus-alertmanager -o cat --no-pager | tail -5")]);
+  sh("systemctl start opencvx@2");
+  check("so is that it is over", await until(() => got().find((x) => about(x, "resolved")), 90000, 1000), got());
+  check("the outside gets its sign of life, and the message that waits is put off", got().some((x) => x.url === "/beat") && got().some((x) => x.title === "The server is silent"), got().map((x) => [x.url.slice(0, 20), x.title]));
+  const rules = JSON.parse(sh("curl -s http://127.0.0.1:9090/api/v1/targets")).data.activeTargets.filter((x) => x.health !== "up");
+  const value = (q) => JSON.parse(sh(`curl -s --data-urlencode 'query=${q}' http://127.0.0.1:9090/api/v1/query`)).data.result.length;
+  check("everything is measured", rules.length === 0 && ["opencvx_memory_bytes / opencvx_memory_limit_bytes", "pg_stat_archiver_failed_count", "pg_up == 1", 'node_filesystem_avail_bytes{mountpoint="/"}', "node_memory_MemAvailable_bytes", "opencvx_backup_finished_seconds"].every((q) => value(q) > 0), [rules, ["opencvx_memory_bytes / opencvx_memory_limit_bytes", "pg_stat_archiver_failed_count", "pg_up == 1", "node_memory_MemAvailable_bytes", "opencvx_backup_finished_seconds"].map((q) => [q, value(q)])]);
 
   let on = true, asked = 0;
   const failed = [];

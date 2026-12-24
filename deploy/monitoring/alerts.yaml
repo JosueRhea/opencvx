@@ -30,7 +30,7 @@ groups:
       - alert: NodeRestarts
         # An upgrade is one start.
         expr: changes(process_start_time_seconds{job="opencvx"}[15m]) >= 2
-        annotations: { summary: "opencvx on {{ $labels.instance }} has started {{ $value }} times in 15 minutes. `docker logs` and `dmesg` say why it ended." }
+        annotations: { summary: "opencvx on {{ $labels.instance }} has started {{ $value }} times in 15 minutes. Its log and `dmesg` say why it ended." }
   - name: machine
     rules:
       - alert: ArchivingFails

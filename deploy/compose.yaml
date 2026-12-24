@@ -55,15 +55,6 @@ services:
     depends_on: [opencvx-1, opencvx-2]
     restart: unless-stopped
 
-  # Convex's dashboard: docker compose --profile dashboard up -d. See docs/deploy.md.
-  dashboard:
-    profiles: [dashboard]
-    image: ghcr.io/convex/convex-dashboard@sha256:71803d854ab31f8a349e4fa3d3245dfb83434cb2bd40eda3f15161b51bb7db93
-    environment: { NEXT_PUBLIC_DEPLOYMENT_URL: "${DASHBOARD_DEPLOYMENT_URL:-}" }
-    ports: ["127.0.0.1:${DASHBOARD_PORT:-6791}:6791"]
-    mem_limit: 512m
-    restart: unless-stopped
-
   # Monitoring: docker compose --profile monitoring up -d. See docs/monitoring.md.
   prometheus:
     profiles: [monitoring]

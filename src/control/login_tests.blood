@@ -7,10 +7,6 @@ test "codes are read however somebody types them, and nothing else is one" {
     for bad in ["", "BCDF", "BCDF-GHJKL", "ACDF-GHJK", "BCDF-GHJ\"", "<script>", "BCDFGHJKLMNPQRSTVWXZ"] { assert code_of(bad) == "" }
 }
 
-test "text cannot leave its place in a page" {
-    assert html("<a href=\"x\" b='y'>&") == "&lt;a href=&quot;x&quot; b=&#39;y&#39;&gt;&amp;"
-}
-
 test "a cookie is only sent over https where the server is reached so" {
     assert cookie("https://c.example.com", "t", 5) == "__Host-session=t; Path=/; Max-Age=5; HttpOnly; SameSite=Lax; Secure"
     assert cookie("http://localhost:3210", "t", 5) == "session=t; Path=/; Max-Age=5; HttpOnly; SameSite=Lax"

@@ -13,7 +13,7 @@ pub fn answer(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store
         .None => ()
         _ => fail refuse(400, "BadJsonBody", "The body is too large, or did not arrive")
     }
-    if pages(hub, mut c, r)? is .Some(a) { return a }
+    if session(hub, mut c, r)? is .Some(a) { return a }
     let text = std.bytes.to_str(r.body) ?? fail refuse(400, "BadJsonBody", "The body is not UTF-8")
     let at: Vec<str> = []
     for i in 0..7u64 { at.push(opencvx.http.segment(r.path(), i)) }
@@ -35,7 +35,7 @@ priv fn unsupported(what: str) -> opencvx.ApiError { refuse(400, "NotSupported",
 
 /// `/v1/...`. An empty text is an empty answer.
 priv fn platform(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, r: opencvx.net.Request, method: str, at: [str], text: str) -> str needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
-    let w = who(mut c, r)?
+    let w = who(mut c, hub.config.control_url, r)?
     let url = hub.config.url.clone()
     let get = method == "GET"
     let post = method == "POST"
@@ -51,7 +51,7 @@ priv fn platform(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.st
             "POST delete" => { delete_project(mut c, w, p)?; "" }
             "GET list_default_environment_variables" => {
                 let q = opencvx.http.parameters(r.query(), ["name", "deploymentType"])?
-                paged(mut c, "SELECT min(ctid::text), json_build_object('name', name, 'value', value, 'deploymentTypes', json_agg(kind ORDER BY kind)) FROM project_env WHERE project = $$2 AND ($$4 = '' OR name = $$4) AND ($$5 = '' OR kind = $$5) AND $$3 = '' GROUP BY name, value ORDER BY name, value", [opencvx.store.int(p.id)], "", ["${(q.get_cloned(0) ?? .None) ?? ""}", "${(q.get_cloned(1) ?? .None) ?? ""}"])?
+                paged(mut c, "SELECT min(ctid::text), json_build_object('name', name, 'value', value, 'deploymentTypes', json_agg(kind ORDER BY kind)) FROM project_env WHERE project = $$1 AND ($$3 = '' OR name = $$3) AND ($$4 = '' OR kind = $$4) AND $$2 = '' GROUP BY name, value ORDER BY name, value", [opencvx.store.int(p.id)], "", ["${(q.get_cloned(0) ?? .None) ?? ""}", "${(q.get_cloned(1) ?? .None) ?? ""}"])?
             }
             "POST update_default_environment_variables" => { update_defaults(mut c, w, p, text)?; "" }
             "POST create_preview_deploy_key" => create_preview_key(mut c, w, p, text)?
@@ -274,7 +274,7 @@ priv fn cli(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.D
         if at[2] == "url_for_key" { return opencvx.sync.quote(url.replace("{}", keyed(mut c, text)?.name)) }
         if at[2] == "team_and_project_for_key" { return whose(mut c, keyed(mut c, text)?.id)? }
     }
-    let w = who(mut c, r)?
+    let w = who(mut c, hub.config.control_url, r)?
     if at[1] == "deployment" {
         if method == "GET" && at[3] == "team_and_project" && at[4] == "" { return whose(mut c, placed_named(mut c, w, at[2])?.d.id)? }
         if method != "POST" || at[3] != "" { fail nothing() }

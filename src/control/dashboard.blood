@@ -1,0 +1,82 @@
+/// The dashboard: a program for browsers, built from `dashboard/`. Every node gives out its files on the host of the
+/// control plane, and it uses the same API as everybody else.
+namespace opencvx.control
+
+/// A file of the dashboard.
+pub struct Asset {
+    kind: str
+    body: Vec<u8>
+}
+
+const LARGEST_ASSET: u64 = 33_554_432
+
+/// Reads the files that the build of the dashboard left in `dir`, by their paths. An upgrade can take them away while the node
+/// still runs, so they stay in memory. No directory means no dashboard.
+pub fn assets(dir: str) -> Map<str, Asset> needs { std.sys.Fs } {
+    let out: Map<str, Asset> = Map.new()
+    if dir == "" { return out }
+    for below in ["", "assets/"] {
+        for entry in std.sys.Fs.list("$dir/$below") ?? [] {
+            let body = std.sys.Fs.read("$dir/$below${entry.name}") ?? continue
+            if body.len() <= LARGEST_ASSET { out.insert("/$below${entry.name}", Asset { kind: kind_of(entry.name), body }) }
+        }
+    }
+    out
+}
+
+priv fn kind_of(name: str) -> str {
+    let plain = name.strip_suffix(".gz") ?? name
+    let dot = plain.rfind(".") ?? return "application/octet-stream"
+    match plain[dot + 1..] {
+        "html" => "text/html; charset=utf-8"
+        "js" => "text/javascript; charset=utf-8"
+        "css" => "text/css; charset=utf-8"
+        "svg" => "image/svg+xml"
+        "woff2" => "font/woff2"
+        _ => "application/octet-stream"
+    }
+}
+
+/// Whether `r`, for which there is no other route, may be for the dashboard. What looks like a call of an API gets no page.
+pub fn wants_page(r: opencvx.net.Request) -> bool {
+    let first = opencvx.http.segment(r.path(), 0)
+    (r.method == "GET" || r.method == "HEAD") && !["api", "v1", "app", "oauth", ".well-known"].any({ x => x == first })
+}
+
+/// A file, or the one page there is: what it shows depends on the address, which it reads itself.
+pub fn page(hub: opencvx.Hub, r: opencvx.net.Request) -> opencvx.http.Answer {
+    let path = r.path()
+    let hashed = path.starts_with("/assets/")
+    if hub.dashboard.get_view(path) is .None {
+        if hashed { return opencvx.http.empty(404) }
+        path = "/index.html"
+    }
+    let packed = "$path.gz"
+    let take = (r.header("accept-encoding") ?? "").contains("gzip") && hub.dashboard.get_view(packed) is .Some(_)
+    let .Some(file) = hub.dashboard.get_view(if take { packed } else { path }) else {
+        return opencvx.http.answer(503, "text/plain; charset=utf-8", "This server has no dashboard: OPENCVX_DASHBOARD names no directory with one.")
+    }
+    let a = opencvx.http.empty(200)
+    a.head.add("content-type", file.kind)
+    if take { a.head.add("content-encoding", "gzip") }
+    a.head.add("vary", "accept-encoding")
+    // The names of these change with what is in them.
+    a.head.add("cache-control", if hashed { "public, max-age=31536000, immutable" } else { "no-cache" })
+    a.head.add("content-security-policy", "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:; connect-src 'self' ${reached(hub.config.url)}; form-action 'self'; frame-ancestors 'none'; base-uri 'none'")
+    a.head.add("referrer-policy", "same-origin")
+    a.head.add("x-content-type-options", "nosniff")
+    a.body = file.body.clone()
+    a
+}
+
+/// What a browser may connect to for the deployments at `url`, such as `https://{}.example.com`: a policy knows `*` only as the
+/// first whole part of a name.
+fn reached(url: str) -> str {
+    let whole = url
+    if (try url.find("{}")).ok() is .Some(hole) {
+        let scheme = match (try url.find("://")).ok() { .Some(at) => at + 3, .None => 0 }
+        let rest = match (try url.find_from(".", hole)).ok() { .Some(dot) => url[dot..].clone(), .None => "" }
+        whole = "${url[0..scheme]}*$rest"
+    }
+    "$whole ${if whole.starts_with("https:") { "wss:" } else { "ws:" }}${whole[(whole.find(":") ?? 0) + 1..]}"
+}

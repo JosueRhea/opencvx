@@ -100,7 +100,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
                     return 2
                 }
                 let config = Config {
-                    db, host: host.bits(), port: port.to_u16(), site_port: site.to_u16(), url: option("--url", "http://127.0.0.1:$port"), site_url: option("--site-url", "http://127.0.0.1:$site"), control_url: control
+                    db, host: host.bits(), port: port.to_u16(), site_port: site.to_u16(), url: option("--url", "http://127.0.0.1:$port"), site_url: option("--site-url", "http://127.0.0.1:$site"), control_url: control, dashboard: std.sys.Env.var("OPENCVX_DASHBOARD") ?? ""
                     workers: std.num.parse_u64(option("--workers", "10")) ?? 10, deployment: option("--deployment", "")
                     write_limit: (std.num.parse_u64(option("--write-limit", "4")) ?? 4).saturating_mul(1_048_576)
                 }
@@ -251,7 +251,7 @@ priv fn run(move config: Config, signals: std.sys.SignalWatcher, notice: u64) ne
     let waker = opencvx.net.waker(mut poll)?
     let hub = Hub {
         jobs: opencvx.cluster.Queue.new(config.workers), actions: opencvx.cluster.Queue.new(ACTION_THREADS), transfers: opencvx.cluster.Queue.new(TRANSFERS), outs: std.sync.Channel.unbounded<opencvx.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), filing: std.sync.Mutex.new<Vec<u64>>([]), hashing: std.sync.Mutex.new<u64>(0), echoes: std.sync.Mutex.new<u64>(0), domains: std.sync.Mutex.new<Option<Map<str, (str, bool)>>>(.None), flows: std.sync.Mutex.new<Map<u64, opencvx.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<opencvx.exec.Acts>(opencvx.exec.Acts.new()), node: node_with(config.write_limit), live: std.sync.Mutex.new<opencvx.sync.Live>(opencvx.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new()), database_seen: std.sync.Atomic.new(std.sys.Clock.now()), stopping: std.sync.Atomic.new(false), held: std.sync.Mutex.new<opencvx.sched.Held>(opencvx.sched.Held.new()), keys: std.sync.Mutex.new<opencvx.auth.Keys>(opencvx.auth.Keys.new()), book: std.sync.Mutex.new<opencvx.ops.Book>(opencvx.ops.Book.new())
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), filing: std.sync.Mutex.new<Vec<u64>>([]), hashing: std.sync.Mutex.new<u64>(0), echoes: std.sync.Mutex.new<u64>(0), domains: std.sync.Mutex.new<Option<Map<str, (str, bool)>>>(.None), flows: std.sync.Mutex.new<Map<u64, opencvx.net.Flow>>(Map.new()), waker, dashboard: opencvx.control.assets(config.dashboard), config, acts: std.sync.Mutex.new<opencvx.exec.Acts>(opencvx.exec.Acts.new()), node: node_with(config.write_limit), live: std.sync.Mutex.new<opencvx.sync.Live>(opencvx.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new()), database_seen: std.sync.Atomic.new(std.sys.Clock.now()), stopping: std.sync.Atomic.new(false), held: std.sync.Mutex.new<opencvx.sched.Held>(opencvx.sched.Held.new()), keys: std.sync.Mutex.new<opencvx.auth.Keys>(opencvx.auth.Keys.new()), book: std.sync.Mutex.new<opencvx.ops.Book>(opencvx.ops.Book.new())
     }
     let arrived = std.sync.Channel.unbounded<opencvx.net.In>()
     std.sys.Stdio.eprintln("opencvx: listening on ${hub.config.port} and ${hub.config.site_port}")

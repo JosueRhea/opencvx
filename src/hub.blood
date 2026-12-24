@@ -104,6 +104,8 @@ pub struct Hub {
     pub keys: std.sync.Mutex<opencvx.auth.Keys>
     /// Deployments seen here, by name: tells whose line a request belongs in before anybody has looked at it.
     pub names: std.sync.Mutex<Map<str, u64>>
+    /// The files of the dashboard, by path.
+    pub dashboard: Map<str, opencvx.control.Asset>
     /// The domains that people have brought along: the deployment of each, and whether it is for HTTP actions. `None` until
     /// this node has read them.
     pub domains: std.sync.Mutex<Option<Map<str, (str, bool)>>>
@@ -132,6 +134,8 @@ pub struct Config {
     pub site_url: str
     /// The address of the control plane, or nothing if this node has none.
     pub control_url: str
+    /// The directory of the built dashboard, or nothing.
+    pub dashboard: str
     pub workers: u64
     /// The deployment served when nothing in the request names one.
     pub deployment: str
