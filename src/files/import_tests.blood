@@ -133,7 +133,7 @@ priv fn check_takeover(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.E
     try {
         let doc = look_at(mut k, mut c, dep, id)? ?? .Null
         let first = begin_import_run(mut k, mut c, dep, id, doc)?
-        assert first.plan(mut k, mut c)?
+        assert first.plan(mut k, mut c, mut j)?
         doc = look_at(mut k, mut c, dep, id)? ?? .Null
         let second = begin_import_run(mut k, mut c, dep, id, doc)?
         let batch: Vec<opencvx.Val> = []
@@ -141,7 +141,7 @@ priv fn check_takeover(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.E
         // The second is ahead, and the first goes on with what it has read already.
         second.write_batch(mut k, mut c, mut j, 0, batch[0..600], 0)?
         try { first.write_batch(mut k, mut c, mut j, 0, batch[0..500], 0)? } catch { Over {} => over += 1, _ => ? }
-        assert opencvx.store.num_of(field(look_at(mut k, mut c, dep, id)? ?? .Null, "$$at"), "row") == 600
+        assert begin_import_run(mut k, mut c, dep, id, doc)?.at.row == 600
     } catch { Refused { why } => fail trouble(why), Over {} => fail trouble("over"), _ => ? }
     assert over == 1
     // Whoever takes it next finishes it.

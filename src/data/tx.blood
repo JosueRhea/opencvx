@@ -650,11 +650,28 @@ pub fn new_table(mut raw: opencvx.Val, name: str, number: u32) -> opencvx.Val {
 }
 
 /// Sets the value at `path` inside `v`, creating objects on the way.
-pub fn with_in(mut v: opencvx.Val, path: [str], move to: opencvx.Val) {
-    if path.len() == 1 { v.set(path[0], .Some(to)); return }
-    let inner = match v.field(path[0]) { .Some(x) => x.to_owned(), .None => opencvx.Val.empty_obj() }
-    with_in(mut inner, path[1..], to)
-    v.set(path[0], .Some(inner))
+pub fn with_in(mut v: opencvx.Val, path: [str], move to: opencvx.Val) { set_in(mut v, path, .Some(to)) }
+
+/// Removes what is at `path`, if there is anything.
+pub fn without_in(mut v: opencvx.Val, path: [str]) { set_in(mut v, path, .None) }
+
+/// The metadata of a large app has megabytes, so nothing beside the path is copied.
+priv fn set_in(mut v: opencvx.Val, path: [str], move to: Option<opencvx.Val>) {
+    if path.len() == 1 { v.set(path[0], to); return }
+    let taken = std.mem.replace(mut v, .Null)
+    match move taken {
+        .Obj(old) => {
+            let fields = old
+            let at = fields.find_index({ f => f.key == path[0] })
+            if at is .Some(i) { set_in(mut fields[i].val, path[1..], to); v = .Obj(fields); return }
+            v = .Obj(fields)
+            if to is .None { return }
+            let inner = opencvx.Val.empty_obj()
+            set_in(mut inner, path[1..], to)
+            v.set(path[0], .Some(inner))
+        }
+        other => v = other
+    }
 }
 
 /// What a function's log says about a limit that it came close to.

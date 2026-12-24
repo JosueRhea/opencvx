@@ -272,3 +272,22 @@ test "a document is checked without a copy of the schema" {
         assert (try check_schema(tx, meta, "t", bad)) is .Err(_)
     }
 }
+
+test "a place deep in large metadata changes without a copy of the rest" {
+    provide { std.sys.Host } {
+        let raw = opencvx.Val.empty_obj()
+        let began = std.sys.Clock.now()
+        // Each table has some weight. Copying all of them for each takes many times as long.
+        for n in 0..1500u64 {
+            let fields: Vec<opencvx.Val> = []
+            for i in 0..60u64 { fields.push(.Str("field $i of $n")) }
+            with_in(mut raw, ["components", "", "tables", "t$n"], .List(fields))
+        }
+        for n in 1..1500u64 { without_in(mut raw, ["components", "", "tables", "t$n"]) }
+        without_in(mut raw, ["components", "none", "tables", "t"])
+        assert std.sys.Clock.now() - began < 2_000_000_000
+        let left = raw.json()
+        assert left.starts_with("{\"components\":{\"\":{\"tables\":{\"t0\":[\"field 0 of 0\"")
+        assert left.len() < 2000
+    }
+}
