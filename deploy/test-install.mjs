@@ -78,8 +78,9 @@ JS
     check("the monitoring starts, and says so", watched[0] === 0 && got().some((x) => x.title === "opencvx is being watched"), [watched, got()]);
     check("it listens for nobody else", sh("ss -Hltn | awk '{ print $4 }' | grep -E ':(9090|9093|9100|9187)$' | sort | tr '\\n' ' '") === "127.0.0.1:9090 127.0.0.1:9093 127.0.0.1:9100 127.0.0.1:9187", sh("ss -Hltnp"));
     // The same way for an alert, but nobody waits for intervals that are meant for people.
+    // What tells about the machine asks systemd, which can take longer than a second on a busy one: that stays as it is.
     // Nor for the minute after which Prometheus repeats what it could not deliver in its first seconds.
-    sh(`cd /etc/opencvx/monitoring && sed -i 's/_interval: 5s/_interval: 1s/g' prometheus.yml && sed -i 's/group_wait: 10s/group_wait: 1s/; s/group_interval: 1m/group_interval: 2s/' alertmanager.yml && sed -i 's/--web/--rules.alert.resend-delay=2s --web/' prometheus.env
+    sh(`cd /etc/opencvx/monitoring && sed -i 's/_interval: 5s/_interval: 1s/g; s/job_name: machine,/& scrape_interval: 5s,/' prometheus.yml && sed -i 's/group_wait: 10s/group_wait: 1s/; s/group_interval: 1m/group_interval: 2s/' alertmanager.yml && sed -i 's/--web/--rules.alert.resend-delay=2s --web/' prometheus.env
       [ "$(cat prometheus.yml alertmanager.yml | grep -oE 'interval: 1s|group_wait: 1s|group_interval: 2s' | wc -l)" = 4 ]
       systemctl restart prometheus-alertmanager prometheus`);
     // A store elsewhere. What comes back from it is all that a new server would have.
@@ -98,7 +99,7 @@ JS
     // Not how full the disk is: here it is a layer of a container, which the exporter leaves out.
     const value = (q) => JSON.parse(sh(`curl -s --data-urlencode 'query=${q}' http://127.0.0.1:9090/api/v1/query`)).data.result.length;
     const known = ["opencvx_memory_bytes / opencvx_memory_limit_bytes", "pg_stat_archiver_failed_count", "pg_up == 1", "node_memory_MemAvailable_bytes", "opencvx_backup_finished_seconds"];
-    check("everything is measured", await until(() => rules().length === 0 && known.every((q) => value(q) > 0), 60000, 500), [rules(), known.map((q) => [q, value(q)])]);
+    check("everything is measured", await until(() => rules().length === 0 && known.every((q) => value(q) > 0), 60000, 500), [rules(), known.map((q) => [q, value(q)]), sh("curl -s -m 20 http://127.0.0.1:9100/metrics | grep ^node_scrape_collector_duration | sort -gr -k2 | head -4 || true")]);
   };
   await walls({ url, key: sh("opencvx deployment create one"), check, closed: [`127.0.0.1/${dbPort}`, "127.0.0.1/80", "169.254.169.254/80"], hidden: ["/etc/opencvx/env", "/etc/machine-id", "/srv/releases/install.sh"], secrets: [password, "127.0.0.1:" + dbPort], strays: () => +sh("pgrep -fc 's[l]eep 98765' || true"), meanwhile });
 
