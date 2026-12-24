@@ -197,8 +197,9 @@ Let people deploy whom you do not trust only where the firewall is, or put one o
 
 ## The image
 
-It has the node, V8, Node.js with npm, and Debian's libcurl, OpenSSL and nftables. It writes only to `/var/tmp`, and needs the rights above only for
-actions in Node.js: with `--user 65532 --cap-drop ALL` and nothing else, all but these work.
+It has the node, V8, DuckDB, Node.js with npm, and Debian's libcurl, OpenSSL and nftables. It writes only to `/var/tmp`, and the copies for [analytics](analytics.md) to
+`/var/cache/opencvx`, which `compose.yaml` keeps in a volume. It needs the rights above only for actions in Node.js: with `--user 65532 --cap-drop ALL` and
+nothing else, all but these and analytics work. For analytics that user needs a directory of its own there.
 All versions are fixed: see the comments in `deploy/Dockerfile` and `deploy/toolchain.sh`. V8 is Homebrew's build for Linux, which
 is the version that macOS uses too. amd64 needs a processor from about 2013 on (x86-64-v3), arm64 one with Armv8.2 and dot product
 (Graviton2, Raspberry Pi 5).

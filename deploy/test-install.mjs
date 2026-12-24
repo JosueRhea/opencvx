@@ -114,6 +114,17 @@ JS
 
   } else await prepare(url, key);
 
+  const analytics = async (method, where, body) => { const r = await fetch(`${url}/api/v1/analytics${where}`, { method, headers: { authorization: `Convex ${key}`, "content-type": "application/json" }, body: JSON.stringify(body) }); return { status: r.status, ...(await r.json()) }; };
+  const counts = () => analytics("POST", "/query", { sql: "SELECT 40 + 2 AS n" });
+  await analytics("PUT", "", { enabled: true });
+  const engines = () => sh("pgrep -f lib/opencvx-analytics || true").split("\n").filter(Boolean);
+  const both = await until(async () => { const r = await counts(); return r.rows?.[0][0] === 42 && engines().length === 2 && r; }, 20000, 200);
+  check("both nodes answer SQL", both, [await counts(), sh("journalctl -u 'opencvx@*' -n 5 -o cat --no-pager")]);
+  const states = engines().map((p) => sh(`cat /proc/${p}/status`));
+  check("each in a process that may do nothing else", states.length === 2 && states.every((s) => /^Uid:\t23\d{8}\t/m.test(s) && /^Seccomp:\t2$/m.test(s) && /^CapEff:\t0+$/m.test(s)), states);
+  const copies = () => sh("cd /var/cache/opencvx/analytics && stat -c '%n %W' */*/data/copy.db");
+  const had = copies();
+
   if (does("upgrade")) {
     const made = await others;
     if (made[0] !== 0) throw new Error(made[1]);
@@ -128,6 +139,7 @@ JS
     check("and so is a good one, by hand", back[0] === 0 && sh("opencvx version") === first, back);
     on = false;
     await Promise.all(clients);
+    check("the copies for analytics are still there", (await until(async () => (await counts()).rows, 20000, 200)) && copies() === had, [had, copies()]);
     check(`nobody noticed (${asked} queries)`, asked > 100 && failed.length === 0, [failed.length, failed.slice(0, 3)]);
 
   }

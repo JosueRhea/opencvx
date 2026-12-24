@@ -84,6 +84,7 @@ are not enough, nodes keep trying for 20 seconds, and then requests fail.
   node keeps nothing warm and loads one app at a time. An app with 4,366 functions and 77 crons, pushed and called at once, needed up to 2.7 GB with 8
   workers. With 2.3 GB, two of three such runs went well and in one the kernel killed the node. The installer gives a node 30% of the machine; for
   more, `systemctl edit opencvx@` with `[Service]` and `MemoryMax=40%`.
+- **Analytics** has a quarter of the node's memory for its processes, and takes it only while somebody asks ([analytics.md](analytics.md)). When the node runs out of memory, the kernel ends these processes first.
 - So give a node **2 GB plus 100 MB per worker**, for large apps twice that, and an alarm before that. A node that the kernel kills loses no acknowledged write, but every
   client has to reconnect.
 
