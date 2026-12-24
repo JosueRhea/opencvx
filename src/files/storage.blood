@@ -373,6 +373,8 @@ pub fn answer(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.
                 for m in more { out.set(m, .Some(field(d, m))) }
                 shown.push(out)
             } }
+            // Other exports are read on the way, and three rows make a page that can be split. Only backups count for that.
+            if shown.len() < 3 { v.set("splitCursor", .Some(.Null)) }
             v.set("page", .Some(.List(shown)))
             v.json()
         }

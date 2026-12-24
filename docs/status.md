@@ -7,6 +7,8 @@
 - Of Convex's own cloud there are teams, projects, deployments, previews, keys and backups ([projects.md](projects.md)). There is no billing, and none of these:
   own roles, deploy keys that allow only some actions, tags, regions, and getting back what was deleted. The dashboard is our own.
 - The two OpenAPI documents that Convex's backend serves are missing.
+- **Post-quantum keys in `crypto.subtle`** (ML-KEM and ML-DSA) need OpenSSL 3.5 on the server. Debian 13 has it, Ubuntu 24.04 does not: there they fail
+  with a `TypeError`. Everything else in `crypto.subtle` works on both.
 - **`"use node"` actions of tenants you do not trust** need Linux and the rights in `compose.yaml`: only there a firewall keeps them out of
   your network. Elsewhere a guard inside the process does, which hostile code gets around ([details](deploy.md)).
 - **Nobody counts requests per client.** A deployment has limits for its own work, memory and connections of the database, so it

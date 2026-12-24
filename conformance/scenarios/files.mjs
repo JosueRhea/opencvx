@@ -636,7 +636,9 @@ export const notes = query({ args: {}, handler: (ctx) => ctx.db.query("notes").w
     const go = admin(t), sys = system(t);
     const b = (m, p, body, o) => go(m, `/api/v1/backups${p}`, body, o);
     const [ref] = await t.http.mutation("files:insert", { table: "filesRefs", docs: [{ label: "l" }] });
-    const e = await exported(t, false);
+    // Exports that are no backups must not show in the list of these, not even in where its pages could be split.
+    let e;
+    for (let i = 0; i < 3; i++) e = await exported(t, false);
     for (const q of ["", "?limit=1", "?limit=0", "?limit=101", "?limit=x", "?limit=-1", "?cursor=zz", "?cursor="]) await t.try(`list ${q}`, () => b("GET", q));
     for (const id of ["nope", ref, e._id, NONE_FILE]) {
       await t.try(`one ${mask(id === e._id ? "export" : id)}`, async () => [await b("GET", `/${id}`), await b("DELETE", `/${id}`), await b("POST", `/${id}/cancel`), await b("GET", `/${id}/download`)]);
