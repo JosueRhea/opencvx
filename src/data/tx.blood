@@ -115,8 +115,9 @@ priv fn over(message: str) -> Stop { Stop { message: "$message $OVER_LIMIT", lim
 priv fn stopped(s: Stop) -> opencvx.UdfError { refuse(s.message) }
 
 pub fn Tx.new(dep: u64, begin: u64, component: str, now_ms: f64, kind: opencvx.UdfKind, earlier: Option<str>) -> Tx {
-    // Never before the snapshot, whatever this machine's clock says.
-    let floor = std.f64.ceil(begin.to_f64() / 1_000_000.0)
+    // Never before the snapshot, whatever this machine's clock says. With its fraction of a millisecond: rounded up, what
+    // two transactions created one after the other could have the same time, and be read in the wrong order.
+    let floor = begin.to_f64() / 1_000_000.0
     Tx {
         txn: opencvx.Txn { dep, begin, reads: [], writes: [] }
         component: component.clone()

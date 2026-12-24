@@ -99,6 +99,14 @@ test "a nested function that fails takes its writes with it" {
     assert entries.len() == 2
 }
 
+test "what is created later in the same millisecond has a later time" {
+    let first = Tx.new(1, 1_700_000_000_000_100_000, "", 1_700_000_000_000.0, .Mutation, .None)
+    let second = Tx.new(1, 1_700_000_000_000_600_000, "", 1_700_000_000_000.0, .Mutation, .None)
+    assert first.next_creation < second.next_creation
+    // The clock that the function saw is never ahead of it.
+    assert Tx.new(1, 5, "", 1000.0, .Mutation, .None).next_creation == 1000.0
+}
+
 test "a new table is part of the commit even when its documents are gone" {
     let meta = small_meta()
     let tx = writer()
