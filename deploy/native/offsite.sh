@@ -17,12 +17,13 @@ run)
   # The log after the backup that needs it.
   copy "$from/base" "away:$OFFSITE_BUCKET/base"
   copy "$from/wal" "away:$OFFSITE_BUCKET/wal"
+  # The time in the list is that of the copy, and saves a question about each file.
   # What is older than a month goes, but only while there are new backups. The log stays longer than the backups that need it.
   now=$(date +%s)
   made=$(sed -n 's/^opencvx_backup_finished_seconds //p' "$metrics/backup.prom" 2>/dev/null || true)
   if [ $((now - ${made:-0})) -lt 172800 ]; then
-    rclone delete --min-age 30d "away:$OFFSITE_BUCKET/base"
-    rclone delete --min-age 31d "away:$OFFSITE_BUCKET/wal"
+    rclone delete --use-server-modtime --min-age 30d "away:$OFFSITE_BUCKET/base"
+    rclone delete --use-server-modtime --min-age 31d "away:$OFFSITE_BUCKET/wal"
   fi
   umask 022
   echo "opencvx_offsite_finished_seconds $now" >"$metrics/part-offsite" && mv "$metrics/part-offsite" "$metrics/offsite.prom"
