@@ -15,7 +15,7 @@ const STEP_NS: u64 = 900_000_000_000
 const PAGE_ROWS: u64 = 20_000
 const PAGE_BYTES: u64 = 8_000_000
 /// Pages of the table `docs` that are read at once, and from how many documents on a copy is made that way.
-const BLOCKS: u64 = 4096
+const BLOCKS: u64 = 1024
 const MANY: u64 = 100_000
 /// Steps that the process may be behind.
 const AHEAD: u64 = 3
@@ -39,11 +39,7 @@ priv fn Copy.answer(e: Copy, hub: opencvx.Hub, task: u64) -> opencvx.Val needs {
             let text: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
             opencvx.exec.Jsx.an_take(task, mut text)
             let v = opencvx.Val.parse(std.text.from_utf8_lossy(text)) ?? .Null
-            if v.field("error") is .Some(_) {
-                let why = opencvx.store.text_of(v, "error")
-                std.sys.Stdio.eprintln("opencvx: analytics of ${e.name}: $why")
-                fail Trouble { why, final: true }
-            }
+            if v.field("error") is .Some(_) { fail Trouble { why: opencvx.store.text_of(v, "error"), final: true } }
             return v
         }
         if quit(hub) || std.sys.Clock.now() > end { fail Trouble { why: "The copy for analytics takes too long", final: false } }
@@ -127,10 +123,10 @@ priv fn bring(hub: opencvx.Hub, mut c: opencvx.store.Db, name: str) needs { open
         // What the copy has not seen yet is not in the history any more, or never was in this one.
         opencvx.store.Gone {} => try { .Ok(round(hub, mut c, mut e, true)?) } catch {
             opencvx.store.Gone {} => .Err(Trouble { why: "The data changes faster than it can be copied", final: false })
-            opencvx.StoreError { why, .. } => .Err(Trouble { why, final: false })
+            opencvx.StoreError { why, .. } => .Err(database(why))
             Trouble { why, final } => .Err(Trouble { why, final })
         }
-        opencvx.StoreError { why, .. } => .Err(Trouble { why, final: false })
+        opencvx.StoreError { why, .. } => .Err(database(why))
         Trouble { why, final } => .Err(Trouble { why, final })
     }
     // Nobody waits for these any more.
@@ -149,6 +145,12 @@ priv fn bring(hub: opencvx.Hub, mut c: opencvx.store.Db, name: str) needs { open
             opencvx.exec.Jsx.an_done(id, if t.final { 10_000 } else { 1000 }, 0, 0)
         }
     }
+}
+
+/// What the database says is for the operator, not for whoever asks.
+priv fn database(why: str) -> Trouble needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("opencvx: a copy for analytics is not up to date: $why")
+    Trouble { why: "The data cannot be copied at the moment. The server's log says why.", final: false }
 }
 
 /// Which database this is, the time by its clock, and the token of the commit at `$$2`. A database that was restored from a backup goes
@@ -308,7 +310,7 @@ priv fn in_order_of_the_disk(mut c: opencvx.store.Db, docs: u64) -> bool needs {
 priv fn await_sweep(hub: opencvx.Hub, mut c: opencvx.store.Db, dep: u64, at: u64) -> bool needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let end = std.sys.Clock.now() + 30_000_000_000
     while !quit(hub) && std.sys.Clock.now() < end {
-        if opencvx.store.num(opencvx.store.query(mut c, "SELECT (coalesce((SELECT min(ts) FROM commits WHERE dep = $$1), $$2 + 1) > $$2)::int", [opencvx.store.int(dep), opencvx.store.int(at)])?, 0, 0) == 1 { return true }
+        if opencvx.store.num(opencvx.store.query(mut c, "SELECT (coalesce((SELECT min(ts) FROM commits WHERE dep = $$1) > $$2, true))::int", [opencvx.store.int(dep), opencvx.store.int(at)])?, 0, 0) == 1 { return true }
         std.sys.Clock.sleep(std.time.millis(200))
     }
     false

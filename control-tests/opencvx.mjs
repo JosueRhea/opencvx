@@ -67,6 +67,22 @@ export const both: any = action(async (ctx) => { await ctx.runMutation((api as a
   r = await cvx(["query", 'db.query("notes"']);
   ok("a mistake in the code is told", r.code === 1 && /Syntax|Unexpected|missing/i.test(r.err), r.text);
 
+  // ---- SQL ---------------------------------------------------------------------------------------------------------
+  r = await cvx(["sql", "SELECT 1"]);
+  ok("sql says how to switch it on", r.code === 1 && r.err.includes("opencvx sql --on"), r.text);
+  r = await cvx(["sql", "--on"]);
+  ok("and does", r.code === 0 && r.out.startsWith("Analytics is on"), r.text);
+  r = await cvx(["sql", "SELECT count(*) AS n, sum(n) AS n, 'é\n' AS text FROM notes"]);
+  ok("sql gives objects, with every column", r.code === 0 && JSON.stringify(JSON.parse(r.out)) === '[{"n":2,"n_2":3,"text":"é\\n"}]', r.text);
+  r = await cvx(["sql", "--json"], { input: "SELECT _id FROM notes\nWHERE n = 7" });
+  ok("sql from the standard input, and no rows", r.code === 0 && r.out === "[]", r.text);
+  r = await cvx(["sql", "SELECT nothing FROM notes"]);
+  ok("a mistake in the SQL is told", r.code === 1 && r.err.includes("nothing") && r.out === "", r.text);
+  r = await cvx(["sql", "SELECT 1", "--off"]);
+  ok("a query does not switch it off", r.code === 1, r.text);
+  r = await cvx(["sql", "--off"]);
+  ok("sql --off", r.code === 0 && (await cvx(["sql", "SELECT 1"])).code === 1, r.text);
+
   // ---- Logs ---------------------------------------------------------------------------------------------------
   await cvx(["run", "hello:both"]);
   await cvx(["run", "hello:fail"]);

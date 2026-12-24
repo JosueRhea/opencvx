@@ -10,6 +10,7 @@ StartLimitIntervalSec=0
 EnvironmentFile=/etc/opencvx/env
 Environment=PATH=/opt/opencvx/current/bin:/usr/sbin:/usr/bin:/sbin:/bin
 Environment=OPENCVX_DASHBOARD=/opt/opencvx/current/share/dashboard
+Environment=OPENCVX_ANALYTICS_DIR=/var/cache/opencvx/analytics
 ExecStart=/opt/opencvx/current/bin/opencvx serve --port 32%i0 --site-port 32%i1 --url ${OPENCVX_URL} --site-url ${OPENCVX_SITE_URL} --workers ${OPENCVX_WORKERS}
 Restart=always
 RestartSec=1
@@ -20,6 +21,8 @@ KillMode=mixed
 MemoryMax=30%
 MemorySwapMax=0
 TasksMax=8192
+# When an analytics query takes the last of it, its process goes and the node stays.
+OOMPolicy=continue
 LimitNOFILE=1048576
 
 # It runs as root, so that actions in Node.js of each deployment can be a user of their own, away from the server's
@@ -32,6 +35,10 @@ NoNewPrivileges=yes
 TemporaryFileSystem=/:ro /tmp:mode=1777,size=64m /var/tmp:exec,mode=755,size=15%
 BindReadOnlyPaths=/usr /opt/opencvx -/bin -/sbin -/lib -/lib64
 BindReadOnlyPaths=-/etc/ssl -/etc/ca-certificates -/etc/resolv.conf -/etc/hosts -/etc/nsswitch.conf -/etc/passwd -/etc/group -/etc/localtime -/etc/ld.so.cache -/etc/alternatives
+# Copies of the data for analytics. They may be lost, and both nodes have some.
+CacheDirectory=opencvx
+CacheDirectoryMode=0711
+BindPaths=/var/cache/opencvx
 MountAPIVFS=yes
 PrivateDevices=yes
 ProtectProc=invisible

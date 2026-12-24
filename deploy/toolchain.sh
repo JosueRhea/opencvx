@@ -1,6 +1,6 @@
 #!/bin/sh
 # Installs what building opencvx on Linux needs beyond the distribution's packages: the Blood compiler
-# (to /opt/blood) and V8 (to /opt/v8). Both are the projects' own builds, pinned by checksum. Homebrew
+# (to /opt/blood), V8 (to /opt/v8) and DuckDB (to /opt/duckdb, with duckdb.sh beside this). All are the projects' own builds, pinned by checksum. Homebrew
 # builds V8 for Linux too, so Linux and macOS run the same version of it.
 #   needs: curl, patchelf, glibc 2.38 or newer (V8 was built with that)
 set -eu
@@ -25,6 +25,7 @@ fetch() { # file sha256 curl-arguments
 # Homebrew's registry wants a token, and this is the one for everybody.
 fetch v8.tgz "$v8_sha" -H "Authorization: Bearer QQ==" "https://ghcr.io/v2/homebrew/core/v8/blobs/sha256:$v8_sha"
 fetch blood.tgz "$blood_sha" "https://github.com/anomalyco/blood/releases/download/v$BLOOD/blood-$BLOOD-$blood_host.tar.gz"
+"$(dirname "$0")/duckdb.sh" /opt/duckdb
 mkdir -p /opt/blood /opt/v8/lib
 tar -xzf "$tmp/blood.tgz" -C /opt/blood
 tar -xzf "$tmp/v8.tgz" -C "$tmp"

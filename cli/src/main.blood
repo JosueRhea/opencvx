@@ -22,6 +22,9 @@ See what happens
 
 Ask and do
   query 'db.query("orders").take(5)'         any code that reads; it cannot write
+  sql 'SELECT status, count(*) FROM orders GROUP BY status'
+                                             counts and sums over all of the data, in a copy for analytics
+                             --on, --off      switch it on or off for the deployment
   data [TABLE] [FIELD=VALUE ...]             the tables, or the newest documents of one
   run FUNCTION [NAME=VALUE ...]              or with arguments as JSON: '{"name":"Ada"}'
 
@@ -50,7 +53,7 @@ pub struct Args {
 }
 
 const WITH_VALUE: [str; 9] = ["--deployment", "--level", "--since", "--text", "--request", "--limit", "--fn", "--component", "--kind"]
-const ALONE: [str; 6] = ["--prod", "--json", "--follow", "--failed", "--stack", "--no-open"]
+const ALONE: [str; 8] = ["--prod", "--json", "--follow", "--failed", "--stack", "--no-open", "--on", "--off"]
 
 pub fn read_args(all: [str]) -> Args fails { Trouble } {
     let out = Args { options: Map.new() }
@@ -86,7 +89,7 @@ fn Args.only(a: Args, command: str, names: [str]) fails { Trouble } {
     }
 }
 
-const OWN: [str; 10] = ["logs", "errors", "insights", "query", "data", "run", "open", "dashboard", "dash", "login"]
+const OWN: [str; 11] = ["logs", "errors", "insights", "query", "sql", "data", "run", "open", "dashboard", "dash", "login"]
 /// Those that the CLI of Convex has too.
 const SHARED: [str; 4] = ["logs", "insights", "data", "run"]
 
@@ -118,6 +121,7 @@ pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Proc
             "errors" => errors(mut a)?
             "insights" => insights(a)?
             "query" => query(a)?
+            "sql" => sql(a)?
             "data" => data(a)?
             "run" => run(a)?
             // Convex's CLI opens a dashboard on this computer here, where there is none.
@@ -356,15 +360,59 @@ priv fn print(v: std.json.Value, json: bool) needs { std.sys.Env, std.sys.Proces
     let _ = say(std.json.format_pretty(text) ?? text)
 }
 
-priv fn query(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
-    a.only("query", [])?
+/// The words of a command, or what comes in when there are none.
+priv fn code_in(a: Args, example: str) -> str needs { std.sys.Stdio } fails { Trouble } {
     let code = std.text.join(a.words, " ")
     if code == "-" || code == "" && !std.sys.Stdio.is_tty(0) {
         let b = std.sys.Stdio.read_all_bytes(1_000_000) ?? fail trouble("cannot read the query")
         code = b.into_str_lossy()
     }
-    if code.trim() == "" { fail trouble("What should it ask? For example: opencvx query 'db.query(\"orders\").take(5)'") }
+    if code.trim() == "" { fail trouble("What should it ask? For example: $example") }
+    code
+}
+
+priv fn query(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    a.only("query", [])?
+    let code = code_in(a, "opencvx query 'db.query(\"orders\").take(5)'")?
     print(evaluate(target(a.wish())?, code)?, a.has("--json"))
+}
+
+/// The rows of an answer as objects. Two columns with one name both stay.
+pub fn objects_of(answer: std.json.Value) -> str {
+    let names: Vec<str> = []
+    if answer.get_view("columns") is .Some(all) { for i in 0..all.len() { if all.at_view(i) is .Some(c) {
+        let (name, n) = (text_in(c.to_owned(), "name"), 1u64)
+        let own = name.clone()
+        while names.contains(own) { n += 1; own = "${name}_$n" }
+        names.push(own)
+    } } }
+    let out: Vec<str> = []
+    if answer.get_view("rows") is .Some(rows) { for i in 0..rows.len() { if rows.at_view(i) is .Some(row) {
+        let fields: Vec<str> = []
+        for j in 0..names.len() { if row.at_view(j) is .Some(v) { fields.push("${quoted(names[j])}:${v.encode()}") } }
+        out.push("{${std.text.join(fields, ",")}}")
+    } } }
+    "[${std.text.join(out, ",")}]"
+}
+
+priv fn sql(a: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Trouble } {
+    a.only("sql", ["--on", "--off"])?
+    let on = a.has("--on")
+    if on || a.has("--off") {
+        if on && a.has("--off") || a.words.len() > 0 { fail trouble("--on and --off stand alone, like this: opencvx sql --on") }
+        let t = target(a.wish())?
+        let r = t.ask("PUT", "/api/v1/analytics", .Some("{\"enabled\":$on}"))?
+        let _ = say(if a.has("--json") { r.encode() } else if on { "Analytics is on for ${t.name}. The first query waits until the copy of the data is made." } else { "Analytics is off for ${t.name}, and its copy of the data will be deleted." })
+        return
+    }
+    let text = code_in(a, "opencvx sql 'SELECT count(*) FROM orders'")?
+    let t = target(a.wish())?
+    let r = try { t.ask("POST", "/api/v1/analytics/query", .Some("{\"sql\":${quoted(text)},\"timeoutMs\":120000}"))? } catch { Trouble { why } => {
+        fail trouble(if why.contains("is not enabled") { "Analytics is not on for ${t.name}. `opencvx sql --on` makes a copy of its data to ask" } else { why })
+    } }
+    let rows = objects_of(r)
+    if rows == "[]" && !a.has("--json") && std.sys.Stdio.is_tty(1) { let _ = say("No rows."); return }
+    print(std.json.Value.parse(rows) ?? .Null, a.has("--json"))
 }
 
 /// A value as people type it: JSON if it is that, and text otherwise.

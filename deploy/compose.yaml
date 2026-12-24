@@ -16,6 +16,10 @@ x-node: &node
     OPENCVX_S3_ENDPOINT: ${OPENCVX_S3_ENDPOINT:-}
     AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
     AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+    # In MiB, or a quarter of the node's memory. See docs/analytics.md.
+    OPENCVX_ANALYTICS_MEMORY: ${OPENCVX_ANALYTICS_MEMORY:-}
+  # Copies of the data for analytics, which may be lost. The nodes share it.
+  volumes: ["analytics:/var/cache/opencvx"]
   depends_on: { postgres: { condition: service_healthy } }
   restart: unless-stopped
   read_only: true
@@ -101,4 +105,5 @@ volumes:
   alertmanager:
   postgres:
   backup:
+  analytics:
   caddy:

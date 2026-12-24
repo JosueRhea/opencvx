@@ -2,7 +2,7 @@
 #   docker build -f deploy/Dockerfile -t opencvx .                       the image
 #   docker build -f deploy/Dockerfile --target release -o DIRECTORY .    what deploy/install.sh downloads
 # Everything comes from a fixed place: images by digest, packages from Debian's archive of one day,
-# Blood and V8 by checksum (toolchain.sh), Blood's packages by package.lock. To take security fixes, move
+# Blood, V8 and DuckDB by checksum (toolchain.sh), Blood's packages by package.lock. To take security fixes, move
 # DAY and the digest of Debian forward together.
 FROM debian:trixie-20261218-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS base
 ARG DAY=20261220T000000Z
@@ -22,7 +22,7 @@ RUN npm run build && mv dist/licenses.md . && find dist -type f ! -name '*.woff2
 
 FROM base AS tools
 RUN apt-get update -qq && apt-get install -y -qq ca-certificates clang curl git libcurl4-openssl-dev libssl-dev lld patchelf zlib1g-dev && rm -rf /var/lib/apt/lists/*
-COPY deploy/toolchain.sh /tmp/
+COPY deploy/toolchain.sh deploy/duckdb.sh /tmp/
 RUN /tmp/toolchain.sh
 ENV PATH=/opt/blood:$PATH
 
@@ -45,8 +45,8 @@ RUN JSX_INSTALL_DIR='$ORIGIN/../lib' native/build.sh && blood build -o bin/openc
 
 # The program with all that it brings along. The rest are packages of the distribution, which gets their security fixes.
 FROM build AS tree
-RUN mkdir -p /tree/bin /tree/lib /tree/licenses && cp bin/opencvx /tree/bin/ && cp native/build/libjsx.so /opt/v8/lib/*.so /opt/v8/icudtl.dat /tree/lib/ \
-  && cp /opt/v8/LICENSE /tree/licenses/V8 && find /opt/blood -maxdepth 1 -iname 'LICENSE*' -exec cp {} /tree/licenses/Blood \; \
+RUN mkdir -p /tree/bin /tree/lib /tree/licenses && cp bin/opencvx /tree/bin/ && cp native/build/libjsx.so native/build/opencvx-analytics /opt/v8/lib/*.so /opt/v8/icudtl.dat /opt/duckdb/libduckdb.so /tree/lib/ \
+  && cp /opt/v8/LICENSE /tree/licenses/V8 && cp /opt/duckdb/LICENSE /tree/licenses/DuckDB && find /opt/blood -maxdepth 1 -iname 'LICENSE*' -exec cp {} /tree/licenses/Blood \; \
   && ln -s ../lib/node_modules/npm/bin/npm-cli.js /tree/bin/npm
 COPY --from=node /usr/local/bin/node /tree/bin/
 COPY --from=node /usr/local/lib/node_modules/npm /tree/lib/node_modules/npm
@@ -81,7 +81,7 @@ FROM base
 RUN apt-get update -qq && apt-get install -y -qq ca-certificates libatomic1 libcurl4t64 libssl3t64 libstdc++6 nftables zlib1g && rm -rf /var/lib/apt/lists/* /var/cache/* /var/log/*
 COPY --from=tree /tree/ /opt/opencvx/
 RUN ln -s /opt/opencvx/bin/* /usr/local/bin/
-ENV OPENCVX_DASHBOARD=/opt/opencvx/share/dashboard
+ENV OPENCVX_DASHBOARD=/opt/opencvx/share/dashboard OPENCVX_ANALYTICS_DIR=/var/cache/opencvx/analytics
 # It runs as root, so that actions in Node.js of each deployment can be a user of their own, away from the
 # server's secrets. docs/deploy.md says which rights it needs. As another user, everything but these actions works.
 EXPOSE 3210 3211

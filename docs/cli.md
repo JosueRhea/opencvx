@@ -18,6 +18,7 @@ the address of your server, so nobody has to set `CONVEX_PROVISION_HOST`. `npx c
 | `opencvx errors` | What failed in the last day: each error once, with how often |
 | `opencvx insights` | Write conflicts, and functions that read too much |
 | `opencvx query 'db.query("orders").take(5)'` | Any code that reads, from an expression to several lines with `return`, also from the standard input. The server refuses writes |
+| `opencvx sql 'SELECT status, count(*) FROM orders GROUP BY status'` | Counts, sums and joins over all of the data, in a [copy for analytics](analytics.md). `opencvx sql --on` switches it on first |
 | `opencvx data orders status=paid` | The newest documents, or those with such a value. It reads the table to find them, so use `query` with an index on a large one |
 | `opencvx run orders:pay id=k57… amount=5` | Runs a function. Arguments as `NAME=VALUE` or as JSON |
 | `opencvx open logs` | The dashboard, at this deployment |

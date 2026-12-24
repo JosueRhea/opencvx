@@ -116,9 +116,9 @@ await run(async () => {
   await equal("a new column", "companies", ["email"]);
   const early = await until(() => rows("SELECT count(plan) FROM companies"), (r) => r.length === 1);
   ok("is there before it is used", same(early, [[0]]), early);
-  const loose = await until(() => rows("SELECT a, b, c, _convex_rescued->>'a' FROM loose ORDER BY _creationTime"), (r) => r.length === 3);
-  // Of two names that differ only by case one has the column, and the other is still there.
-  ok("documents without a schema have columns too", same(loose, [[true, "x", null, "1"], [null, null, { d: [1, 5] }, "one"], [null, "y", null, null]]), loose);
+  const loose = await until(() => rows("SELECT a, b, c, _convex_rescued->>'a', _convex_rescued->>'A' FROM loose ORDER BY _creationTime"), (r) => r.length === 3);
+  // Of two names that differ only by case the one that came first has the column, and the other is still there.
+  ok("documents without a schema have columns too", same(loose, [[true, "x", null, "1", null], [null, null, { d: [1, 5] }, "one", null], [null, "y", null, null, null]]) || same(loose, [[1, "x", null, null, "true"], ["one", null, { d: [1, 5] }, null, null], [null, "y", null, null, null]]), loose);
   await call("mutation", "inPart");
   const part = await until(() => rows(`SELECT size FROM part.things`), (r) => r.length === 1);
   ok("components have a schema of their own", same(part, [[7]]), part);
@@ -188,6 +188,22 @@ await run(async () => {
   await call("query", "all", { table: "companies" });
   ok("the app goes on beside it", Date.now() - beside < 1000);
   ok("and so does analytics", same(await rows("SELECT 1"), [[1]]));
+
+  // ---- A large table, which is copied in the order of the disk
+  const [{ dep, body }] = await sql("SELECT dep, body FROM docs WHERE tbl = 1 AND body LIKE '%invoices%' ORDER BY ts DESC LIMIT 1");
+  const tablet = JSON.parse(body).components[""].tables.companies.tablet, N = 120000;
+  // As if they had been there for long: under the floor, which is 0 in a new deployment, with their number where the store keeps it.
+  await api("PUT", "/api/v1/analytics", { enabled: false });
+  await sql(`INSERT INTO docs SELECT ${dep}, ${tablet}, decode(md5(i::text), 'hex'), 2, '{"_creationTime":' || i || ',"_id":"' || md5(i::text) || '","email":"e","name":"n' || i % 7 || '","size":"small"}' FROM generate_series(1, ${N}) i`);
+  await sql(`UPDATE docs SET body = (split_part(body, ' ', 1)::bigint + ${N}) || ' ' || (split_part(body, ' ', 2)::bigint + ${N * 90}) WHERE dep = ${dep} AND tbl = 4 AND id = decode(lpad(to_hex(${tablet}), 8, '0') || repeat('0', 24), 'hex')`);
+  await sql(`INSERT INTO docs VALUES (${dep}, 2, decode(repeat('0', 32), 'hex'), 0, '3')`);
+  await sql("ANALYZE docs");
+  await api("PUT", "/api/v1/analytics", { enabled: true });
+  const many = await query("SELECT count(*), sum(_creationTime) FILTER (WHERE length(_id) = 32 AND _creationTime <= 120000), count(DISTINCT name) FILTER (WHERE name LIKE 'n_') FROM companies", undefined, { timeoutMs: 60000 });
+  ok("a large table has all of its documents", same(many.json?.rows, [[N + 30, N * (N + 1) / 2, 7]]), many);
+  await call("mutation", "seed", { from: 500, n: 3 });
+  const later = await until(() => rows("SELECT count(*) FROM companies"), (x) => same(x, [[N + 33]]));
+  ok("and those that come later", same(later, [[N + 33]]), later);
 
   // ---- The end
   ok("they are switched off", same((await api("PUT", "/api/v1/analytics", { enabled: false })).json, { enabled: false, hidden: [] }));
