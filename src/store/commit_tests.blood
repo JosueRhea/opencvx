@@ -72,10 +72,16 @@ priv fn one_txn(mut c: Db, meta: Meta, mut dice: Dice, unique: u64) -> Option<Se
     .Some(Seen { begin, ts, points, range: (lo, hi), held, wrote })
 }
 
+/// A connection, which may be cut before it is there.
+priv fn patient(url: str, node: Node, tries: u64) -> Option<Db> needs { Io } {
+    if tries == 0 { return .None }
+    try { .Some(node.connect(url)?) } catch { opencvx.StoreError { .. } => patient(url, node, tries - 1) }
+}
+
 /// Runs `n` transactions that did not conflict.
 priv fn client(url: str, node: Node, meta: Meta, seed: u64, n: u64) -> Vec<Seen> needs { Io } {
     let out: Vec<Seen> = []
-    let opened: Option<Db> = try { .Some(node.connect(url)?) } catch { opencvx.StoreError { .. } => .None }
+    let opened = patient(url, node, 100)
     let .Some(c) = move opened else { return out }
     let dice = Dice { x: seed * 7919 + 13 }
     let tries = 0u64
