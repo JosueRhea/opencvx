@@ -53,7 +53,50 @@ services:
     depends_on: [blod-1, blod-2]
     restart: unless-stopped
 
+  # Monitoring: docker compose --profile monitoring up -d. See docs/monitoring.md.
+  prometheus:
+    profiles: [monitoring]
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
+    command: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.retention.time=30d, --storage.tsdb.retention.size=2GB]
+    # For yourself, through an SSH tunnel.
+    ports: ["127.0.0.1:${PROMETHEUS_PORT:-9090}:9090"]
+    volumes: ["./monitoring:/etc/prometheus:ro", "prometheus:/prometheus"]
+    mem_limit: 512m
+    restart: unless-stopped
+
+  alertmanager:
+    profiles: [monitoring]
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    command: [--config.file=/etc/alertmanager/alertmanager.yml, --storage.path=/alertmanager, --cluster.listen-address=]
+    volumes: ["./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro", "alertmanager:/alertmanager"]
+    secrets: [alert_url, heartbeat_url]
+    mem_limit: 128m
+    restart: unless-stopped
+
+  postgres-exporter:
+    profiles: [monitoring]
+    image: prometheuscommunity/postgres-exporter:v0.21.1@sha256:3b8e05a84282cd1199ad2fb6c66f362738bf4c68c1547d8f4226a34a7dd6d8d7
+    environment: { DATA_SOURCE_URI: "postgres:5432/blod?sslmode=disable", DATA_SOURCE_USER: blod, DATA_SOURCE_PASS: "${POSTGRES_PASSWORD}" }
+    mem_limit: 128m
+    restart: unless-stopped
+
+  node-exporter:
+    profiles: [monitoring]
+    image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    # backup.sh writes down when it was done.
+    command: [--path.rootfs=/host, --collector.textfile.directory=/backup/metrics]
+    pid: host
+    volumes: ["/:/host:ro${HOST_MOUNT-,rslave}", "backup:/backup:ro"]
+    mem_limit: 64m
+    restart: unless-stopped
+
+secrets:
+  alert_url: { environment: ALERT_URL }
+  heartbeat_url: { environment: HEARTBEAT_URL }
+
 volumes:
+  prometheus:
+  alertmanager:
   postgres:
   backup:
   caddy:

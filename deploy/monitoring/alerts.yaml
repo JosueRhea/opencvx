@@ -1,0 +1,72 @@
+# Rules for Prometheus, for one machine and for several. Each says what is wrong and where to look. The jobs are named as in
+# prometheus.yml. alerts-test.yaml proves that each of them comes, and does not come too early.
+groups:
+  - name: blod
+    rules:
+      - alert: NodeDown
+        expr: up{job="blod"} == 0
+        for: 10s
+        annotations: { summary: "blod on {{ $labels.instance }} does not answer. If others do, its clients have moved there." }
+      - alert: AllNodesDown
+        expr: sum(up{job="blod"}) == 0 or absent(up{job="blod"})
+        for: 5s
+        annotations: { summary: "No node answers: nothing is served." }
+      - alert: NodeWithoutDatabase
+        expr: blod_database_silent_seconds > 5
+        for: 5s
+        annotations: { summary: "{{ $labels.instance }} has not reached the database for {{ $value | humanizeDuration }}." }
+      - alert: WorkWaits
+        expr: blod_oldest_wait_seconds > 2
+        for: 30s
+        annotations: { summary: "{{ $labels.line }} wait for a thread on {{ $labels.instance }}: more nodes or --workers are needed (docs/capacity.md)." }
+      - alert: ManyFailures
+        expr: sum by (kind) (rate(blod_runs_total{result="failed"}[5m])) > 0.05 * sum by (kind) (rate(blod_runs_total[5m])) and sum by (kind) (rate(blod_runs_total[5m])) > 1
+        for: 5m
+        annotations: { summary: "{{ $value | humanize }} runs of {{ $labels.kind }} fail each second. It may be an app." }
+      - alert: NodeMemory
+        expr: blod_memory_bytes / blod_memory_limit_bytes > 0.8
+        for: 1m
+        annotations: { summary: "blod on {{ $labels.instance }} holds {{ $value | humanizePercentage }} of the memory it may have. Beyond that Linux ends it (docs/capacity.md)." }
+      - alert: NodeRestarts
+        # An upgrade is one start.
+        expr: changes(process_start_time_seconds{job="blod"}[15m]) >= 2
+        annotations: { summary: "blod on {{ $labels.instance }} has started {{ $value }} times in 15 minutes. `docker logs` and `dmesg` say why it ended." }
+  - name: machine
+    rules:
+      - alert: ArchivingFails
+        expr: increase(pg_stat_archiver_failed_count[5m]) > 0
+        for: 30s
+        annotations: { summary: "{{ $labels.instance }} cannot archive its log: backups end there, and the disk fills up." }
+      - alert: DiskFillsUp
+        expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.2
+        for: 15s
+        annotations: { summary: "{{ $labels.instance }} has {{ $value | humanizePercentage }} of its disk left." }
+      - alert: MachineMemory
+        expr: node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.1
+        for: 1m
+        annotations: { summary: "{{ $labels.instance }} has {{ $value | humanizePercentage }} of its memory left." }
+      - alert: DatabaseDown
+        # One that is frozen does not even refuse, and then there is no pg_up at all. The nodes notice.
+        expr: pg_up == 0 or min(blod_database_silent_seconds) > 8
+        for: 5s
+        annotations: { summary: "Postgres{{ with $labels.instance }} ({{ . }}){{ end }} does not answer: nothing is served without it." }
+      - alert: BackupTooOld
+        expr: time() - blod_backup_finished_seconds > 26 * 3600
+        for: 1m
+        annotations: { summary: "The last backup was {{ $value | humanizeDuration }} ago; there should be one each day." }
+      - alert: NoBackup
+        expr: absent(blod_backup_finished_seconds)
+        for: 26h
+        annotations: { summary: "There was never a backup." }
+      - alert: MonitoringBlind
+        expr: up{job!~"blod|patroni"} == 0
+        for: 2m
+        annotations: { summary: "{{ $labels.job }} on {{ $labels.instance }} says nothing, so nobody would notice trouble there." }
+      - alert: MonitoringBlind
+        expr: absent(node_filesystem_avail_bytes{mountpoint="/"})
+        for: 2m
+        annotations: { summary: "Nobody says how full the disk is." }
+      # Always there. Outside, deploy/monitoring/outside tells you when it stops coming.
+      - alert: Alive
+        expr: vector(1)
+        annotations: { summary: "The monitoring works." }

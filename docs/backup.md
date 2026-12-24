@@ -14,7 +14,7 @@ daily:
 
 **Copy the volume to another machine or an object store after every backup and every few minutes in between**: `base/` first, then
 `wal/`. On the disk of the database it only helps against mistakes. Watch that archiving works: if it fails,
-Postgres keeps the log until its disk is full.
+Postgres keeps the log until its disk is full. [monitoring.md](monitoring.md) tells you of that and of a missing backup, but not of a copy that was not made.
 
 ```sql
 SELECT last_archived_time, last_failed_time FROM pg_stat_archiver;

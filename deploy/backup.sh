@@ -18,4 +18,6 @@ docker compose exec -T -u postgres postgres sh -eu -c '
   # The log from before the oldest backup is of no use to anybody.
   first=$(tar -xzOf "$(ls -d *Z | sort | head -1)/base.tar.gz" backup_label | sed -n "s/^START WAL LOCATION: .*(file \(.*\))$/\1/p")
   pg_archivecleanup /backup/wal "$first"
+  mkdir -p /backup/metrics
+  echo "blod_backup_finished_seconds $(date +%s)" >/backup/metrics/part && mv /backup/metrics/part /backup/metrics/backup.prom
   echo "$name $(du -sh "$name" | cut -f1)"' sh "${KEEP:-7}"

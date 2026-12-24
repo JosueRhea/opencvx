@@ -19,7 +19,8 @@ docker compose exec blod-1 blod deployment create main      # prints the admin k
 ```
 
 Another node is one more line in `compose.yaml` (`blod-3: *node`) and one more upstream in each list of the `Caddyfile`.
-On one machine two nodes are for upgrades without a gap, not for speed.
+On one machine two nodes are for upgrades without a gap, not for speed. Both together may hold twice `BLOD_MEMORY` (4 GB unless told otherwise), and
+Postgres needs its share as well: with 8 GB set it to `2g`. [monitoring.md](monitoring.md) says how to hear of trouble.
 
 ## Names
 

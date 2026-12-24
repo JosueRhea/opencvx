@@ -1,6 +1,6 @@
 # NODES and DATABASES are the machines' private addresses.
 global: { scrape_interval: 5s, evaluation_interval: 5s }
-rule_files: [alerts.yaml]
+rule_files: [../monitoring/alerts.yaml, alerts.yaml]
 alerting: { alertmanagers: [{ static_configs: [{ targets: ["127.0.0.1:9093"] }] }] }
 scrape_configs:
   - job_name: blod
@@ -11,4 +11,5 @@ scrape_configs:
   - job_name: postgres
     static_configs: [{ targets: ["10.0.0.21:9187", "10.0.0.22:9187"] }]
   - job_name: machine
-    static_configs: [{ targets: ["10.0.0.11:9100", "10.0.0.12:9100", "10.0.0.13:9100", "10.0.0.21:9100", "10.0.0.22:9100"] }]
+    # And the machine with the copy of the backups, which says when the last one was made.
+    static_configs: [{ targets: ["10.0.0.11:9100", "10.0.0.12:9100", "10.0.0.13:9100", "10.0.0.21:9100", "10.0.0.22:9100", "10.0.0.31:9100"] }]

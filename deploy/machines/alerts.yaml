@@ -1,33 +1,6 @@
-# Rules for Prometheus. Each says what is wrong and where to look. Jobs are named as in prometheus.yml.
+# Rules for Postgres with Patroni, in addition to ../monitoring/alerts.yaml.
 groups:
-  - name: blod
-    rules:
-      - alert: NodeDown
-        expr: up{job="blod"} == 0
-        for: 10s
-        annotations: { summary: "blod on {{ $labels.instance }} does not answer. The others serve; its clients have moved." }
-      - alert: AllNodesDown
-        expr: sum(up{job="blod"}) == 0 or absent(up{job="blod"})
-        for: 5s
-        annotations: { summary: "No node answers: nothing is served." }
-      - alert: NodeWithoutDatabase
-        expr: blod_database_silent_seconds > 5
-        for: 5s
-        annotations: { summary: "{{ $labels.instance }} has not reached the database for {{ $value | humanizeDuration }}." }
-      - alert: WorkWaits
-        expr: blod_oldest_wait_seconds > 2
-        for: 30s
-        annotations: { summary: "{{ $labels.line }} wait for a thread on {{ $labels.instance }}: more nodes or --workers are needed (docs/capacity.md)." }
-      - alert: ManyFailures
-        expr: sum by (kind) (rate(blod_runs_total{result="failed"}[5m])) > 0.05 * sum by (kind) (rate(blod_runs_total[5m])) and sum by (kind) (rate(blod_runs_total[5m])) > 1
-        for: 5m
-        annotations: { summary: "{{ $value | humanize }} runs of {{ $labels.kind }} fail each second. It may be an app." }
-      - alert: NodeMemory
-        # Set it to three quarters of what the node may have.
-        expr: process_resident_memory_bytes{job="blod"} > 3e9
-        for: 2m
-        annotations: { summary: "blod on {{ $labels.instance }} holds {{ $value | humanize1024 }}B." }
-  - name: postgres
+  - name: patroni
     rules:
       - alert: NoPrimary
         expr: sum(patroni_primary) < 1 or absent(patroni_primary)
@@ -41,11 +14,3 @@ groups:
         expr: sum(patroni_sync_standby) < 1
         for: 30s
         annotations: { summary: "No standby has all commits: if the primary's disk dies now, data is lost." }
-      - alert: ArchivingFails
-        expr: increase(pg_stat_archiver_failed_count[5m]) > 0
-        for: 30s
-        annotations: { summary: "{{ $labels.instance }} cannot archive its log: backups end there, and the disk fills up." }
-      - alert: DiskFillsUp
-        expr: node_filesystem_avail_bytes{mountpoint="/"} / node_filesystem_size_bytes{mountpoint="/"} < 0.2
-        for: 15s
-        annotations: { summary: "{{ $labels.instance }} has {{ $value | humanizePercentage }} of its disk left." }

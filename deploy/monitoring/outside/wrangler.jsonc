@@ -1,0 +1,8 @@
+{
+  "name": "blod-watch",
+  "main": "worker.js",
+  "compatibility_date": "2026-09-01",
+  "triggers": { "crons": ["* * * * *"] },
+  // Wrangler makes the store at the first deploy.
+  "kv_namespaces": [{ "binding": "STATE" }]
+}

@@ -54,11 +54,13 @@ balancer (they have `X-Forwarded-For`) get a 404. What a single deployment does 
 | `blod_database_silent_seconds` | since when the database has not answered; from 5 on the node says 503 to the load balancer |
 | `blod_oldest_wait_seconds`, `blod_waiting`, `blod_running`, `blod_threads` | the queues for functions, actions and transfers: too few nodes or workers show here first |
 | `blod_runs_total`, `blod_run_seconds`, `blod_cached_total`, `blod_conflicts_total` | what ran, how it ended, how long it took, what came from memory, what began again |
-| `blod_sessions`, `process_resident_memory_bytes`, `blod_stopping` | open WebSockets, memory, and whether it is about to stop |
+| `blod_memory_bytes`, `blod_memory_limit_bytes` | what its container holds, with the actions in Node.js, and may hold |
+| `blod_sessions`, `process_resident_memory_bytes`, `process_start_time_seconds`, `blod_stopping` | open WebSockets, memory of the process alone, when it began, and whether it is about to stop |
 
 `deploy/machines/prometheus.yml` also asks Patroni, [postgres_exporter](https://github.com/prometheus-community/postgres_exporter) and
-[node_exporter](https://github.com/prometheus/node_exporter), and `alerts.yaml` has the rules. Where Alertmanager sends them is up to you.
-**Something outside must watch the machine that watches**: if it dies, nobody says so.
+[node_exporter](https://github.com/prometheus/node_exporter), and `alerts.yaml` has rules for Patroni in addition to
+`deploy/monitoring/alerts.yaml`. [monitoring.md](monitoring.md) says what they mean and how they reach a phone. **Something outside must watch the machine that
+watches**: `deploy/monitoring/outside` does.
 
 ## What was tried
 
@@ -84,7 +86,6 @@ or doubled, or did anybody see a state that never was**, and all clients were an
 - The restore was repeated with a moment in the middle: everything before it was there, nothing after. Real databases take longer in proportion to their size.
 - Two faults were found this way and are gone: nodes took a server that had just become a standby for the database, which gave needless errors, and
   a former primary did not come back as a standby, because `pg_hba` did not let Patroni in.
-- **Not tried:** two machines at once, a whole data centre, a disk that returns wrong data, clocks that are far off, and the loss of the load balancer. The rules
-  `AllNodesDown`, `WorkWaits`, `ManyFailures` and `NodeMemory` were only checked for their syntax.
+- **Not tried:** two machines at once, a whole data centre, a disk that returns wrong data, clocks that are far off, and the loss of the load balancer.
 
 `deploy/machines/test.mjs` and `test-restore.mjs` do all of this on a cluster that is set up as above. They cut power and destroy databases, so give them one that nobody uses.

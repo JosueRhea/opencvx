@@ -1,0 +1,27 @@
+# Sends alerts to ALERT_URL, and a sign of life to HEARTBEAT_URL every five minutes. Both are in .env.
+route:
+  receiver: people
+  group_by: [alertname]
+  group_wait: 10s
+  group_interval: 1m
+  repeat_interval: 4h
+  routes:
+    - { matchers: [alertname = Alive], receiver: outside, group_wait: 0s, group_interval: 5m, repeat_interval: 5m }
+# One alert for one trouble.
+inhibit_rules:
+  - { source_matchers: [alertname = AllNodesDown], target_matchers: [alertname = NodeDown] }
+  - { source_matchers: [alertname = DatabaseDown], target_matchers: [alertname =~ "NodeWithoutDatabase|ManyFailures|WorkWaits"] }
+receivers:
+  - name: people
+    webhook_configs:
+      - url_file: /run/secrets/alert_url
+        send_resolved: true
+        # What ntfy makes of it. A priority of 5 rings through the night.
+        http_config:
+          http_headers:
+            X-Template: { values: ["yes"] }
+            X-Title: { values: ['{{if eq .status "resolved"}}Over: {{end}}{{.commonLabels.alertname}}'] }
+            X-Message: { values: ['{{range .alerts}}{{if and (eq .status "resolved") (eq $.status "firing")}}Over: {{end}}{{.annotations.summary}}{{"\n"}}{{end}}'] }
+            X-Priority: { values: ['{{if eq .status "resolved"}}2{{else if has .commonLabels.alertname (list "AllNodesDown" "DatabaseDown" "NoPrimary")}}5{{else}}4{{end}}'] }
+  - name: outside
+    webhook_configs: [{ url_file: /run/secrets/heartbeat_url, send_resolved: false }]

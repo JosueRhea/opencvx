@@ -15,7 +15,7 @@ const json = async (url) => { try { return await (await fetch(url, { signal: Abo
 const well = async (url) => { try { return (await fetch(url, { signal: AbortSignal.timeout(2000) })).status === 200; } catch { return false; } };
 const primary = async () => { for (const d of at.databases) if (await well(`http://${d}:8008/primary`)) return d; };
 const standby = async () => { for (const d of at.databases) if (await well(`http://${d}:8008/sync`)) return d; };
-const alerts = async () => ((await json("http://127.0.0.1:9090/api/v1/alerts"))?.data.alerts ?? []).filter((a) => a.state === "firing").map((a) => a.labels.alertname);
+const alerts = async () => ((await json("http://127.0.0.1:9090/api/v1/alerts"))?.data.alerts ?? []).filter((a) => a.state === "firing").map((a) => a.labels.alertname).filter((a) => a !== "Alive");
 const whole = async () => (await Promise.all(at.nodes.map((n) => well(`http://${n}:3210/_blod/health`)))).every(Boolean) && (await primary()) && (await standby()) && !(await alerts()).length;
 
 // Everything to and from `others` is lost for so long. The machine heals itself, because then nobody may reach it.

@@ -40,18 +40,36 @@ priv fn push_value(mut out: std.bytes.Bytes, name: str, labels: str, value: f64)
     out.push_byte('\n')
 }
 
-/// Bytes of memory that this process holds. Only Linux says it in a file.
-priv fn resident() -> Option<u64> needs { std.sys.Fs } {
-    try {
-        let words = std.sys.Fs.read_text("/proc/self/statm")?.split(" ")
-        if words.len() < 2 { return .None }
-        .Some(std.num.parse_u64(words[1])?.saturating_mul(4096))
-    } catch {
-        std.sys.IoError { .. } => .None
-        std.Overflow { .. } => .None
+priv fn number_at(words: Vec<str>, i: u64) -> Option<u64> {
+    try { .Some(std.num.parse_u64(words.get(i)?)?) } catch {
+        std.NotFound { .. } => .None
         std.Malformed { .. } => .None
+        std.Overflow { .. } => .None
     }
 }
+
+/// The number that follows `key` at the start of a line, or that a line begins with when `key` is empty.
+fn number_in(text: str, key: str) -> Option<u64> {
+    for line in text.lines() {
+        let words = line.trim().split(" ")
+        if key != "" && (words.get(0) ?? "") != key { continue }
+        if number_at(words, if key == "" { 0 } else { 1 }) is .Some(n) { return .Some(n) }
+    }
+    .None
+}
+
+/// When the process began, in seconds since 1970, from what Linux says of it: field 22, in hundredths of a second since
+/// the machine started. The name of the program comes before in brackets and may contain anything.
+fn began_at(own: str, machine: str) -> Option<f64> {
+    let after = own.split(") ")
+    if number_in(machine, "btime") is .Some(boot) {
+        if number_at((after.get(after.len().saturating_sub(1)) ?? "").split(" "), 19) is .Some(ticks) { return .Some(boot.to_f64() + ticks.to_f64() / 100.0) }
+    }
+    .None
+}
+
+/// Only Linux has these files.
+priv fn told(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
 
 pub fn gauges(hub: blod.Hub) -> str needs { std.sys.Clock, std.sys.Fs } {
     let out = std.bytes.Bytes.new()
@@ -62,9 +80,24 @@ pub fn gauges(hub: blod.Hub) -> str needs { std.sys.Clock, std.sys.Fs } {
     push_value(mut out, "blod_stopping", "", if hub.stopping.load(.SeqCst) { 1.0 } else { 0.0 })
     push_kind(mut out, "blod_sessions", "gauge", "Open WebSockets.")
     push_value(mut out, "blod_sessions", "", hub.slots.with({ s => s.len() }).to_f64())
-    if resident() is .Some(n) {
+    if number_in(told("/proc/self/statm").split(" ").get(1) ?? "", "") is .Some(pages) {
         push_kind(mut out, "process_resident_memory_bytes", "gauge", "Memory that the node holds.")
-        push_value(mut out, "process_resident_memory_bytes", "", n.to_f64())
+        push_value(mut out, "process_resident_memory_bytes", "", pages.to_f64() * 4096.0)
+    }
+    if began_at(told("/proc/self/stat"), told("/proc/stat")) is .Some(at) {
+        push_kind(mut out, "process_start_time_seconds", "gauge", "When the node started.")
+        push_value(mut out, "process_start_time_seconds", "", at)
+    }
+    // With the programs of actions in Node.js and their files, which count as well when Linux ends whoever has too much.
+    // What it only keeps of files to read them faster does not.
+    if number_in(told("/sys/fs/cgroup/memory.current"), "") is .Some(all) {
+        let spare = number_in(told("/sys/fs/cgroup/memory.stat"), "inactive_file") ?? 0
+        push_kind(mut out, "blod_memory_bytes", "gauge", "Memory that the node's container holds.")
+        push_value(mut out, "blod_memory_bytes", "", all.saturating_sub(spare).to_f64())
+    }
+    if number_in(told("/sys/fs/cgroup/memory.max"), "") is .Some(most) {
+        push_kind(mut out, "blod_memory_limit_bytes", "gauge", "Memory that it may hold.")
+        push_value(mut out, "blod_memory_limit_bytes", "", most.to_f64())
     }
     let loads = [("functions", hub.jobs.load()), ("actions", hub.actions.load()), ("transfers", hub.transfers.load())]
     push_kind(mut out, "blod_threads", "gauge", "Threads for this kind of work.")
