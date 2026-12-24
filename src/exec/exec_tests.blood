@@ -60,7 +60,8 @@ priv fn value(mut k: Caches, expression: str) -> str needs { Env } {
 priv fn ask(mut pool: Pool, bundle: str, name: str, args: str, path: str = "f.js") -> str needs { Env } {
     let h = pool_take(mut pool, name)
     let t = Target { path: path.clone(), name: "q", bundle: bundle.clone(), env: "{\"A\":\"1\"}", pushed: 5.0, about: .Null }
-    let st = Jsx.begin(h, bundle, init_text("query", args, t, "", ""), 1000, 0, name)
+    // What is asked here is about memory, and a virtual machine can take a second to hand that out.
+    let st = Jsx.begin(h, bundle, init_text("query", args, t, "", ""), 10_000, 0, name)
     let out: Option<Result<str, Fault>> = .None
     let asked = ""
     while out is .None {
