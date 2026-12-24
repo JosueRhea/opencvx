@@ -250,13 +250,15 @@ await run(async () => {
     await button("Cancel all", dialog()).click();
     await see("Nothing waits");
   });
+  let backup;
   await step("a backup is made and downloaded", async () => {
     await p.goto(`${at}/backups`);
     await button("Back up now").click();
     await p.getByRole("menuitem").first().click();
     await button("Restore").waitFor();
     const [file] = await Promise.all([p.waitForEvent("download"), button("Download").click()]);
-    return fs.readFileSync(await file.path()).subarray(0, 2).toString() === "PK";
+    backup = fs.readFileSync(await file.path());
+    return backup.subarray(0, 2).toString() === "PK";
   });
   await step("and restored, over what came later", async () => {
     await p.goto(`${at}/data/notes`);
@@ -270,6 +272,20 @@ await run(async () => {
     await p.getByRole("button", { name: /Replace the data/ }).click();
     if (await dialog().isVisible().catch(() => false)) await dialog().getByRole("button").last().click();
     await see(/Done|Finished|Completed|complete/i, p.locator("section").filter({ hasText: "Restores and imports" }));
+    await p.goto(`${at}/data/notes`);
+    await see("2 documents");
+  });
+  await step("the downloaded file is imported, over what came later", async () => {
+    await p.goto(`${at}/data/notes`);
+    await button("Add document").click();
+    await field("Document").fill('{ text: "too late again" }');
+    await button("Save").click();
+    await see("3 documents");
+    await p.goto(`${at}/backups`);
+    await p.locator("input[type=file]").setInputFiles({ name: "backup.zip", mimeType: "application/zip", buffer: backup });
+    await button("Replace the data").click();
+    // The restore above is done too, so the newest one has to be.
+    await see("Done", p.locator("section").filter({ hasText: "Restores and imports" }).locator("div").filter({ hasText: /^Import/ }));
     await p.goto(`${at}/data/notes`);
     await see("2 documents");
   });

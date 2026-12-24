@@ -1,5 +1,5 @@
-import { CalendarClock, DatabaseBackup, Download, HardDrive, MoreHorizontal, RotateCcw } from "lucide-react"
-import { useState } from "react"
+import { CalendarClock, DatabaseBackup, Download, HardDrive, MoreHorizontal, RotateCcw, Upload } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 import { useNavigate } from "react-router"
 import useSWR from "swr"
 import { hue } from "@/components/marks"
@@ -9,8 +9,8 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Spinner } from "@/components/ui/spinner"
-import { read, useApi, type Deployment } from "@/lib/api"
-import { lend, useDeployment, useSystem } from "@/lib/deployment"
+import { ApiError, read, useApi, type Deployment } from "@/lib/api"
+import { lend, useDeployment, useSystem, type Open } from "@/lib/deployment"
 import { bytes, when } from "@/lib/format"
 
 type Backup = { id: string; includeStorage: boolean; requestedTime: number; state: "requested" | "inProgress" | "complete" | "failed" | "canceled"; expirationTime?: number; sizeBytes?: number; progressMessage?: string | null }
@@ -38,13 +38,16 @@ export function Backups() {
       title="Backups"
       about="Each is a copy of all documents, and of the files if you want, at one moment."
       actions={
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild><Button size="sm"><DatabaseBackup />Back up now</Button></DropdownMenuTrigger>
-          <DropdownMenuContent align="end" className="min-w-52">
-            <DropdownMenuItem onSelect={() => make(true)}>With files</DropdownMenuItem>
-            <DropdownMenuItem onSelect={() => make(false)}>Only documents</DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <>
+          <ImportFile />
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild><Button size="sm"><DatabaseBackup />Back up now</Button></DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="min-w-52">
+              <DropdownMenuItem onSelect={() => make(true)}>With files</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => make(false)}>Only documents</DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </>
       }
     >
       <Restores />
@@ -92,6 +95,70 @@ export function Backups() {
         )}
       </Section>
     </Page>
+  )
+}
+
+const PART = 8 * 1024 * 1024
+
+/// Sends a backup file in parts, a few at a time, and makes an import of it that waits for a yes.
+async function send(d: Open, file: File, signal: AbortSignal, sent: (bytes: number) => void) {
+  const { uploadToken } = await d.ask<{ uploadToken: string }>("/api/import/start_upload", { method: "POST", signal })
+  const partTokens: string[] = Array(Math.max(1, Math.ceil(file.size / PART)))
+  let next = 0
+  let done = 0
+  const one = async (n: number) => {
+    const raw = file.slice(n * PART, (n + 1) * PART)
+    for (let tries = 1; ; tries++) {
+      try {
+        partTokens[n] = await d.ask<string>(`/api/import/upload_part?uploadToken=${encodeURIComponent(uploadToken)}&partNumber=${n + 1}`, { raw, signal })
+        break
+      } catch (e) {
+        // A connection that broke, or a server that restarts, gets another chance. A refusal does not.
+        if (signal.aborted || tries === 5 || (e instanceof ApiError && e.status < 500)) throw e
+        await new Promise((r) => setTimeout(r, 1000 * tries))
+      }
+    }
+    done += raw.size
+    sent(done)
+  }
+  await Promise.all(Array.from({ length: 4 }, async () => { while (next < partTokens.length) await one(next++) }))
+  await d.ask("/api/import/finish_upload", { signal, body: { import: { format: "zip", mode: "replaceAll" }, uploadToken, partTokens } })
+}
+
+function ImportFile() {
+  const d = useDeployment()
+  const input = useRef<HTMLInputElement>(null)
+  const stop = useRef<AbortController>(null)
+  const [part, setPart] = useState<number>()
+  useEffect(() => () => stop.current?.abort(), [])
+  const start = async (file: File | undefined) => {
+    if (!file) return
+    const mine = (stop.current = new AbortController())
+    setPart(0)
+    await attempt(async () => {
+      try {
+        await send(d, file, mine.signal, (n) => setPart(n / file.size))
+      } catch (e) {
+        // One part that fails for good ends the others too.
+        const canceled = mine.signal.aborted
+        mine.abort()
+        if (!canceled) throw e
+      }
+    })
+    setPart(undefined)
+  }
+  return (
+    <>
+      <input ref={input} type="file" accept=".zip" aria-label="Backup file" hidden onChange={(e) => { void start(e.target.files?.[0]); e.target.value = "" }} />
+      {part === undefined ? (
+        <Button size="sm" variant="outline" onClick={() => input.current?.click()}><Upload />Import a file</Button>
+      ) : (
+        <>
+          <span className="flex items-center gap-2 text-xs text-muted-foreground tabular-nums"><Spinner />Uploading, {Math.floor(part * 100)} %</span>
+          <Button size="sm" variant="outline" onClick={() => stop.current?.abort()}>Cancel</Button>
+        </>
+      )}
+    </>
   )
 }
 
