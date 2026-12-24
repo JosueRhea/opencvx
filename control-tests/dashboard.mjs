@@ -13,7 +13,7 @@ await run(async () => {
   const chrome = await chromium.launch();
   const complaints = [];
   const open = async () => {
-    const page = await (await chrome.newContext({ viewport: { width: 1360, height: 850 }, acceptDownloads: true })).newPage();
+    const page = await (await chrome.newContext({ viewport: { width: 1360, height: 850 }, acceptDownloads: true, permissions: ["clipboard-read", "clipboard-write"] })).newPage();
     page.setDefaultTimeout(6000);
     // Refusals that a step provokes appear in the console too, as failed requests.
     page.on("console", (m) => m.type() === "error" && !/status of 4\d\d|\[CONVEX M/.test(m.text()) && complaints.push(m.text()));
@@ -102,7 +102,7 @@ await run(async () => {
   // ---- The CLI, logged in by the browser ---------------------------------------------------------------
   const shop = app("shop"), home = path.join(work, "home");
   fs.writeFileSync(path.join(shop, "convex/schema.ts"), `import { defineSchema, defineTable } from "convex/server";\nimport { v } from "convex/values";\nexport default defineSchema({ notes: defineTable({ text: v.optional(v.string()), n: v.optional(v.int64()) }).index("by_n", ["n"]) });\n`);
-  fs.appendFileSync(path.join(shop, "convex/hello.ts"), `export const fail = mutation({ args: {}, handler: async () => { console.warn("careful now"); throw new Error("no more stock"); } });\nexport const later = mutation({ args: {}, handler: async (ctx) => { await ctx.scheduler.runAfter(864e5, "hello:add" as any, {}); } });\n`);
+  fs.appendFileSync(path.join(shop, "convex/hello.ts"), `import { action } from "./_generated/server";\nimport { v } from "convex/values";\nexport const both: any = action({ args: {}, handler: async (ctx) => { await ctx.runMutation("hello:write" as any, { text: "from an action" }); console.log("line one of both"); } });\nexport const write = mutation({ args: { text: v.string(), n: v.optional(v.int64()) }, handler: async (ctx, args) => { console.log("wrote " + args.text); return args.text; } });\nexport const me = query({ args: {}, handler: async (ctx) => (await ctx.auth.getUserIdentity())?.name ?? "nobody" });\nexport const race = mutation({ args: {}, handler: async (ctx) => { const all = await ctx.db.query("notes").withIndex("by_n", (q) => q.eq("n", 777n)).collect(); for (const x of all) await ctx.db.delete(x._id); await ctx.db.insert("notes", { n: 777n }); } });\nexport const tidy = mutation({ args: {}, handler: async (ctx) => { for (const x of await ctx.db.query("notes").withIndex("by_n", (q) => q.eq("n", 777n)).collect()) await ctx.db.delete(x._id); } });\nexport const fail = mutation({ args: {}, handler: async () => { console.warn("careful now"); throw new Error("no more stock"); } });\nexport const later = mutation({ args: {}, handler: async (ctx) => { await ctx.scheduler.runAfter(864e5, "hello:add" as any, {}); } });\n`);
   fs.writeFileSync(path.join(shop, "convex/crons.ts"), `import { cronJobs } from "convex/server";\nconst crons = cronJobs();\ncrons.daily("every night", { hourUTC: 3, minuteUTC: 0 }, "hello:add" as any, {});\nexport default crons;\n`);
   await step("logs the CLI in", async () => {
     const env = { PATH: process.env.PATH, HOME: home, CI: "1", CONVEX_PROVISION_HOST: control };
@@ -161,6 +161,15 @@ await run(async () => {
     await cell("second").waitFor();
     await button("Remove n = 2n").click();
     await cell("changed").waitFor();
+    // A filter is in the address.
+    await filter("n = undefined");
+    await cell("changed").waitFor({ state: "hidden" });
+    await cell("third").waitFor();
+    await p.reload();
+    await cell("third").waitFor();
+    if (await cell("changed").isVisible()) return false;
+    await button("Remove n = undefined").click();
+    await cell("changed").waitFor();
     await filter("text = second");
     await cell("changed").waitFor({ state: "hidden" });
     await filter("n = undefined");
@@ -171,6 +180,41 @@ await run(async () => {
     await filter("hello");
     await see(/Write a field, a comparison and a value/);
     await field("Filter").fill("");
+  });
+  await step("they are put in the order of an index, and of no other field", async () => {
+    const texts = () => p.locator("tbody tr td:nth-child(2)").allInnerTexts();
+    const inOrder = async (want) => (await until(async () => (await texts()).join(), (x) => x === want)) === want;
+    if (await button("text").count()) return false;
+    await button("n").click();
+    if (!(await inOrder("third,changed,second"))) throw new Error((await texts()).join());
+    await button("n").click();
+    if (!(await inOrder("second,changed,third"))) throw new Error((await texts()).join());
+    await button("_creationTime").click();
+    return inOrder("third,second,changed");
+  });
+  await step("a field is changed where it stands", async () => {
+    const change = async (of, name, to, key = "Enter") => {
+      const at = p.getByRole("row").filter({ has: p.getByRole("cell", { name: of, exact: true }) }).first();
+      const pencil = await at.getByRole("button", { name: new RegExp(`^Change ${name} of`), includeHidden: true }).elementHandle();
+      await (await pencil.evaluateHandle((b) => b.closest("td"))).hover();
+      await pencil.click();
+      // Under the mouse the button is a part of the name of its cell.
+      await p.mouse.move(0, 0);
+      await p.getByRole("textbox", { name: new RegExp(`^${name} of`) }).fill(to);
+      await p.getByRole("textbox", { name: new RegExp(`^${name} of`) }).press(key);
+    };
+    const cell = (name) => p.getByRole("cell", { name, exact: true });
+    await change("second", "text", "never", "Escape");
+    await cell("second").waitFor();
+    await change("second", "text", "2");
+    await cell("2").first().waitFor();
+    // What the schema forbids is told, and the others stay as they were.
+    await change("third", "n", '"no"');
+    await see(/^Failed to insert or update a document/);
+    await p.keyboard.press("Escape");
+    await change("third", "n", "5");
+    await cell("5").waitFor();
+    await cell("changed").waitFor();
   });
   await step("some are deleted", async () => {
     await p.getByRole("row", { name: /third/ }).getByRole("checkbox").click();
@@ -201,6 +245,51 @@ await run(async () => {
   });
   const call = async (fn) => { await p.goto(`${at}/functions`); await p.locator("main").getByRole("link", { name: new RegExp(`\\b${fn}\\b`) }).click(); await button("Run").click(); };
   await step("a function is run", async () => { await call("who"); await see(/hello from shop, 2 notes/); });
+  await step("its arguments are there already, and those from before", async () => {
+    await p.goto(`${at}/functions/hello%3Awrite`);
+    await until(() => field("Arguments").inputValue(), (x) => /text: ""/.test(x));
+    if (!/\/\/ n: 0n/.test(await field("Arguments").inputValue())) throw new Error(await field("Arguments").inputValue());
+    await button("Run").click();
+    await see('""', p.locator("main pre"));
+    await field("Arguments").fill('{ text: "mine" }');
+    await field("Arguments").press("ControlOrMeta+Enter");
+    await see('"mine"', p.locator("main pre"));
+    await p.reload();
+    await until(() => field("Arguments").inputValue(), (x) => /mine/.test(x));
+    await button("Earlier").click();
+    await p.getByRole("menuitem", { name: /text: ""/ }).click();
+    return /text: ""/.test(await field("Arguments").inputValue());
+  });
+  await step("a function sees the user that one plays", async () => {
+    await p.goto(`${at}/functions/hello%3Ame`);
+    await button("Run").click();
+    await see('"nobody"', p.locator("main pre"));
+    await p.getByLabel("As a user who is logged in").check();
+    await field("User").fill('{ subject: "7", issuer: "https://a.test", name: "Zoë" }');
+    await button("Run").click();
+    await see('"Zoë"', p.locator("main pre"));
+  });
+  const code = () => p.getByRole("textbox", { name: "Query" });
+  await step("a query is written and run", async () => {
+    await p.goto(`${at}/query`);
+    await code().fill('db.query("notes")');
+    await code().press("ControlOrMeta+Enter");
+    await p.getByRole("cell", { name: "changed", exact: true }).waitFor();
+    await see("2 entries");
+    await p.locator("main").getByRole("button", { name: /^[a-z0-9]{8}…$/ }).first().click();
+    await p.getByRole("complementary", { name: "Details" }).getByLabel("Document", { exact: true }).waitFor();
+    await button("Close the details").click();
+  });
+  await step("one that writes is refused, and the first is still there", async () => {
+    await code().fill('await db.insert("notes", {})');
+    await button("Run").click();
+    await p.locator("main").getByText(/insert/).last().waitFor();
+    await code().fill('const all = await db.query("notes").collect();\nreturn all.length;');
+    await button("Run").click();
+    await until(() => p.locator("main pre").first().innerText(), (x) => x === "2");
+    await p.getByRole("button", { name: 'db.query("notes")', exact: true }).click();
+    return (await code().inputValue()) === 'db.query("notes")';
+  });
   await step("one that fails says why, and what it logged", async () => { await call("fail"); await see(/no more stock/); await see(/careful now/, p.locator("main")); });
   await step("it is counted as failed, there and in the overview", async () => {
     await until(async () => { await p.goto(at); return p.getByRole("link", { name: /^hello:fail: 1 call, 1 failed$/ }).waitFor({ timeout: 1500 }).then(() => true, () => false); }, (x) => x);
@@ -224,6 +313,64 @@ await run(async () => {
     await p.getByRole("button", { name: /hello:fail/ }).first().waitFor();
     await p.getByRole("button", { name: /hello:fail/ }).first().click();
     await see(/careful now/, p.getByRole("complementary", { name: "Details" }));
+  });
+  await step("they are filtered, and the address has it", async () => {
+    await button("Failed").click();
+    await p.locator("main ol").getByRole("button", { name: /hello:who/ }).first().waitFor({ state: "hidden" });
+    await p.waitForURL(/only=failed/);
+    await button("All").click();
+    await field("Find in the logs").fill("WROTE MINE");
+    await p.waitForURL(/q=WROTE/);
+    await p.reload();
+    await p.locator("main ol").getByRole("button", { name: /hello:write/ }).waitFor();
+    if ((await p.locator("main ol").getByRole("button").count()) !== 1) return false;
+    await field("Find in the logs").fill("");
+    await p.waitForURL((u) => !u.search.includes("q="));
+  });
+  await step("what comes appears, and fits the filter", async () => {
+    await p.goto(`${at}/logs?fn=hello%3Aboth`);
+    await see("Nothing matches");
+    const ran = await convex(shop, ["run", "hello:both"]);
+    if (ran.code !== 0) throw new Error(ran.text);
+    await p.locator("main ol").getByRole("button", { name: /hello:both.*line one/ }).waitFor();
+    return !(await p.locator("main ol").getByRole("button", { name: /hello:write/ }).count());
+  });
+  await step("a request is shown with all that it called", async () => {
+    await p.locator("main ol").getByRole("button", { name: /hello:both/ }).first().click();
+    const tree = p.getByRole("list", { name: "Runs of this request" });
+    await tree.getByRole("button", { name: /hello:both/ }).waitFor();
+    await tree.getByRole("button", { name: /hello:write/ }).click();
+    await see("wrote from an action", p.getByRole("list", { name: "What it said" }));
+    await see("hello:both", p.getByRole("complementary", { name: "Details" }).locator("dl"));
+  });
+  await step("logs are copied: a request, and all that match", async () => {
+    const copied = async () => p.evaluate(() => navigator.clipboard.readText());
+    await button("Copy this run and all of its request").click();
+    await p.getByRole("menuitem", { name: "For an AI" }).click();
+    let text = await until(copied, (x) => x.includes("deployment"));
+    if (!(text.includes("line one of both") && text.includes("  [log] wrote from an action") && text.includes(name))) throw new Error(text);
+    await p.goto(`${at}/logs?only=failed`);
+    await p.locator("main ol").getByRole("button", { name: /hello:fail/ }).first().waitFor();
+    await p.getByRole("button", { name: /^Copy all that match/ }).click();
+    await p.getByRole("menuitem", { name: "As JSON" }).click();
+    text = await until(copied, (x) => x.startsWith("["));
+    const all = JSON.parse(text);
+    return all.length > 0 && all.every((r) => r.error) && all.some((r) => r.function === "hello:fail" && r.lines.some((l) => l.text === "careful now"));
+  });
+  await step("the same error is one line, with a count", async () => {
+    for (let i = 0; i < 2; i++) await convex(shop, ["run", "hello:fail"]);
+    await until(() => p.locator("main ol").getByRole("button", { name: /hello:fail/ }).count(), (n) => n >= 3);
+    await button("Group").click();
+    await p.locator("main ol").getByRole("button", { name: /hello:fail.*3×.*no more stock/ }).waitFor();
+    return (await p.locator("main ol").getByRole("button", { name: /hello:fail/ }).count()) === 1;
+  });
+  await step("write conflicts are in the overview", async () => {
+    const url = fs.readFileSync(path.join(shop, ".env.local"), "utf8").match(/^CONVEX_URL="?([^"\s]+)/m)[1];
+    const race = (path) => fetch(`${url}/api/mutation`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ path, args: {}, format: "json" }) });
+    await Promise.all(Array.from({ length: 24 }, () => race("hello:race")));
+    await race("hello:tidy");
+    await until(async () => { await p.goto(at); return p.getByRole("region", { name: "Worth a look" }).getByText(/hello:race/).first().waitFor({ timeout: 1500 }).then(() => true, () => false); }, (x) => x);
+    await see(/had to run again because of other writes/);
   });
   await step("the logs are below every page, too", async () => {
     await p.goto(`${at}/usage`);

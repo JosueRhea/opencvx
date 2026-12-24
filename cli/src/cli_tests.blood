@@ -65,6 +65,9 @@ test "a table shows every field, or says which do not fit" {
 test "a query is an expression, statements or a module" {
     assert source_of("db.query(\"a\") ; ").contains("return (\ndb.query(\"a\")\n);")
     assert source_of("const a = 1; return a").contains("=> {\nconst a = 1; return a\n}")
+    assert source_of("// all of them\n/* yes */ const a = 1; return a").contains("=> {\n// all of them")
+    assert source_of("// all\ndb.query(\"a\")").contains("return (\n// all\ndb.query(\"a\")\n);")
+    assert source_of("// nothing").contains("return (")
     assert source_of("export default query(async () => 1)").ends_with("export default query(async () => 1)")
 }
 

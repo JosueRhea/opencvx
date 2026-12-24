@@ -239,7 +239,7 @@ pub fn target(w: Wish) -> Target needs { std.sys.Env, std.sys.Fs, std.sys.Proces
     let name = own.clone()
     if w.deployment != "" {
         // A reference such as `staging` belongs to the project of this app. Otherwise it is a name.
-        let found = if own == "" { "" } else { (try by_reference(server, auth, own, w.deployment)).ok() ?? "" }
+        let found = if own == "" { "" } else { (try by_reference(server, auth, own, w)).ok() ?? "" }
         name = if found == "" { w.deployment.clone() } else { found }
     }
     if name == "" { fail trouble(NO_APP) }
@@ -247,9 +247,9 @@ pub fn target(w: Wish) -> Target needs { std.sys.Env, std.sys.Fs, std.sys.Proces
     opened(ask("POST", "$server/api/deployment/authorize_within_current_project", auth, .Some("{\"selectedDeploymentName\":$q,\"projectSelection\":{\"kind\":\"deploymentName\",\"deploymentName\":$q}}"))?)
 }
 
-priv fn by_reference(server: str, auth: str, own: str, reference: str) -> str needs { std.sys.Process } fails { Trouble } {
+priv fn by_reference(server: str, auth: str, own: str, w: Wish) -> str needs { std.sys.Process } fails { Trouble } {
     let p = ask("GET", "$server/api/deployment/${escaped(own)}/team_and_project", auth, .None)?
-    text_in(ask("GET", "$server/v1/projects/${number_in(p, "projectId").to_u64()}/deployment?reference=${escaped(reference)}", auth, .None)?, "name")
+    text_in(ask("GET", "$server/v1/projects/${number_in(p, "projectId").to_u64()}/deployment?reference=${escaped(w.deployment)}", auth, .None)?, "name")
 }
 
 priv fn opened(v: std.json.Value) -> Target { Target { name: text_in(v, "deploymentName"), url: text_in(v, "url"), key: text_in(v, "adminKey") } }

@@ -1,6 +1,6 @@
 // The frame of a deployment: all that is in it at the left, what is open in tabs, details at the right, and the logs below.
-import { Archive, CalendarClock, ChevronDown, ChevronRight, Database, FileStack, Gauge, Globe, HardDrive, History, LayoutDashboard, Plus, Radio, ScrollText, Search, Settings, SquareArrowOutUpRight, SquareFunction, Table2, X, type LucideIcon } from "lucide-react"
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
+import { Archive, CalendarClock, ChevronDown, ChevronRight, Database, FileStack, Gauge, Globe, HardDrive, History, LayoutDashboard, Plus, Radio, ScrollText, Search, Settings, SquareArrowOutUpRight, SquareFunction, Table2, Terminal, X, type LucideIcon } from "lucide-react"
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 import { Link, Outlet, useLocation, useNavigate, useParams } from "react-router"
 import { Ask, ComponentPicker } from "@/components/common"
 import { Dot, KindMark } from "@/components/marks"
@@ -11,6 +11,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { Input } from "@/components/ui/input"
 import { DeploymentProvider, useComponent, useDeployment, useSystem, useSystemMutation } from "@/lib/deployment"
 import { num } from "@/lib/format"
+import { EVERYTHING, type Look as Wanted } from "@/lib/logs"
 import { sum, useCalls, useFunctions, useTables, type Fn } from "@/lib/metrics"
 import { cn } from "@/lib/utils"
 
@@ -25,6 +26,7 @@ export function useBench() {
 }
 
 const SECTIONS: [path: string, label: string, icon: LucideIcon][] = [
+  ["query", "Query", Terminal],
   ["usage", "Usage", Gauge],
   ["logs", "Logs", ScrollText],
   ["files", "Files", FileStack],
@@ -95,6 +97,9 @@ function Workbench() {
   const bare = pathname.replace(/\/$/, "")
   const here = bare === `${home}/data` ? null : bare === home ? home : bare + withComponent(component)
   const { tabs, drop } = useTabs(home, here)
+  // A tab opens again with the filters that it had.
+  const [asked, setAsked] = useState<Record<string, string>>({})
+  if (here !== null && (asked[here] ?? "") !== search) setAsked({ ...asked, [here]: search })
   const [look, setLook] = useState<(Look & { at: string }) | null>(null)
   const fns = useFunctions()
   const calls = useCalls().data
@@ -125,7 +130,7 @@ function Workbench() {
             const { title, icon, fn } = named(href, fns), on = href === here
             return (
               <div key={href} ref={on ? (el) => el?.scrollIntoView({ block: "nearest", inline: "nearest" }) : undefined} className={cn("group flex shrink-0 items-center border-r pr-1", on ? "shadow-[inset_0_2px_0_var(--ring)]" : "text-muted-foreground hover:text-foreground")}>
-                <Link to={href} aria-current={on ? "page" : undefined} onAuxClick={(e) => { if (e.button === 1 && href !== home) { e.preventDefault(); closeTab(href) } }} className="flex h-full max-w-56 items-center gap-2 pr-2 pl-3 outline-none focus-visible:underline">
+                <Link to={asked[href] ? href.split("?")[0] + asked[href] : href} aria-current={on ? "page" : undefined} onAuxClick={(e) => { if (e.button === 1 && href !== home) { e.preventDefault(); closeTab(href) } }} className="flex h-full max-w-56 items-center gap-2 pr-2 pl-3 outline-none focus-visible:underline">
                   {icon}
                   <span className="truncate">{title}</span>
                   {fn && failing.has(fn.full) && <Dot state="bad" />}
@@ -229,6 +234,10 @@ function Bottom({ fn }: { fn?: Fn }) {
   const d = useDeployment()
   const [height, setHeight] = useState(() => (innerWidth < 768 ? 0 : Number(localStorage.getItem(HEIGHT) ?? 200)))
   const [follow, setFollow] = useState(false)
+  const [wanted, setWanted] = useState<Wanted>(EVERYTHING)
+  const only = follow && fn ? fn : undefined, id = only?.id, component = only?.component ?? ""
+  const look = useMemo(() => ({ ...wanted, fn: id === undefined ? undefined : { id, component } }), [wanted, id, component])
+  const change = useCallback((to: Wanted) => { setWanted(to); if (!to.fn) setFollow(false) }, [])
   const from = useRef<{ y: number; h: number } | null>(null)
   const last = useRef(200)
   const set = (n: number) => {
@@ -251,7 +260,7 @@ function Bottom({ fn }: { fn?: Fn }) {
         {fn && height > 0 && <label className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground"><input type="checkbox" className="accent-primary" checked={follow} onChange={(e) => setFollow(e.target.checked)} /><span className="truncate">Only {fn.id}</span></label>}
         <Link to={`/d/${d.name}/logs`} className="ml-auto text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:underline">Open as a page</Link>
       </div>
-      {height > 0 && <div className="flex min-h-0 flex-col border-t" style={{ height }}><Runs minutes={10} fn={follow ? fn?.full : undefined} words="Nothing in the last ten minutes. What functions do appears here at once." /></div>}
+      {height > 0 && <div className="flex min-h-0 flex-col border-t" style={{ height }}><Runs look={look} set={change} /></div>}
     </section>
   )
 }

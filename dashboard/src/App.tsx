@@ -6,6 +6,7 @@ import { InDeployment } from "@/components/workbench"
 import { Account, Device } from "@/pages/account"
 import { Backups } from "@/pages/backups"
 import { Data } from "@/pages/data"
+import { Query } from "@/pages/query"
 import { DeploymentSettings } from "@/pages/deployment-settings"
 import { Domains } from "@/pages/domains"
 import { Files } from "@/pages/files"
@@ -55,6 +56,7 @@ const router = createBrowserRouter([
                   { path: "functions", element: <Functions /> },
                   { path: "functions/:fn", element: <FunctionPage /> },
                   { path: "usage", element: <Usage /> },
+                  { path: "query", element: <Query /> },
                   { path: "logs", element: <Logs /> },
                   { path: "files", element: <Files /> },
                   { path: "schedules", element: <Schedules /> },

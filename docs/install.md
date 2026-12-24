@@ -8,12 +8,14 @@ curl -fsSL https://github.com/JosueRhea/opencvx/releases/latest/download/install
 ```
 
 At the end it prints a link where you choose your password, and then you are in the dashboard, at `https://example.com`. With `localhost` instead of the domain you can try it without DNS and certificates.
-Then, on your computer, with the `convex` CLI as it is:
+Then, on your computer (macOS on Apple silicon, or Linux):
 
 ```sh
-export CONVEX_PROVISION_HOST=https://example.com
-npx convex login --override-auth-url https://example.com
+curl -fsSL https://github.com/JosueRhea/opencvx/releases/latest/download/cli.sh | sh
+opencvx login https://example.com
 ```
+
+[cli.md](cli.md) shows what this command can do. Convex's own CLI works too, [as it is](projects.md#logging-in-the-cli).
 
 [projects.md](projects.md) goes on from here. A deployment without a project is `opencvx deployment create NAME`, on the server.
 

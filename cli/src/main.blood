@@ -319,8 +319,14 @@ pub fn source_of(code: str) -> str {
     while c.ends_with(";") { c = c[0..c.len() - 1].clone().trim() }
     let before = "import { query, internalQuery } from \"convex:/_system/repl/wrappers.js\";\n"
     if c.contains("export default") { return "$before$c" }
+    // A comment before it does not make it something else.
+    let from = c.clone()
+    while from.starts_with("//") || from.starts_with("/*") {
+        let at = from.find(if from.starts_with("//") { "\n" } else { "*/" }) ?? break
+        from = from[at + if from.starts_with("//") { 1 } else { 2 }..].clone().trim()
+    }
     let words = false
-    for w in ["const ", "let ", "var ", "if ", "if(", "for ", "for(", "while ", "while(", "return ", "try ", "try{", "switch ", "throw "] { if c.starts_with(w) { words = true } }
+    for w in ["function ", "async function ", "class ", "const ", "let ", "var ", "if ", "if(", "for ", "for(", "while ", "while(", "return ", "try ", "try{", "switch ", "throw "] { if from.starts_with(w) { words = true } }
     let body = if words { c } else { "return (\n$c\n);" }
     "${before}export default query({ handler: async (ctx) => {\nconst { db, auth, storage } = ctx;\nconst out = await (async () => {\n$body\n})();\nreturn out && typeof out.take === \"function\" && typeof out.collect === \"function\" ? await out.take(50) : out;\n} });"
 }

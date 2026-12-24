@@ -23,6 +23,8 @@ jobs:
         if: github.ref_type == 'tag'
         run: |
           grep -qF "version: \"${GITHUB_REF_NAME#v}\"" package.blood
+          grep -qF "version: \"${GITHUB_REF_NAME#v}\"" cli/package.blood
+          grep -qF "VERSION: str = \"${GITHUB_REF_NAME#v}\"" cli/src/main.blood
       - run: docker build -f deploy/Dockerfile --target release -o out .
       - run: npm ci --silent
         working-directory: conformance
@@ -36,9 +38,31 @@ jobs:
           [ $a$b = 00 ]
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: "release-${{ matrix.arch }}", path: out, if-no-files-found: error }
+  # The command for the computers of developers. That for Linux comes with the rest.
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - name: Blood
+        run: |
+          v=$(sed -n 's/^BLOOD=//p' deploy/toolchain.sh)
+          curl -fsSL --retry 3 -o blood.tgz "https://github.com/anomalyco/blood/releases/download/v$v/blood-$v-macos-arm64.tar.gz"
+          echo "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  blood.tgz" | shasum -a 256 -c -
+          mkdir "$RUNNER_TEMP/blood" && tar -xzf blood.tgz -C "$RUNNER_TEMP/blood"
+          echo "$RUNNER_TEMP/blood" >>"$GITHUB_PATH"
+      - run: |
+          mkdir -p ../out
+          blood test --timeout=60
+          blood build -o ../out/opencvx
+          cd ../out && COPYFILE_DISABLE=1 tar -czf "opencvx-cli-$(./opencvx version)-macos-arm64.tar.gz" opencvx && rm opencvx
+        working-directory: cli
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: release-mac, path: out, if-no-files-found: error }
   publish:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: [build, mac]
     runs-on: ubuntu-24.04
     permissions: { contents: write }
     steps:
@@ -47,7 +71,7 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with: { path: out, merge-multiple: true }
       - run: |
-          cp deploy/install.sh out/
+          cp deploy/install.sh deploy/cli.sh out/
           (cd out && sha256sum *.tar.gz >SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes out/*
         env: { GH_TOKEN: "${{ github.token }}" }

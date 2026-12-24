@@ -1,4 +1,5 @@
 // The control plane's API, as the browser session of whoever is signed in.
+import { forgetTyped } from "@/lib/remember"
 import useSWR, { mutate } from "swr"
 
 /// An answer that says no. `code` is for the program, the message for people.
@@ -40,7 +41,10 @@ export const useApi = <T>(path: string | null) => useSWR<T, ApiError>(path, get,
 export const refresh = (start: string) => mutate((key) => typeof key === "string" && key.startsWith(start))
 
 /// Forgets everything, when another person signs in.
-export const forget = () => mutate(() => true, undefined, { revalidate: false })
+export const forget = () => {
+  forgetTyped()
+  return mutate(() => true, undefined, { revalidate: false })
+}
 
 export type Me = { id: number; email: string; name: string | null }
 export type Team = { id: number; name: string; slug: string; creator: number | null }

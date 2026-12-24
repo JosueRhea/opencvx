@@ -29,6 +29,9 @@ export const say = mutation(async (_ctx, args: any) => { console.log("number " +
 export const fail = mutation(async (_ctx, args: any) => { throw new Error("no more " + (args.what ?? "stock")); });
 export const both: any = action(async (ctx) => { await ctx.runMutation((api as any).hello.say, { n: "both\\u001b[2J" }); console.warn("careful"); });\n`);
 
+  const version = fs.readFileSync(path.join(import.meta.dirname, "../package.blood"), "utf8").match(/version: "(.+)"/)[1];
+  ok("the version is that of the server", (await cvx(["version"])).out === version);
+
   // ---- Handing over ------------------------------------------------------------------------------------
   let r = await cvx(["dev", "--once", "--configure", "new", "--project", "Shop", "--dev-deployment", "cloud", "--team", "ada"]);
   ok("opencvx dev is convex dev, at our server", r.code === 0 && fs.readFileSync(path.join(shop, ".env.local"), "utf8").includes("CONVEX_DEPLOYMENT=dev:"), r.text);

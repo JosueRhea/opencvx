@@ -145,6 +145,17 @@ export function useIssues() {
   )
 }
 
+type Told = { occTableName?: string | null; occCalls?: number; count?: number }
+export type Insight = { kind: string; fn: string; component: string; table: string; n: number }
+/// What slowed functions down or stopped them in the last three days.
+export function useInsights() {
+  const d = useDeployment()
+  return useSWR([d.name, "insights"], async () => (await d.ask<[string, string, string, string][]>("/_opencvx/insights")).map(([kind, fn, component, more]): Insight => {
+    const m = JSON.parse(more) as Told
+    return { kind, fn: plainPath(fn), component: component === "-root-component-" ? "" : component, table: m.occTableName ?? "", n: m.occCalls ?? m.count ?? 0 }
+  }), { refreshInterval: 60_000 })
+}
+
 export type Udf = "query" | "mutation" | "action" | "http"
 /// A function of the app. `id` is how code calls it, `full` how metrics and logs do.
 export type Fn = { id: string; full: string; module: string; name: string; kind: Udf; internal: boolean; component: string; componentId: string | null }
