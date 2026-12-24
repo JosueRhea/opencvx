@@ -12,7 +12,7 @@ const DEFAULT_WAIT_MS: f64 = 10000.0
 
 /// Answers an administration request as JSON text, the empty text being an empty answer. `None`
 /// when the path is none of these.
-pub fn route(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, d: opencvx.store.Deployment, r: opencvx.net.Request, body: str) -> Option<str> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+pub fn route(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, d: opencvx.store.Deployment, r: opencvx.net.Request, mut body: str) -> Option<str> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let path = r.path()
     let dep = d.id
     let home = origin_of(hub, d.name)
@@ -30,14 +30,16 @@ pub fn route(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.
         }
         if shape is .Some(shape) {
             let b = read_body(body, shape)?
+            // The code of an app is in both.
+            body = ""
             opencvx.http.check_key(mut c, d, text(b, "adminKey"))?
             let answer: opencvx.Val = match path {
                 "/api/get_config" => get_config(mut k, mut c, dep)?
                 "/api/get_config_hashes" => get_config_hashes(mut k, mut c, dep)?
                 "/api/prepare_schema" => prepare_schema(mut k, mut c, dep, b)?
-                "/api/push_config" => push_config(mut k, mut c, home, dep, b)?
-                "/api/deploy2/start_push" => start_push(mut k, mut c, home, dep, b, false)?
-                "/api/deploy2/evaluate_push" => start_push(mut k, mut c, home, dep, b, true)?
+                "/api/push_config" => push_config(mut k, mut c, home, dep, mut b)?
+                "/api/deploy2/start_push" => start_push(mut k, mut c, home, dep, mut b, false)?
+                "/api/deploy2/evaluate_push" => start_push(mut k, mut c, home, dep, mut b, true)?
                 "/api/deploy2/evaluate_schema" => evaluate_schemas(mut k, mut c, dep, b)?
                 "/api/deploy2/wait_for_schema" => {
                     let limit = match at(b, ["timeoutMs"]) { .Num(n) => n, _ => DEFAULT_WAIT_MS }

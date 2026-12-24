@@ -53,7 +53,7 @@ priv fn pack_of(source: str) -> Vec<u8> {
 
 /// The result of an expression, or how it failed.
 priv fn value(mut k: Caches, expression: str) -> str needs { Env } {
-    match evaluate(mut k, pack_of("export const run = { async invokeAction() { return String($expression); } };"), "f.js", "", "{}", 1000) { .Ok(s) => s, .Err(e) => "! $e" }
+    match evaluate(mut k, 1, pack_of("export const run = { async invokeAction() { return String($expression); } };"), "f.js", "", "{}", 1000) { .Ok(s) => s, .Err(e) => "! $e" }
 }
 
 /// Runs the query of the module `path` in `bundle` as `name`, on an isolate of `pool`.
@@ -85,7 +85,7 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
     match what {
         .Hostile => {
             let pack = pack_of(HOSTILE)
-            for seed in 1..25u64 { let _ = evaluate(mut k, pack, "f.js", "[$seed,1500]", "{}", 3000) }
+            for seed in 1..25u64 { let _ = evaluate(mut k, 1, pack.clone(), "f.js", "[$seed,1500]", "{}", 3000) }
             assert value(mut k, "1 + 1") == "2"
         }
         .Values => {
@@ -94,7 +94,7 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             for host in ["127.0.0.1", "169.254.169.254", "10.0.0.1", "192.168.1.1", "[::1]", "[::ffff:127.0.0.1]", "localhost", "0.0.0.0", "2130706433", "[fd00::1]", "100.64.0.1"] {
                 assert value(mut k, "await fetch('http://$host:1/').then(() => 'open', (e) => e.message)").ends_with("destination address is not allowed")
             }
-            let r = evaluate(mut k, pack_of("import './nowhere.js';"), "f.js", "", "{}", 1000)
+            let r = evaluate(mut k, 1, pack_of("import './nowhere.js';"), "f.js", "", "{}", 1000)
             assert r == .Err("convex:/f.js:0:7: Couldn't find JavaScript module 'nowhere.js'. Did you forget to run `npx convex dev`?")
         }
         .Limits => {
@@ -265,19 +265,39 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             // One that cannot be loaded takes what is there with it.
             assert ask(mut pool, "1/two", "1/two/x", "[]", "bad.js") == "! Uncaught Error: not loaded"
             assert ask(mut pool, "1/two", "1/two/x", "[]", "b.js") == "1,1,5[\"B\"]"
+            // One thread loads a bundle, the others wait. If it cannot, another one does.
+            assert Jsx.bundle_claim("1/two") == 1 && Jsx.bundle_claim("1/one") == 0 && Jsx.bundle_claim("1/one") == 2
+            Jsx.bundle_claimed("1/one")
+            assert Jsx.bundle_claim("1/one") == 0 && Jsx.bundle_put("1/one", pack) == 0 && Jsx.bundle_claim("1/one") == 1
+            Jsx.bundle_claimed("1/one")
+            Jsx.bundle_drop("1/one")
+            assert Jsx.bundle_has("1/one") == 0
+            // The next version takes over what is the same, and only that.
+            let next: Vec<u8> = []
+            push_module(mut next, "deep.js", "globalThis.loads = 7; export const more = () => 'new';")
+            push_module(mut next, "b.js", "import { more } from './deep.js'; const at = Date.now(), w = process.env.B; export const q = { async invokeQuery() { return [more(), loads, at].join(); } };")
+            assert Jsx.bundle_put("1/next", next) == 0
+            assert ask(mut pool, "1/next", "1/next/x", "[]", "b.js") == "new,7,5[\"B\"]"
+            assert ask(mut pool, "1/two", "1/two/x", "[]", "b.js") == "2,1,5[\"B\"]"
+            // What a push has replaced goes when the new code comes, and that of other components stays.
+            for h in pool.idle { Jsx.free(h) }
+            let h = Jsx.new(HEAP_MB)
+            pool.idle = [h]
+            for name in ["1/b\n1\n\n{}", "1/b\n1\nauth\n{}", "1/c\n2\n\n{}"] { assert ask(mut pool, name[0..3].clone(), name, "[]").starts_with("1[") }
+            assert Jsx.kept(h, "1/b\n1\n\n{}") == 2 && Jsx.kept(h, "1/b\n1\nauth\n{}") == 3 && Jsx.kept(h, "1/c\n2\n\n{}") == 3
             for h in pool.idle { Jsx.free(h) }
         }
         .Positions => {
             let source = "export const run = { async invokeAction() { return JSON.stringify(globalThis.__position(run.invokeAction, 'f.js') ?? null); } };"
-            assert evaluate(mut k, pack_of(source), "f.js", "", "{}", 1000) == .Ok("null")
+            assert evaluate(mut k, 1, pack_of(source), "f.js", "", "{}", 1000) == .Ok("null")
             let mapped = pack_of(source)
             push_module(mut mapped, "f.js.map", "{\"version\":3,\"sources\":[\"../convex/f.ts\"],\"names\":[],\"mappings\":\"AAEA\"}")
-            assert evaluate(mut k, mapped, "f.js", "", "{}", 1000) == .Ok("[\"../convex/f.ts\",2,0]")
+            assert evaluate(mut k, 1, move mapped, "f.js", "", "{}", 1000) == .Ok("[\"../convex/f.ts\",2,0]")
             // A map that makes no sense is no map.
             for junk in ["", "{", "[]", "{\"mappings\":5}", "{\"version\":3,\"sources\":[],\"mappings\":\"AAAA;;;zzzzzzzzzzzzzzzzzz,,\"}", "{\"x\":[\0]}", "{\"sources\":[\0]}"] {
                 let broken = pack_of(source)
                 push_module(mut broken, "f.js.map", junk)
-                assert evaluate(mut k, broken, "f.js", "", "{}", 1000) == .Ok("null")
+                assert evaluate(mut k, 1, move broken, "f.js", "", "{}", 1000) == .Ok("null")
             }
         }
     }

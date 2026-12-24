@@ -71,8 +71,7 @@ pub fn feed(mut c: opencvx.store.Db, t: Task, what: str, pack: [u8]) needs { ope
         out.push_str("\"}")
     } else {
         out.push_str("{\"op\":\"bundle\",\"modules\":")
-        let modules = if pack.len() > 0 { opencvx.deploy.node_modules_in(pack) } else { opencvx.deploy.node_modules_in(stored(mut c, s.dep, s.bundle)?) }
-        modules.push_json(mut out)
+        if pack.len() > 0 { opencvx.deploy.push_node_modules(mut out, pack) } else { opencvx.deploy.push_node_modules(mut out, stored(mut c, s.dep, s.bundle)?) }
         out.push_byte('}')
     }
     let _ = opencvx.exec.Jsx.node_send(t.id, out)

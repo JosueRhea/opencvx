@@ -34,6 +34,25 @@ priv fn items(v: opencvx.Val, key: str) -> Vec<opencvx.Val> {
     match v.field(key) { .Some(xs) => match xs { .List(list) => list.clone(), _ => [] }, .None => [] }
 }
 
+/// Takes the value at `key` out of `v` and leaves null, for what is too large to be copied.
+priv fn take(mut v: opencvx.Val, key: str) -> opencvx.Val {
+    let out: opencvx.Val = .Null
+    let all = std.mem.replace(mut v, .Null)
+    match move all {
+        .Obj(old) => {
+            let fields = old
+            for f in mut fields { if f.key == key { out = std.mem.replace(mut f.val, .Null) } }
+            v = .Obj(fields)
+        }
+        other => v = other
+    }
+    out
+}
+
+priv fn take_text(mut v: opencvx.Val, key: str) -> str { match take(mut v, key) { .Str(s) => s, _ => "" } }
+
+priv fn take_items(mut v: opencvx.Val, key: str) -> Vec<opencvx.Val> { match take(mut v, key) { .List(xs) => xs, _ => [] } }
+
 /// The fields of the object at `key`.
 priv fn fields(v: opencvx.Val, key: str) -> Vec<opencvx.Field> {
     match v.field(key) { .Some(xs) => match xs { .Obj(list) => list.clone(), _ => [] }, .None => [] }

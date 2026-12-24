@@ -34,12 +34,12 @@ priv fn type_error(message: str) -> opencvx.ApiError { bad("TypecheckError", mes
 
 /// Fills in `definition` of every definition. A config runs after those it imports, because the
 /// import is replaced by a small module that names the other definition.
-priv fn evaluate_definitions(mut k: opencvx.exec.Caches, mut all: Vec<Definition>, env: str) needs { opencvx.exec.Env } fails { opencvx.ApiError } {
+priv fn evaluate_definitions(mut k: opencvx.exec.Caches, dep: u64, mut all: Vec<Definition>, env: str) needs { opencvx.exec.Env } fails { opencvx.ApiError } {
     let done: Map<str, str> = Map.new()
     while done.len() < all.len() {
         let next = all.find_index({ d => !done.contains(d.path) && !(d.needs_first.any({ n => !done.contains(n) })) })
         let .Some(i) = next else { fail bad("CyclicImport", "Found cyclic definition dependency") }
-        let d = all[i].clone()
+        let d = Definition { path: all[i].path.clone(), config: all[i].config.clone(), modules: [], schema_module: .None, needs_first: all[i].needs_first.clone(), version: .Null }
         let out = jo([("path", js(d.path)), ("definitionType", jo([("type", js("app"))])), ("childComponents", .List([])), ("httpMounts", opencvx.Val.empty_obj()), ("httpPrefix", .Null), ("exports", jo([("type", js("branch")), ("branch", .List([]))])), ("envVars", .Null), ("init", .Null)])
         if d.config is .Some(config) {
             let modules: Vec<Module> = [config.clone()]
@@ -47,7 +47,7 @@ priv fn evaluate_definitions(mut k: opencvx.exec.Caches, mut all: Vec<Definition
                 let text = "export default { export: () => { throw new Error(\"This definition is only a reference\"); }, componentDefinitionPath: ${opencvx.sync.quote(need)}, defaultName: ${opencvx.sync.quote(done.get_cloned_str(need) ?? "")} };"
                 modules.push(Module { path: "$DEPS${file_name(need)}.js", source: text, map: "", environment: "isolate" })
             }
-            read_definition(mut out, d.path, run_config(mut k, modules, d.path, env)?)?
+            read_definition(mut out, d.path, run_config(mut k, dep, modules, d.path, env)?)?
         } else if d.path != "" { fail type_error("Component definition not found: ${d.path}") }
         done.insert(d.path.clone(), text(at(out, ["definitionType"]), "name"))
         all[i].definition = out
@@ -60,8 +60,8 @@ priv fn file_name(path: str) -> str {
 }
 
 /// Runs a config and returns what its default export says about itself.
-priv fn run_config(mut k: opencvx.exec.Caches, modules: [Module], path: str, env: str) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.ApiError } {
-    let found = drive(mut k, modules, "value", [CONFIG_PATH], if path == "" { "app" } else { "component" }, env)
+priv fn run_config(mut k: opencvx.exec.Caches, dep: u64, modules: [Module], path: str, env: str) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.ApiError } {
+    let found = drive(mut k, dep, modules, "value", [CONFIG_PATH], if path == "" { "app" } else { "component" }, env)
     let what = "`app.export` (where `app` is the default export of `convex.config.ts`)"
     let wrong = if !is_set(found, "error") {
         if is_set(found, "missing") { "missing default export" }

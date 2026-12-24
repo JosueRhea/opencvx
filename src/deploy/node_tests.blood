@@ -15,9 +15,29 @@ test "what a push may say about Node.js" {
 
 test "only modules for Node.js go there" {
     let p = pack([a_module("a.js", "1", "isolate"), a_module("b.js", "2", "node")])
-    assert node_modules_in(p).json() == "[{\"map\":null,\"path\":\"b.js\",\"source\":\"2\"}]" || node_modules_in(p).json() == "[{\"path\":\"b.js\",\"source\":\"2\",\"map\":null}]"
+    let out = std.bytes.Bytes.new()
+    push_node_modules(mut out, p)
+    assert out.into_str_lossy() == "[{\"path\":\"b.js\",\"source\":\"2\",\"map\":null}]"
     assert (try check_environments([a_module("http.js", "", "node")])).ok() is .None
     assert (try check_environments([a_module("a.js", "", "node"), a_module("a.js", "", "isolate")])).ok() is .None
+}
+
+test "a pack gives back what went in, and tells what is the same" {
+    let mapped = Module { path: "a.js", source: "1", map: "{}", environment: "isolate" }
+    let all = [mapped, a_module("b.js", "2", "node"), a_module("c.js", "1", "isolate")]
+    let back = unpack(pack(all), "")
+    assert back.len() == 3 && back[0].source == "1" && back[0].map == "{}" && back[1].environment == "node" && back[2].map == ""
+    let some = unpack(pack_some(all, "isolate", [a_module("d.js", "4", "isolate")]), "")
+    assert some.len() == 3 && some[2].path == "d.js"
+    assert unpack([1, 2, 3], "").len() == 0
+}
+
+test "code is taken out of a request, not copied" {
+    let x = parsed_or_null("{\"path\":\"a\",\"source\":\"1\",\"sourceMap\":\"2\"}")
+    let m = read_module(mut x)?
+    assert m.path == "a.js" && m.source == "1" && m.map == "2" && m.environment == "isolate"
+    assert text(x, "source") == "" && text(x, "path") == "a"
+    assert take(mut x, "missing") is .Null && take_items(mut x, "path").len() == 0
 }
 
 test "packages are found again by their name" {

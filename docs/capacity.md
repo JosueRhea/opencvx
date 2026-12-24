@@ -85,7 +85,7 @@ are not enough, nodes keep trying for 20 seconds, and then requests fail.
 - A context of a large app (13 MB of code, 9 MB of metadata) takes 30 to 100 MB. With 10 workers it needs **at least 4 GB**, and 8 GB so that all
   threads stay warm.
 - The hardest moment is the second after a push, when all threads load the new code for its scheduled functions. From three quarters of its memory on, a
-  node keeps nothing warm and loads one app at a time. An app with 4,366 functions and 77 crons, pushed and called at once, needed up to 2.7 GB with 8
+  node keeps warm only what is no garbage, and loads one app at a time. An app with 4,366 functions and 77 crons, pushed and called at once, needed up to 2.7 GB with 8
   workers. With 2.3 GB, two of three such runs went well and in one the kernel killed the node. The installer gives a node 30% of the machine; for
   more, `systemctl edit opencvx@` with `[Service]` and `MemoryMax=40%`.
 - So give a node **2 GB plus 100 MB per worker**, for large apps twice that, and an alarm before that. A node that the kernel kills loses no acknowledged write, but every

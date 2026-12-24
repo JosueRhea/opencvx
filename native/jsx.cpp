@@ -48,6 +48,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 #ifdef __GLIBC__
 #include <malloc.h>
@@ -111,6 +112,8 @@ struct Module_ {
 struct Bundle {
   std::unordered_map<std::string, std::shared_ptr<Module_>> modules;
   size_t bytes = 0;
+  // When a run last asked for it.
+  int64_t used = 0;
 };
 
 std::mutex g_bundles_mu;
@@ -119,6 +122,7 @@ std::list<std::string> g_bundle_lru;
 size_t g_bundle_bytes = 0;
 constexpr size_t kMaxBundles = 256;
 constexpr size_t kMaxBundleBytes = 512u << 20;
+constexpr int64_t kStale = 600'000'000'000;
 
 // Blood cannot embed files, so the texts the binary carries live here.
 constexpr char kPreludeText[] = {
@@ -2103,6 +2107,17 @@ void keep_context(Runner* r) {
 // Names of runs and of bundles begin with their deployment.
 std::string_view owner_of(std::string_view name) { return name.substr(0, name.find('/')); }
 
+// The component in a name, which run.blood puts together: DEPLOYMENT/BUNDLE, the time of its push, the component and
+// the variables, on a line each.
+std::string_view component_of(std::string_view name) {
+  for (int i = 0; i < 2; i++) {
+    size_t at = name.find('\n');
+    if (at == name.npos) return name;
+    name.remove_prefix(at + 1);
+  }
+  return name.substr(0, name.find('\n'));
+}
+
 void take_messages(Runner* r) {
   r->out = "[";
   for (size_t i = 0; i < r->out_msgs.size(); i++) {
@@ -2463,10 +2478,47 @@ uint64_t jsx_ready(uint8_t* dst, size_t n) {
 int32_t jsx_bundle_has(const char* id, size_t n) {
   std::lock_guard<std::mutex> l(g_bundles_mu);
   std::string key(id, n);
-  if (!g_bundles.count(key)) return 0;
+  auto hit = g_bundles.find(key);
+  if (hit == g_bundles.end()) return 0;
+  hit->second->used = now_ns();
   g_bundle_lru.remove(key);
   g_bundle_lru.push_front(key);
   return 1;
+}
+
+// Bundles that a thread is about to put.
+std::unordered_set<std::string> g_bundles_coming;
+
+int32_t jsx_bundle_claim(const char* id, size_t n) {
+  if (jsx_bundle_has(id, n)) return 1;
+  std::lock_guard<std::mutex> l(g_bundles_mu);
+  std::string key(id, n);
+  return g_bundles.count(key) ? 1 : g_bundles_coming.insert(key).second ? 0 : 2;
+}
+
+void jsx_bundle_claimed(const char* id, size_t n) {
+  std::lock_guard<std::mutex> l(g_bundles_mu);
+  g_bundles_coming.erase(std::string(id, n));
+}
+
+void jsx_bundle_drop(const char* id, size_t n) {
+  std::shared_ptr<Bundle> old;
+  {
+    std::lock_guard<std::mutex> l(g_bundles_mu);
+    std::string key(id, n);
+    auto hit = g_bundles.find(key);
+    if (hit == g_bundles.end()) return;
+    old = hit->second;
+    g_bundle_bytes -= old->bytes;
+    g_bundle_lru.remove(key);
+    g_bundles.erase(hit);
+  }
+#ifdef __GLIBC__
+  // The end of a push. What it had copied in small pieces goes back to the system only when asked.
+  bool large = old->bytes > 16u << 20;
+  old.reset();
+  if (large) malloc_trim(0);
+#endif
 }
 
 // `pack` is repeated [u32le path_len][u32le source_len][path][source].
@@ -2487,19 +2539,47 @@ int32_t jsx_bundle_put(const char* id, size_t n, const uint8_t* pack, size_t len
     b->modules[path] = std::move(m);
     at += static_cast<size_t>(pl) + sl;
   }
-  std::lock_guard<std::mutex> l(g_bundles_mu);
   std::string key(id, n);
+  // A push changes a few modules of a large app. The others go on with what this node has compiled of them, or all
+  // threads would compile everything at once at that moment.
+  std::vector<std::shared_ptr<Bundle>> earlier;
+  {
+    std::lock_guard<std::mutex> l(g_bundles_mu);
+    for (auto& name : g_bundle_lru)
+      if (owner_of(name) == owner_of(key)) earlier.push_back(g_bundles[name]);
+  }
+  auto same = [](const Bundle& x, const Bundle& y, const std::string& path) {
+    auto i = x.modules.find(path), j = y.modules.find(path);
+    if (i == x.modules.end() || j == y.modules.end()) return i == x.modules.end() && j == y.modules.end();
+    return i->second == j->second || i->second->source == j->second->source;
+  };
+  for (auto& old : earlier)
+    for (auto& [path, m] : b->modules) {
+      auto was = old->modules.find(path);
+      // With its map, which the module has read.
+      if (was != old->modules.end() && was->second != m && same(*old, *b, path) && same(*old, *b, path + ".map")) m = was->second;
+    }
+  std::lock_guard<std::mutex> l(g_bundles_mu);
   if (g_bundles.count(key)) return 0;
+  b->used = now_ns();
   g_bundle_lru.push_front(key);
   g_bundles[key] = b;
   g_bundle_bytes += b->bytes;
-  while (g_bundle_lru.size() > 1 && (g_bundle_lru.size() > kMaxBundles || g_bundle_bytes > kMaxBundleBytes)) {
-    auto old = g_bundles.find(g_bundle_lru.back());
-    if (old != g_bundles.end()) {
+  // What a push has replaced goes when the next one comes. Otherwise a day of pushes of a large app would take a small
+  // node the room in which it keeps apps loaded.
+  static const size_t most = std::min(kMaxBundleBytes, machine_memory() / 8);
+  int64_t stale = b->used - kStale;
+  for (auto it = std::prev(g_bundle_lru.end()); it != g_bundle_lru.begin();) {
+    auto old = g_bundles.find(*it);
+    bool full = g_bundle_lru.size() > kMaxBundles || g_bundle_bytes > most;
+    bool replaced = owner_of(*it) == owner_of(key) && old->second->used < stale;
+    auto next = std::prev(it);
+    if (full || replaced) {
       g_bundle_bytes -= old->second->bytes;
       g_bundles.erase(old);
+      g_bundle_lru.erase(it);
     }
-    g_bundle_lru.pop_back();
+    it = next;
   }
   return 0;
 }
@@ -2553,7 +2633,22 @@ int32_t jsx_room() { return g_code < kMaxCode; }
 // Whether its thread keeps an isolate that has ended: 2 if it is a warm one, 1 if there is plenty of room, and none
 // when the node is short of memory: the next run is slower then, but the node lives.
 // Idle ones that count with the waiting actions would take their room for ever.
-int32_t jsx_keep(int64_t h) { return reinterpret_cast<Runner*>(h)->relieved || tight() ? 0 : reinterpret_cast<Runner*>(h)->warm ? 2 : g_memory < max_memory() / 4; }
+int32_t jsx_keep(int64_t h) {
+  auto* r = reinterpret_cast<Runner*>(h);
+  if (r->relieved) return 0;
+  if (tight()) {
+    // Two thirds of what one with loaded apps holds is garbage. Without that it may stay: to load them again would take
+    // more time, and more memory too.
+    if (!r->warm || r->kept.empty() || r->memory < r->live + 2 * kSmall) return 0;
+    Entered in(r->iso);
+    r->iso->LowMemoryNotification();
+    HeapStatistics all;
+    r->iso->GetHeapStatistics(&all);
+    count(r, r->code, all.total_physical_size() + r->alloc->used);
+    r->live = r->memory;
+  }
+  return r->warm ? 2 : g_memory < max_memory() / 4;
+}
 
 // The bytes an isolate holds. Without one: 1 if those that count together hold so much that no more may
 // begin, 2 if one has to go.
@@ -2611,6 +2706,12 @@ int32_t jsx_begin(int64_t h, const char* bundle, size_t bn, const char* init, si
     return enter(r, "again", 0, 0, std::string(init, in), nullptr);
   }
   r->name.assign(name, nn);
+  // After a push all threads load the new code at once. What an isolate has of the old goes first: nobody asks for it any
+  // more, and with both of them the kernel killed nodes that were busy at that moment.
+  if (nn && std::erase_if(r->kept, [&](const Kept& k) { return component_of(k.name) == component_of(r->name); })) {
+    iso->LowMemoryNotification();
+    r->live_heap = 0;
+  }
   {
     HandleScope hs(iso);
     if (!new_context(r)) return kBroken;

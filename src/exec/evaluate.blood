@@ -4,15 +4,19 @@ namespace opencvx.exec
 /// Imports `path` from a pack of modules and calls its export `run`, whose `invokeAction` gives a
 /// string. System calls are never answered, so waiting for one ends in an error like any other.
 /// `globalThis.__position(f, module)` tells it where a function comes from: `[file, line, column]`.
-pub fn evaluate(mut k: Caches, pack: [u8], path: str, args: str, env: str, cpu_ms: u64) -> Result<str, str> needs { Env } {
-    match evaluated(mut k, pack, path, args, env, cpu_ms) { .Ok(s) => .Ok(s), .Err(e) => .Err(e.text) }
+pub fn evaluate(mut k: Caches, dep: u64, move pack: Vec<u8>, path: str, args: str, env: str, cpu_ms: u64) -> Result<str, str> needs { Env } {
+    match evaluated(mut k, dep, move pack, path, args, env, cpu_ms) { .Ok(s) => .Ok(s), .Err(e) => .Err(e.text) }
 }
 
-priv fn evaluated(mut k: Caches, pack: [u8], path: str, args: str, env: str, cpu_ms: u64) -> Result<str, Fault> needs { Env } {
-    let bundle = "push/${std.enc.hex_str(std.crypto.sha256(pack))}"
-    if Jsx.bundle_has(bundle) == 0 && Jsx.bundle_put(bundle, pack) != 0 { return .Err(refused("The modules cannot be read")) }
+priv fn evaluated(mut k: Caches, dep: u64, move pack: Vec<u8>, path: str, args: str, env: str, cpu_ms: u64) -> Result<str, Fault> needs { Env } {
     let h = pool_take(mut k.pool, "")
-    let target = Target { path: path.clone(), name: "run", bundle, env: env.clone(), pushed: 0.0, about: .Null }
+    // Nobody else has this isolate, so nobody else uses the name. It shares what is the same in the current code.
+    let bundle = "$dep/push/$h"
+    if !hand_over(bundle, move pack) {
+        pool_give(mut k.pool, h, true)
+        return .Err(refused("The modules cannot be read"))
+    }
+    let target = Target { path: path.clone(), name: "run", bundle: bundle.clone(), env: env.clone(), pushed: 0.0, about: .Null }
     let st = Jsx.begin(h, target.bundle, init_text("analyze", args, target, "", ""), cpu_ms, 0, "")
     let result: Option<Result<str, Fault>> = .None
     let healthy = true
@@ -33,5 +37,9 @@ priv fn evaluated(mut k: Caches, pack: [u8], path: str, args: str, env: str, cpu
         result = ending(messages(h))
     }
     pool_give(mut k.pool, h, healthy)
+    Jsx.bundle_drop(bundle)
     result ?? .Err(refused("no result"))
 }
+
+/// Gives a pack to V8 and frees ours. That is large, and the run may take long.
+priv fn hand_over(bundle: str, move pack: Vec<u8>) -> bool needs { Jsx } { Jsx.bundle_put(bundle, pack) == 0 }

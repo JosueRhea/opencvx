@@ -147,12 +147,11 @@ struct Module {
     environment: str
 }
 
-/// Runs the driver over `modules`.
-priv fn drive(mut k: opencvx.exec.Caches, modules: [Module], kind: str, paths: [str], how: str, env: str) -> opencvx.Val needs { opencvx.exec.Env } {
-    let all = modules.to_vec()
-    all.push(Module { path: DRIVER_PATH, source: DRIVER, map: "", environment: "isolate" })
+/// Runs the driver over those of `modules` that are for `environment`, or all if that is empty.
+priv fn drive(mut k: opencvx.exec.Caches, dep: u64, modules: [Module], kind: str, paths: [str], how: str, env: str, environment: str = "") -> opencvx.Val needs { opencvx.exec.Env } {
+    let driver = Module { path: DRIVER_PATH, source: DRIVER, map: "", environment: "isolate" }
     let args = jo([("kind", js(kind)), ("paths", strs(paths)), ("how", js(how))])
-    match opencvx.exec.evaluate(mut k, pack(all), DRIVER_PATH, args.json(), env, ANALYSIS_CPU_MS) {
+    match opencvx.exec.evaluate(mut k, dep, pack_some(modules, environment, [driver]), DRIVER_PATH, args.json(), env, ANALYSIS_CPU_MS) {
         .Ok(s) => opencvx.Val.parse(s) ?? jo([("error", js("The modules gave an invalid answer\n"))])
         .Err(why) => jo([("error", js("$why\n")), ("code", js("died"))])
     }
@@ -211,8 +210,8 @@ priv fn join_path(from: str, spec: str) -> str {
 }
 
 /// What the modules at `paths` export: `{path: {functions, httpRoutes, cronSpecs, sourceMapped}}`.
-priv fn analyze_modules(mut k: opencvx.exec.Caches, modules: [Module], paths: [str], env: str) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.ApiError } {
-    let found = drive(mut k, modules, "modules", paths, "", env)
+priv fn analyze_modules(mut k: opencvx.exec.Caches, dep: u64, modules: [Module], paths: [str], env: str) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.ApiError } {
+    let found = drive(mut k, dep, modules, "modules", paths, "", env, "isolate")
     if is_set(found, "error") {
         let error = text(found, "error")
         if text(found, "code") == "Error" { fail bad("Error", error) }
@@ -383,9 +382,9 @@ priv fn pretty(v: opencvx.Val, indent: str) -> str {
 
 /// The schema that `schema.js` exports. `plain` is how schema evaluation words errors, as opposed
 /// to a push.
-priv fn evaluate_schema_module(mut k: opencvx.exec.Caches, m: Module, plain: bool) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.ApiError } {
+priv fn evaluate_schema_module(mut k: opencvx.exec.Caches, dep: u64, m: Module, plain: bool) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.ApiError } {
     let prefix = "Hit an error while evaluating your schema:\n"
-    let found = drive(mut k, [m.clone()], "value", [m.path.clone()], "schema", "{}")
+    let found = drive(mut k, dep, [m.clone()], "value", [m.path.clone()], "schema", "{}")
     if is_set(found, "error") {
         let error = text(found, "error")
         if missing_module(error, [m.clone()]) is .Some(x) { fail bad("NoImportModuleInSchema", "$prefix${x.1}: Can't import ${x.0} while evaluating schema") }
@@ -430,8 +429,8 @@ priv fn find_reserved(mut p: std.json.Pull, mut found: Option<str>, depth: u64) 
 }
 
 /// The providers that `auth.config.js` lists.
-priv fn evaluate_auth(mut k: opencvx.exec.Caches, m: Module, env: opencvx.Val) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.ApiError } {
-    let found = drive(mut k, [m.clone()], "value", [m.path.clone()], "json", env.json())
+priv fn evaluate_auth(mut k: opencvx.exec.Caches, dep: u64, m: Module, env: opencvx.Val) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.ApiError } {
+    let found = drive(mut k, dep, [m.clone()], "value", [m.path.clone()], "json", env.json())
     let invalid = "The pushed auth config is invalid: "
     let list = "auth config file must include a list of provider credentials: "
     if is_set(found, "error") {

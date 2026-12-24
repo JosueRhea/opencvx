@@ -129,14 +129,30 @@ priv fn resolve(m: opencvx.store.Meta, call: opencvx.Call) -> Target fails { Fau
     Target { path, name, bundle, env, pushed: pushed.to_f64(), about, shared }
 }
 
+/// How long a thread waits for another one to load a bundle before it does so itself.
+const LOADING_NS: u64 = 10_000_000_000
+
 /// Puts a component's modules into V8's shared cache, and gives the name they have there.
 priv fn load_bundle(mut c: opencvx.store.Db, dep: u64, bundle: str) -> str needs { Env } fails { opencvx.StoreError } {
     let id = "$dep/$bundle"
-    if Jsx.bundle_has(id) != 0 { return id }
+    // After a push all threads want the new code of the app at the same moment. One loads it and the others wait, because
+    // as many copies of a large app as there are threads do not fit into the memory of a small node.
+    let end = std.sys.Clock.now() + LOADING_NS
+    loop {
+        let has = Jsx.bundle_claim(id)
+        if has == 1 { return id }
+        if has == 0 || std.sys.Clock.now() > end { break }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    fetch_bundle(mut c, dep, bundle, id)?
+    id
+}
+
+priv fn fetch_bundle(mut c: opencvx.store.Db, dep: u64, bundle: str, id: str) needs { Env } fails { opencvx.StoreError } {
+    defer Jsx.bundle_claimed(id)
     let hash = pg.decode_bytea_hex(bundle) ?? []
     let .Some(pack) = opencvx.store.get_bundle(mut c, dep, hash)? else { fail opencvx.StoreError { why: "bundle $bundle is missing", unknown: false } }
     if Jsx.bundle_put(id, pack) != 0 { fail opencvx.StoreError { why: "bundle $bundle is corrupt", unknown: false } }
-    id
 }
 
 /// Whole milliseconds, like every clock that JavaScript sees.

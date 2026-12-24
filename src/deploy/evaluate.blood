@@ -5,10 +5,10 @@ priv fn evaluate_schemas(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, de
     let _ = read_node_wish(body)?
     let pushed: Vec<(str, opencvx.Val)> = []
     let app = optional_module(at(body, ["appDefinition", "schema"]))?
-    pushed.push(("", match app { .Some(m) => evaluate_schema_module(mut k, m, true)?, .None => .Null }))
+    pushed.push(("", match app { .Some(m) => evaluate_schema_module(mut k, dep, m, true)?, .None => .Null }))
     for d in items(body, "componentDefinitions") {
         let own = optional_module(at(d, ["schema"]))?
-        pushed.push((text(d, "definitionPath"), match own { .Some(m) => evaluate_schema_module(mut k, m, true)?, .None => .Null }))
+        pushed.push((text(d, "definitionPath"), match own { .Some(m) => evaluate_schema_module(mut k, dep, m, true)?, .None => .Null }))
     }
     let (begin, meta) = snapshot(mut k, mut c, dep)?
     let out = opencvx.Val.empty_obj()

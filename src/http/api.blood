@@ -218,12 +218,11 @@ priv fn answer_for(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.
         }
         _ => {
             let text = if r.method == "GET" { "" } else { unpacked(r, if route.size == .Push && proven(hub, mut c, mut f, r)? { MAX_PUSH } else { MAX_LARGE })? }
-            let body: opencvx.Val = opencvx.Val.parse(text) ?? .Null
-            let given = opencvx.store.text_of(body, "adminKey")
+            let given = key_in(text)
             let token: Token = try { token_of(r)? } catch { opencvx.ApiError { .. } => .None }
             let key: Option<str> = if given == "" { token.key() } else { .Some(plain_key(given)) }
             let d = f.find(hub, mut c, r, key)?
-            if opencvx.deploy.route(hub, mut k, mut c, d, r, text)? is .Some(a) { return .Some(if a == "" { empty(200) } else { json_text(a) }) }
+            if opencvx.deploy.route(hub, mut k, mut c, d, r, mut text)? is .Some(a) { return .Some(if a == "" { empty(200) } else { json_text(a) }) }
             std.sys.Stdio.eprintln("http: ${r.method} ${route.path} is not implemented")
             fail opencvx.ApiError { status: 501, code: "NotImplemented", message: "${route.path} is not implemented" }
         }
@@ -246,6 +245,9 @@ priv fn proven(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: Finder, r: open
         _ => ?
     }
 }
+
+/// The admin key in a body. The rest of what is read is given back at once: it may be a whole app.
+priv fn key_in(body: str) -> str { opencvx.store.text_of(opencvx.Val.parse(body) ?? .Null, "adminKey") }
 
 /// The body of `r` as text, which may have up to `most` bytes if it is compressed, as pushes are.
 priv fn unpacked(r: opencvx.net.Request, most: u64) -> str fails { opencvx.ApiError } {
