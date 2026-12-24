@@ -322,3 +322,92 @@ CREATE TABLE limited (
   told text   NOT NULL DEFAULT '{}'
 );
 CREATE INDEX limited_due ON limited (due);
+--@ 2 the control plane: people, teams, projects and keys (src/control)
+-- Times are milliseconds since 1970. Tables with a column `dep` are emptied when that deployment is deleted.
+CREATE TABLE members (
+  id    bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  email text   NOT NULL UNIQUE,
+  name  text   NOT NULL DEFAULT '',
+  made  bigint NOT NULL
+);
+CREATE TABLE teams (
+  id      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  name    text   NOT NULL,
+  slug    text   NOT NULL UNIQUE,
+  creator bigint,
+  made    bigint NOT NULL
+);
+CREATE TABLE team_members (
+  team   bigint NOT NULL,
+  member bigint NOT NULL,
+  -- admin or developer
+  role   text   NOT NULL,
+  PRIMARY KEY (team, member)
+);
+CREATE INDEX team_members_of ON team_members (member, team);
+CREATE TABLE projects (
+  id      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  team    bigint NOT NULL,
+  name    text   NOT NULL,
+  slug    text   NOT NULL,
+  creator bigint,
+  made    bigint NOT NULL,
+  UNIQUE (team, slug)
+);
+-- Which project a deployment belongs to, and as what. Deployments made with `blod deployment create` have no row.
+CREATE TABLE placed (
+  dep        bigint PRIMARY KEY,
+  project    bigint  NOT NULL,
+  -- prod, dev, preview or custom
+  kind       text    NOT NULL,
+  ref        text    NOT NULL,
+  is_default boolean NOT NULL,
+  -- 0 if no member made it but a key
+  creator    bigint  NOT NULL,
+  made       bigint  NOT NULL,
+  expires    bigint,
+  UNIQUE (project, ref)
+);
+CREATE UNIQUE INDEX placed_prod ON placed (project) WHERE is_default AND kind = 'prod';
+CREATE UNIQUE INDEX placed_dev ON placed (project, creator) WHERE is_default AND kind = 'dev';
+CREATE INDEX placed_expires ON placed (expires) WHERE expires IS NOT NULL;
+-- What lets somebody in. `kind` says for whom it speaks: a member, a whole team, a project, the previews of a
+-- project, or one deployment. Only a hash of the token is kept. A key of a deployment has none: it is signed with the deployment's secret.
+CREATE TABLE access (
+  id      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  kind    text   NOT NULL,
+  hash    bytea  UNIQUE,
+  name    text   NOT NULL,
+  member  bigint,
+  team    bigint,
+  project bigint,
+  dep     bigint,
+  -- the member who made it
+  creator bigint,
+  made    bigint NOT NULL,
+  used    bigint,
+  expires bigint
+);
+CREATE INDEX access_member ON access (member, id);
+CREATE INDEX access_team ON access (team, id);
+CREATE INDEX access_project ON access (project, id);
+CREATE INDEX access_dep ON access (dep, id);
+-- The variables that new deployments of a project begin with.
+CREATE TABLE project_env (
+  project bigint NOT NULL,
+  name    text   NOT NULL,
+  kind    text   NOT NULL,
+  value   text   NOT NULL,
+  PRIMARY KEY (project, name, kind)
+);
+-- Who did what in a team.
+CREATE TABLE team_log (
+  team    bigint NOT NULL,
+  id      bigint GENERATED ALWAYS AS IDENTITY,
+  at      bigint NOT NULL,
+  member  bigint,
+  access  bigint,
+  action  text   NOT NULL,
+  details text   NOT NULL,
+  PRIMARY KEY (team, id)
+);

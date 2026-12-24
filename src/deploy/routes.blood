@@ -30,7 +30,7 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: bl
         }
         if shape is .Some(shape) {
             let b = read_body(body, shape)?
-            blod.http.check_key(d, text(b, "adminKey"))?
+            blod.http.check_key(mut c, d, text(b, "adminKey"))?
             let answer: blod.Val = match path {
                 "/api/get_config" => get_config(mut k, mut c, dep)?
                 "/api/get_config_hashes" => get_config_hashes(mut k, mut c, dep)?
@@ -72,7 +72,7 @@ pub fn route(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: bl
         _ => .None
     }
     let b: blod.Val = match shape { .Some(s) => read_body(body, s)?, .None => .Null }
-    blod.http.check_admin(d, r)?
+    blod.http.check_admin(mut c, d, r)?
     match "${r.method} $plain" {
         "GET /api/list_environment_variables" => return .Some(list_variables(snapshot(mut k, mut c, dep)?.1).json())
         "GET /api/environment_variables" => return .Some(list_variables_v1(snapshot(mut k, mut c, dep)?.1).json())

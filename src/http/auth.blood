@@ -43,11 +43,13 @@ pub fn token_of(r: blod.net.Request) -> Token fails { blod.ApiError } {
 
 /// A key may say what kind of deployment it is for: `prod:NAME|SECRET`. What names a preview or a project is no
 /// deployment's name.
-priv fn plain_key(key: str) -> str {
+pub fn plain_key(key: str) -> str {
     let bar = key.find("|") ?? return key.clone()
     let colon = key.find(":") ?? return key.clone()
     if colon > bar { return key.clone() }
     let kind = key[0..colon].clone().ascii_lower_str()
+    // The control plane gives out keys of single previews too.
+    if kind == "preview" && (try key[colon + 1..bar].find(":")).ok() is .None && (try key.find_from(".", bar)).ok() is .Some(_) { return key[colon + 1..].clone() }
     if kind == "preview" || kind == "project" { key[bar + 1..].clone() } else { key[colon + 1..].clone() }
 }
 
@@ -65,18 +67,40 @@ priv fn debug_bytes(s: str) -> str {
     out
 }
 
-/// Refuses a key that is not this deployment's.
-pub fn check_key(d: blod.store.Deployment, key: str) fails { blod.ApiError } {
+/// A key that the control plane gives out: it says for whom it was made, the row `access` of the table of that name,
+/// and can be taken back alone. The key above is the operator's.
+pub fn lent_key(d: blod.store.Deployment, access: u64) -> str {
+    let mac: Vec<u8> = []
+    for b in std.crypto.hmac_sha256(d.secret, "lent key $access") { mac.push(b) }
+    "${d.name}|$access.${std.text.to_hex(mac)}"
+}
+
+/// Refuses a key that this deployment's secret has not signed. Returns the row of `access` that has to allow it still,
+/// or nothing for the operator's key.
+priv fn signed_for(d: blod.store.Deployment, key: str) -> Option<u64> fails { blod.ApiError } {
     // The name may be told apart by its case, the digits behind it may not.
     let bar = key.find("|") ?? fail bad_key()
     let colon = key.find(":") ?? bar
     let from = if colon < bar { colon + 1 } else { 0 }
-    if !std.crypto.ct_eq("${key[from..bar]}${key[bar..].clone().ascii_lower_str()}", admin_key(d)) { fail bad_key() }
+    let given = "${key[from..bar]}${key[bar..].clone().ascii_lower_str()}"
+    let .Some(dot) = (try given.find_from(".", bar - from)).ok() else {
+        if !std.crypto.ct_eq(given, admin_key(d)) { fail bad_key() }
+        return .None
+    }
+    let access = std.num.parse_u64(given[bar - from + 1..dot]) ?? fail bad_key()
+    if !std.crypto.ct_eq(given, lent_key(d, access)) { fail bad_key() }
+    .Some(access)
 }
 
-/// The same for whoever knows only the number of the deployment. It asks the database.
+/// Refuses a key that is not this deployment's, or is not any more.
+pub fn check_key(mut c: blod.store.Db, d: blod.store.Deployment, key: str) needs { blod.store.Io } fails { blod.ApiError, blod.StoreError } {
+    if signed_for(d, key)? is .Some(access) && !blod.control.still_opens(mut c, d.id, access)? { fail bad_key() }
+}
+
+/// The same for whoever knows only the number of the deployment.
 pub fn check_key_of(mut c: blod.store.Db, dep: u64, key: str) needs { blod.store.Io } fails { blod.ApiError, blod.StoreError } {
-    check_key(blod.store.deployment_at(mut c, dep)?, key)?
+    let d = blod.store.deployment_at(mut c, dep)?
+    check_key(mut c, d, key)?
 }
 
 priv fn bad_key() -> blod.ApiError { blod.ApiError { status: 401, code: "BadAdminKey", message: "The provided admin key was invalid for this instance" } }
@@ -87,7 +111,7 @@ fn caller_of(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: bl
     match t {
         .None => .Anonymous
         .Admin { key, acting_as } => {
-            check_key(d, key)?
+            check_key(mut c, d, key)?
             .Admin(acting_as.clone())
         }
         .User(jwt) => {
@@ -102,9 +126,9 @@ fn caller_of(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, d: bl
 const ASIDE: u16 = 0
 
 /// Refuses everybody but the deployment's administrator, going by the header.
-pub fn check_admin(d: blod.store.Deployment, r: blod.net.Request) fails { blod.ApiError } {
+pub fn check_admin(mut c: blod.store.Db, d: blod.store.Deployment, r: blod.net.Request) needs { blod.store.Io } fails { blod.ApiError, blod.StoreError } {
     match token_of(r)? {
-        .Admin { key, .. } => check_key(d, key)?
+        .Admin { key, .. } => check_key(mut c, d, key)?
         .User(jwt) => fail if blod.auth.is_token(jwt) { not_admin() } else { blod.auth.unreadable() }
         .None => fail not_admin()
     }

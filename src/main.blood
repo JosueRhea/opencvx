@@ -1,7 +1,7 @@
 /// `blod serve` runs a node; `blod deployment` manages the deployments of a database.
 namespace blod
 
-const USAGE: str = "usage: blod serve [--db URL] [--host IP] [--port N] [--site-port N] [--url URL] [--site-url URL] [--workers N] [--deployment NAME] [--notice SECONDS] [--write-limit MIB]\n                  --write-limit: what a deployment may write in a second, 4 MiB unless told otherwise, 0 for any amount\n       blod deployment create NAME [--db URL]   prints its admin key, also when it exists\n       blod deployment pause|resume|delete NAME [--db URL]\n       blod deployment rotate-key NAME [--db URL]\n       blod deployment list [--db URL]\n       The address of the database is better given in the variable BLOD_DB: others can see arguments.\n"
+const USAGE: str = "usage: blod serve [--db URL] [--host IP] [--port N] [--site-port N] [--url URL] [--site-url URL] [--control-url URL] [--workers N] [--deployment NAME] [--notice SECONDS] [--write-limit MIB]\n                  --write-limit: what a deployment may write in a second, 4 MiB unless told otherwise, 0 for any amount\n                  --control-url: where `npx convex login` and projects are; its host must be one that leads here\n       blod deployment create NAME [--db URL]   prints its admin key, also when it exists\n       blod deployment pause|resume|delete NAME [--db URL]\n       blod deployment rotate-key NAME [--db URL]\n       blod deployment list [--db URL]\n       blod member create EMAIL [--db URL]      somebody who may log in; prints a token\n       The address of the database is better given in the variable BLOD_DB: others can see arguments.\n"
 
 const ACTION_THREADS: u64 = 16
 
@@ -56,7 +56,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
         return 0
     }
     let wrong = if verb == "serve" {
-        misuse(args, 1, ["--db", "--host", "--url", "--site-url", "--deployment"], ["--port", "--site-port", "--workers", "--notice", "--write-limit"])
+        misuse(args, 1, ["--db", "--host", "--url", "--site-url", "--control-url", "--deployment"], ["--port", "--site-port", "--workers", "--notice", "--write-limit"])
     } else {
         misuse(args, if args.len() > 1 && args[1] == "list" { 2 } else { 3 }, ["--db"], [])
     }
@@ -74,7 +74,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
                     return 2
                 }
                 let config = Config {
-                    db, host: host.bits(), port: port.to_u16(), site_port: site.to_u16(), url: option("--url", "http://127.0.0.1:$port"), site_url: option("--site-url", "http://127.0.0.1:$site")
+                    db, host: host.bits(), port: port.to_u16(), site_port: site.to_u16(), url: option("--url", "http://127.0.0.1:$port"), site_url: option("--site-url", "http://127.0.0.1:$site"), control_url: option("--control-url", "")
                     workers: std.num.parse_u64(option("--workers", "10")) ?? 10, deployment: option("--deployment", "")
                     write_limit: (std.num.parse_u64(option("--write-limit", "4")) ?? 4).saturating_mul(1_048_576)
                 }
@@ -84,6 +84,11 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
             } else if verb == "deployment" {
                 let c = blod.store.connect(db)?
                 let r = manage(mut c, std.sys.Env.arg(1) ?? "", std.sys.Env.arg(2) ?? "")
+                c.close()
+                r?
+            } else if verb == "member" {
+                let c = blod.store.connect(db)?
+                let r = welcome(mut c, std.sys.Env.arg(1) ?? "", std.sys.Env.arg(2) ?? "")
                 c.close()
                 r?
             } else {
@@ -139,6 +144,20 @@ priv fn manage(mut c: blod.store.Db, what: str, name: str) -> Result<u8, StoreEr
             ApiError { message, .. } => return .Ok(complain(message))
             e => fail e
         }
+        .Ok(0)
+    } catch { e => .Err(e) }
+}
+
+/// `blod member create EMAIL`. Returns the exit code.
+priv fn welcome(mut c: blod.store.Db, what: str, email: str) -> Result<u8, StoreError> needs { blod.exec.Env, std.sys.Stdio } {
+    try {
+        if what != "create" { return .Ok(complain(USAGE)) }
+        blod.store.prepare(mut c, blod.exec.schema_sql())?
+        let token = try { blod.control.admit(mut c, email)? } catch {
+            ApiError { message, .. } => return .Ok(complain(message))
+            _ => ?
+        }
+        say(token)
         .Ok(0)
     } catch { e => .Err(e) }
 }
@@ -285,6 +304,7 @@ priv fn background(hub: Hub) needs { blod.exec.Env, std.sys.Stdio } {
         let failed: Option<StoreError> = try {
             for dep in blod.store.tick(mut c)? { blod.deploy.check_documents(mut k, mut c, dep, std.sys.Clock.now() + 300_000_000)? }
             blod.files.sweep(mut c)?
+            blod.control.expire(mut c)?
             let _ = blod.cluster.reap(mut c, std.sys.Clock.now() + 300_000_000)?
             .None
         } catch { e => .Some(e) }

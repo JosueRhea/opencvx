@@ -39,6 +39,9 @@ fn name_in_host(host: str, url: str) -> Option<str> {
     .Some(name[head.len()..name.len() - tail.len()].clone())
 }
 
+/// The host of a URL or of a `host` header.
+pub fn host_in(url: str) -> str { host_of(authority(url)) }
+
 /// `HOST:PORT` of a URL.
 priv fn authority(url: str) -> str {
     let from = if (try url.find("://")).ok() is .Some(at) { at + 3 } else { 0 }

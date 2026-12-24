@@ -1,0 +1,351 @@
+/// What the control plane answers, and to whom. The CLI is told its address with `CONVEX_PROVISION_HOST`.
+///
+/// `/v1/...` is what Convex describes in `management-openapi.json`. `/api/...` is what its CLI uses besides.
+namespace blod.control
+
+/// Whether `r` comes to the control plane: it is one more host of every node.
+pub fn is_mine(hub: blod.Hub, r: blod.net.Request) -> bool {
+    hub.config.control_url != "" && blod.http.host_in((r.header("host") ?? "").to_owned()) == blod.http.host_in(hub.config.control_url)
+}
+
+pub fn answer(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request) -> blod.http.Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    match r.fault {
+        .None => ()
+        _ => fail refuse(400, "BadJsonBody", "The body is too large, or did not arrive")
+    }
+    let text = std.bytes.to_str(r.body) ?? fail refuse(400, "BadJsonBody", "The body is not UTF-8")
+    let at: Vec<str> = []
+    for i in 0..7u64 { at.push(blod.http.segment(r.path(), i)) }
+    if at[6] != "" { fail nothing() }
+    let method = if r.method == "HEAD" { "GET" } else { r.method.clone() }
+    let answer = try { if at[0] == "v1" { platform(hub, mut k, mut c, r, method, at, text)? } else { cli(hub, mut k, mut c, r, method, at, text)? } } catch {
+        blod.StoreError { why, unknown } => {
+            // Postgres has no character 0, wherever in a request it is.
+            if why.contains("invalid byte sequence") { fail refuse(400, "InvalidText", "Text cannot contain the character 0") }
+            fail blod.StoreError { why, unknown }
+        }
+        _ => ?
+    }
+    if answer == "" { blod.http.empty(200) } else { blod.http.json_text(answer) }
+}
+
+priv fn nothing() -> blod.ApiError { refuse(404, "NotFound", "This server does not have that") }
+priv fn unsupported(what: str) -> blod.ApiError { refuse(400, "NotSupported", "This server does not have $what") }
+
+/// `/v1/...`. An empty text is an empty answer.
+priv fn platform(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request, method: str, at: [str], text: str) -> str needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let w = who(mut c, r)?
+    let url = hub.config.url.clone()
+    let get = method == "GET"
+    let post = method == "POST"
+    if at[1] == "projects" {
+        let p = project_of(mut c, w, at[2])?
+        if at[4] != "" { fail nothing() }
+        return match "$method ${at[3]}" {
+            "GET " => one_project(mut c, w, p)?
+            "PATCH " => { update_project(mut c, w, p, text)?; one_project(mut c, w, project_of(mut c, w, at[2])?)? }
+            "GET deployment" => find_deployment(mut c, w, p, url, r.query())?
+            "GET list_deployments" => list_deployments(mut c, p, url, r.query())?
+            "POST create_deployment" => create_deployment(mut k, mut c, w, p, url, text)?
+            "POST delete" => { delete_project(mut c, w, p)?; "" }
+            "GET list_default_environment_variables" => {
+                let q = blod.http.parameters(r.query(), ["name", "deploymentType"])?
+                paged(mut c, "SELECT min(ctid::text), json_build_object('name', name, 'value', value, 'deploymentTypes', json_agg(kind ORDER BY kind)) FROM project_env WHERE project = $$2 AND ($$4 = '' OR name = $$4) AND ($$5 = '' OR kind = $$5) AND $$3 = '' GROUP BY name, value ORDER BY name, value", [blod.store.int(p.id)], "", ["${(q.get_cloned(0) ?? .None) ?? ""}", "${(q.get_cloned(1) ?? .None) ?? ""}"])?
+            }
+            "POST update_default_environment_variables" => { update_defaults(mut c, w, p, text)?; "" }
+            "POST create_preview_deploy_key" => create_preview_key(mut c, w, p, text)?
+            "GET list_preview_deploy_keys" => {
+                "{\"items\":${keys_where(mut c, "a.project = $$1 AND a.kind = 'preview'", p.id, "'[]'::json")?}}"
+            }
+            "POST delete_preview_deploy_key" => {
+                if w.kind == "preview" { fail forbidden("delete keys with this key") }
+                revoke(mut c, w, "project = $$1 AND kind = 'preview'", p.id, text, p.team, "project:token:delete")?
+                ""
+            }
+            "GET list_deleted_deployments" => EMPTY_PAGE.clone()
+            _ => fail nothing()
+        }
+    }
+    if at[1] == "deployments" {
+        let d = placed_named(mut c, w, at[2])?
+        if at[4] != "" { fail nothing() }
+        return match "$method ${at[3]}" {
+            "GET " => one_deployment(mut c, url, d.d.id)?
+            "PATCH " => { update_deployment(mut c, w, d, text)?; "" }
+            "POST delete" => { delete_deployment(mut c, w, d)?; "" }
+            "POST transfer" => { transfer(mut c, w, d, text)?; "" }
+            "POST create_deploy_key" => create_deploy_key(mut c, w, d, text)?
+            "GET list_deploy_keys" => {
+                d.for_holders()?
+                keys_where(mut c, "a.dep = $$1", d.d.id, "to_json(string_to_array('$ACTIONS', ','))")?
+            }
+            "POST delete_deploy_key" => {
+                d.for_holders()?
+                revoke(mut c, w, "dep = $$1", d.d.id, text, d.project.team, "deployment:token:delete")?
+                ""
+            }
+            "GET custom_domains" => "{\"domains\":[]}"
+            _ => fail nothing()
+        }
+    }
+    if at[1] == "teams" && at[2] == "create_team" && post {
+        let id = create_team(mut c, w, blod.store.text_of(blod.deploy.read_body(text, "{name:s,defaultRegion:s?}")?, "name"))?
+        return blod.store.cell(blod.store.query(mut c, "SELECT $TEAM FROM teams t WHERE t.id = $$1", [blod.store.int(id)])?, 0, 0)
+    }
+    if at[1] == "teams" && at[3] == "projects" && at[4] != "" {
+        if post && at[5] == "recover" { fail unsupported("deleted projects: they are gone at once") }
+        let p = project_named(mut c, w, at[2], at[4])?
+        if !get || at[5] != "" && at[5] != "deployment" { fail nothing() }
+        return if at[5] == "" { one_project(mut c, w, p)? } else { find_deployment(mut c, w, p, url, r.query())? }
+    }
+    if at[1] == "teams" {
+        let t = team_of(mut c, w, at[2])?
+        if at[4] != "" { fail nothing() }
+        return match "$method ${at[3]}" {
+            "POST create_project" => new_project(mut k, mut c, w, t, url, text)?
+            "GET projects" => {
+                let q = blod.http.parameters(r.query(), ["q", "tag"])?
+                if q.get_cloned(1) is .Some(tag) && tag is .Some(_) { return EMPTY_PAGE.clone() }
+                paged(mut c, "SELECT p.id, ${project_json()} FROM access a, projects p JOIN teams t ON t.id = p.team WHERE a.id = $$1 AND p.team = $$2 AND ($$3 = '' OR p.id > $$3::bigint) AND strpos(lower(p.name || ' ' || p.slug), lower($$4)) > 0 ORDER BY p.id", [blod.store.int(w.access), blod.store.int(t.id)], r.query(), [(q.get_cloned(0) ?? .None) ?? ""])?
+            }
+            "GET list_project_tags" | "GET list_deleted_projects" => EMPTY_PAGE.clone()
+            "GET list_custom_roles" => EMPTY_PAGE.clone()
+            "GET list_local_deployments" => "{\"items\":[]}"
+            "GET list_deployment_classes" => "{\"items\":[{\"type\":\"$CLASS\",\"available\":true}]}"
+            "GET list_deployment_regions" => "{\"items\":[{\"name\":\"$REGION\",\"displayName\":\"This server\",\"available\":true}]}"
+            "GET list_deployments" => {
+                let q = blod.http.parameters(r.query(), ["deploymentType", "q", "projectId", "isDefault", "sortBy", "creator"])?
+                if q.get_cloned(4) is .Some(by) && by is .Some(_) { fail unsupported("another order of deployments") }
+                paged(mut c, "SELECT x.id, ${deployment_json(2)} FROM placed d JOIN deployments x ON x.id = d.dep JOIN projects p ON p.id = d.project WHERE p.team = $$1 AND ($$3 = '' OR x.id > $$3::bigint) AND ($$4 = '' OR d.kind = $$4) AND strpos(x.name || ' ' || d.ref, lower($$5)) > 0 AND ($$6 = '' OR d.project::text = $$6) AND ($$7 = '' OR d.is_default::text = $$7) AND ($$8 = '' OR d.creator::text = $$8) ORDER BY x.id", [blod.store.int(t.id), pg.Param.text(url)], r.query(), [given(q, 0), given(q, 1), given(q, 2), given(q, 3), given(q, 5)])?
+            }
+            "GET list_members" => {
+                let all = blod.store.query(mut c, "SELECT coalesce(json_agg(json_build_object('id', m.id, 'name', nullif(m.name, ''), 'email', m.email, 'role', x.role) ORDER BY m.id), '[]') FROM team_members x JOIN members m ON m.id = x.member WHERE x.team = $$1", [blod.store.int(t.id)])?
+                "{\"items\":${blod.store.cell(all, 0, 0)}}"
+            }
+            "POST update_team_member_role" => { change_role(mut c, w, t, text)?; "" }
+            "GET list_access_tokens" => {
+                t.for_admins("see the tokens of this team")?
+                paged(mut c, "SELECT a.id, $TOKEN FROM access a WHERE a.team = $$1 AND ($$2 = '' OR a.id > $$2::bigint) ORDER BY a.id", [blod.store.int(t.id)], r.query(), [])?
+            }
+            "POST create_access_token" => {
+                t.for_admins("create tokens for this team")?
+                let b = if text.trim() == "" { blod.Val.empty_obj() } else { blod.deploy.read_body(text, "{name:s?,expiresAt:n?}")? }
+                let name = blod.store.text_of(b, "name")
+                let end = end_in(mut c, b)?
+                let token = mint(mut c, "team", if name == "" { "team token" } else { check_title("token", name)? }, 0, t.id, 0, w.member, end)?
+                note(mut c, w, t.id, "team:token:create", "{\"name\":${blod.sync.quote(name)}}")?
+                "{\"accessToken\":\"$token\",\"tokenType\":\"bearer\"}"
+            }
+            "POST delete_access_token" => {
+                t.for_admins("delete tokens of this team")?
+                revoke(mut c, w, "team = $$1", t.id, text, t.id, "team:token:delete")?
+                ""
+            }
+            "GET list_audit_log_events" => audit_log(mut c, t, r.query())?
+            _ => fail nothing()
+        }
+    }
+    match "$method ${at[1]}" {
+        "GET list_personal_access_tokens" => {
+            mine_only(w)?
+            paged(mut c, "SELECT a.id, $TOKEN FROM access a WHERE a.member = $$1 AND a.kind = 'member' AND ($$2 = '' OR a.id > $$2::bigint) ORDER BY a.id", [blod.store.int(w.member)], r.query(), [])?
+        }
+        "POST create_personal_access_token" => {
+            mine_only(w)?
+            let b = blod.deploy.read_body(text, "{name:s,expiresAt:n?}")?
+            let end = end_in(mut c, b)?
+            let token = mint(mut c, "member", check_title("token", blod.store.text_of(b, "name"))?, w.member, 0, 0, w.member, end)?
+            "{\"accessToken\":\"$token\"}"
+        }
+        "POST delete_personal_access_token" => {
+            mine_only(w)?
+            revoke(mut c, w, "member = $$1 AND kind = 'member'", w.member, text, 0, "")?
+            ""
+        }
+        "GET token_details" => {
+            if w.kind != "team" && w.kind != "project" { fail refuse(400, "InvalidAccessToken", "This is not the token of a team or a project") }
+            blod.store.cell(blod.store.query(mut c, "SELECT json_strip_nulls(json_build_object('id', id, 'teamId', team, 'projectId', project, 'name', name, 'createTime', made, 'type', kind || 'Token')) FROM access WHERE id = $$1", [blod.store.int(w.access)])?, 0, 0)
+        }
+        _ => fail nothing()
+    }
+}
+
+const EMPTY_PAGE: str = "{\"items\":[],\"pagination\":{\"hasMore\":false,\"nextCursor\":null}}"
+const TOKEN: str = "json_build_object('id', a.id, 'name', a.name, 'creationTime', a.made, 'lastUsedTime', a.used, 'expiresAt', a.expires, 'creator', a.creator)"
+
+priv fn given(q: Vec<Option<str>>, i: u64) -> str { (q.get_cloned(i) ?? .None) ?? "" }
+
+priv fn mine_only(w: Who) fails { blod.ApiError } { if w.member == 0 { fail forbidden("use the tokens of a person") } }
+
+/// Keys as a list.
+priv fn keys_where(mut c: blod.store.Db, which: str, of: u64, actions: str) -> str needs { blod.store.Io } fails { blod.StoreError } {
+    blod.store.cell(blod.store.query(mut c, "SELECT coalesce(json_agg(json_build_object('id', a.id, 'name', a.name, 'creationTime', a.made, 'lastUsedTime', a.used, 'expiresAt', a.expires, 'creator', a.creator, 'allowedActions', $actions) ORDER BY a.id), '[]') FROM access a WHERE $which", [blod.store.int(of)])?, 0, 0)
+}
+
+/// One page of a list. `sql` returns what the next page begins after, and an item. Its parameters are `before`, the
+/// cursor, and `after`.
+priv fn paged(mut c: blod.store.Db, sql: str, before: [pg.Param], query: str, after: [str]) -> str needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let q = blod.http.parameters(query, ["cursor", "limit"])?
+    let cursor = given(q, 0)
+    if cursor != "" && id_in(cursor) == 0 { fail refuse(400, "InvalidCursor", "`cursor` is not one that this server gave out") }
+    let wish = given(q, 1)
+    let most = if wish == "" { 100 } else { std.num.parse_u64(wish) ?? fail refuse(400, "InvalidLimit", "`limit` is not a number") }
+    most = std.num.max(std.num.min(most, 1000), 1)
+    let params: Vec<pg.Param> = before.to_vec()
+    params.push(pg.Param.text(cursor))
+    for a in after { params.push(pg.Param.text(a)) }
+    let r = blod.store.query(mut c, "$sql LIMIT ${most + 1}", params)?
+    let n = std.num.min(r.rows.len(), most)
+    let out = "{\"items\":["
+    for i in 0..n {
+        if i > 0 { out.push(",") }
+        out.push(blod.store.cell(r, i, 1))
+    }
+    let more = r.rows.len() > n
+    out.push("],\"pagination\":{\"hasMore\":$more,\"nextCursor\":${if more { "\"${blod.store.cell(r, n - 1, 0)}\"" } else { "null" }}}}")
+    out
+}
+
+priv fn list_deployments(mut c: blod.store.Db, p: Project, url: str, query: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let q = blod.http.parameters(query, ["isDefault", "deploymentType"])?
+    blod.store.cell(blod.store.query(mut c, "SELECT coalesce(json_agg(j), '[]') FROM (SELECT ${deployment_json(2)} AS j FROM placed d JOIN deployments x ON x.id = d.dep WHERE d.project = $$1 AND ($$3 = '' OR d.is_default::text = $$3) AND ($$4 = '' OR d.kind = $$4) ORDER BY d.dep LIMIT $MAX_LISTED) l", [blod.store.int(p.id), pg.Param.text(url), pg.Param.text(given(q, 0)), pg.Param.text(given(q, 1))])?, 0, 0)
+}
+
+/// `POST /v1/teams/ID/create_project`
+priv fn new_project(mut k: blod.exec.Caches, mut c: blod.store.Db, w: Who, t: Team, url: str, text: str) -> str needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let b = blod.deploy.read_body(text, "{projectName:s,deploymentType:=dev|prod|preview|custom;?,deploymentClass:s?,deploymentRegion:s?,tags:[s]?}")?
+    if b.member("tags") is .Some(tags) && tags.items() is .Some(some) && some.len() > 0 { fail unsupported("tags") }
+    let kind = blod.store.text_of(b, "deploymentType")
+    if kind == "preview" || kind == "custom" { fail refuse(400, "InvalidDeploymentType", "A project begins with a dev or a prod deployment, or with none") }
+    let p = create_project(mut c, w, t, blod.store.text_of(b, "projectName"))?
+    let first = ""
+    if kind != "" {
+        let d = default_of(mut k, mut c, w, p, kind)?
+        first = ",\"deploymentName\":${blod.sync.quote(d.d.name)},\"deploymentUrl\":${blod.sync.quote(url.replace("{}", d.d.name))}"
+    }
+    "{\"projectId\":${p.id},\"id\":${p.id},\"slug\":${blod.sync.quote(p.slug)}$first}"
+}
+
+/// `POST /v1/deployments/NAME/transfer`: to another project of somebody who may do everything in both.
+priv fn transfer(mut c: blod.store.Db, w: Who, d: Placed, text: str) needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    d.project.for_admins("move deployments out of this project")?
+    let to = project_of(mut c, w, "${number_in(blod.deploy.read_body(text, "{destinationProjectId:n}")?, "destinationProjectId")}")?
+    to.for_admins("move deployments into that project")?
+    try { let _ = blod.store.execute(mut c, "UPDATE placed SET project = $$2 WHERE dep = $$1", [blod.store.int(d.d.id), blod.store.int(to.id)])? } catch { blod.StoreError { why, unknown } => {
+        if why.contains("placed_") { fail refuse(400, "DeploymentReferenceTaken", "The other project already has a deployment with this reference, or another default one") }
+        fail blod.StoreError { why, unknown }
+    } }
+    note(mut c, w, d.project.team, "deployment:transfer", "{\"deploymentName\":${blod.sync.quote(d.d.name)}}")?
+    if to.team != d.project.team { note(mut c, w, to.team, "deployment:receive", "{\"deploymentName\":${blod.sync.quote(d.d.name)}}")? }
+}
+
+/// `GET /v1/teams/ID/list_audit_log_events`: the newest first.
+priv fn audit_log(mut c: blod.store.Db, t: Team, query: str) -> str needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    t.for_admins("see the audit log of this team")?
+    let q = blod.http.parameters(query, ["from", "to", "memberId", "action"])?
+    paged(mut c, "SELECT id, json_build_object('teamId', team, 'actor', CASE WHEN member IS NOT NULL THEN json_build_object('kind', 'member', 'member_id', member) ELSE json_build_object('kind', 'token', 'token_id', access) END, 'action', action, 'createTime', at, 'metadata', details::json) FROM team_log WHERE team = $$1 AND ($$2 = '' OR id < $$2::bigint) AND at >= $$3::bigint AND at <= $$4::bigint AND ($$5 = '' OR member::text = $$5) AND ($$6 = '' OR action = $$6) ORDER BY id DESC", [blod.store.int(t.id)], query, ["${id_in(given(q, 0))}", "${if given(q, 1) == "" { MAX_ID } else { id_in(given(q, 1)) }}", given(q, 2), given(q, 3)])?
+}
+
+// ---- What the CLI asks besides ---------------------------------------------------------------------------
+
+priv fn cli(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, r: blod.net.Request, method: str, at: [str], text: str) -> str needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    let url = hub.config.url.clone()
+    // These come with a key of a deployment, and it is all that counts.
+    if method == "POST" && at[1] == "deployment" && at[3] == "" {
+        if at[2] == "url_for_key" { return blod.sync.quote(url.replace("{}", keyed(mut c, text)?.name)) }
+        if at[2] == "team_and_project_for_key" { return whose(mut c, keyed(mut c, text)?.id)? }
+    }
+    let w = who(mut c, r)?
+    if at[1] == "deployment" {
+        if method == "GET" && at[3] == "team_and_project" && at[4] == "" { return whose(mut c, placed_named(mut c, w, at[2])?.d.id)? }
+        if method != "POST" || at[3] != "" { fail nothing() }
+        let d = match at[2] {
+            "provision_and_authorize" => {
+                let b = blod.deploy.read_body(text, "{teamSlug:s?,projectSlug:s?,deploymentType:=dev|prod;}")?
+                let p = if w.kind == "project" { project_where(mut c, w, "p.id = a.project", [])? } else { project_named(mut c, w, blod.store.text_of(b, "teamSlug"), blod.store.text_of(b, "projectSlug"))? }
+                default_of(mut k, mut c, w, p, blod.store.text_of(b, "deploymentType"))?
+            }
+            "authorize_prod" => {
+                let b = blod.deploy.read_body(text, "{deploymentName:s}")?
+                let p = placed_named(mut c, w, blod.store.text_of(b, "deploymentName"))?.project
+                default_of(mut k, mut c, w, p, "prod")?
+            }
+            "authorize_preview" => {
+                let b = blod.deploy.read_body(text, "{previewName:s,projectSelection:$SELECTION}")?
+                let p = selected(mut c, w, b)?
+                placed_where(mut c, w, "d.project = $$2::bigint AND d.ref = $$3 AND d.kind = 'preview'", ["${p.id}", preview_ref(blod.store.text_of(b, "previewName"))?])?
+            }
+            "authorize_within_current_project" => {
+                let b = blod.deploy.read_body(text, "{selectedDeploymentName:s,projectSelection:$SELECTION}")?
+                let p = selected(mut c, w, b)?
+                placed_where(mut c, w, "d.project = $$2::bigint AND x.name = $$3", ["${p.id}", blod.store.text_of(b, "selectedDeploymentName")])?
+            }
+            "existing_dev" => {
+                let b = blod.deploy.read_body(text, "{teamSlug:s,projectSlug:s}")?
+                let p = project_named(mut c, w, blod.store.text_of(b, "teamSlug"), blod.store.text_of(b, "projectSlug"))?
+                return if default_id(mut c, w, p, "dev")? is .Some(_) { "{\"kind\":\"Exists\"}" } else { "{\"kind\":\"DoesNotExist\"}" }
+            }
+            _ => fail nothing()
+        }
+        return opened(w, d, url)?
+    }
+    match "$method ${at[1]}" {
+        "GET authorize" => ""
+        "GET teams" => blod.store.cell(blod.store.query(mut c, "SELECT coalesce(json_agg($TEAM ORDER BY t.id), '[]') FROM access a, teams t WHERE a.id = $$1 AND (t.id = a.team OR EXISTS (SELECT 1 FROM team_members m WHERE m.team = t.id AND m.member = a.member))", [blod.store.int(w.access)])?, 0, 0)
+        "GET has_projects" => if blod.store.query(mut c, "SELECT 1 FROM access a, projects p WHERE a.id = $$1 AND $LEVEL > 0 LIMIT 1", [blod.store.int(w.access)])?.rows.len() > 0 { "true" } else { "false" }
+        // There is nothing to agree to.
+        "POST check_opt_ins" => "{\"optInsToAccept\":[]}"
+        "POST accept_opt_ins" => ""
+        "POST claim_preview_deployment" => {
+            let b = blod.deploy.read_body(text, "{projectSelection:$SELECTION,identifier:s,reuse:b?}")?
+            let p = selected(mut c, w, b)?
+            let d = claim_preview(mut k, mut c, w, p, blod.store.text_of(b, "identifier"), blod.store.flag_of(b, "reuse"))?
+            "{\"adminKey\":${blod.sync.quote(key_for(d, w.access))},\"instanceUrl\":${blod.sync.quote(url.replace("{}", d.d.name))},\"deploymentName\":${blod.sync.quote(d.d.name)},\"reference\":${blod.sync.quote(d.ref)}}"
+        }
+        "GET dashboard" => {
+            if at[2] != "teams" { fail nothing() }
+            let _ = team_of(mut c, w, at[3])?
+            // The CLI warns when a plan is used up. Here there are no plans.
+            match "${at[4]}/${at[5]}" {
+                "usage/team_usage_state" => "{\"usageState\":\"Default\"}"
+                "get_spending_limits/" => "{\"disableThresholdCents\":null,\"state\":null}"
+                _ => fail nothing()
+            }
+        }
+        _ => fail nothing()
+    }
+}
+
+const SELECTION: str = "{kind:=deploymentName|teamAndProjectSlugs|projectDeployKey;,deploymentName:s?,teamSlug:s?,projectSlug:s?}"
+
+/// The project that a body names in `projectSelection`.
+priv fn selected(mut c: blod.store.Db, w: Who, b: blod.Val) -> Project needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let .Some(s) = b.member("projectSelection") else { fail nothing() }
+    match blod.store.text_of(s, "kind") {
+        "deploymentName" => placed_named(mut c, w, blod.store.text_of(s, "deploymentName"))?.project
+        "teamAndProjectSlugs" => project_named(mut c, w, blod.store.text_of(s, "teamSlug"), blod.store.text_of(s, "projectSlug"))?
+        _ => project_where(mut c, w, "p.id = a.project", [])?
+    }
+}
+
+/// How to reach a deployment, for who may administer it.
+priv fn opened(w: Who, d: Placed, url: str) -> str fails { blod.ApiError } {
+    d.for_holders()?
+    "{\"adminKey\":${blod.sync.quote(key_for(d, w.access))},\"url\":${blod.sync.quote(url.replace("{}", d.d.name))},\"deploymentName\":${blod.sync.quote(d.d.name)},\"deploymentType\":\"${d.kind}\",\"reference\":${blod.sync.quote(d.ref)},\"isDefault\":${d.is_default}}"
+}
+
+/// The deployment whose key is in a body.
+priv fn keyed(mut c: blod.store.Db, text: str) -> blod.store.Deployment needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let key = blod.http.plain_key(blod.store.text_of(blod.deploy.read_body(text, "{deployKey:s}")?, "deployKey"))
+    let bar = key.find("|") ?? fail stranger()
+    let d = blod.store.deployment(mut c, key[0..bar].clone())? ?? fail stranger()
+    blod.http.check_key(mut c, d, key)?
+    d
+}
+
+/// The team and the project of a deployment.
+priv fn whose(mut c: blod.store.Db, dep: u64) -> str needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let r = blod.store.query(mut c, "SELECT json_build_object('team', t.slug, 'project', p.slug, 'teamId', t.id, 'projectId', p.id, 'reference', d.ref, 'isDefault', d.is_default) FROM placed d JOIN projects p ON p.id = d.project JOIN teams t ON t.id = p.team WHERE d.dep = $$1", [blod.store.int(dep)])?
+    if r.rows.len() == 0 { fail refuse(404, "ProjectNotFound", "This deployment belongs to no project") }
+    blod.store.cell(r, 0, 0)
+}

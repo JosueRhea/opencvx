@@ -10,6 +10,7 @@ pub fn plan(r: blod.net.Request) -> blod.net.Plan {
         .None => .Skip
         .Small => if r.method == "POST" { .Whole(MAX_SMALL) } else { .Skip }
         .Large => .Whole(MAX_LARGE)
+        .Control => .Whole(MAX_CONTROL)
         .Push => .Whole(MAX_PUSH)
         .Site => if r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS" { .Skip } else { .Whole(MAX_SITE) }
         .Stream => .Stream(if route.path == "/echo" { MAX_ECHO } else { MAX_FILE })
@@ -69,6 +70,10 @@ priv fn busy(most: u64, what: str) -> Answer {
 pub fn handle(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, move r: blod.net.Request, done: Option<blod.Outcome>) needs { blod.exec.Env } {
     k.by = .Admin { from: origin_of(r) }
     let .Some(route) = route_of(r) else {
+        send(hub, r.conn, none(404))
+        return
+    }
+    if route.size == .Control && !blod.control.is_mine(hub, r) {
         send(hub, r.conn, none(404))
         return
     }
@@ -137,6 +142,7 @@ priv fn send(hub: blod.Hub, conn: u64, a: Answer) { hub.send(.Reply { conn, head
 
 /// What each route does. `None` if it has answered, or will, by itself.
 priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request, route: Route, cl: Client, done: Option<blod.Outcome>) -> Option<Answer> needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
+    if route.size == .Control { return .Some(blod.control.answer(hub, mut k, mut c, r)?) }
     match route.path {
         "/" => .Some(answer(200, TEXT, "This Convex deployment is running. See https://docs.convex.dev/."))
         // The reference is not told its version either unless it is released.
@@ -213,7 +219,7 @@ priv fn answer_for(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db,
 /// The deployment whose administrator sends `r`, going by the header.
 pub fn administered(hub: blod.Hub, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> blod.store.Deployment needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
     let d = f.find(hub, mut c, r, token_of(r)?.key())?
-    check_admin(d, r)?
+    check_admin(mut c, d, r)?
     d
 }
 
@@ -324,7 +330,7 @@ priv fn run_test_function(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.st
     let got = read_body(r, "RunTestFunctionArgs", [need("adminKey", .Text), need("bundle", .Struct { name: "ModuleJson", fields: module }), need("args", .Any), need("format", .Text), may("componentId", .Text)])?
     let key = plain_key(text_at(got, 0))
     let d = f.find(hub, mut c, r, .Some(key.clone()))?
-    check_key(d, key)?
+    check_key(mut c, d, key)?
     let format = format_of(opt_text_at(got, 3), .Clean)?
     let module: Vec<Got> = if got.get_cloned(1) is .Some(b) && b is .Struct(fields) { fields.clone() } else { [] }
     let path = text_at(module, 0)

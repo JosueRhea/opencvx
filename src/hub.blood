@@ -125,6 +125,8 @@ pub struct Config {
     /// name of the deployment. A host that fits names the deployment a request is for.
     pub url: str
     pub site_url: str
+    /// The address of the control plane, or nothing if this node has none.
+    pub control_url: str
     pub workers: u64
     /// The deployment served when nothing in the request names one.
     pub deployment: str

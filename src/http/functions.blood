@@ -360,7 +360,7 @@ pub fn parameters(query: str, names: [str]) -> Vec<Option<str>> fails { blod.Api
 /// `GET /api/shapes2`: the tables of a component, and what their documents look like.
 priv fn shapes(hub: blod.Hub, mut k: blod.exec.Caches, mut c: blod.store.Db, mut f: Finder, r: blod.net.Request) -> Answer needs { blod.exec.Env } fails { blod.StoreError, blod.ApiError } {
     let d = f.find(hub, mut c, r, token_of(r)?.key())?
-    check_admin(d, r)?
+    check_admin(mut c, d, r)?
     let component = (parameters(r.query(), ["component"])?.get_cloned(0) ?? .None) ?? ""
     json(blod.deploy.shapes(mut k, mut c, d.id, component)?)
 }

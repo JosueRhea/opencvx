@@ -7,8 +7,8 @@
 /// `{@Name;` starts an object that messages call by that name.
 namespace blod.deploy
 
-/// Reads `text` as a body of this shape.
-priv fn read_body(text: str, shape: str) -> blod.Val fails { blod.ApiError } {
+/// Reads `text` as a body of this shape. The control plane reads its bodies with it too.
+pub fn read_body(text: str, shape: str) -> blod.Val fails { blod.ApiError } {
     try {
         let p = std.json.Pull.new(text)
         let _ = walk(mut p, text, shape, 0, "")?

@@ -1,0 +1,173 @@
+/// The control plane: people, teams, projects and the keys to their deployments. It answers what the CLI and
+/// the dashboard ask of Convex's own servers (`/v1/...` and a part of `/api/...`), on every node.
+///
+/// This file says who somebody is and what they may do.
+namespace blod.control
+
+/// The time on the database's clock, in milliseconds. Nodes need not agree on theirs.
+const NOW: str = "(extract(epoch FROM clock_timestamp()) * 1000)::bigint"
+
+/// On whose behalf a request comes: a row of `access`.
+pub struct Who {
+    /// 0 for the command line of the server, which may do everything.
+    pub access: u64
+    pub kind: str
+    /// 0 unless it is a member.
+    pub member: u64
+}
+
+/// What the row `a` of `access` may do with the project `p`: 2 everything, 1 all but its production, 0 nothing. A member
+/// who made a project may do with it what the admins of the team may.
+const LEVEL: str = "(CASE a.kind WHEN 'member' THEN coalesce((SELECT CASE WHEN m.role = 'admin' OR p.creator = a.member THEN 2 ELSE 1 END FROM team_members m WHERE m.team = p.team AND m.member = a.member), 0) WHEN 'team' THEN CASE WHEN a.team = p.team THEN 2 ELSE 0 END WHEN 'project' THEN CASE WHEN a.project = p.id THEN 2 ELSE 0 END WHEN 'preview' THEN CASE WHEN a.project = p.id THEN 1 ELSE 0 END ELSE 0 END)"
+
+/// Whether `a` may administer the deployment `d` of the project `p`.
+const HOLDS: str = "($LEVEL = 2 OR $LEVEL = 1 AND CASE a.kind WHEN 'preview' THEN d.kind = 'preview' ELSE d.kind <> 'prod' END)"
+
+const FRESH: str = "(a.expires IS NULL OR a.expires > $NOW)"
+
+pub fn refuse(status: u16, code: str, message: str) -> blod.ApiError { blod.ApiError { status, code: code.clone(), message: message.clone() } }
+
+priv fn stranger() -> blod.ApiError { refuse(401, "InvalidAccessToken", "The access token is invalid or has expired. Log in again with `npx convex login`.") }
+priv fn forbidden(what: str) -> blod.ApiError { refuse(403, "Forbidden", "You do not have permission to $what.") }
+
+priv fn hash_of(token: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in std.crypto.sha256(token) { out.push(b) }
+    out
+}
+
+priv fn secret_bytes() -> Vec<u8> needs { std.sys.Random } fails { blod.StoreError } { std.sys.Random.bytes(32) ?? fail blod.StoreError { why: "no entropy", unknown: false } }
+
+/// Who sends `r`. A key of a deployment speaks for nobody here.
+priv fn who(mut c: blod.store.Db, r: blod.net.Request) -> Who needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let h = (r.header("authorization") ?? fail stranger()).trim_view()
+    if h.len() < 8 || h[0..7].clone().ascii_lower_str() != "bearer " { fail stranger() }
+    let given = h[7..].trim_view().to_owned()
+    // `project:TEAM:PROJECT|TOKEN` and `preview:TEAM:PROJECT|TOKEN` say what they are for only for people to read.
+    let from = match (try given.find("|")).ok() { .Some(bar) => bar + 1, .None => 0 }
+    let token: str = given[from..].clone()
+    let found = blod.store.query(mut c, "UPDATE access a SET used = $NOW WHERE a.hash = $$1 AND $FRESH RETURNING a.id, a.kind, a.member", [blod.store.bytea(hash_of(token))])?
+    if found.rows.len() == 0 { fail stranger() }
+    Who { access: blod.store.num(found, 0, 0), kind: blod.store.cell(found, 0, 1), member: blod.store.num(found, 0, 2) }
+}
+
+/// Makes a token for a member, a team or a project, and returns it. Nobody can read it again.
+priv fn mint(mut c: blod.store.Db, kind: str, name: str, member: u64, team: u64, project: u64, creator: u64, expires: u64) -> str needs { blod.store.Io } fails { blod.StoreError } {
+    let token = std.text.to_hex(secret_bytes()?)
+    let _ = blod.store.execute(mut c, "INSERT INTO access (kind, hash, name, member, team, project, creator, made, expires) VALUES ($$1, $$2, $$3, nullif($$4::bigint, 0), nullif($$5::bigint, 0), nullif($$6::bigint, 0), nullif($$7::bigint, 0), $NOW, nullif($$8::bigint, 0))", [pg.Param.text(kind), blod.store.bytea(hash_of(token)), pg.Param.text(name), blod.store.int(member), blod.store.int(team), blod.store.int(project), blod.store.int(creator), blod.store.int(expires)])?
+    token
+}
+
+/// Whether the key that was signed for the row `access` still opens the deployment `dep`: nobody took it back, and
+/// whoever it speaks for may still administer the deployment. It asks the database each time.
+pub fn still_opens(mut c: blod.store.Db, dep: u64, access: u64) -> bool needs { blod.store.Io } fails { blod.StoreError } {
+    // Noting each use would write for every request.
+    blod.store.query(mut c, "WITH ok AS (SELECT a.id, a.used FROM access a LEFT JOIN placed d ON d.dep = $$2 LEFT JOIN projects p ON p.id = d.project WHERE a.id = $$1 AND $FRESH AND (a.dep = $$2 OR $HOLDS)), u AS (UPDATE access SET used = $NOW WHERE id IN (SELECT id FROM ok WHERE used IS NULL OR used < $NOW - 60000)) SELECT 1 FROM ok", [blod.store.int(access), blod.store.int(dep)])?.rows.len() > 0
+}
+
+/// Something that a statement does and writes down. `team` and `details` are SQL.
+struct Deed { team: str, action: str, details: str }
+
+/// `, l AS (...)`: writes down in the same statement what the caller did, whose `access` is the parameter 1.
+/// `from` is a query of the statement with one row, of whose columns the deed is made.
+priv fn logged(from: str, d: Deed) -> str {
+    ", l AS (INSERT INTO team_log (team, at, member, access, action, details) SELECT ${d.team}, $NOW, a.member, a.id, '${d.action}', (${d.details})::text FROM $from, access a WHERE a.id = $$1)"
+}
+
+// ---- Teams and projects as somebody sees them -------------------------------------------------------
+
+struct Team {
+    id: u64
+    slug: str
+    /// 2 for an admin, 1 for a developer.
+    level: u64
+}
+
+struct Project {
+    id: u64
+    team: u64
+    team_slug: str
+    slug: str
+    level: u64
+}
+
+struct Placed {
+    d: blod.store.Deployment
+    project: Project
+    kind: str
+    ref: str
+    is_default: bool
+    creator: u64
+    /// Whether the caller may administer it.
+    held: bool
+}
+
+/// A number out of a path. What cannot be one is a number that nothing has.
+priv fn id_in(text: str) -> u64 {
+    let n = std.num.parse_u64(text) ?? 0
+    if n > MAX_ID { 0 } else { n }
+}
+
+/// The largest number that is the same in JavaScript.
+const MAX_ID: u64 = 9_007_199_254_740_991
+
+/// An ID out of a body, in the same way.
+priv fn number_in(b: blod.Val, key: str) -> u64 {
+    match b.field(key) { .Some(v) => match v { .Num(n) => if n >= 1.0 && n <= MAX_ID.to_f64() { n.to_u64() } else { 0 }, _ => 0 }, .None => 0 }
+}
+
+/// A team by its number or its slug. Who is not in it learns nothing about it.
+priv fn team_of(mut c: blod.store.Db, w: Who, given: str) -> Team needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let id = id_in(given)
+    let found = blod.store.query(mut c, "SELECT t.id, t.slug, CASE a.kind WHEN 'member' THEN (SELECT CASE m.role WHEN 'admin' THEN 2 ELSE 1 END FROM team_members m WHERE m.team = t.id AND m.member = a.member) WHEN 'team' THEN CASE WHEN a.team = t.id THEN 2 END END FROM access a, teams t WHERE a.id = $$1 AND ${if id > 0 { "t.id = $$2::bigint" } else { "t.slug = $$2" }}", [blod.store.int(w.access), pg.Param.text(given)])?
+    let level = blod.store.num(found, 0, 2)
+    if level == 0 { fail refuse(404, "TeamNotFound", "Team not found") }
+    Team { id: blod.store.num(found, 0, 0), slug: blod.store.cell(found, 0, 1), level }
+}
+
+/// Refuses who is not an admin of the team.
+fn Team.for_admins(t: Team, what: str) fails { blod.ApiError } { if t.level < 2 { fail forbidden(what) } }
+
+const PROJECT: str = "p.id, p.team, t.slug, p.slug, $LEVEL"
+
+priv fn project_in(r: pg.QueryResult, from: u64) -> Project {
+    Project { id: blod.store.num(r, 0, from), team: blod.store.num(r, 0, from + 1), team_slug: blod.store.cell(r, 0, from + 2), slug: blod.store.cell(r, 0, from + 3), level: blod.store.num(r, 0, from + 4) }
+}
+
+/// The project for which `which` holds, a condition on `p` and `t` with parameters from 2 on.
+priv fn project_where(mut c: blod.store.Db, w: Who, which: str, given: [str]) -> Project needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let params: Vec<pg.Param> = [blod.store.int(w.access)]
+    for g in given { params.push(pg.Param.text(g)) }
+    let p = project_in(blod.store.query(mut c, "SELECT $PROJECT FROM access a, projects p JOIN teams t ON t.id = p.team WHERE a.id = $$1 AND $which", params)?, 0)
+    if p.level == 0 { fail refuse(404, "ProjectNotFound", "Project not found") }
+    p
+}
+
+priv fn project_of(mut c: blod.store.Db, w: Who, id: str) -> Project needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } { project_where(mut c, w, "p.id = $$2::bigint", ["${id_in(id)}"])? }
+
+priv fn project_named(mut c: blod.store.Db, w: Who, team: str, slug: str) -> Project needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let id = id_in(team)
+    project_where(mut c, w, if id > 0 { "p.team = $$2::bigint AND p.slug = $$3" } else { "t.slug = $$2 AND p.slug = $$3" }, [team.clone(), slug.clone()])?
+}
+
+fn Project.for_admins(p: Project, what: str) fails { blod.ApiError } { if p.level < 2 { fail forbidden(what) } }
+
+/// The deployment for which `which` holds, a condition on `d` and `x` with parameters from 2 on.
+priv fn placed_where(mut c: blod.store.Db, w: Who, which: str, given: [str]) -> Placed needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } {
+    let params: Vec<pg.Param> = [blod.store.int(w.access)]
+    for g in given { params.push(pg.Param.text(g)) }
+    let r = blod.store.query(mut c, "SELECT x.id, x.name, x.secret, d.kind, d.ref, d.is_default, $HOLDS, d.creator, $PROJECT FROM access a, deployments x JOIN placed d ON d.dep = x.id JOIN projects p ON p.id = d.project JOIN teams t ON t.id = p.team WHERE a.id = $$1 AND $which", params)?
+    let project = project_in(r, 8)
+    if project.level == 0 { fail refuse(404, "DeploymentNotFound", "Deployment not found") }
+    Placed {
+        d: blod.store.Deployment { id: blod.store.num(r, 0, 0), name: blod.store.cell(r, 0, 1), secret: blod.store.bytes_of(r, 0, 2) }
+        project, kind: blod.store.cell(r, 0, 3), ref: blod.store.cell(r, 0, 4), is_default: blod.store.cell(r, 0, 5) == "t", held: blod.store.cell(r, 0, 6) == "t", creator: blod.store.num(r, 0, 7)
+    }
+}
+
+priv fn placed_named(mut c: blod.store.Db, w: Who, name: str) -> Placed needs { blod.store.Io } fails { blod.StoreError, blod.ApiError } { placed_where(mut c, w, "x.name = $$2", [name.clone()])? }
+
+/// Refuses who may not administer the deployment.
+fn Placed.for_holders(p: Placed) fails { blod.ApiError } {
+    if !p.held { fail forbidden(if p.kind == "prod" { "use the production deployment of this project. An admin of the team can" } else { "use this deployment" }) }
+}

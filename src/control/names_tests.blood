@@ -1,0 +1,41 @@
+namespace blod.control
+
+test "made up names are those of deployments" {
+    provide { std.sys.Host } {
+        for _ in 0..200 {
+            let n = new_name()?
+            assert looks_like_a_name(n) && blod.cluster.valid_name(n)
+        }
+    }
+    for no in ["", "a-b", "a-b-", "a--1", "a-b-c", "a-b-1-2", "A-b-1", "a1-b-1"] { assert !looks_like_a_name(no) }
+}
+
+test "a slug can stand in addresses and is no number" {
+    assert slug_of("My Shop!") == "my-shop"
+    assert slug_of("  --a__b--  ") == "a-b"
+    assert slug_of("ñandú") == "and"
+    assert slug_of("日本") == "project" && slug_of("") == "project"
+    assert slug_of("2026") == "p-2026"
+    assert slug_of(std.text.repeat("x-", 60)).len() <= 40
+    for s in ["My Shop!", "2026", "", std.text.repeat("x-", 60)] { assert slug_of(slug_of(s)) == slug_of(s) }
+}
+
+priv fn refers(s: str) -> bool { try { check_reference(s)?; true } catch { blod.ApiError { .. } => false } }
+
+test "what may refer to a deployment" {
+    for yes in ["staging", "dev/ada", "preview/fix-1", "abc"] { assert refers(yes) }
+    for no in ["", "ab", "prod", "dev", "local", "local-x", "Staging", "a b c", "a:b", "happy-otter-123", std.text.repeat("x", 101)] { assert !refers(no) }
+    assert reference_of("preview/", "Fix/Header_2") == "preview/fix/header-2"
+    assert reference_of("preview/", std.text.repeat("é", 200)).len() == 100
+}
+
+test "an address of a person has one form" {
+    assert email_of(" Ada@Example.com ")? == "ada@example.com"
+    for no in ["", "ada", "@x", "a@", "a b@c", "a@b,c@d", "<a@b>"] { assert (try email_of(no)).ok() is .None }
+}
+
+test "numbers in paths and bodies that cannot be" {
+    assert id_in("12") == 12
+    for no in ["", "-1", "1.5", "x", "9007199254740993", "99999999999999999999999"] { assert id_in(no) == 0 }
+    for no in ["{\"n\":-1}", "{\"n\":1e300}", "{\"n\":0.5}", "{\"n\":\"1\"}", "{}"] { assert number_in(blod.Val.parse(no)?, "n") == 0 }
+}

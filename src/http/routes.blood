@@ -12,6 +12,8 @@ enum Size {
     Large
     /// Pushes. These may be compressed.
     Push
+    /// The control plane.
+    Control
     /// HTTP actions.
     Site
     /// The route reads the body in pieces while it arrives.
@@ -32,6 +34,7 @@ struct Route {
 
 const MAX_SMALL: u64 = 16_779_216
 const MAX_LARGE: u64 = 33_554_432
+const MAX_CONTROL: u64 = 1_048_576
 const MAX_PUSH: u64 = 500_000_000
 const MAX_ECHO: u64 = 134_217_728
 const MAX_FILE: u64 = 68_719_476_736
@@ -41,11 +44,14 @@ priv fn api(move path: str, move methods: str, size: Size, slow: bool) -> Route 
 priv fn bare(move path: str, move methods: str) -> Route { Route { path, methods, size: .None, slow: false, cors: false } }
 priv fn site(move path: str) -> Route { Route { path, methods: "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", size: .Site, slow: true, cors: false } }
 
+/// Every other host answers as if these were not there.
+priv fn control(move path: str) -> Route { api(path, "GET,HEAD,POST,PATCH", .Control, false) }
+
 /// These look at the token before they look at the method, so every method arrives.
 priv fn callback(move path: str, slow: bool) -> Route { api(path, "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", .Small, slow) }
 
 /// The first that fits counts.
-const ROUTES: [Route; 143] = [
+const ROUTES: [Route; 152] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -189,6 +195,16 @@ const ROUTES: [Route; 143] = [
     api("/api/v1/update_log_stream/{}", "POST", .Large, false)
     api("/api/v1/delete_log_stream/{}", "POST", .None, false)
     api("/api/v1/rotate_webhook_secret/{}", "POST", .None, false)
+    // The control plane, on its own host.
+    control("/v1/**")
+    control("/api/deployment/**")
+    control("/api/dashboard/teams/**")
+    control("/api/authorize")
+    control("/api/teams")
+    control("/api/has_projects")
+    control("/api/check_opt_ins")
+    control("/api/accept_opt_ins")
+    control("/api/claim_preview_deployment")
     // Everything that is not below /api.
     api("/", "GET,HEAD", .None, false)
     api("/api/check_admin_key", "GET,HEAD", .None, false)

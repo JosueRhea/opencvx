@@ -27,7 +27,7 @@ pub fn list(mut c: blod.store.Db, after: str) -> Vec<(str, bool)> needs { blod.s
 
 /// Ends a deployment. False if there is none of that name.
 pub fn doom(mut c: blod.store.Db, name: str) -> bool needs { blod.store.Io } fails { blod.StoreError } {
-    blod.store.query(mut c, "WITH d AS (DELETE FROM deployments WHERE name = $$1 RETURNING id) INSERT INTO doomed SELECT id FROM d RETURNING 1", [pg.Param.text(name)])?.rows.len() > 0
+    blod.store.query(mut c, "WITH d AS (DELETE FROM deployments WHERE name = $$1 RETURNING id), p AS (DELETE FROM placed WHERE dep IN (SELECT id FROM d)) INSERT INTO doomed SELECT id FROM d RETURNING 1", [pg.Param.text(name)])?.rows.len() > 0
 }
 
 /// Deletes what ended deployments owned, until `stop`. True when nothing is left. Several may do this at once.
