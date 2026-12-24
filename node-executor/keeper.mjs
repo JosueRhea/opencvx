@@ -21,8 +21,9 @@ import { pipeline } from "node:stream";
 
 const { root, port, open } = JSON.parse(process.argv[2]);
 const MEGA = 1048576;
-// A container may have less than the machine.
-const MEMORY = (() => { try { return Math.min(os.totalmem(), Number(fs.readFileSync("/sys/fs/cgroup/memory.max", "utf8")) || Infinity); } catch { return os.totalmem(); } })();
+const groupOf = (pid) => { try { return /^0::(.*)$/m.exec(fs.readFileSync(`/proc/${pid}/cgroup`, "utf8"))?.[1]; } catch {} };
+// The limit of the container or of the service, as in native/jsx.cpp.
+const MEMORY = Math.min(os.totalmem(), ...["", groupOf("self") ?? ""].map((g) => { try { return Number(fs.readFileSync(`/sys/fs/cgroup${g}/memory.max`, "utf8")) || Infinity; } catch { return Infinity; } }));
 const MOST = Math.min(256, Math.max(8, Math.floor(MEMORY / (128 * MEGA))));
 const MOST_OF_ONE = Math.min(64, Math.floor(MOST / 2));
 const MOST_MEMORY = MEMORY / 2;
@@ -188,7 +189,9 @@ fs.chmodSync(path.join(root, "worker.mjs"), 0o644);
 // Addresses that lead back inside: this machine, its network, and the cloud's metadata service. They are
 // those that `fetch` in the other runtime refuses (native/jsx.cpp).
 const PRIVATE = ["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4"].map((n) => n.split("/"));
-const PRIVATE6 = [["::", 96], ["64:ff9b:1::", 48], ["2002::", 16], ["fc00::", 7], ["fe80::", 9], ["ff00::", 8], ...PRIVATE.map(([net, bits]) => [`64:ff9b::${net}`, 96 + +bits])];
+// The nft of Ubuntu 24.04 does not know the way of writing an IPv4 address at the end of another one.
+const hex = (v4) => { const [a, b, c, d] = v4.split(".").map(Number); return `${(a * 256 + b).toString(16)}:${(c * 256 + d).toString(16)}`; };
+const PRIVATE6 = [["::", 96], ["64:ff9b:1::", 48], ["2002::", 16], ["fc00::", 7], ["fe80::", 9], ["ff00::", 8], ...PRIVATE.map(([net, bits]) => [`64:ff9b::${hex(net)}`, 96 + +bits])];
 const listed = (nets) => `{ ${nets.map((n) => n.join("/")).join(", ")} }`;
 
 // The firewall, in a table of its own. Several nodes on one machine share it, each with its port. The names of
@@ -200,7 +203,10 @@ const firewall = () => {
   const rules = ["add table inet opencvx", "add set inet opencvx ports { type inet_service; }", `add element inet opencvx ports { ${port} }`, "add chain inet opencvx walls", "add chain inet opencvx out { type filter hook output priority -150; policy accept; }",
     "flush chain inet opencvx walls", "flush chain inet opencvx out", `add rule inet opencvx out meta skuid ${FIRST_USER}-${FIRST_USER + USERS - 1} jump walls`,
     "add rule inet opencvx walls ip daddr 127.0.0.1 tcp dport @ports accept", ...names, ...[`ip daddr ${listed(PRIVATE)}`, `ip6 daddr ${listed(PRIVATE6)}`].flatMap((to) => [`add rule inet opencvx walls ${to} meta l4proto tcp reject with tcp reset`, `add rule inet opencvx walls ${to} reject`])];
-  return runs(which("nft") ?? "nft", ["-f", "-"], { input: rules.join("\n"), stdio: ["pipe", "ignore", "ignore"] });
+  // In a file, because the nft of Ubuntu 24.04 does not read from the kind of pipe that Node.js makes.
+  const file = path.join(root, "walls.nft");
+  fs.writeFileSync(file, rules.join("\n"), { mode: 0o600 });
+  return runs(which("nft") ?? "nft", ["-f", file]);
 };
 if (linux && walled && !open && !(separate && firewall())) process.stderr.write("opencvx: only a guard inside their processes keeps actions in Node.js away from private networks: see docs/deploy.md\n");
 
@@ -503,9 +509,10 @@ const everyone = async () => {
 };
 
 // A process that left its group, and whose parents ended before anybody looked, belongs to no worker. It still has the
-// user of its deployment, and only actions have that.
+// user of its deployment, and only actions have that. Those of another node on this machine have them too, but are of
+// another service, which no process can leave.
 const disown = (all, known) => {
-  const strays = all.filter((p) => p[4] >= FIRST_USER && p[4] < FIRST_USER + USERS && !known.has(p[0]) && !unpacking.has(p[4]));
+  const strays = all.filter((p) => p[4] >= FIRST_USER && p[4] < FIRST_USER + USERS && !known.has(p[0]) && !unpacking.has(p[4]) && groupOf(p[0]) === groupOf("self"));
   for (const p of strays) try { process.kill(p[0], "SIGKILL"); } catch {}
 };
 

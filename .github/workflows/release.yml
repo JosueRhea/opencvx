@@ -1,0 +1,52 @@
+# A tag such as v0.1.0 becomes a release: built for both processors, installed on new machines, and only then published.
+# Started by hand it does everything but publish.
+name: release
+on:
+  push: { tags: ["v*"] }
+  workflow_dispatch:
+permissions: { contents: read }
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: 26 }
+      - name: The tag names the version of the package
+        if: github.ref_type == 'tag'
+        run: grep -qF "version: \"${GITHUB_REF_NAME#v}\"" package.blood
+      - run: docker build -f deploy/Dockerfile --target release -o out .
+      - run: npm ci --silent
+        working-directory: conformance
+      - name: Install, upgrade, break and restore it on Debian and Ubuntu
+        run: |
+          node deploy/test-install.mjs out debian >debian.log 2>&1 & debian=$!
+          node deploy/test-install.mjs out ubuntu >ubuntu.log 2>&1 & ubuntu=$!
+          wait $debian && a=0 || a=1
+          wait $ubuntu && b=0 || b=1
+          cat debian.log ubuntu.log
+          [ $a$b = 00 ]
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: "release-${{ matrix.arch }}", path: out, if-no-files-found: error }
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: { path: out, merge-multiple: true }
+      - run: |
+          cp deploy/install.sh out/
+          (cd out && sha256sum *.tar.gz >SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes out/*
+        env: { GH_TOKEN: "${{ github.token }}" }

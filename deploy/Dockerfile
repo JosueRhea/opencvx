@@ -1,4 +1,6 @@
-# Builds opencvx for linux/arm64 and linux/amd64:  docker build -f deploy/Dockerfile -t opencvx .
+# Builds opencvx for linux/arm64 and linux/amd64:
+#   docker build -f deploy/Dockerfile -t opencvx .                       the image
+#   docker build -f deploy/Dockerfile --target release -o DIRECTORY .    what deploy/install.sh downloads
 # Everything comes from a fixed place: images by digest, packages from Debian's archive of one day,
 # Blood and V8 by checksum (toolchain.sh), Blood's packages by package.lock. To take security fixes, move
 # DAY and the digest of Debian forward together.
@@ -30,17 +32,34 @@ WORKDIR /src
 COPY package.blood package.lock ./
 RUN blood pkg fetch
 COPY . .
-RUN JSX_INSTALL_DIR=/usr/local/lib/opencvx native/build.sh && blood build -o bin/opencvx
+# Relative, so that it runs from wherever it is unpacked, and two versions beside each other.
+RUN JSX_INSTALL_DIR='$ORIGIN/../lib' native/build.sh && blood build -o bin/opencvx
+
+# The program with all that it brings along. The rest are packages of the distribution, which gets their security fixes.
+FROM build AS tree
+RUN mkdir -p /tree/bin /tree/lib /tree/licenses && cp bin/opencvx /tree/bin/ && cp native/build/libjsx.so /opt/v8/lib/*.so /opt/v8/icudtl.dat /tree/lib/ \
+  && cp /opt/v8/LICENSE /tree/licenses/V8 && find /opt/blood -maxdepth 1 -iname 'LICENSE*' -exec cp {} /tree/licenses/Blood \; \
+  && ln -s ../lib/node_modules/npm/bin/npm-cli.js /tree/bin/npm
+COPY --from=node /usr/local/bin/node /tree/bin/
+COPY --from=node /usr/local/lib/node_modules/npm /tree/lib/node_modules/npm
+COPY --from=node /usr/local/LICENSE /tree/licenses/Node.js
+
+FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS caddy
+
+# For a server without containers: with the load balancer, and what systemd needs.
+FROM tree AS packed
+COPY --from=caddy /usr/bin/caddy /tree/bin/
+COPY deploy/install.sh deploy/Caddyfile deploy/pg-backup.sh deploy/pg-restore.sh deploy/native/*.sh /tree/share/
+COPY deploy/native/*.service deploy/native/*.timer /tree/share/units/
+RUN cp /usr/share/common-licenses/Apache-2.0 /tree/licenses/Caddy && version=$(/tree/bin/opencvx version) && file=opencvx-$version-linux-$(dpkg --print-architecture).tar.gz \
+  && mkdir /release && mv /tree /opencvx-$version && tar -C / --sort=name --owner=0 --group=0 --numeric-owner --mtime=2026-01-01 -c opencvx-$version | gzip -9n >/release/$file
+FROM scratch AS release
+COPY --from=packed /release/ /
 
 FROM base
 RUN apt-get update -qq && apt-get install -y -qq ca-certificates libatomic1 libcurl4t64 libssl3t64 libstdc++6 nftables zlib1g && rm -rf /var/lib/apt/lists/* /var/cache/* /var/log/*
-COPY --from=build /opt/v8/lib/ /opt/v8/lib/
-COPY --from=build /opt/v8/icudtl.dat /opt/v8/LICENSE* /opt/v8/
-COPY --from=build /src/native/build/libjsx.so /usr/local/lib/opencvx/
-COPY --from=build /src/bin/opencvx /usr/local/bin/
-COPY --from=node /usr/local/bin/node /usr/local/bin/
-COPY --from=node /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/npm
-RUN ln -s ../lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm
+COPY --from=tree /tree/ /opt/opencvx/
+RUN ln -s /opt/opencvx/bin/* /usr/local/bin/
 # It runs as root, so that actions in Node.js of each deployment can be a user of their own, away from the
 # server's secrets. docs/deploy.md says which rights it needs. As another user, everything but these actions works.
 EXPOSE 3210 3211

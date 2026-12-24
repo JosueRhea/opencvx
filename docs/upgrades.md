@@ -1,5 +1,7 @@
 # Upgrades
 
+Installed with [the installer](install.md): `sudo opencvx upgrade`. With the compose file:
+
 ```sh
 git pull && deploy/upgrade.sh        # builds, then replaces one node after the other
 ```

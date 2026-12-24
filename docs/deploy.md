@@ -1,4 +1,6 @@
-# Deploying opencvx
+# Deploying opencvx with containers
+
+For one server there is an [installer](install.md) that needs no containers. This is for everything else.
 
 A cluster is a Postgres database, any number of identical nodes, and a load balancer. Nodes keep nothing that
 matters, so they can be added, stopped and killed at any time. All of them need the same arguments.
@@ -55,6 +57,12 @@ In both cases DNS needs `example.com` and `*.example.com` pointing here; in most
   When the first client comes for a name, Caddy asks a node whether there is such a deployment and gets a certificate from Let's Encrypt, which takes a
   few seconds. Let's Encrypt gives 50 new certificates a week for a registered domain, and a deployment with HTTP actions needs two. That is enough for
   projects that people make by hand, not for a preview of every branch.
+  For [domains of people's own](projects.md#domains-of-your-own) add `deploy/sites/domains.caddy`:
+  ```
+  https:// {
+  	import nodes {$API_NODES:opencvx-1:3210 opencvx-2:3210}
+  }
+  ```
 - **Many deployments:** a wildcard certificate each for `*.example.com` and `*.site.example.com` (one wildcard covers one
   level). Let's Encrypt gives these only for proof through DNS, for example with certbot and a plugin for your DNS provider.
   Put the files into `deploy/tls`, with a file `wildcard.caddy`
@@ -175,7 +183,7 @@ in each, and what they can reach depends on how opencvx is started:
 
 | | Files and memory of the server and of other deployments | Postgres, other nodes, cloud metadata |
 |---|---|---|
-| Linux, root with the rights below and `nft` (this is the image) | Closed: each deployment is a user of its own | Closed by the kernel's firewall |
+| Linux, root with the rights below and `nft` (this is the image, and what the installer sets up) | Closed: each deployment is a user of its own | Closed by the kernel's firewall |
 | Linux, root without `nft` or `NET_ADMIN` | Closed | Guard only |
 | Linux, another user, with bubblewrap that works | Closed: a process sees the system's programs and its own files | Guard only |
 | Linux, another user, without bubblewrap | These actions are refused, and everything else works | |
@@ -191,7 +199,7 @@ Let people deploy whom you do not trust only where the firewall is, or put one o
   run where nothing keeps deployments apart. It is for development and tests.
 - **The rights:** `SETUID`, `SETGID` and `CHOWN` make the users (100000000 and up), `KILL` and `DAC_OVERRIDE` end and clean up what they
   have started, `NET_ADMIN` sets the firewall, a table called `opencvx` in the network of the container. Without a container, running opencvx
-  as root on a machine with nftables does the same there. Everything else of the machine is left alone.
+  as root on a machine with nftables does the same there. Two nodes on one machine must be two services of systemd, or they end each other's actions. Everything else of the machine is left alone.
 - **Room:** `/var/tmp` holds the code, the packages and the temporary files of running actions. It must allow programs (`exec`), because
   packages may contain some. Here it is memory.
   When less than a quarter of it is free, an action that has filled more than an eighth is ended. Losing all of it is safe.

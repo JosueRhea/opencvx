@@ -1,0 +1,9 @@
+namespace opencvx.control
+
+priv fn read(text: str) -> str { domain_in(text) ?? "refused" }
+
+test "what is a domain" {
+    assert read(" API.Example.com. ") == "api.example.com"
+    assert read("a-1.b.co") == "a-1.b.co"
+    for bad in ["", ".", "example", "a..b", "-a.b", "a-.b", "a_b.c", "1.2.3.4", "a.99999", "é.com", "a.b/c", "a.b:80", "*.b.co"] { assert read(bad) == "refused" }
+}

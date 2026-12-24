@@ -34,6 +34,35 @@ production, which only admins of the team and whoever made the project may use. 
 - A deployment made with `opencvx deployment create` belongs to no project. `opencvx deployment place main my-team/my-app prod` puts it into one. Its
   key and address stay.
 
+## People in a team
+
+An admin of a team invites somebody and gets a link to give to them. It works once, within a week, and this server sends no email. A new person chooses a
+password there, and who has an account needs it to join.
+
+```sh
+curl -X POST $CONVEX_PROVISION_HOST/v1/teams/TEAM/invite_team_member -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d '{"email":"friend@example.com","role":"developer"}'
+```
+
+An **admin** may do everything. A **developer** may do all but use production and change the team, except in projects that they made. Removing somebody
+(`/v1/teams/TEAM/remove_team_member` with `{"memberId":ID}`) ends what their keys and tokens may do in the team at once.
+
+## Domains of your own
+
+A deployment can answer at `api.your-app.com` too, or its HTTP actions can. First DNS, then:
+
+```sh
+curl -X POST $CONVEX_PROVISION_HOST/v1/deployments/NAME/create_custom_domain -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' -d '{"domain":"api.your-app.com","requestDestination":"convexCloud"}'
+```
+
+- **DNS says whose it is:** a `CNAME` record of the domain with the name of the deployment, such as `happy-otter-123.example.com`. For a domain that cannot
+  have one, like `your-app.com` itself or behind Cloudflare's proxy: let it lead to the server, and add a `TXT` record `_opencvx.your-app.com` with the text `happy-otter-123`.
+- If DNS was later than you, ask again with `validate_custom_domains`. `custom_domains` lists them, and one with a `verificationTime` works.
+- `convexSite` instead of `convexCloud` is for HTTP actions. The certificate comes with the first visitor.
+- The app still has the old addresses in `CONVEX_CLOUD_URL` and `CONVEX_SITE_URL`, until you change them as with Convex: `npx convex env set` does not, the
+  setting is `POST /api/v1/update_canonical_url` of the deployment.
+
 ## Backups
 
 Deployments in a project have the [backup API of Convex](https://docs.convex.dev/deployment-api): `/api/v1/backups` of the deployment, with

@@ -1,0 +1,9 @@
+[Unit]
+Description=opencvx, look every minute whether everything answers
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=1min
+
+[Install]
+WantedBy=timers.target

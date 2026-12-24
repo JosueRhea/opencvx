@@ -10,3 +10,14 @@ test "options that nobody knows are refused" {
     assert(misuse(["serve", "--port", "eighty"], 1, texts, numbers) == .Some("--port needs a number, not eighty"))
     assert(misuse(["serve", "80"], 1, texts, numbers) == .Some("there is no option 80"))
 }
+
+test "the version is that of the package" {
+    provide { std.sys.Host } { assert((std.sys.Fs.read_text("package.blood") ?? "").contains("version: \"$VERSION\"")) }
+}
+
+test "settings of the installer" {
+    let text = "# OPENCVX_DB=no\nOPENCVX_DB=postgres://a:b@c/d?sslmode=disable\nOPENCVX_URL=https://{}.example.com\n"
+    assert(setting(text, "OPENCVX_DB") == "postgres://a:b@c/d?sslmode=disable")
+    assert(setting(text, "OPENCVX") == "")
+    assert(setting("", "OPENCVX_DB") == "")
+}

@@ -1,0 +1,61 @@
+# Installing opencvx on a server
+
+You need a server with Debian 13, Ubuntu 24.04, or newer (arm64 or amd64), at best for opencvx alone, with 4 GB of memory or more. And a domain:
+`example.com` and `*.example.com` in DNS, both pointing to the server, with ports 80 and 443 open.
+
+```sh
+curl -fsSL https://github.com/JosueRhea/opencvx/releases/latest/download/install.sh | sudo sh -s -- example.com you@example.com
+```
+
+At the end it prints a link where you choose your password. With `localhost` instead of the domain you can try it without DNS and certificates.
+Then, on your computer, with the `convex` CLI as it is:
+
+```sh
+export CONVEX_PROVISION_HOST=https://example.com
+npx convex login --override-auth-url https://example.com
+```
+
+[projects.md](projects.md) goes on from here. A deployment without a project is `opencvx deployment create NAME`, on the server.
+
+## What it does
+
+| | |
+|---|---|
+| `/opt/opencvx/VERSION` | The program, V8, Node.js and Caddy. `/opt/opencvx/current` is the version that runs |
+| `opencvx@1`, `opencvx@2` | Two nodes, as services of systemd. Each may use 30% of the memory, and sees nothing else of the machine |
+| `opencvx-caddy` | The load balancer. It gets certificates from Let's Encrypt when the first client comes for a name |
+| `postgresql@18-opencvx` | A Postgres of its own, from postgresql.org's packages unless your system has version 18. Another one on the machine is left alone |
+| `opencvx-backup.timer` | A backup every night to `/var/backups/opencvx`, where Postgres also archives its log. **Copy it to another machine**: [backup.md](backup.md) |
+| `opencvx-heal.timer` | Restarts, every minute, what runs but does not answer |
+| `/etc/opencvx` | The settings: `env` for the nodes, with the password of the database, `caddy.env` for the names, `tls` and `sites` for [more of Caddy](deploy.md#certificates) |
+
+Everything starts again by itself after a crash or a restart of the machine. `journalctl -u 'opencvx@*'` shows what the nodes say.
+
+- **Another Postgres:** `curl … | sudo OPENCVX_DB='postgres://USER:PASSWORD@HOST/NAME?sslmode=verify-full' sh -s -- example.com`. Then none is installed, and backups are yours.
+- **Files in S3 or R2** instead of Postgres: set it in `/etc/opencvx/env` before the first file, and restart one node after the other.
+- **More memory for the nodes, or less:** `systemctl edit opencvx@`, with `[Service]` and `MemoryMax=8G`.
+
+## Upgrading
+
+```sh
+sudo opencvx upgrade            # to the newest version
+sudo opencvx upgrade 0.1.0      # to this one, also back
+```
+
+It downloads the version, compares its checksum, and restarts one node after the other, so that apps notice nothing. Only when Caddy is new too, nobody answers for about a
+second. If the new version does not start, the old one goes on. Going back works as long as the old version can live with the schema of the database, which it checks itself.
+The checksum is from the same place as the download: it finds damage, not somebody who has taken over the repository on GitHub.
+
+## Removing it
+
+```sh
+sudo systemctl disable --now opencvx@1 opencvx@2 opencvx-caddy opencvx-heal.timer opencvx-backup.timer
+sudo rm -r /opt/opencvx /usr/local/bin/opencvx /etc/systemd/system/opencvx* /var/lib/private/opencvx-caddy
+```
+
+This leaves the data. **These lines delete it**, with the backups: `sudo pg_dropcluster --stop 18 opencvx`, `sudo rm -r /var/backups/opencvx /etc/opencvx`.
+
+## Making a release
+
+Set the version in `package.blood` and `src/main.blood`, commit, and push a tag `vVERSION`. `.github/workflows/release.yml` builds it for both processors, installs it on new
+machines with Debian and Ubuntu (`deploy/test-install.mjs`), and publishes it if all of that works. After this no step in `sql/schema.sql` that was released may change.

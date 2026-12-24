@@ -35,6 +35,8 @@ pub shareable extern service Jsx {
     fn wrappers_copy(mut dst: [u8]) = "jsx_wrappers_copy"
     fn schema_len() -> u64 = "jsx_schema_len"
     fn schema_copy(mut dst: [u8]) = "jsx_schema_copy"
+    /// Becomes the installer. Returns only when that fails.
+    fn upgrade(version: [u8]) = "jsx_upgrade"
     // For src/files, in native/files.cpp.
     fn z_new(deflating: i32) -> i64 = "jsx_z_new"
     fn z_step(h: i64, input: [u8], last: i32, mut out: [u8]) -> i64 = "jsx_z_step"
@@ -67,6 +69,8 @@ pub shareable extern service Jsx {
     fn node_len(id: i64) -> i64 = "jsx_node_len"
     fn node_take(id: i64, mut dst: [u8]) = "jsx_node_take"
     fn node_close(id: i64) = "jsx_node_close"
+    /// For src/control, in native/dns.cpp.
+    fn dns(name: [u8], kind: i32, mut dst: [u8]) -> u64 = "jsx_dns"
 }
 
 pub bundle Env = { Jsx, opencvx.store.Io, std.sys.Stdio }

@@ -32,9 +32,9 @@ the same but for two records that are not explained yet, at about the same speed
 
 ## Read on
 
-- [Quick start](docs/quickstart.md) with Docker
+- [Installing it on a server](docs/install.md), or a [quick start](docs/quickstart.md) with Docker
 - [Teams, projects, logging in and backups](docs/projects.md)
-- [Deploying](docs/deploy.md), [several machines](docs/machines.md), [monitoring](docs/monitoring.md), [capacity](docs/capacity.md), [backup](docs/backup.md), [upgrades](docs/upgrades.md)
+- [Deploying with containers](docs/deploy.md), [several machines](docs/machines.md), [monitoring](docs/monitoring.md), [capacity](docs/capacity.md), [backup](docs/backup.md), [upgrades](docs/upgrades.md)
 - [Architecture and plan](PLAN.md), [rules for changing the code](AGENTS.md)
 
 ## Licence

@@ -1,0 +1,60 @@
+/// How people come into a team: somebody of it gives them a link. This server sends no email.
+namespace opencvx.control
+
+const MAX_INVITES: u64 = 1000
+
+/// `POST /v1/teams/ID/invite_team_member`: the address where somebody joins the team. A second invitation replaces the first.
+priv fn ask_in(mut c: opencvx.store.Db, w: Who, t: Team, url: str, text: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    t.for_admins("invite people into this team")?
+    let b = opencvx.deploy.read_body(text, "{email:s,role:=admin|developer|custom;,customRoles:[n]?}")?
+    let role = opencvx.store.text_of(b, "role")
+    if role == "custom" { fail refuse(400, "NotSupported", "This server has no custom roles") }
+    let email = email_of(opencvx.store.text_of(b, "email"))?
+    if opencvx.store.query(mut c, "SELECT 1 FROM team_members x JOIN members m ON m.id = x.member WHERE x.team = $$1 AND m.email = $$2", [opencvx.store.int(t.id), pg.Param.text(email)])?.rows.len() > 0 { fail refuse(400, "AlreadyMember", "$email is in this team already") }
+    let token = std.text.to_hex(secret_bytes()?)
+    let made = opencvx.store.execute(mut c, "INSERT INTO invites (team, email, role, hash, made, expires) SELECT $$1, $$2, $$3, $$4, $NOW, $NOW + $LINK_MS WHERE (SELECT count(*) FROM invites WHERE team = $$1) < $MAX_INVITES ON CONFLICT (team, email) DO UPDATE SET role = excluded.role, hash = excluded.hash, made = excluded.made, expires = excluded.expires RETURNING 1", [opencvx.store.int(t.id), pg.Param.text(email), pg.Param.text(role), opencvx.store.bytea(hash_of(token))])?
+    if made.rows.len() == 0 { fail refuse(400, "TooManyInvitations", "Too many people are invited. Cancel some invitations first") }
+    note(mut c, w, t.id, "member:invite", "{\"email\":${opencvx.sync.quote(email)},\"role\":\"$role\"}")?
+    "${origin_in(url)}/invite/$token"
+}
+
+/// `/invite/TOKEN`. Whoever has the link is not yet the person who was invited, because it went through other hands: who has an account
+/// also has to be signed in to it, or give its password.
+priv fn invite_page(hub: opencvx.Hub, mut c: opencvx.store.Db, url: str, r: opencvx.net.Request, get: bool, me: Option<Who>) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let which = opencvx.store.bytea(hash_of(opencvx.http.segment(r.path(), 1)))
+    let found = opencvx.store.query(mut c, "SELECT i.email, t.name, m.id, m.password IS NOT NULL FROM invites i JOIN teams t ON t.id = i.team LEFT JOIN members m ON m.email = i.email WHERE i.hash = $$1 AND i.expires > $NOW", [which.clone()])?
+    if found.rows.len() == 0 { fail refuse(404, "LinkNotFound", GONE) }
+    let email = opencvx.store.cell(found, 0, 0)
+    let member = opencvx.store.num(found, 0, 2)
+    let known = opencvx.store.cell(found, 0, 3) == "t"
+    let here = match me { .Some(w) => member > 0 && w.member == member, .None => false }
+    // Otherwise whoever invites somebody could give their account a password.
+    if member > 0 && !known && !here { fail refuse(403, "NoPassword", "$email has an account without a password. Whoever runs this server can make a link to choose one: opencvx member link $email") }
+    if get {
+        let what = "<p><b>${html(email)}</b> is invited to the team <b>${html(opencvx.store.cell(found, 0, 1))}</b>.</p>"
+        let more = if here { "" } else if known { "<label for=password>Your password</label><input id=password name=password type=password autocomplete=current-password required>" } else { NEW_PASSWORD }
+        return page(200, "Join a team", "$what<form method=post>$more<button>Join</button></form>")
+    }
+    let password = if here { "" } else { (opencvx.http.parameters(form(r)?, ["password"])?.get_cloned(0) ?? .None) ?? "" }
+    let joins = member
+    if !here && known {
+        joins = match try_password(hub, mut c, email, password)? { .Ok(id) => id, .Err(why) => fail refuse(403, "WrongPassword", why) }
+    }
+    if member == 0 {
+        let made = opencvx.store.execute(mut c, "INSERT INTO members (email, made, password) SELECT email, $NOW, $$2 FROM invites WHERE hash = $$1 ON CONFLICT DO NOTHING RETURNING id", [which.clone(), pg.Param.text(kept_for(hub, password)?)])?
+        if made.rows.len() == 0 { fail refuse(409, "Conflict", "Somebody was faster. Open the link again.") }
+        joins = opencvx.store.num(made, 0, 0)
+    }
+    let done = opencvx.store.execute(mut c, "WITH i AS (DELETE FROM invites WHERE hash = $$1 AND expires > $NOW RETURNING team, role), m AS (INSERT INTO team_members (team, member, role) SELECT team, $$2, role FROM i ON CONFLICT DO NOTHING), l AS (INSERT INTO team_log (team, at, member, action, details) SELECT team, $NOW, $$2, 'member:join', json_build_object('memberId', $$2::bigint, 'role', role)::text FROM i) SELECT 1 FROM i", [which, opencvx.store.int(joins)])?
+    if done.rows.len() == 0 { fail refuse(404, "LinkNotFound", GONE) }
+    if here { to("/account") } else { signed_in(mut c, url, joins, "/account")? }
+}
+
+/// `POST /v1/teams/ID/remove_team_member`: by an admin, or by the member. A team always keeps an admin. What the member made in
+/// it stays, and their tokens and keys open it no longer.
+priv fn remove_member(mut c: opencvx.store.Db, w: Who, t: Team, text: str) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    let member = number_in(opencvx.deploy.read_body(text, "{memberId:n}")?, "memberId")
+    if w.member == 0 || w.member != member { t.for_admins("remove members")? }
+    let r = opencvx.store.execute(mut c, "WITH held AS (SELECT member, role FROM team_members WHERE team = $$2 ORDER BY member FOR UPDATE), m AS (DELETE FROM team_members WHERE team = $$2 AND member = $$3 AND EXISTS (SELECT 1 FROM held WHERE role = 'admin' AND member <> $$3) RETURNING team, member)${logged("m", Deed { team: "m.team", action: "member:remove", details: "json_build_object('memberId', m.member)" })} SELECT 1 FROM m", [opencvx.store.int(w.access), opencvx.store.int(t.id), opencvx.store.int(member)])?
+    if r.rows.len() == 0 { fail refuse(400, "CannotRemoveMember", "There is no such member, or nobody else is an admin of the team") }
+}

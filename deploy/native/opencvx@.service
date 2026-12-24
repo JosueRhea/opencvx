@@ -1,0 +1,49 @@
+# A node of opencvx. Two of them run, for upgrades without a gap. For changes: systemctl edit opencvx@
+[Unit]
+Description=opencvx, node %i
+Documentation=https://github.com/JosueRhea/opencvx
+Wants=network-online.target
+After=network-online.target postgresql@18-opencvx.service
+StartLimitIntervalSec=0
+
+[Service]
+EnvironmentFile=/etc/opencvx/env
+Environment=PATH=/opt/opencvx/current/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ExecStart=/opt/opencvx/current/bin/opencvx serve --port 32%i0 --site-port 32%i1 --url ${OPENCVX_URL} --site-url ${OPENCVX_SITE_URL} --workers ${OPENCVX_WORKERS}
+Restart=always
+RestartSec=1
+# A node that is told to stop finishes what runs for up to 30 seconds.
+TimeoutStopSec=40
+KillMode=mixed
+# Without a limit one node could take the memory of Postgres and of the other. See "Memory" in docs/capacity.md.
+MemoryMax=30%
+MemorySwapMax=0
+TasksMax=8192
+LimitNOFILE=1048576
+
+# It runs as root, so that actions in Node.js of each deployment can be a user of their own, away from the server's
+# secrets: docs/deploy.md. All of these rights are for that.
+CapabilityBoundingSet=CAP_CHOWN CAP_DAC_OVERRIDE CAP_KILL CAP_NET_ADMIN CAP_SETGID CAP_SETUID CAP_SYS_PTRACE
+NoNewPrivileges=yes
+# Of this machine it and the actions see the system's programs and nothing else, as in a container. Processes of others
+# are invisible to actions, and CAP_SYS_PTRACE lets the node still see theirs. /var/tmp is memory of the node, for
+# the code and the packages of actions.
+TemporaryFileSystem=/:ro /tmp:mode=1777,size=64m /var/tmp:exec,mode=755,size=15%
+BindReadOnlyPaths=/usr /opt/opencvx -/bin -/sbin -/lib -/lib64
+BindReadOnlyPaths=-/etc/ssl -/etc/ca-certificates -/etc/resolv.conf -/etc/hosts -/etc/nsswitch.conf -/etc/passwd -/etc/group -/etc/localtime -/etc/ld.so.cache -/etc/alternatives
+MountAPIVFS=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+LockPersonality=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

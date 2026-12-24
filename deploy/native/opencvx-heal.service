@@ -1,0 +1,6 @@
+[Unit]
+Description=opencvx, restart what does not answer
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/opencvx/current/share/heal.sh

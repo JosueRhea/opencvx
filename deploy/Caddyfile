@@ -1,5 +1,5 @@
 # The load balancer. API_HOSTS and SITE_HOSTS are lists of addresses; Caddy gets a certificate for every
-# https name in them. To add a node, add it to both lists of upstreams.
+# https name in them. API_NODES and SITE_NODES are the nodes, those of compose.yaml unless told otherwise.
 {
 	# There are no limits for bodies and answers: uploads and actions take as long as they take.
 	servers {
@@ -19,14 +19,14 @@
 # Any node can be asked. It does not answer this to anybody who comes through the load balancer from outside.
 http://127.0.0.1:2080 {
 	bind 127.0.0.1
-	reverse_proxy opencvx-1:3210 opencvx-2:3210 {
+	reverse_proxy {$API_NODES:opencvx-1:3210 opencvx-2:3210} {
 		header_up -X-Forwarded-For
 		lb_try_duration 5s
 	}
 }
 
 (nodes) {
-	import tls/*.caddy
+	import {$OPENCVX_ETC:.}/tls/*.caddy
 	reverse_proxy {args[:]} {
 		# Caddy sets its own X-Forwarded-* but lets this one through, and an HTTP action would believe it.
 		header_up -Forwarded
@@ -36,7 +36,6 @@ http://127.0.0.1:2080 {
 		# A node that stops says 503 here and takes no new connections, and one that died takes none either. Then
 		# the request goes to another node: nobody has seen it yet.
 		health_uri /_opencvx/health
-		health_port 3210
 		health_interval 1s
 		health_timeout 3s
 		lb_try_duration 10s
@@ -50,12 +49,12 @@ http://127.0.0.1:2080 {
 }
 
 {$API_HOSTS} {
-	import nodes opencvx-1:3210 opencvx-2:3210
+	import nodes {$API_NODES:opencvx-1:3210 opencvx-2:3210}
 }
 
 {$SITE_HOSTS} {
-	import nodes opencvx-1:3211 opencvx-2:3211
+	import nodes {$SITE_NODES:opencvx-1:3211 opencvx-2:3211}
 }
 
 # Other sites, such as the dashboard: docs/deploy.md.
-import sites/*.caddy
+import {$OPENCVX_ETC:.}/sites/*.caddy

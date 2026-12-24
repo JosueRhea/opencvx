@@ -12,6 +12,8 @@ daily:
 15 3 * * *  /srv/opencvx/deploy/backup.sh
 ```
 
+[The installer](install.md) has set this up already: a timer runs it every night, and everything is in `/var/backups/opencvx`.
+
 **Copy the volume to another machine or an object store after every backup and every few minutes in between**: `base/` first, then
 `wal/`. On the disk of the database it only helps against mistakes. Watch that archiving works: if it fails,
 Postgres keeps the log until its disk is full. [monitoring.md](monitoring.md) tells you of that and of a missing backup, but not of a copy that was not made.
@@ -40,6 +42,9 @@ deploy/restore.sh /path/to/backup                                # everything th
 deploy/restore.sh /path/to/backup '2026-12-23 11:00:00+00'       # or a moment
 cd deploy && docker compose up -d
 ```
+
+On a server with the installer, from a copy of `/var/backups/opencvx`: `sudo sh /opt/opencvx/current/share/restore.sh /path/to/copy ['2026-12-23 11:00:00+00']`.
+It keeps the database that was there beside the new one.
 
 The result is one moment of all deployments: every transaction up to it is there whole, none after it. `deploy/test-restore.mjs` takes
 backups of a running cluster under load, restores both ways and checks exactly that. **Do such a rehearsal with your own

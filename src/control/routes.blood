@@ -85,7 +85,10 @@ priv fn platform(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.st
                 revoke(mut c, w, "dep = $$1", d.d.id, text, d.project.team, "deployment:token:delete")?
                 ""
             }
-            "GET custom_domains" => "{\"domains\":[]}"
+            "GET custom_domains" => list_domains(mut c, d)?
+            "POST create_custom_domain" => { add_domain(hub, mut c, w, d, text)?; "" }
+            "POST delete_custom_domain" => { drop_domain(mut c, w, d, text)?; "" }
+            "POST validate_custom_domains" => { d.for_holders()?; verify(hub, mut c, d.d)?; "" }
             _ => fail nothing()
         }
     }
@@ -124,6 +127,21 @@ priv fn platform(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.st
                 "{\"items\":${opencvx.store.cell(all, 0, 0)}}"
             }
             "POST update_team_member_role" => { change_role(mut c, w, t, text)?; "" }
+            // Convex's API has no way to do this.
+            "POST remove_team_member" => { remove_member(mut c, w, t, text)?; "" }
+            "POST invite_team_member" => "{\"link\":${opencvx.sync.quote(ask_in(mut c, w, t, hub.config.control_url, text)?)}}"
+            "GET list_pending_invites" => {
+                t.for_admins("see who is invited")?
+                let all = opencvx.store.query(mut c, "SELECT coalesce(json_agg(json_build_object('email', email, 'expired', expires < $NOW, 'role', role) ORDER BY made), '[]') FROM invites WHERE team = $$1", [opencvx.store.int(t.id)])?
+                "{\"items\":${opencvx.store.cell(all, 0, 0)}}"
+            }
+            "POST cancel_team_member_invite" => {
+                t.for_admins("cancel invitations")?
+                let email = email_of(opencvx.store.text_of(opencvx.deploy.read_body(text, "{email:s}")?, "email"))?
+                if opencvx.store.execute(mut c, "DELETE FROM invites WHERE team = $$1 AND email = $$2 RETURNING 1", [opencvx.store.int(t.id), pg.Param.text(email)])?.rows.len() == 0 { fail refuse(404, "InvitationNotFound", "Nobody with this address is invited") }
+                note(mut c, w, t.id, "member:cancelInvitation", "{\"email\":${opencvx.sync.quote(email)}}")?
+                ""
+            }
             "GET list_access_tokens" => {
                 t.for_admins("see the tokens of this team")?
                 paged(mut c, "SELECT a.id, $TOKEN FROM access a WHERE a.team = $$1 AND ($$2 = '' OR a.id > $$2::bigint) ORDER BY a.id", [opencvx.store.int(t.id)], r.query(), [])?

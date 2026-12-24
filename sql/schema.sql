@@ -361,6 +361,16 @@ CREATE TABLE team_members (
   PRIMARY KEY (team, member)
 );
 CREATE INDEX team_members_of ON team_members (member, team);
+-- Who was asked into a team and has not come yet. The link that they get has a token, of which this is a hash.
+CREATE TABLE invites (
+  team    bigint NOT NULL,
+  email   text   NOT NULL,
+  role    text   NOT NULL,
+  hash    bytea  NOT NULL UNIQUE,
+  made    bigint NOT NULL,
+  expires bigint NOT NULL,
+  PRIMARY KEY (team, email)
+);
 CREATE TABLE projects (
   id      bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   team    bigint NOT NULL,
@@ -417,6 +427,18 @@ CREATE TABLE project_env (
   value   text   NOT NULL,
   PRIMARY KEY (project, name, kind)
 );
+-- Domains that lead to a deployment besides its own name (src/control/domains.blood). Several may claim one, but only one can
+-- have it: whom DNS names.
+CREATE TABLE domains (
+  dep      bigint  NOT NULL,
+  host     text    NOT NULL,
+  -- for HTTP actions, not for the API
+  site     boolean NOT NULL,
+  made     bigint  NOT NULL,
+  verified bigint,
+  PRIMARY KEY (dep, host)
+);
+CREATE UNIQUE INDEX domains_host ON domains (host) WHERE verified IS NOT NULL;
 -- When a deployment backs itself up (src/files/backups.blood). `keep` is in seconds, `next` a time.
 CREATE TABLE backup_plans (
   dep      bigint  PRIMARY KEY,

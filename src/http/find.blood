@@ -46,7 +46,29 @@ priv fn knows(hub: opencvx.Hub, mut c: opencvx.store.Db, host: str) -> bool need
         if name_in_host(host, url) is .Some(name) && opencvx.cluster.valid_name(name) && opencvx.store.deployment(mut c, name)? is .Some(_) { return true }
         if !url.contains("{}") && host_in(host) == host_in(url) { return true }
     }
-    false
+    // Postgres has no character 0.
+    let own = host_in(host)
+    std.bytes.of_str(own).all({ b => b > ' ' }) && opencvx.store.query(mut c, "SELECT 1 FROM domains WHERE host = $$1 AND verified IS NOT NULL", [pg.Param.text(own)])?.rows.len() > 0
+}
+
+/// Reads which domains there are. Every node does this once a second, so a new one works everywhere soon after it is verified.
+pub fn learn_domains(hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "SELECT o.host, d.name, o.site FROM domains o JOIN deployments d ON d.id = o.dep WHERE o.verified IS NOT NULL", [])?
+    let all: Map<str, (str, bool)> = Map.new()
+    for i in 0..r.rows.len() { all.insert(opencvx.store.cell(r, i, 0), (opencvx.store.cell(r, i, 1), opencvx.store.cell(r, i, 2) == "t")) }
+    hub.domains.with({ mut known => { known = .Some(all.clone()) } })
+}
+
+/// The deployment whose own domain `r` came to, and whether that domain is for HTTP actions.
+pub fn domain_of(hub: opencvx.Hub, r: opencvx.net.Request) -> Option<(str, bool)> {
+    let host = host_of((r.header("host") ?? return .None).to_owned())
+    hub.domains.with({ mut known => match known { .Some(all) => all.get_cloned(host), .None => .None } })
+}
+
+/// The name of a deployment in the host of `r`.
+priv fn host_name(hub: opencvx.Hub, r: opencvx.net.Request) -> Option<str> {
+    if name_in_host((r.header("host") ?? "").to_owned(), if r.site { hub.config.site_url } else { hub.config.url }) is .Some(name) { return .Some(name) }
+    if domain_of(hub, r) is .Some(d) { .Some(d.0) } else { .None }
 }
 
 /// The host of a URL or of a `host` header.
@@ -69,7 +91,7 @@ priv fn host_of(s: str) -> str {
 /// The name of the deployment `r` is for: the one in its host, else the one in its admin key, else the
 /// node's own. The key proves nothing yet.
 priv fn name_of(hub: opencvx.Hub, r: opencvx.net.Request, key: Option<str>) -> str {
-    if name_in_host((r.header("host") ?? "").to_owned(), if r.site { hub.config.site_url } else { hub.config.url }) is .Some(name) { return name }
+    if host_name(hub, r) is .Some(name) { return name }
     if key is .Some(k) && (try k.find("|")).ok() is .Some(bar) { return k[0..bar].clone() }
     hub.config.deployment.clone()
 }
@@ -95,7 +117,7 @@ pub fn Finder.find(mut f: Finder, hub: opencvx.Hub, mut c: opencvx.store.Db, r: 
 }
 
 priv fn Finder.found(mut f: Finder, hub: opencvx.Hub, mut c: opencvx.store.Db, r: opencvx.net.Request, key: Option<str>) -> opencvx.store.Deployment needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
-    if name_in_host((r.header("host") ?? "").to_owned(), if r.site { hub.config.site_url } else { hub.config.url }) is .Some(name) {
+    if host_name(hub, r) is .Some(name) {
         return f.named(mut c, name)? ?? fail no_instance()
     }
     if key is .Some(k) && (try k.find("|")).ok() is .Some(bar) {

@@ -9,3 +9,8 @@
 !package.blood
 !package.lock
 !deploy/toolchain.sh
+!deploy/install.sh
+!deploy/Caddyfile
+!deploy/pg-backup.sh
+!deploy/pg-restore.sh
+!deploy/native

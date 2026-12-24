@@ -37,13 +37,14 @@ priv fn pages(hub: opencvx.Hub, mut c: opencvx.store.Db, r: opencvx.net.Request)
         return .Some(opencvx.http.json_text(out))
     }
     if first == "oauth" { return .Some(if opencvx.http.segment(r.path(), 1) == "device" { new_code(mut c, url)? } else { exchange(mut c, form(r)?)? }) }
-    if !["login", "logout", "device", "welcome", "account"].any({ x => x == first }) { return .None }
+    if !["login", "logout", "device", "welcome", "invite", "account"].any({ x => x == first }) { return .None }
     // An answer to one form of another site would be too late to refuse.
     if !get && (r.header("origin") ?? "") != origin_in(url) { return .Some(sorry(403, "This form does not come from this site.")) }
     let me = browser_of(mut c, url, r)?
     .Some(try { match first {
         "login" => if get { login_page(code_in(r.query())?, "") } else { sign_in(hub, mut c, url, form(r)?)? }
         "welcome" => welcome_page(hub, mut c, url, r, get)?
+        "invite" => invite_page(hub, mut c, url, r, get, me)?
         "logout" => {
             if get { return .Some(to("/account")) }
             if me is .Some(w) { let _ = opencvx.store.query(mut c, "DELETE FROM access WHERE id = $$1", [opencvx.store.int(w.access)])? }
@@ -195,9 +196,14 @@ const WRONG: str = "The email address or the password is wrong."
 
 /// Sets a password and signs out every browser but the one that holds the token `but`.
 priv fn set_password(hub: opencvx.Hub, mut c: opencvx.store.Db, member: u64, password: str, but: u64) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
-    check_password(password)?
-    let kept = hashed(hub, password, std.text.to_hex(secret_bytes()?)[0..32].clone())?
+    let kept = kept_for(hub, password)?
     let _ = opencvx.store.execute(mut c, "WITH m AS (UPDATE members SET password = $$2 WHERE id = $$1) DELETE FROM access WHERE member = $$1 AND kind = 'member' AND name = '$BROWSER' AND id <> $$3", [opencvx.store.int(member), pg.Param.text(kept), opencvx.store.int(but)])?
+}
+
+/// What is stored of a new password.
+priv fn kept_for(hub: opencvx.Hub, password: str) -> str needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    check_password(password)?
+    hashed(hub, password, std.text.to_hex(secret_bytes()?)[0..32].clone())?
 }
 
 priv fn check_password(password: str) fails { opencvx.ApiError } {
@@ -305,5 +311,5 @@ priv fn unkept(move a: opencvx.http.Answer) -> opencvx.http.Answer {
 
 /// Forgets what is over. Every node does this once a second.
 priv fn forget(mut c: opencvx.store.Db) needs { opencvx.store.Io } fails { opencvx.StoreError } {
-    let _ = opencvx.store.execute(mut c, "WITH a AS (DELETE FROM logins WHERE expires < $NOW), b AS (DELETE FROM login_tries WHERE until < $NOW) DELETE FROM access WHERE expires < $NOW - 604800000 OR expires < $NOW AND (kind = 'link' OR kind = 'member' AND name IN ('$BROWSER', 'login'))", [])?
+    let _ = opencvx.store.execute(mut c, "WITH a AS (DELETE FROM logins WHERE expires < $NOW), b AS (DELETE FROM login_tries WHERE until < $NOW), i AS (DELETE FROM invites WHERE expires < $NOW - 604800000) DELETE FROM access WHERE expires < $NOW - 604800000 OR expires < $NOW AND (kind = 'link' OR kind = 'member' AND name IN ('$BROWSER', 'login'))", [])?
 }

@@ -1,0 +1,9 @@
+[Unit]
+Description=opencvx, backup of the database
+After=postgresql@18-opencvx.service
+
+[Service]
+Type=oneshot
+User=postgres
+Environment=BACKUP=/var/backups/opencvx KEEP=7 PGCLUSTER=18/opencvx PATH=/usr/bin:/bin:/usr/lib/postgresql/18/bin
+ExecStart=/bin/sh -eu /opt/opencvx/current/share/pg-backup.sh

@@ -104,6 +104,9 @@ pub struct Hub {
     pub keys: std.sync.Mutex<opencvx.auth.Keys>
     /// Deployments seen here, by name: tells whose line a request belongs in before anybody has looked at it.
     pub names: std.sync.Mutex<Map<str, u64>>
+    /// The domains that people have brought along: the deployment of each, and whether it is for HTTP actions. `None` until
+    /// this node has read them.
+    pub domains: std.sync.Mutex<Option<Map<str, (str, bool)>>>
     /// What has run here, on its way to the logs and the metrics.
     pub book: std.sync.Mutex<opencvx.ops.Book>
     /// Whose exports and imports run here, once for each thread.
@@ -286,7 +289,7 @@ pub fn Slot.push(mut s: Slot, move given: Option<Event>) -> Pushed {
 }
 
 pub fn Hub.close(move h: Hub) {
-    let Hub { jobs, actions, transfers, outs, slots, flows, waker, node, live, late, acts, held, keys, names, book, filing, hashing, echoes, .. } = move h
+    let Hub { jobs, actions, transfers, outs, slots, flows, waker, node, live, late, acts, held, keys, names, book, filing, hashing, echoes, domains, .. } = move h
     jobs.release()
     actions.release()
     transfers.release()
@@ -304,5 +307,6 @@ pub fn Hub.close(move h: Hub) {
     let _ = std.sync.Mutex.into_inner(move filing)
     let _ = std.sync.Mutex.into_inner(move hashing)
     let _ = std.sync.Mutex.into_inner(move echoes)
+    let _ = std.sync.Mutex.into_inner(move domains)
     node.release()
 }

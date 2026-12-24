@@ -1,0 +1,32 @@
+# The load balancer in front of the nodes, with the certificates.
+[Unit]
+Description=opencvx, load balancer
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+DynamicUser=yes
+StateDirectory=opencvx-caddy
+EnvironmentFile=/etc/opencvx/caddy.env
+Environment=HOME=/var/lib/opencvx-caddy XDG_DATA_HOME=/var/lib/opencvx-caddy XDG_CONFIG_HOME=/var/lib/opencvx-caddy OPENCVX_ETC=/etc/opencvx "API_NODES=127.0.0.1:3210 127.0.0.1:3220" "SITE_NODES=127.0.0.1:3211 127.0.0.1:3221"
+ExecStart=/opt/opencvx/current/bin/caddy run --config /opt/opencvx/current/share/Caddyfile
+ExecReload=/opt/opencvx/current/bin/caddy reload --config /opt/opencvx/current/share/Caddyfile --force
+Restart=always
+RestartSec=1
+LimitNOFILE=1048576
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectProc=invisible
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

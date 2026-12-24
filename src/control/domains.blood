@@ -1,0 +1,96 @@
+/// Domains of people's own that lead to a deployment, such as `api.their-app.com`.
+///
+/// Whoever claims one has to prove it with DNS, and what DNS says names the deployment. So nobody can take a domain that
+/// somebody else has pointed here.
+namespace opencvx.control
+
+const MAX_DOMAINS: u64 = 50
+const CNAME: i32 = 5
+const TXT: i32 = 16
+
+const DOMAIN_SHAPE: str = "{requestDestination:=convexCloud|convexSite;,domain:s}"
+
+/// A domain as DNS writes it, or a refusal.
+fn domain_in(text: str) -> str fails { opencvx.ApiError } {
+    let host = text.trim().ascii_lower_str()
+    if host.ends_with(".") { host = host[0..host.len() - 1].clone() }
+    let parts = host.split(".")
+    let ok = host.len() <= 253 && parts.len() > 1
+    for part in parts {
+        if part.len() == 0 || part.len() > 63 || part.starts_with("-") || part.ends_with("-") { ok = false }
+        for b in std.bytes.of_str(part) { if !(b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-') { ok = false } }
+    }
+    // The last part of an address of the internet is a number, and that of a domain never.
+    if ok && (std.num.parse_u64(parts[parts.len() - 1]) ?? std.u64.MAX) != std.u64.MAX { ok = false }
+    if !ok { fail refuse(400, "InvalidDomain", "`$text` is not a domain") }
+    host
+}
+
+/// Whether `host` is already a name of this server.
+priv fn is_ours(hub: opencvx.Hub, host: str) -> bool {
+    for url in [hub.config.control_url.clone(), hub.config.url.clone(), hub.config.site_url.clone()] {
+        let own = opencvx.http.host_in(url)
+        if own == "" { continue }
+        if host == own { return true }
+        if (try own.find("{}")).ok() is .Some(hole) && host.ends_with(own[hole + 2..].clone()) { return true }
+    }
+    false
+}
+
+/// `GET /v1/deployments/NAME/custom_domains`
+priv fn list_domains(mut c: opencvx.store.Db, d: Placed) -> str needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let r = opencvx.store.query(mut c, "SELECT coalesce(json_agg(json_build_object('creationTime', made, 'deploymentName', $$2::text, 'requestDestination', CASE WHEN site THEN 'convexSite' ELSE 'convexCloud' END, 'domain', host, 'verificationTime', verified) ORDER BY made, host), '[]') FROM domains WHERE dep = $$1", [opencvx.store.int(d.d.id), pg.Param.text(d.d.name)])?
+    "{\"domains\":${opencvx.store.cell(r, 0, 0)}}"
+}
+
+/// `POST /v1/deployments/NAME/create_custom_domain`
+priv fn add_domain(hub: opencvx.Hub, mut c: opencvx.store.Db, w: Who, d: Placed, text: str) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    d.for_holders()?
+    let b = opencvx.deploy.read_body(text, DOMAIN_SHAPE)?
+    let host = domain_in(opencvx.store.text_of(b, "domain"))?
+    if is_ours(hub, host) { fail refuse(400, "InvalidDomain", "`$host` is a name of this server itself") }
+    let site = if opencvx.store.text_of(b, "requestDestination") == "convexSite" { "t" } else { "f" }
+    let made = opencvx.store.execute(mut c, "INSERT INTO domains (dep, host, site, made) SELECT $$1, $$2, $$3::boolean, $NOW WHERE (SELECT count(*) FROM domains WHERE dep = $$1 AND host <> $$2) < $MAX_DOMAINS ON CONFLICT (dep, host) DO UPDATE SET site = excluded.site RETURNING 1", [opencvx.store.int(d.d.id), pg.Param.text(host), pg.Param.text(site)])?
+    if made.rows.len() == 0 { fail refuse(400, "TooManyDomains", "A deployment has at most $MAX_DOMAINS domains") }
+    note(mut c, w, d.project.team, "deployment:customDomain:create", "{\"deploymentName\":${opencvx.sync.quote(d.d.name)},\"domain\":${opencvx.sync.quote(host)}}")?
+    verify(hub, mut c, d.d)?
+}
+
+/// `POST /v1/deployments/NAME/delete_custom_domain`
+priv fn drop_domain(mut c: opencvx.store.Db, w: Who, d: Placed, text: str) needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.ApiError } {
+    d.for_holders()?
+    let b = opencvx.deploy.read_body(text, DOMAIN_SHAPE)?
+    let host = domain_in(opencvx.store.text_of(b, "domain"))?
+    let site = if opencvx.store.text_of(b, "requestDestination") == "convexSite" { "t" } else { "f" }
+    if opencvx.store.execute(mut c, "DELETE FROM domains WHERE dep = $$1 AND host = $$2 AND site = $$3::boolean RETURNING 1", [opencvx.store.int(d.d.id), pg.Param.text(host), pg.Param.text(site)])?.rows.len() == 0 { fail refuse(404, "DomainNotFound", "This deployment has no such domain") }
+    note(mut c, w, d.project.team, "deployment:customDomain:delete", "{\"deploymentName\":${opencvx.sync.quote(d.d.name)},\"domain\":${opencvx.sync.quote(host)}}")?
+}
+
+/// The answers of DNS, in lower case and without the dot at the end that names have there.
+priv fn answers(host: str, kind: i32) -> Vec<str> needs { opencvx.exec.Jsx } {
+    let room: Vec<u8> = Vec.filled(16384, 0u8)
+    let n = opencvx.exec.Jsx.dns(std.bytes.of_str(host), kind, mut room)
+    let out: Vec<str> = []
+    for line in std.text.from_utf8_lossy(room[0..std.num.min(n, room.len())].to_vec()).lines() {
+        let one = line.trim().ascii_lower_str()
+        out.push(if one.ends_with(".") { one[0..one.len() - 1].clone() } else { one })
+    }
+    out
+}
+
+/// Asks DNS about the domains of a deployment that are not verified yet. One belongs to it if it is a CNAME for one of its
+/// names, or if `_opencvx.DOMAIN` has a TXT record with its name, for domains that cannot be a CNAME.
+priv fn verify(hub: opencvx.Hub, mut c: opencvx.store.Db, d: opencvx.store.Deployment) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let wait = opencvx.store.query(mut c, "SELECT host FROM domains WHERE dep = $$1 AND verified IS NULL ORDER BY made, host LIMIT $MAX_DOMAINS", [opencvx.store.int(d.id)])?
+    let own: [str] = [opencvx.http.host_in(hub.config.url.replace("{}", d.name)), opencvx.http.host_in(hub.config.site_url.replace("{}", d.name))]
+    // Names that nobody answers for take seconds each.
+    let stop = std.sys.Clock.now() + 20_000_000_000
+    for i in 0..wait.rows.len() {
+        if std.sys.Clock.now() > stop { return }
+        let host = opencvx.store.cell(wait, i, 0)
+        if !answers(host, CNAME).any({ x => own.any({ o => o == x }) }) && !answers("_opencvx.$host", TXT).any({ x => x == d.name }) { continue }
+        // Whoever had it before has it no longer: DNS says so.
+        let _ = opencvx.store.execute(mut c, "UPDATE domains SET verified = NULL WHERE host = $$1 AND dep <> $$2 AND verified IS NOT NULL", [pg.Param.text(host), opencvx.store.int(d.id)])?
+        let _ = opencvx.store.execute(mut c, "UPDATE domains SET verified = $NOW WHERE host = $$1 AND dep = $$2", [pg.Param.text(host), opencvx.store.int(d.id)])?
+    }
+}

@@ -12,6 +12,7 @@
 // that waits costs its isolate and nothing else.
 #include <arpa/inet.h>
 #include <curl/curl.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <iconv.h>
 #include <libplatform/libplatform.h>
@@ -133,6 +134,10 @@ constexpr char kWrappersText[] = {
 };
 constexpr char kSchemaText[] = {
 #embed "../sql/schema.sql"
+};
+constexpr char kInstallText[] = {
+#embed "../deploy/install.sh"
+    , 0
 };
 
 // One of those texts that is JavaScript, with V8's code for it once it has run.
@@ -2121,11 +2126,20 @@ int32_t call(Runner* r, const char* name, int argc, Local<Value>* argv) {
   return 0;
 }
 
-// What this process may use: the limit of its container, if it has one.
+// What this process may use: the limit of its container or service, if it has one.
 size_t machine_memory() {
   size_t all = static_cast<size_t>(sysconf(_SC_PHYS_PAGES)) * static_cast<size_t>(sysconf(_SC_PAGESIZE));
 #ifdef __linux__
-  if (FILE* f = fopen("/sys/fs/cgroup/memory.max", "r")) {
+  // A container sees its own group at the top. A service of systemd finds its group by name.
+  std::string own;
+  if (FILE* f = fopen("/proc/self/cgroup", "r")) {
+    char line[4096];
+    if (fgets(line, sizeof line, f) && strncmp(line, "0::/", 4) == 0) own = std::string(line + 3, strcspn(line + 3, "\n"));
+    fclose(f);
+  }
+  for (const std::string& group : {std::string(), own}) {
+    FILE* f = fopen(("/sys/fs/cgroup" + group + "/memory.max").c_str(), "r");
+    if (!f) continue;
     unsigned long long n = 0;
     if (fscanf(f, "%llu", &n) == 1 && n > 0) all = std::min<size_t>(all, n);
     fclose(f);
@@ -2350,6 +2364,8 @@ void prepare_isolate(Runner* r) {
 
 extern "C" {
 
+int32_t jsx_ready_fd();
+
 // `allow_private`: fetch may reach this machine and its network. Only for development and tests.
 void jsx_init(int32_t allow_private) {
   std::call_once(g_once, [&] {
@@ -2371,9 +2387,11 @@ void jsx_init(int32_t allow_private) {
       fcntl(fd, F_SETFL, O_NONBLOCK);
       fcntl(fd, F_SETFD, FD_CLOEXEC);
     }
-#ifdef ICU_DATA
-    V8::InitializeICU(ICU_DATA);
-#endif
+    // In a release it is beside this library, wherever that was unpacked. Else it is where the build found it.
+    Dl_info here{};
+    std::string data = dladdr(reinterpret_cast<void*>(&jsx_ready_fd), &here) && here.dli_fname ? here.dli_fname : "";
+    data = data.substr(0, data.rfind('/') + 1) + "icudtl.dat";
+    V8::InitializeICU(access(data.c_str(), R_OK) == 0 ? data.c_str() : ICU_DATA);
     // The last two keep code that runs a few times out of the little room there is for native code.
     V8::SetFlagsFromString("--single-threaded-gc --wasm-max-mem-pages=1024 --no-sparkplug --regexp-tier-up-ticks=50");
     g_platform = std::make_unique<Clocked>();
@@ -2625,6 +2643,13 @@ uint64_t jsx_wrappers_len() { return sizeof kWrappersText; }
 
 void jsx_wrappers_copy(uint8_t* dst, size_t n) { memcpy(dst, kWrappersText, std::min(n, sizeof kWrappersText)); }
 
+// Becomes the installer, which this binary carries, so that it brings the newest version or the one named. Returns
+// only when that fails.
+void jsx_upgrade(const uint8_t* version, size_t n) {
+  setenv("OPENCVX_VERSION", std::string(reinterpret_cast<const char*>(version), n).c_str(), 1);
+  execl("/bin/sh", "sh", "-c", kInstallText, "opencvx", nullptr);
+}
+
 uint64_t jsx_schema_len() { return sizeof kSchemaText; }
 
 void jsx_schema_copy(uint8_t* dst, size_t n) { memcpy(dst, kSchemaText, std::min(n, sizeof kSchemaText)); }
@@ -2634,3 +2659,4 @@ void jsx_schema_copy(uint8_t* dst, size_t n) { memcpy(dst, kSchemaText, std::min
 #include "files.cpp"
 #include "auth.cpp"
 #include "node.cpp"
+#include "dns.cpp"

@@ -1,7 +1,13 @@
 /// `opencvx serve` runs a node; `opencvx deployment` manages the deployments of a database.
 namespace opencvx
 
-const USAGE: str = "usage: opencvx serve [--db URL] [--host IP] [--port N] [--site-port N] [--url URL] [--site-url URL] [--control-url URL] [--workers N] [--deployment NAME] [--notice SECONDS] [--write-limit MIB]\n                  --write-limit: what a deployment may write in a second, 4 MiB unless told otherwise, 0 for any amount\n                  --control-url: where `npx convex login` and projects are; its host must be one that leads here\n       opencvx deployment create NAME [--db URL]   prints its admin key, also when it exists\n       opencvx deployment pause|resume|delete NAME [--db URL]\n       opencvx deployment rotate-key NAME [--db URL]\n       opencvx deployment place NAME TEAM/PROJECT prod|dev|custom [--db URL]   puts it into a project\n       opencvx deployment list [--db URL]\n       opencvx member create EMAIL [--db URL]      somebody who may log in; prints a token\n       opencvx member link EMAIL --control-url URL [--db URL]   prints the address where they choose a password\n       The address of the database is better given in the variable OPENCVX_DB: others can see arguments.\n"
+/// The same as in package.blood, and the name of the release.
+const VERSION: str = "0.1.0"
+
+/// Where the installer has written the settings of the nodes.
+const SETTINGS: str = "/etc/opencvx/env"
+
+const USAGE: str = "usage: opencvx serve [--db URL] [--host IP] [--port N] [--site-port N] [--url URL] [--site-url URL] [--control-url URL] [--workers N] [--deployment NAME] [--notice SECONDS] [--write-limit MIB]\n                  --write-limit: what a deployment may write in a second, 4 MiB unless told otherwise, 0 for any amount\n                  --control-url: where `npx convex login` and projects are; its host must be one that leads here\n       opencvx deployment create NAME [--db URL]   prints its admin key, also when it exists\n       opencvx deployment pause|resume|delete NAME [--db URL]\n       opencvx deployment rotate-key NAME [--db URL]\n       opencvx deployment place NAME TEAM/PROJECT prod|dev|custom [--db URL]   puts it into a project\n       opencvx deployment list [--db URL]\n       opencvx member create EMAIL [--db URL]      somebody who may log in; prints a token\n       opencvx member link EMAIL --control-url URL [--db URL]   prints the address where they choose a password\n       opencvx upgrade [VERSION]                   brings the newest version, or the one named, to this server\n       opencvx version\n       The address of the database is better given in the variable OPENCVX_DB: others can see arguments.\n       Without both it is the one in /etc/opencvx/env, if opencvx was installed here.\n"
 
 const ACTION_THREADS: u64 = 16
 
@@ -46,15 +52,32 @@ fn misuse(args: [str], from: u64, texts: [str], numbers: [str]) -> Option<str> {
     .None
 }
 
+/// What the lines `NAME=VALUE` of a file say about `name`, or nothing.
+fn setting(text: str, name: str) -> str {
+    let start = "$name="
+    for line in text.lines() { if line.starts_with(start) { return line.strip_prefix(start) ?? "" } }
+    ""
+}
+
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, std.sys.Signals } {
-    let db = option("--db", std.sys.Env.var("OPENCVX_DB") ?? "postgres://opencvx@127.0.0.1:54329/postgres")
-    let control = option("--control-url", std.sys.Env.var("OPENCVX_CONTROL_URL") ?? "")
+    let installed = if std.sys.Env.var("OPENCVX_DB") is .Some(_) { "" } else { std.sys.Fs.read_text(SETTINGS) ?? "" }
+    let local = setting(installed, "OPENCVX_DB")
+    let db = option("--db", std.sys.Env.var("OPENCVX_DB") ?? if local == "" { "postgres://opencvx@127.0.0.1:54329/postgres" } else { local })
+    let control = option("--control-url", std.sys.Env.var("OPENCVX_CONTROL_URL") ?? setting(installed, "OPENCVX_CONTROL_URL"))
     let verb = std.sys.Env.arg(0) ?? ""
     let args: Vec<str> = []
     while std.sys.Env.arg(args.len()) is .Some(a) { args.push(a) }
     if knows(args, "--help") {
         say(USAGE)
         return 0
+    }
+    if verb == "version" {
+        say(VERSION)
+        return 0
+    }
+    if verb == "upgrade" {
+        provide { opencvx.exec.Jsx } { opencvx.exec.Jsx.upgrade(std.bytes.of_str(std.sys.Env.arg(1) ?? "")) }
+        return complain("there is no /bin/sh")
     }
     let wrong = if verb == "serve" {
         misuse(args, 1, ["--db", "--host", "--url", "--site-url", "--control-url", "--deployment"], ["--port", "--site-port", "--workers", "--notice", "--write-limit"])
@@ -228,7 +251,7 @@ priv fn run(move config: Config, signals: std.sys.SignalWatcher, notice: u64) ne
     let waker = opencvx.net.waker(mut poll)?
     let hub = Hub {
         jobs: opencvx.cluster.Queue.new(config.workers), actions: opencvx.cluster.Queue.new(ACTION_THREADS), transfers: opencvx.cluster.Queue.new(TRANSFERS), outs: std.sync.Channel.unbounded<opencvx.net.Out>()
-        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), filing: std.sync.Mutex.new<Vec<u64>>([]), hashing: std.sync.Mutex.new<u64>(0), echoes: std.sync.Mutex.new<u64>(0), flows: std.sync.Mutex.new<Map<u64, opencvx.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<opencvx.exec.Acts>(opencvx.exec.Acts.new()), node: node_with(config.write_limit), live: std.sync.Mutex.new<opencvx.sync.Live>(opencvx.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new()), database_seen: std.sync.Atomic.new(std.sys.Clock.now()), stopping: std.sync.Atomic.new(false), held: std.sync.Mutex.new<opencvx.sched.Held>(opencvx.sched.Held.new()), keys: std.sync.Mutex.new<opencvx.auth.Keys>(opencvx.auth.Keys.new()), book: std.sync.Mutex.new<opencvx.ops.Book>(opencvx.ops.Book.new())
+        slots: std.sync.Mutex.new<Map<u64, Slot>>(Map.new()), filing: std.sync.Mutex.new<Vec<u64>>([]), hashing: std.sync.Mutex.new<u64>(0), echoes: std.sync.Mutex.new<u64>(0), domains: std.sync.Mutex.new<Option<Map<str, (str, bool)>>>(.None), flows: std.sync.Mutex.new<Map<u64, opencvx.net.Flow>>(Map.new()), waker, config, acts: std.sync.Mutex.new<opencvx.exec.Acts>(opencvx.exec.Acts.new()), node: node_with(config.write_limit), live: std.sync.Mutex.new<opencvx.sync.Live>(opencvx.sync.Live.new()), late: std.sync.Mutex.new<Vec<u64>>([]), names: std.sync.Mutex.new<Map<str, u64>>(Map.new()), database_seen: std.sync.Atomic.new(std.sys.Clock.now()), stopping: std.sync.Atomic.new(false), held: std.sync.Mutex.new<opencvx.sched.Held>(opencvx.sched.Held.new()), keys: std.sync.Mutex.new<opencvx.auth.Keys>(opencvx.auth.Keys.new()), book: std.sync.Mutex.new<opencvx.ops.Book>(opencvx.ops.Book.new())
     }
     let arrived = std.sync.Channel.unbounded<opencvx.net.In>()
     std.sys.Stdio.eprintln("opencvx: listening on ${hub.config.port} and ${hub.config.site_port}")
@@ -267,7 +290,9 @@ priv fn run(move config: Config, signals: std.sys.SignalWatcher, notice: u64) ne
 priv fn sort(hub: Hub, arrived: std.sync.Channel<opencvx.net.In>) needs { std.sys.Clock, std.sys.Fs } {
     while (try arrived.recv()).ok() is .Some(m) {
         match move m {
-            .Http(request) => {
+            .Http(came) => {
+                let request = came
+                if opencvx.http.domain_of(hub, request) is .Some(d) && d.1 { request.site = true }
                 // Nobody has to wait in a line to hear how this node is.
                 if opencvx.http.is_health(request) {
                     opencvx.http.health(hub, request)
@@ -313,6 +338,7 @@ priv fn background(hub: Hub) needs { opencvx.exec.Env, std.sys.Stdio } {
     let k = opencvx.exec.Caches.new()
     while !hub.jobs.is_closed() {
         let failed: Option<StoreError> = try {
+            opencvx.http.learn_domains(hub, mut c)?
             for dep in opencvx.store.tick(mut c)? { opencvx.deploy.check_documents(mut k, mut c, dep, std.sys.Clock.now() + 300_000_000)? }
             opencvx.files.sweep(mut c)?
             opencvx.control.expire(mut c)?
