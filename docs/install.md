@@ -7,7 +7,7 @@ You need a server with Debian 13, Ubuntu 24.04, or newer (arm64 or amd64), at be
 curl -fsSL https://github.com/JosueRhea/opencvx/releases/latest/download/install.sh | sudo sh -s -- example.com you@example.com
 ```
 
-At the end it prints a link where you choose your password. With `localhost` instead of the domain you can try it without DNS and certificates.
+At the end it prints a link where you choose your password, and then you are in the dashboard, at `https://example.com`. With `localhost` instead of the domain you can try it without DNS and certificates.
 Then, on your computer, with the `convex` CLI as it is:
 
 ```sh
@@ -26,6 +26,7 @@ npx convex login --override-auth-url https://example.com
 | `opencvx-caddy` | The load balancer. It gets certificates from Let's Encrypt when the first client comes for a name |
 | `postgresql@18-opencvx` | A Postgres of its own, from postgresql.org's packages unless your system has version 18. Another one on the machine is left alone |
 | `opencvx-backup.timer` | A backup every night to `/var/backups/opencvx`, where Postgres also archives its log. **Copy it to another machine**: [backup.md](backup.md) |
+| `/opt/opencvx/current/share/monitor.sh` | Not started by itself: tells your phone when something is wrong. [monitoring.md](monitoring.md) |
 | `opencvx-heal.timer` | Restarts, every minute, what runs but does not answer |
 | `/etc/opencvx` | The settings: `env` for the nodes, with the password of the database, `caddy.env` for the names, `tls` and `sites` for [more of Caddy](deploy.md#certificates) |
 
@@ -49,7 +50,7 @@ The checksum is from the same place as the download: it finds damage, not somebo
 ## Removing it
 
 ```sh
-sudo systemctl disable --now opencvx@1 opencvx@2 opencvx-caddy opencvx-heal.timer opencvx-backup.timer
+sudo systemctl disable --now opencvx@1 opencvx@2 opencvx-caddy opencvx-heal.timer opencvx-backup.timer opencvx-alive.timer
 sudo rm -r /opt/opencvx /usr/local/bin/opencvx /etc/systemd/system/opencvx* /var/lib/private/opencvx-caddy
 ```
 

@@ -1,7 +1,7 @@
 # Teams, projects, logging in and backups
 
 A node that is started with `--control-url URL` also does what Convex's own servers do for its cloud: people log in, make projects, and the
-CLI makes the deployments. `URL` is an address that leads to the nodes and is not the address of a deployment. The CLI is the one of Convex,
+CLI makes the deployments. The same is in the dashboard, which is what a browser gets at `URL`: everything below can be done there too. `URL` is an address that leads to the nodes and is not the address of a deployment. The CLI is the one of Convex,
 unchanged.
 
 ## The first person
@@ -40,6 +40,7 @@ An admin of a team invites somebody and gets a link to give to them. It works on
 password there, and who has an account needs it to join.
 
 ```sh
+# In the dashboard: Members, Invite.
 curl -X POST $CONVEX_PROVISION_HOST/v1/teams/TEAM/invite_team_member -H "Authorization: Bearer $TOKEN" \
      -H 'Content-Type: application/json' -d '{"email":"friend@example.com","role":"developer"}'
 ```

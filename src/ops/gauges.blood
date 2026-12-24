@@ -71,6 +71,15 @@ fn began_at(own: str, machine: str) -> Option<f64> {
 /// Only Linux has these files.
 priv fn told(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_text(path) ?? "" }
 
+/// The group of this process, from /proc/self/cgroup. A container sees its own at the top, a service of systemd finds it by name.
+fn group_of(own: str) -> str { if own.starts_with("0::/") { own[3..].trim() } else { "" } }
+
+/// What Linux says of the memory of this container or service.
+priv fn grouped(file: str) -> str needs { std.sys.Fs } {
+    let of = told("/sys/fs/cgroup${group_of(told("/proc/self/cgroup"))}/$file")
+    if of == "" { told("/sys/fs/cgroup/$file") } else { of }
+}
+
 pub fn gauges(hub: opencvx.Hub) -> str needs { std.sys.Clock, std.sys.Fs } {
     let out = std.bytes.Bytes.new()
     let silent = std.sys.Clock.now().saturating_sub(hub.database_seen.load(.SeqCst))
@@ -90,12 +99,12 @@ pub fn gauges(hub: opencvx.Hub) -> str needs { std.sys.Clock, std.sys.Fs } {
     }
     // With the programs of actions in Node.js and their files, which count as well when Linux ends whoever has too much.
     // What it only keeps of files to read them faster does not.
-    if number_in(told("/sys/fs/cgroup/memory.current"), "") is .Some(all) {
-        let spare = number_in(told("/sys/fs/cgroup/memory.stat"), "inactive_file") ?? 0
-        push_kind(mut out, "opencvx_memory_bytes", "gauge", "Memory that the node's container holds.")
+    if number_in(grouped("memory.current"), "") is .Some(all) {
+        let spare = number_in(grouped("memory.stat"), "inactive_file") ?? 0
+        push_kind(mut out, "opencvx_memory_bytes", "gauge", "Memory that the node's container or service holds.")
         push_value(mut out, "opencvx_memory_bytes", "", all.saturating_sub(spare).to_f64())
     }
-    if number_in(told("/sys/fs/cgroup/memory.max"), "") is .Some(most) {
+    if number_in(grouped("memory.max"), "") is .Some(most) {
         push_kind(mut out, "opencvx_memory_limit_bytes", "gauge", "Memory that it may hold.")
         push_value(mut out, "opencvx_memory_limit_bytes", "", most.to_f64())
     }

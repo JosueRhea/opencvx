@@ -5,6 +5,17 @@ the whole machine is gone. This page is for one machine; [machines.md](machines.
 
 ## Set it up
 
+**Installed without Docker** ([install.md](install.md)): choose a topic as in step 1 below, and then
+
+```sh
+sudo sh /opt/opencvx/current/share/monitor.sh https://ntfy.sh/TOPIC
+```
+
+It installs Prometheus, Alertmanager and two exporters from your distribution, for this machine only, and does steps 2 to 4. With the Worker of step 5 its address `HEARTBEAT_URL` is
+the second argument. `systemctl stop opencvx@2` tries it. Below, `docker compose logs opencvx-1` is `journalctl -u opencvx@1` for you.
+
+**With `compose.yaml`:**
+
 1. **A place for messages.** Install [ntfy](https://ntfy.sh) on your phone and subscribe to a topic with a long random name, `opencvx-$(openssl rand -hex 12)`. Whoever
    knows the name can read the messages; they have names of machines and of rules, never data. An ntfy of your own works the same.
 2. **In `.env`:** `ALERT_URL=https://ntfy.sh/TOPIC` and `HEARTBEAT_URL`, from step 4. Then
