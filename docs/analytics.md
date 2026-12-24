@@ -102,7 +102,7 @@ PostHog gave every customer a DuckDB with DuckLake and the protocol of Postgres,
 - **DuckLake's catalog** made some of their writes take more than three minutes. We need none: there is no lake.
 - **The protocol of Postgres** was much harder to scale than HTTP, and each client needed fixes of its own. So HTTP comes first, and that protocol only if somebody needs it.
 - **One machine runs one query**, and it has to be sized before the query comes. That holds for us too. A table that no longer fits on one node is the point to
-  move to an engine that spreads a query over machines, such as ClickHouse or Trino. We are three orders of magnitude away from their size.
+  move to an engine that spreads a query over machines, such as ClickHouse or Trino. Their 2 PB are more than 100,000 times this table.
 
 ## Tenancy
 
