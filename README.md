@@ -33,7 +33,7 @@ the same but for two records that are not explained yet, at about the same speed
 ## Read on
 
 - [Quick start](docs/quickstart.md) with Docker
-- [Deploying](docs/deploy.md), [capacity](docs/capacity.md), [backup](docs/backup.md), [upgrades](docs/upgrades.md)
+- [Deploying](docs/deploy.md), [several machines and monitoring](docs/machines.md), [capacity](docs/capacity.md), [backup](docs/backup.md), [upgrades](docs/upgrades.md)
 - [Architecture and plan](PLAN.md), [rules for changing the code](AGENTS.md)
 
 ## Licence

@@ -97,12 +97,25 @@ pub fn Node.connect(n: Node, url: str) -> Db needs { Io } fails { blod.StoreErro
 
 priv fn dial(url: str) -> pg.Conn needs { Io } fails { pg.Error } {
     let conn = pg.connect(pg.Config.from_url(url)?)?
-    let refused: Option<pg.Error> = try { say(mut conn, SESSION, REPLY_NS)?; .None } catch { e => .Some(e) }
+    let refused: Option<pg.Error> = try {
+        say(mut conn, SESSION, REPLY_NS)?
+        if is_standby(mut conn)? { fail pg.Error.Io("this database is a standby") }
+        .None
+    } catch { e => .Some(e) }
     if refused is .Some(e) {
         conn.close()
         fail e
     }
     conn
+}
+
+const ROLE: str = "SELECT pg_is_in_recovery()"
+/// While another server takes over, the address may still lead to one that only follows. It would refuse all writes, and
+/// answer reads with what may be old. A server that begins to follow ends all its connections, so asking once is enough.
+priv fn is_standby(mut conn: pg.Conn) -> bool needs { Io } fails { pg.Error } {
+    let eager = std.sync.Shared.new_atomic<u64>(0)
+    defer std.sync.Shared.release_atomic(move eager)
+    provide { Heed(REPLY_NS), Listen(eager.share(), REPLY_NS) } { cell(conn.query(ROLE, [], std.hash.xxh64(ROLE, 0), .Auto)?, 0, 0) == "t" }
 }
 
 /// Statements without parameters, whose answers do not matter.

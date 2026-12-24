@@ -55,7 +55,7 @@ else, because whoever reaches them can claim any `X-Forwarded-For`.
 
 ## Several machines
 
-Nothing in blod has to know about it. Every machine runs containers with the same command:
+[machines.md](machines.md) has a whole setup that survives the loss of any machine but the load balancer's, with monitoring. Nothing in blod has to know about it. Every machine runs containers with the same command:
 
 ```sh
 docker run -d --name blod --restart unless-stopped --stop-timeout 40 \

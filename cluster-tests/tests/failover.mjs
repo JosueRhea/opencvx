@@ -48,11 +48,15 @@ export default async (t, flag) => {
     execFileSync("kill", ["-9", fs.readFileSync(path.join(first.data, "postmaster.pid"), "utf8").split("\n")[0]]);
     await at.move(0);
     await sleep(1000);
+    // The address may lead to the standby before it is promoted: it answers questions, but takes no writes.
+    await at.move(+standby.url.split(":").at(-1));
+    await sleep(2000);
     standby.promote();
     await onServer(standby.url, "SELECT 1");
     const t1 = Date.now();
-    await at.move(+standby.url.split(":").at(-1));
     const back = await until(() => answers.at(-1) > t1, 30000);
+    const errors = [...why].filter(([m]) => m.startsWith("500")).reduce((a, [, n]) => a + n, 0);
+    t.check("they wait while the address leads to a standby", errors <= 12, `${errors} errors from 12 writers`);
     t.check("the nodes go on by themselves", back, `${(answers.find((x) => x > t1) - t1)} ms after the new address, ${t1 - t0} ms after the death`);
     await sleep(3000);
     on = false;

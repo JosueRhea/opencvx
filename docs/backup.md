@@ -22,6 +22,14 @@ SELECT last_archived_time, last_failed_time FROM pg_stat_archiver;
 
 `convex export` backs up a single deployment as a ZIP file, and is the way to restore one without touching the others.
 
+With [two machines for Postgres](machines.md), both archive to `/srv/backup`, and `deploy/machines/backup.sh` copies it to a third machine, with `BASE=1`
+after taking a base backup:
+
+```
+*/5 * * * *  /srv/blod/deploy/machines/backup.sh /srv/backup-copy 10.0.0.21 10.0.0.22
+15 3 * * *   BASE=1 /srv/blod/deploy/machines/backup.sh /srv/backup-copy 10.0.0.21 10.0.0.22
+```
+
 ## Restore
 
 Into a new cluster, never over the old one:
@@ -45,6 +53,13 @@ backups regularly.** What a restore brings with it:
 - Never let nodes that served the old state go on with the restored database. Their memory is of another past. Restart them.
 - The log of functions (`convex logs`) is not in backups.
 
+When both machines for Postgres are lost, on new ones that are set up as in [machines.md](machines.md) but have not started Patroni yet:
+
+1. Make etcd forget the old cluster: `docker exec etcd etcdctl --endpoints http://10.0.0.11:2379 del --prefix /service/blod`.
+2. Copy the backup to the first one and run `deploy/machines/restore.sh /srv/from`, with a time if you want a moment.
+3. Start the container `postgres` there. When `patronictl list` calls it the leader, start the other one, which copies everything by itself.
+4. Restart blod on all nodes.
+
 ## Files in S3
 
 A document names its content by a key that is never used twice. The content is written before the document and
@@ -56,7 +71,7 @@ that was there at T; what came later is waste, but harms nothing.
 - Without versioning, copy the bucket *after* the database, never before, and do not delete from the copy.
 - Give a rehearsal a copy of the bucket or no permission to delete, or it removes files of the running cluster.
 
-We have not tried this with a real S3 store. Without a bucket, files are in Postgres and all of the above does not concern you.
+We have not tried this. Without a bucket, files are in Postgres and all of the above does not concern you.
 
 ## Failover
 
@@ -67,13 +82,13 @@ The settings that make an acknowledged write safe:
 | `fsync = on`, `full_page_writes = on` | The defaults. Without them a power failure can cost the database |
 | `synchronous_commit = on` | The default. `off` loses acknowledged writes when the server crashes |
 | `synchronous_standby_names = 'ANY 1 (a, b)'` | A commit is answered when a standby has it on its disk too. Without it, a failover loses what the standby had not yet received |
-| Two standbys or more | With only one, all writes stop while it is away |
+| Two standbys or more | With only one, all writes stop while it is away. Patroni's `synchronous_mode` avoids that: it takes a standby that is away off the list |
 
-blod does not promote standbys. Use Patroni, or a managed Postgres, and give the nodes **one address that always leads to the primary**
+blod does not promote standbys. Use Patroni, for which [machines.md](machines.md) has everything, or a managed Postgres, and give the nodes **one address that always leads to the primary**
 (a virtual IP, HAProxy, a DNS name with a short lifetime): `BLOD_DB` takes a single host. Whatever does this must make sure that the old
 primary takes no more writes.
 
-What nodes do meanwhile: they connect again by themselves. Commits and queries wait up to 20 seconds. If the database is
+What nodes do meanwhile: they connect again by themselves, and never to a server that is still a standby. Commits and queries wait up to 20 seconds. If the database is
 back by then, clients only notice a pause; otherwise they get errors, and `/_blod/health` says 503 from 5 seconds on. A commit whose
 answer was lost is looked up, not repeated. With asynchronous replication a failover is like a restore: restart all nodes.
 
