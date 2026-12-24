@@ -9,7 +9,7 @@ import { walls } from "./walls.mjs";
 const { call, sleep, until } = await import("../cluster-tests/lib/cluster.mjs");
 
 const [from, system = "debian"] = process.argv.slice(2), here = import.meta.dirname;
-const machine = `opencvx-test-install-${system}`, port = { debian: 8191, ubuntu: 8192 }[system], url = `http://one.localhost:${port}`;
+const machine = `opencvx-test-install-${system}`, store = `${machine}-store`, port = { debian: 8191, ubuntu: 8192 }[system], url = `http://one.localhost:${port}`;
 const archive = fs.readdirSync(from).find((f) => f.endsWith(`-${process.arch === "arm64" ? "arm64" : "amd64"}.tar.gz`)), [, first, arch] = /^opencvx-(.*)-linux-(\w+)\.tar\.gz$/.exec(archive);
 // Of the same length, because they are written into the program.
 const good = first.replace(/\d$/, (d) => (+d + 1) % 10), bad = first.replace(/\d$/, (d) => (+d + 2) % 10);
@@ -99,7 +99,18 @@ JS
   await Promise.all(clients);
   check(`nobody noticed (${asked} queries)`, asked > 100 && failed.length === 0, [failed.length, failed.slice(0, 3)]);
 
-  sh("systemctl start opencvx-backup && rm -rf /srv/copy && runuser -u postgres -- psql -qAtc 'SELECT pg_switch_wal()' && sleep 2 && cp -r /var/backups/opencvx /srv/copy");
+  // A store elsewhere. What comes back from it is all that a new server would have.
+  docker(["run", "-d", "--name", store, "chrislusf/seaweedfs:4.03", "server", "-s3", "-dir=/data"]);
+  const away = `http://${docker(["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", store])}:8333`;
+  await until(() => { try { return sh(`curl -s -m 2 -o /dev/null -w '%{http_code}' -X PUT ${away}/backups`) === "200"; } catch { return false; } }, 60000, 500);
+  sh("systemctl start opencvx-backup && runuser -u postgres -- psql -qAtc 'SELECT pg_switch_wal()' && sleep 2");
+  check("the log is packed", sh("ls /var/backups/opencvx/wal | grep -vE '[.]gz$' | wc -l") === "0" && +sh("du -sm /var/backups/opencvx/wal | cut -f1") < 16 * +sh("ls /var/backups/opencvx/wal | wc -l"), sh("ls -la /var/backups/opencvx/wal; runuser -u postgres -- psql -xc 'SELECT * FROM pg_stat_archiver'"));
+  const sent = await later(`OFFSITE_KEY=any OFFSITE_SECRET=any sh /opt/opencvx/current/share/offsite.sh ${away} backups`);
+  check("the backups are copied elsewhere, and again by themselves", sent[0] === 0 && sh("systemctl is-active opencvx-offsite.timer") === "active" && sh("stat -c %a%U /etc/opencvx/offsite.env") === "600root" && /^opencvx_offsite_finished_seconds \d+$/.test(sh("cat /var/backups/opencvx/metrics/offsite.prom")), sent);
+  const fetched = await later(`rm -rf /srv/copy; OFFSITE_KEY=any OFFSITE_SECRET=any sh /opt/opencvx/current/share/offsite.sh ${away} backups get /srv/copy; diff -r -x metrics -x 'server-*' /var/backups/opencvx /srv/copy`);
+  check("and come back as they were", fetched[0] === 0, fetched);
+  const mixed = await later(`cp /etc/machine-id /srv/id; cp /etc/opencvx/offsite.env /srv/env; umount /etc/machine-id 2>/dev/null; echo 0123456789abcdef0123456789abcdef >/etc/machine-id; OFFSITE_KEY=any OFFSITE_SECRET=any sh /opt/opencvx/current/share/offsite.sh ${away} backups; code=$?; cat /srv/id >/etc/machine-id; cmp /srv/env /etc/opencvx/offsite.env; exit $code`.replace(/^/, "set +e; "));
+  check("another server may not mix its own into them", mixed[0] === 1 && /something else in it/.test(mixed[1]), mixed);
   sh("opencvx deployment create later");
   const restored = await later(`sh /opt/opencvx/current/share/restore.sh /srv/copy`);
   check("a backup comes back", restored[0] === 0 && (await answers()) && sh("opencvx deployment list") === "one", restored);
@@ -123,7 +134,7 @@ JS
   check("the test itself", false, (e.stderr?.toString() ?? "") + e.stack);
   try { console.log(sh("systemctl --failed --no-pager; journalctl -n 40 --no-pager -o cat")); } catch {}
 } finally {
-  if (!process.env.KEEP) docker(["rm", "-fv", machine]);
+  if (!process.env.KEEP) docker(["rm", "-fv", machine, store]);
   fs.rmSync(base, { recursive: true, force: true });
 }
 process.exit(wrong ? 1 : 0);

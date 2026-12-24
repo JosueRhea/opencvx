@@ -81,6 +81,13 @@ tests:
     promql_expr_test:
       - { expr: 'count(ALERTS{alertname="BackupTooOld",alertstate="firing"}) or vector(0)', eval_time: 25h, exp_samples: [{ value: 0, labels: "{}" }] }
       - { expr: 'count(ALERTS{alertname="BackupTooOld",alertstate="firing"})', eval_time: 27h, exp_samples: [{ value: 1, labels: "{}" }] }
+  - name: copies of them elsewhere
+    interval: 1m
+    input_series:
+      - { series: 'opencvx_offsite_finished_seconds', values: "0x100" }
+    promql_expr_test:
+      - { expr: 'count(ALERTS{alertname="OffsiteTooOld",alertstate="firing"}) or vector(0)', eval_time: 59m, exp_samples: [{ value: 0, labels: "{}" }] }
+      - { expr: 'count(ALERTS{alertname="OffsiteTooOld",alertstate="firing"})', eval_time: 63m, exp_samples: [{ value: 1, labels: "{}" }] }
   - name: there never was one
     interval: 1m
     input_series: [{ series: 'up{job="opencvx",instance="a"}', values: "1x2000" }]

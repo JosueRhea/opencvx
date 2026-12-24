@@ -1,0 +1,10 @@
+[Unit]
+Description=opencvx, copy the backups away from this machine every five minutes
+
+[Timer]
+OnActiveSec=5min
+OnBootSec=5min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target

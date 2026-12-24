@@ -35,7 +35,7 @@ services:
     image: postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
     environment: { POSTGRES_USER: opencvx, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?set it in .env}", POSTGRES_INITDB_ARGS: --locale=C --encoding=UTF8 }
     # docs/capacity.md says how many connections a node needs. The rest is what backups need (docs/backup.md).
-    command: [postgres, -c, max_connections=320, -c, shared_buffers=512MB, -c, wal_compression=lz4, -c, archive_mode=on, -c, "archive_command=test ! -f /backup/wal/%f && cp %p /backup/wal/%f.part && sync /backup/wal/%f.part && mv /backup/wal/%f.part /backup/wal/%f", -c, archive_timeout=60]
+    command: [postgres, -c, max_connections=320, -c, shared_buffers=512MB, -c, wal_compression=lz4, -c, archive_mode=on, -c, "archive_command=gzip -dc /backup/wal/%f.gz 2>/dev/null | cmp -s - %p || { test ! -f /backup/wal/%f.gz && gzip -1 <%p >/backup/wal/%f.part && sync /backup/wal/%f.part && mv /backup/wal/%f.part /backup/wal/%f.gz; }", -c, archive_timeout=60]
     volumes: ["postgres:/var/lib/postgresql", "backup:/backup"]
     # The volume for backups belongs to root when it is new.
     entrypoint: [sh, -c, 'mkdir -p /backup/wal && chown postgres:postgres /backup /backup/wal && exec docker-entrypoint.sh "$$@"', sh]

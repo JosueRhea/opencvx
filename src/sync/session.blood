@@ -273,7 +273,7 @@ priv fn Session.on_message(mut s: Session, hub: opencvx.Hub, mut k: opencvx.exec
             if observed is .Some(ts) {
                 // The client has seen the future: this is not the database it was connected to.
                 catch_up(hub, mut c, s.dep)?
-                if ts > (hub.live.with({ mut l => l.through(s.dep) }) ?? 0) { fail broken() }
+                if ts > hub.live.with({ mut l => l.through(s.dep) ?? 0 }) { fail broken() }
             }
         }
         .Modify { base, next, changes } => s.on_modify(base, next, changes)?
@@ -390,7 +390,7 @@ priv fn Session.still_good(mut s: Session, mut c: opencvx.store.Db) needs { open
 priv fn Session.next_mutation(mut s: Session, hub: opencvx.Hub) needs { std.sys.Clock } {
     if s.current is .Some(_) || s.stopping { return }
     let .Some(m) = s.mutations.pop_front() else { return }
-    s.current = .Some(Current { once: once_id(m.call.once), since: hub.live.with({ mut l => l.through(s.dep) }) ?? 0 })
+    s.current = .Some(Current { once: once_id(m.call.once), since: hub.live.with({ mut l => l.through(s.dep) ?? 0 }) })
     hub.jobs.send(.SessionMutation { conn: s.conn, request_id: m.request_id, call: m.call.clone() })
 }
 
@@ -664,7 +664,7 @@ pub fn follow_all(hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.sto
     let there: Map<u64, bool> = Map.new()
     for (dep, last) in opencvx.store.follow(mut c, watched)? {
         there.insert(dep, true)
-        if last > (hub.live.with({ mut l => l.through(dep) }) ?? 0) { catch_up(hub, mut c, dep)? }
+        if last > hub.live.with({ mut l => l.through(dep) ?? 0 }) { catch_up(hub, mut c, dep)? }
     }
     if there.len() == watched.len() { return }
     // The rest was deleted. Whoever comes back is told that it does not exist.

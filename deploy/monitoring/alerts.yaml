@@ -54,6 +54,11 @@ groups:
         expr: time() - opencvx_backup_finished_seconds > 26 * 3600
         for: 1m
         annotations: { summary: "The last backup was {{ $value | humanizeDuration }} ago; there should be one each day." }
+      - alert: OffsiteTooOld
+        # Only where offsite.sh was set up.
+        expr: time() - opencvx_offsite_finished_seconds > 3600
+        for: 1m
+        annotations: { summary: "The backups were last copied away from the machine {{ $value | humanizeDuration }} ago." }
       - alert: NoBackup
         expr: absent(opencvx_backup_finished_seconds)
         for: 26h

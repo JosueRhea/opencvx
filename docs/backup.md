@@ -14,9 +14,19 @@ daily:
 
 [The installer](install.md) has set this up already: a timer runs it every night, and everything is in `/var/backups/opencvx`.
 
-**Copy the volume to another machine or an object store after every backup and every few minutes in between**: `base/` first, then
+With the installer, one command copies all of it to Cloudflare R2 or another S3-compatible store, at once and then every five minutes:
+
+```sh
+sudo sh /opt/opencvx/current/share/offsite.sh https://ACCOUNT_ID.r2.cloudflarestorage.com BUCKET
+```
+
+It asks for a key, which needs "Object Read & Write" for this one bucket. Use a bucket only for this, and none that the apps' files are in: what is older than a month
+is deleted there. The monitoring says when the copy is older than an hour. When the server is lost, install a new one, bring everything back
+with the same command and `get /srv/copy` after it, and then `restore.sh /srv/copy`, as described under Restore. The new server copies to a bucket of its own.
+
+Without the installer: **Copy the volume to another machine or an object store after every backup and every few minutes in between**: `base/` first, then
 `wal/`. On the disk of the database it only helps against mistakes. Watch that archiving works: if it fails,
-Postgres keeps the log until its disk is full. [monitoring.md](monitoring.md) tells you of that and of a missing backup, but not of a copy that was not made.
+Postgres keeps the log until its disk is full. [monitoring.md](monitoring.md) tells you of that and of a missing backup. Of a copy that was not made only if `offsite.sh` makes it.
 
 ```sql
 SELECT last_archived_time, last_failed_time FROM pg_stat_archiver;

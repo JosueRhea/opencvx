@@ -115,7 +115,7 @@ priv fn settle(mut list: Vec<Shelf>, place: u64, s: Search, bytes: u64, large_un
 priv struct Asked { found: Option<Found>, bytes: u64 }
 
 priv fn use_shelf(mut c: Db, shelf: std.sync.Mutex<Held>, s: Search) -> Asked needs { Io } fails { opencvx.StoreError } {
-    shelf.with_try({ mut h => ask_held(mut c, mut h, s)? })
+    shelf.with({ mut h => ask_held(mut c, mut h, s)? })
 }
 
 priv fn empty_shelf(shelf: std.sync.Mutex<Held>) { shelf.with({ mut h => h = Held.new(0, 0, 0) }) }

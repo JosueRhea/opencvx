@@ -103,7 +103,7 @@ pub fn line_of(hub: opencvx.Hub, r: opencvx.net.Request) -> u64 {
     // An action that calls back says in its token which deployment it is of.
     let told: Option<str> = match r.header("convex-action-callback-token") { .Some(t) => opencvx.node.name_in(t), .None => .None }
     let name = told ?? name_of(hub, r, key)
-    hub.names.with({ mut all => all.get_cloned(name) }) ?? 0
+    hub.names.with({ mut all => all.get_cloned(name) ?? 0 })
 }
 
 /// The deployment `r` is for.

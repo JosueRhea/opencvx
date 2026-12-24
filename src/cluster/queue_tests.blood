@@ -26,7 +26,7 @@ test "one deployment never holds all threads, and gets them back one by one" {
 }
 
 test "the one that has used less time goes first, and a pause saves nothing" {
-    provide { std.sys.Host } {
+    provide { std.sys.Clock.Test } {
         let q = Queue.new(8)
         q.send(job(0, 1))
         let (_, began) = next(q)

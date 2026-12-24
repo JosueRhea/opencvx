@@ -14,7 +14,7 @@ mkdir -p "$BACKUP/wal"
 cp -n "$FROM"/wal/* "$BACKUP/wal/"
 chown -R postgres:postgres "$PGDATA" "$BACKUP"
 {
-  echo "restore_command = 'cp $BACKUP/wal/%f %p'"
+  echo "restore_command = 'if test -f $BACKUP/wal/%f.gz; then gzip -dc $BACKUP/wal/%f.gz >%p; else cp $BACKUP/wal/%f %p; fi'"
   [ -z "$TIME" ] || echo "recovery_target_time = '$TIME'"
   echo "recovery_target_action = promote"
 } >>"$PGDATA/postgresql.auto.conf"

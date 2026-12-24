@@ -1,0 +1,8 @@
+[Unit]
+Description=opencvx, copy the backups away from this machine
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh /opt/opencvx/current/share/offsite.sh run
+TimeoutStartSec=2h
