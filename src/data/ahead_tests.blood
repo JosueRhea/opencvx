@@ -1,0 +1,92 @@
+/// Reads done ahead, against the same reads done one by one.
+namespace opencvx.data
+
+const PG: str = "postgres://opencvx@127.0.0.1:54329/"
+
+priv fn message(kind: str, op: str, id: u64, args: str) -> opencvx.Val {
+    let m = opencvx.Val.empty_obj()
+    m.set("t", .Some(.Str(kind.clone())))
+    m.set("op", .Some(.Str(op.clone())))
+    m.set("id", .Some(.Num(id.to_f64())))
+    m.set("args", .Some(.Str(args.clone())))
+    m
+}
+
+/// Answers all calls in order, as `in_tx` does.
+priv fn answers(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, ms: [opencvx.Val], ahead: bool) -> Vec<str> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let out: Vec<str> = []
+    let known = 0u64
+    for i in 0..ms.len() {
+        let (id, args) = (opencvx.store.num_of(ms[i], "id"), opencvx.store.text_of(ms[i], "args"))
+        if opencvx.store.text_of(ms[i], "t") == "stream" { open(mut tx, meta, id, args); continue }
+        if ahead && i >= known { known = look_ahead(mut tx, meta, mut c, ms, i) }
+        out.push(try { call(mut tx, meta, mut c, opencvx.store.text_of(ms[i], "op"), args)? ?? "no such call" } catch {
+            opencvx.UdfError { message, .. } => "! $message"
+            opencvx.StoreError { why, unknown } => fail opencvx.StoreError { why, unknown }
+        })
+    }
+    out
+}
+
+priv fn compare(mut c: opencvx.store.Db) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError, opencvx.Conflict, opencvx.UdfError } {
+    let first = small_meta()
+    let d = opencvx.store.create_deployment(mut c, "ahead", [1], first.raw.json())?
+    let meta = opencvx.store.Meta.read(d.id, first.raw, 1)
+    let tx = Tx.new(d.id, opencvx.store.latest(mut c, d.id)?.0, "", 1000.0, .Mutation, .None)
+    let ids: Vec<str> = []
+    for k in 0..200 { ids.push(tx.insert(meta, "t", js("{\"k\":$k}"))?.encode()) }
+    let writes = tx.txn.writes.clone()
+    let _ = opencvx.store.commit(mut c, opencvx.Txn { dep: d.id, begin: tx.txn.begin, reads: [], writes: writes.clone() }, opencvx.store.entries_of(meta, writes), opencvx.store.new_token()?)?
+
+    let ms: Vec<opencvx.Val> = []
+    // More than fit in one round trip, some of them the same, some that find nothing, some that are wrong.
+    for i in 0..150 {
+        let k = i % 90
+        ms.push(message("stream", "", i, "{\"query\":{\"source\":{\"type\":\"IndexRange\",\"indexName\":\"t.by_k\",\"range\":[{\"type\":\"Gte\",\"fieldPath\":\"k\",\"value\":${k * 3}}],\"order\":\"asc\"},\"operators\":[{\"limit\":${i % 3}}]},\"version\":\"1.0.0\"}"))
+        ms.push(message("sys", "1.0/queryStreamNext", 1000 + i, "{\"queryId\":$i}"))
+        ms.push(message("sys", "1.0/get", 2000 + i, "{\"id\":\"${ids[(i * 7) % 60]}\",\"version\":\"1.0.0\"}"))
+        // What is written on the way is seen by what comes after it, and only by that.
+        if i % 40 == 20 { ms.push(message("sys", "1.0/shallowMerge", 3000 + i, "{\"id\":\"${ids[i]}\",\"value\":{\"k\":${i + 500}},\"version\":\"1.0.0\"}")) }
+        if i % 50 == 30 { ms.push(message("sys", "1.0/get", 4000 + i, "{\"id\":\"nope\",\"version\":\"1.0.0\"}")) }
+    }
+    let begin = opencvx.store.latest(mut c, d.id)?.0
+    let one = Tx.new(d.id, begin, "", 1000.0, .Mutation, .None)
+    let many = Tx.new(d.id, begin, "", 1000.0, .Mutation, .None)
+    let want = answers(mut one, meta, mut c, ms, false)?
+    let got = answers(mut many, meta, mut c, ms, true)?
+    assert want.len() > 300 && want == got
+    assert one.usage == many.usage
+    assert one.read_set() == many.read_set()
+    // Every read that was done ahead was then used, except those of documents written in between.
+    assert many.ahead.waiting.len() <= 2
+
+    // The first look takes both reads.
+    let fresh = Tx.new(d.id, begin, "", 1000.0, .Query, .None)
+    let two = [message("sys", "1.0/get", 1, "{\"id\":\"${ids[1]}\",\"version\":\"1.0.0\"}"), message("sys", "1.0/get", 2, "{\"id\":\"${ids[2]}\",\"version\":\"1.0.0\"}")]
+    let before = fresh.read_set()
+    assert look_ahead(mut fresh, meta, mut c, two, 0) == 2
+    assert fresh.ahead.waiting.len() == 2 && fresh.usage.docs_read == 0 && fresh.read_set() == before
+}
+
+priv fn on_server(sql: str) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let s = opencvx.store.connect("${PG}postgres")?
+    let failed: Option<opencvx.StoreError> = try { let _ = opencvx.store.execute(mut s, sql, [])?; .None } catch { e => .Some(e) }
+    s.close()
+    if failed is .Some(e) { fail e }
+}
+
+test "reads done ahead bring what they would have brought in their turn" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let name = "opencvx_ahead_${std.bytes.load_u32_le(opencvx.store.new_token()?, 0)}"
+        on_server("CREATE DATABASE $name")?
+        let c = opencvx.store.connect("$PG$name")?
+        let wrong = try {
+            opencvx.store.prepare(mut c, std.sys.Fs.read_text("sql/schema.sql") ?? "")?
+            compare(mut c)?
+            ""
+        } catch { opencvx.StoreError { why, .. } => why.clone(), opencvx.Conflict { .. } => "conflict", opencvx.UdfError { message, .. } => message.clone() }
+        c.close()
+        on_server("DROP DATABASE IF EXISTS $name WITH (FORCE)")?
+        assert wrong == ""
+    }
+}

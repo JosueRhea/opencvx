@@ -38,12 +38,18 @@ priv fn locate(tx: Tx, meta: opencvx.store.Meta, a: Args, system: bool) -> (open
     (id, .Some(r))
 }
 
-priv fn get(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, args: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+/// The document that `db.get` is asked for.
+priv fn asked_for(tx: Tx, meta: opencvx.store.Meta, args: str) -> (opencvx.DocId, Option<TableRef>) fails { opencvx.UdfError } {
     let a = Args.new("db.get", args)?
     let system = opencvx.store.flag_of(a.raw, "isSystem")
     if system { a.name = "db.system.get" }
-    let (id, table) = locate(tx, meta, a, system)?
+    let found = locate(tx, meta, a, system)?
     a.check_version()?
+    found
+}
+
+priv fn get(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, args: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let (id, table) = asked_for(tx, meta, args)?
     let .Some(r) = table else { return "null" }
     match tx.get(meta, mut c, r, id)? { .Some(d) => d.json(), .None => "null" }
 }
@@ -278,7 +284,7 @@ pub fn Tx.count_all(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.D
 /// Opens a query. The rows are read as they are asked for, and what is wrong with it is said then,
 /// because JavaScript cannot wait for an answer when it opens one.
 pub fn open(mut tx: Tx, meta: opencvx.store.Meta, id: u64, args: str) {
-    let s = try { opened(tx, meta, id, args)? } catch { e => {
+    let s = try { opened_for(tx, meta, id, args)? } catch { e => {
         let bad = Stream.empty(id)
         bad.broken = .Some(e)
         bad
@@ -286,7 +292,7 @@ pub fn open(mut tx: Tx, meta: opencvx.store.Meta, id: u64, args: str) {
     tx.streams.push(s)
 }
 
-priv fn opened(tx: Tx, meta: opencvx.store.Meta, id: u64, args: str) -> Stream fails { opencvx.UdfError } {
+priv fn opened_for(tx: Tx, meta: opencvx.store.Meta, id: u64, args: str) -> Stream fails { opencvx.UdfError } {
     let a = Args.new("queryStream", args)?
     let raw = a.need("query")?
     a.check_version()?

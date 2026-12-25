@@ -325,7 +325,9 @@ priv fn in_tx(pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db, mut
         st = OK
         let ms = messages(h)
         result = ending(ms)
-        for m in ms {
+        let known = 0u64
+        for at in 0..ms.len() {
+            let m = ms[at]
             let what = opencvx.store.text_of(m, "t")
             if m.field("time") is .Some(v) && v is .Bool(true) { ran.saw_time = true }
             if what == "identity" { ran.saw_identity = true }
@@ -348,6 +350,7 @@ priv fn in_tx(pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db, mut
                 "stream" => if open_stream(mut tx, meta, id, args) is .Some(e) { st = Jsx.event(h, REPLY, id.to_i64(), reply_text(.Err(e)), []) }
                 "cleanup" => close_stream(mut tx, id)
                 "sys" => {
+                    if at >= known { known = look_ahead(mut tx, meta, mut c, ms, at) }
                     let r: Result<str, opencvx.UdfError> = try { .Ok(tx_call(pool, meta, mut c, mut tx, f, mut ran, opencvx.store.text_of(m, "op"), args, id)?) } catch {
                         opencvx.UdfError { message, data } => .Err(opencvx.UdfError { message, data })
                         opencvx.StoreError { why, unknown } => {

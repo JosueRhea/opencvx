@@ -1,0 +1,154 @@
+/// Reads done before their turn. A function that asks for many documents at once, as with `Promise.all`, sends its
+/// calls together, and a round trip to the database costs more than most reads. So the reads among such calls go to
+/// the database together. The calls are still answered one after the other, and what a read brings is the same
+/// whenever it is done, because a transaction sees one snapshot. Limits, books and the transaction's own writes only
+/// know of a read when its turn comes.
+namespace opencvx.data
+
+const MOST_AHEAD: u64 = 64
+/// Rows asked for in one round trip: at first, when nobody knows how large they are, and at most.
+const FIRST_ROWS_AHEAD: u64 = 128
+const MOST_ROWS_AHEAD: u64 = 4096
+/// Small results stay for the rest of the transaction. Functions often ask for the same again: who the caller is, for one.
+const SMALL: u64 = 4096
+const ALL_SMALL: u64 = 1_048_576
+
+struct Ahead {
+    /// Done, but not asked for as often as was seen.
+    waiting: Map<Vec<u8>, Waiting> = Map.new()
+    small: Map<Vec<u8>, opencvx.store.Fetched> = Map.new()
+    small_bytes: u64 = 0
+    rows: u64 = FIRST_ROWS_AHEAD
+}
+
+priv struct Waiting { found: opencvx.store.Fetched, times: u64 }
+
+priv fn key_of(w: opencvx.store.Want) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    match w {
+        .Doc { tablet, id } => {
+            out.push_u32_le(tablet)
+            out.push_bytes(id)
+        }
+        .Rows { range, desc, limit } => {
+            out.push_u32_le(range.ix)
+            out.push_u32_le(if desc { 1 } else { 0 })
+            out.push_u32_le(limit.to_u32())
+            out.push_u32_le(range.lo.len().to_u32())
+            out.push_bytes(range.lo)
+            if range.hi is .Some(hi) { out.push_bytes(hi) }
+        }
+    }
+    out.into_vec()
+}
+
+priv fn size_of(f: opencvx.store.Fetched) -> u64 {
+    match f {
+        .Doc(d) => match d { .Some(d) => d.size(), .None => 0 }
+        .Rows(rows) => {
+            let n = 0u64
+            for r in rows { n += r.doc.size() + r.key.len() }
+            n
+        }
+    }
+}
+
+/// The answer to a read whose turn has come: found ahead, known already, or fetched now.
+priv fn Tx.turn(mut tx: Tx, mut c: opencvx.store.Db, want: opencvx.store.Want) -> opencvx.store.Fetched needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let key = key_of(want)
+    if tx.ahead.small.get_cloned(key) is .Some(f) { return f }
+    let more = 0u64
+    let found: opencvx.store.Fetched = match tx.ahead.waiting.remove(key) {
+        .Some(w) => {
+            more = w.times - 1
+            w.found
+        }
+        .None => match want {
+            .Doc { tablet, id } => .Doc(opencvx.store.get(mut c, tx.txn.dep, tablet, id, tx.txn.begin)?)
+            .Rows { range, desc, limit } => .Rows(opencvx.store.scan(mut c, tx.txn.dep, range, tx.txn.begin, desc, limit)?)
+        }
+    }
+    let size = size_of(found) + key.len()
+    if size <= SMALL && tx.ahead.small_bytes + size <= ALL_SMALL {
+        tx.ahead.small_bytes += size
+        let _ = tx.ahead.small.insert(key, found.clone())
+    } else if more > 0 {
+        let _ = tx.ahead.waiting.insert(key, Waiting { found: found.clone(), times: more })
+    }
+    found
+}
+
+fn Tx.get_ahead(mut tx: Tx, mut c: opencvx.store.Db, tablet: u32, id: opencvx.DocId) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    match tx.turn(mut c, .Doc { tablet, id: id.raw })? { .Doc(d) => d, .Rows(_) => .None }
+}
+
+fn Tx.scan_ahead(mut tx: Tx, mut c: opencvx.store.Db, move range: opencvx.KeyRange, desc: bool, limit: u64) -> Vec<opencvx.store.Row> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    match tx.turn(mut c, .Rows { range, desc, limit })? { .Rows(rows) => rows, .Doc(_) => [] }
+}
+
+/// Does the reads among the calls `ms[from..]` ahead, as many as fit. Says which call to look ahead from next. Nothing
+/// that goes wrong here matters: the call itself finds it again.
+pub fn look_ahead(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, ms: [opencvx.Val], from: u64) -> u64 needs { opencvx.store.Io } {
+    let wants: Vec<opencvx.store.Want> = []
+    let times: Map<Vec<u8>, u64> = Map.new()
+    let keys: Vec<Vec<u8>> = []
+    let opened: Vec<Stream> = []
+    let rows = 0u64
+    let upto = ms.len()
+    for i in from..ms.len() {
+        let args = opencvx.store.text_of(ms[i], "args")
+        if opencvx.store.text_of(ms[i], "t") == "stream" {
+            // The one that counts is opened when its turn comes.
+            if (try opened_for(tx, meta, opencvx.store.num_of(ms[i], "id"), args)) is .Ok(s) { opened.push(s) }
+            continue
+        }
+        let want = wanted_by(tx, meta, opened, opencvx.store.text_of(ms[i], "op"), args) ?? continue
+        let key = key_of(want)
+        if tx.ahead.small.contains(key) { continue }
+        if times.get_cloned(key) is .Some(n) { let _ = times.insert(key, n + 1); continue }
+        let more = match want { .Rows { limit, .. } => limit, .Doc { .. } => 1 }
+        if wants.len() > 0 && (wants.len() == MOST_AHEAD || rows + more > tx.ahead.rows) { upto = i; break }
+        rows += more
+        let _ = times.insert(key.clone(), 1)
+        keys.push(key)
+        wants.push(want)
+    }
+    tx.ahead.waiting = Map.new()
+    let again = false
+    for k in keys { if (times.get_cloned(k) ?? 0) > 1 { again = true } }
+    if wants.len() < 2 && !again { return upto }
+    let all = try { opencvx.store.read_all(mut c, tx.txn.dep, wants, tx.txn.begin)? } catch { opencvx.StoreError { .. } => return upto }
+    let (got, bytes) = (0u64, 0u64)
+    for i in 0..all.len() {
+        got += match all[i] { .Rows(rows) => rows.len(), .Doc(_) => 1 }
+        bytes += size_of(all[i])
+        let _ = tx.ahead.waiting.insert(keys[i].clone(), Waiting { found: all[i].clone(), times: times.get_cloned(keys[i]) ?? 1 })
+    }
+    tx.ahead.rows = std.num.min(std.num.min(std.num.max(FETCH_BYTES / (bytes / std.num.max(got, 1) + 1), 1), tx.ahead.rows * 8), MOST_ROWS_AHEAD)
+    upto
+}
+
+/// The read that a call begins with.
+priv fn wanted_by(tx: Tx, meta: opencvx.store.Meta, opened: [Stream], op: str, args: str) -> Option<opencvx.store.Want> {
+    match op {
+        "1.0/get" => {
+            let (id, table) = try { asked_for(tx, meta, args)? } catch { opencvx.UdfError { .. } => return .None }
+            let r = table?
+            let tablet = at_ref(tx, meta, r).tablet
+            if tx.wrote(tablet, id) { return .None }
+            .Some(.Doc { tablet, id: id.raw })
+        }
+        "1.0/queryStreamNext" => {
+            let id = try { Args.new("queryStreamNext", args)?.count("queryId")? } catch { opencvx.UdfError { .. } => return .None }
+            let (range, limit, desc) = asks_of(opened, id) ?? asks_of(tx.streams, id)?
+            .Some(.Rows { range, desc, limit })
+        }
+        _ => .None
+    }
+}
+
+priv fn asks_of(streams: [Stream], id: u64) -> Option<(opencvx.KeyRange, u64, bool)> {
+    let i = streams.find_index({ s => s.id == id })?
+    let (range, limit) = asks(streams[i], LARGEST_FETCH)?
+    .Some((range, limit, streams[i].desc))
+}

@@ -113,6 +113,7 @@ priv fn open_stream(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, id: u64, 
     let .Some(s) = tx.streams.get_view(i) else { return .None }
     match s.broken { .Some(e) => .Some(opencvx.UdfError { message: e.message.clone(), data: e.data.clone() }), .None => .None }
 }
+priv fn look_ahead(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, ms: [opencvx.Val], from: u64) -> u64 needs { Env } { opencvx.data.look_ahead(mut tx, meta, mut c, ms, from) }
 priv fn close_stream(mut tx: opencvx.data.Tx, id: u64) { opencvx.data.close(mut tx, id) }
 
 /// A system call about documents. `None` if there is no such call.

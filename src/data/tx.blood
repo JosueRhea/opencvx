@@ -32,6 +32,7 @@ pub struct Tx {
     aside: bool = false
     /// What was read of each table.
     seen: Vec<Seen> = []
+    ahead: Ahead = Ahead {}
     /// Whose doing this is, for the audit log.
     pub by: opencvx.ops.Author = .System
 }
@@ -450,13 +451,18 @@ fn Tx.whole(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, r: Ta
     try { if !fresh { tx.saw(opencvx.store.IX_BY_ID, key, past(key))? } } catch { s => fail stopped(s) }
     let doc = match mine {
         .Some(slot) => tx.txn.writes[slot].new.clone()
-        .None => opencvx.store.get(mut c, tx.txn.dep, tablet, id.raw, tx.txn.begin)?
+        .None => tx.get_ahead(mut c, tablet, id)?
     }
     if doc is .Some(d) {
         try { tx.charge_read(tablet, d.size())? } catch { s => fail stopped(s) }
         for s in mut tx.seen { if s.tablet == tablet { s.gets += 1 } }
     }
     doc
+}
+
+/// Whether this transaction has written the document with this ID.
+fn Tx.wrote(tx: Tx, tablet: u32, id: opencvx.DocId) -> bool {
+    match tx.own_of(opencvx.store.IX_BY_ID) { .Some(o) => o.keys.contains(opencvx.store.id_key(tablet, id.encode())), .None => false }
 }
 
 fn Tx.own_of(tx: Tx, ix: u32) -> Option<view OwnIndex> {

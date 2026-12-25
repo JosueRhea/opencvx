@@ -383,7 +383,7 @@ priv fn note_key(mut p: Option<PageRules>, key: [u8]) {
 
 /// Fetches about `want` rows and lays this transaction's own writes over them.
 fn Tx.fetch(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, want: u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
-    let rows = opencvx.store.scan(mut c, tx.txn.dep, opencvx.KeyRange { ix: s.ix, lo: s.from.clone(), hi: .Some(s.to.clone()) }, tx.txn.begin, s.desc, want)?
+    let rows = tx.scan_ahead(mut c, opencvx.KeyRange { ix: s.ix, lo: s.from.clone(), hi: .Some(s.to.clone()) }, s.desc, want)?
     let bytes = 0u64
     for r in rows { bytes += r.doc.size() }
     s.batch = std.num.min(std.num.min(s.batch * 2, LARGEST_FETCH), std.num.max(FETCH_BYTES / (bytes / std.num.max(rows.len(), 1) + 1), 1))
@@ -478,16 +478,29 @@ priv fn Stream.admits(mut s: Stream, doc: opencvx.Val) -> bool fails { opencvx.U
     true
 }
 
-/// The next document that passes every filter and limit.
-fn Tx.next(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, hint: u64) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError, Stop } {
+/// How many documents the limits still let through, `hint` at most.
+priv fn Stream.room(s: Stream, hint: u64) -> u64 {
     let want = hint
-    let filtered = false
     for i in 0..s.nodes.len() {
         match s.nodes[i] {
-            .Limit(n) => if !filtered { want = std.num.min(want, n - std.num.min(s.passed[i], n)) }
-            .Filter(_) => filtered = true
+            .Limit(n) => want = std.num.min(want, n - std.num.min(s.passed[i], n))
+            .Filter(_) => return want
         }
     }
+    want
+}
+
+/// What `next` is going to ask the store for. `None` if it needs nothing, or if that is no plain range.
+priv fn asks(s: Stream, hint: u64) -> Option<(opencvx.KeyRange, u64)> {
+    if s.broken is .Some(_) || s.refused is .Some(_) || s.search is .Some(_) || s.page is .Some(_) || s.fetched || s.ready.len() > 0 { return .None }
+    for i in 0..s.nodes.len() { if s.nodes[i] is .Limit(n) && s.passed[i] >= n { return .None } }
+    let range = opencvx.KeyRange { ix: s.ix, lo: s.from.clone(), hi: .Some(s.to.clone()) }
+    .Some((range, std.num.max(if s.dry { s.batch } else { std.num.min(s.room(hint), s.batch) }, 1)))
+}
+
+/// The next document that passes every filter and limit.
+fn Tx.next(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, hint: u64) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError, Stop } {
+    let want = s.room(hint)
     loop {
         for i in 0..s.nodes.len() { if s.nodes[i] is .Limit(n) && s.passed[i] >= n { return .None } }
         let doc = shown(tx.pull(mut c, mut s, want)? ?? return .None)
