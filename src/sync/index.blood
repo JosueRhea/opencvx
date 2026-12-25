@@ -140,11 +140,18 @@ priv fn Shelf.remove(mut s: Shelf, who: u64, r: opencvx.KeyRange) {
 }
 
 priv fn Shelf.rebuild(mut s: Shelf) {
-    let all = std.mem.replace(mut s.sorted, [])
-    all.retain({ a => a.who != 0 })
+    let old = std.mem.replace(mut s.sorted, [])
     let fresh = std.mem.replace(mut s.fresh, [])
-    all.append_move(move fresh)
-    std.slice.sort_unstable_by(mut all, { a, b => compare(a, b.lo, b.who) })
+    std.slice.sort_unstable_by(mut fresh, { a, b => compare(a, b.lo, b.who) })
+    fresh.reverse()
+    // The old ones are in order already, and far more than the newcomers.
+    let all: Vec<Item> = Vec.with_capacity(old.len() + fresh.len())
+    for a in move old {
+        if a.who == 0 { continue }
+        while fresh.len() > 0 && compare(fresh[fresh.len() - 1], a.lo, a.who) is .Less { if fresh.try_pop() is .Some(f) { all.push(f) } }
+        all.push(a)
+    }
+    while fresh.try_pop() is .Some(f) { all.push(f) }
     s.sorted = move all
     s.last = Vec.filled(s.sorted.len(), 0u64)
     s.dead = 0

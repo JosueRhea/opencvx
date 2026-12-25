@@ -59,7 +59,7 @@ service() {
 service prometheus "--config.file=$etc/prometheus.yml --web.listen-address=127.0.0.1:9090 --storage.tsdb.retention.time=30d --storage.tsdb.retention.size=2GB"
 service prometheus-alertmanager "--config.file=$etc/alertmanager.yml --web.listen-address=127.0.0.1:9093 --cluster.listen-address="
 service prometheus-node-exporter "--web.listen-address=127.0.0.1:9100 --collector.textfile.directory=/var/backups/opencvx/metrics"
-service prometheus-postgres-exporter "--web.listen-address=127.0.0.1:9187" "DATA_SOURCE_NAME=\"postgresql:///opencvx?host=/var/run/postgresql&port=$port\""
+service prometheus-postgres-exporter "--web.listen-address=127.0.0.1:9187 --no-collector.stat_bgwriter" "DATA_SOURCE_NAME=\"postgresql:///opencvx?host=/var/run/postgresql&port=$port\""
 systemctl daemon-reload
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 apt-get update -qq

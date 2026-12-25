@@ -86,8 +86,8 @@ priv fn find_target(meta: opencvx.store.Meta, component: str, address: opencvx.V
     if steps[1] != "childComponent" { fail unknown }
     let child = steps[2].clone()
     let path = if component == "" { child.clone() } else { "$component/$child" }
-    let comp: opencvx.Val = match meta.raw_component(path) { .Some(c) => c.to_owned(), .None => .Null }
     // One that is no longer mounted is still found, but has no functions.
+    let .Some(comp) = meta.raw_component(path) else { fail nowhere("Child component '$child' not found") }
     if comp is .Null || text(comp, "state") == "new" { fail nowhere("Child component '$child' not found") }
     let (module, name) = steps_path(steps[3..])
     if !opencvx.store.flag_of(at(comp, ["functions", "$module:$name"]), "public") { fail nowhere("Child component '$child' does not export '${join(steps[3..], ".")}'") }
