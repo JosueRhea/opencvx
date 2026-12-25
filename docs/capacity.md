@@ -65,7 +65,8 @@ module with queries or mutations that is called often, not only in one.
 curl -X POST "$URL/_opencvx/reuse" -H "Authorization: Convex $ADMIN_KEY" -H 'Content-Type: application/json' -d '{"on":true}'
 ```
 
-Then every module of the app counts as one that has the option, new ones too. Components do not: they are the work of others. It is off until
+Then every module of the app counts as one that has the option, new ones too, and so do components in the app's own folder. Those of packages
+do not: they are the work of others. It is off until
 somebody turns it on, survives a push, and counts from the next call on. Convex has no such setting.
 
 **The price:** variables at the top level of the modules, and globals, keep what earlier calls put there, also calls by other users of the app, and

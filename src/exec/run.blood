@@ -104,6 +104,12 @@ priv fn kind_word(k: opencvx.UdfKind) -> str {
     match k { .Query => "Query", .Mutation => "Mutation", .Action => "Action", .HttpAction => "HttpAction" }
 }
 
+/// The app may ask to stay loaded as a whole. That counts for the components in its own folder too, which are often part of
+/// every call, such as one that looks up who is calling. Those of packages are the work of others, who know nothing of it.
+priv fn is_own(component: str, definition: str) -> bool {
+    component == "" || (definition != "" && !definition.starts_with("..") && !definition.contains("node_modules"))
+}
+
 /// Finds the function `call` names, or says why it cannot be called.
 priv fn resolve(m: opencvx.store.Meta, call: opencvx.Call) -> Target fails { Fault } {
     if standstill(m) is .Some(why) { fail refused(why) }
@@ -127,8 +133,7 @@ priv fn resolve(m: opencvx.store.Meta, call: opencvx.Call) -> Target fails { Fau
     let bundle = opencvx.store.text_of(component, "bundle")
     let env = environment(m, call.component)
     // Without the path: most of what a file of a large app loads, its other files load too.
-    // The app itself may ask for it as a whole. The components are the work of others, who know nothing of that.
-    let reuse = opencvx.store.flag_of(about, "reuse") || (call.component == "" && opencvx.store.flag_of(m.raw, "reuse"))
+    let reuse = opencvx.store.flag_of(about, "reuse") || (opencvx.store.flag_of(m.raw, "reuse") && is_own(call.component, opencvx.store.text_of(component, "definition")))
     let shared = if reuse && (call.kind is .Query || call.kind is .Mutation) { "${m.dep}/$bundle\n$pushed\n${call.component}\n$env" } else { "" }
     Target { path, name, bundle, env, pushed: pushed.to_f64(), about, shared }
 }

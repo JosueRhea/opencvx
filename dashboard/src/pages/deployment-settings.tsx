@@ -101,7 +101,7 @@ export function DeploymentSettings() {
               <Act variant="outline" size="sm" run={() => setReuse(false)} done="Every call loads the code anew.">Turn off</Act>
             ) : (
               <Confirm trigger={<Button variant="outline" size="sm" disabled={!reuse.data}>Keep it loaded</Button>} title="Keep the code loaded?" action="Keep it loaded" run={() => setReuse(true)} done="The code stays loaded.">
-                Variables outside of functions then keep their values from one call to the next, also when the next call is of somebody else. Do this only if none of them holds anything about a user. It counts for the app’s own queries and mutations, not for actions and components.
+                Variables outside of functions then keep their values from one call to the next, also when the next call is of somebody else. Do this only if none of them holds anything about a user. It counts for the app’s own queries and mutations, and for components in its own folder, not for actions and not for components of packages.
               </Confirm>
             )}
           </Row>

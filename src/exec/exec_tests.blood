@@ -366,20 +366,20 @@ test "what is in use stays loaded when there is little room" { provide { std.sys
 test "threads share what they have loaded" { provide { std.sys.Host, opencvx.exec.Jsx, std.tasks.PoolTasks } { share() } }
 test "positions come from source maps" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Positions) } }
 
-test "a deployment may keep all of its app loaded, but not its components" {
+test "a deployment may keep all of its app loaded, but not the components of packages" {
     let functions = "{\"a.js:q\":{\"kind\":\"Query\",\"public\":true},\"a.js:m\":{\"kind\":\"Mutation\",\"public\":true},\"a.js:act\":{\"kind\":\"Action\",\"public\":true},\"b.js:q\":{\"kind\":\"Query\",\"public\":true,\"reuse\":true}}"
-    let components = "\"components\":{\"\":{\"bundle\":\"x\",\"functions\":$functions},\"c\":{\"bundle\":\"y\",\"functions\":$functions}}"
+    let components = "\"components\":{\"\":{\"bundle\":\"x\",\"functions\":$functions},\"c\":{\"bundle\":\"y\",\"definition\":\"../node_modules/x/dist\",\"functions\":$functions},\"own\":{\"bundle\":\"z\",\"definition\":\"auth\",\"functions\":$functions}}"
     let kept: Vec<str> = []
     for setting in ["", "\"reuse\":false,", "\"reuse\":true,"] {
         let m = opencvx.store.Meta.read(1, opencvx.Val.parse("{\"next\":{\"ix\":20,\"tablet\":20,\"number\":10009},\"env\":{},$setting$components}")?, 5)
         let names = ""
-        for x in [("", "a:q", opencvx.UdfKind.Query), ("", "a:m", .Mutation), ("", "a:act", .Action), ("", "b:q", .Query), ("c", "a:q", .Query), ("c", "b:q", .Query)] {
+        for x in [("", "a:q", opencvx.UdfKind.Query), ("", "a:m", .Mutation), ("", "a:act", .Action), ("", "b:q", .Query), ("c", "a:q", .Query), ("c", "b:q", .Query), ("own", "a:q", .Query)] {
             let call = opencvx.Call { dep: 1, component: x.0.clone(), path: x.1.clone(), kind: x.2, args: .List([]), caller: .Anonymous, request_id: "", allow_internal: false, journal: .None }
             if resolve(m, call)?.shared != "" { names = "$names ${x.0}/${x.1}" }
         }
         kept.push(names)
     }
-    assert kept == [" /b:q c/b:q", " /b:q c/b:q", " /a:q /a:m /b:q c/b:q"]
+    assert kept == [" /b:q c/b:q", " /b:q c/b:q", " /a:q /a:m /b:q c/b:q own/a:q"]
 }
 
 test "paths of functions" {
