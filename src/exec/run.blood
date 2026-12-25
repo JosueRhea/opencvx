@@ -127,7 +127,9 @@ priv fn resolve(m: opencvx.store.Meta, call: opencvx.Call) -> Target fails { Fau
     let bundle = opencvx.store.text_of(component, "bundle")
     let env = environment(m, call.component)
     // Without the path: most of what a file of a large app loads, its other files load too.
-    let shared = if opencvx.store.flag_of(about, "reuse") && (call.kind is .Query || call.kind is .Mutation) { "${m.dep}/$bundle\n$pushed\n${call.component}\n$env" } else { "" }
+    // The app itself may ask for it as a whole. The components are the work of others, who know nothing of that.
+    let reuse = opencvx.store.flag_of(about, "reuse") || (call.component == "" && opencvx.store.flag_of(m.raw, "reuse"))
+    let shared = if reuse && (call.kind is .Query || call.kind is .Mutation) { "${m.dep}/$bundle\n$pushed\n${call.component}\n$env" } else { "" }
     Target { path, name, bundle, env, pushed: pushed.to_f64(), about, shared }
 }
 
@@ -335,7 +337,8 @@ priv fn in_tx(pool: Pool, meta: opencvx.store.Meta, mut c: opencvx.store.Db, mut
             if !noted && (what == "sys" || what == "stream" || f.depth > 0) {
                 noted = true
                 Jsx.loaded(h)
-                note_modules(mut tx, f.call.component, take_out(h))
+                // In a context that was kept, its own module may be loaded already.
+                note_modules(mut tx, f.call.component, "${t.path}\n${take_out(h)}")
             }
             note_variables(mut tx, f.call.component, m)
             if what == "log" {

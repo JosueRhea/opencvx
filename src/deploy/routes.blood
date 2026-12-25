@@ -60,7 +60,7 @@ pub fn route(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.
     // Routes that carry it in a header. Some exist with and without a version.
     let plain = if path.starts_with("/api/v1/") { "/api/${path["/api/v1/".len()..]}" } else { path.clone() }
     let known = match "${r.method} $plain" {
-        "GET /api/list_environment_variables" | "POST /api/update_environment_variables" | "POST /api/update_canonical_url" => true
+        "GET /api/list_environment_variables" | "POST /api/update_environment_variables" | "POST /api/update_canonical_url" | "GET /_opencvx/reuse" | "POST /_opencvx/reuse" => true
         "GET /api/get_canonical_urls" | "GET /api/deployment_info" | "GET /api/environment_variables" | "PATCH /api/environment_variables" | "POST /api/pause_deployment" | "POST /api/unpause_deployment" => plain != path
         "GET /api/get_indexes" | "POST /api/delete_component" => plain == path
         _ => r.method == "GET" && path.starts_with("/api/schema_state/")
@@ -71,6 +71,7 @@ pub fn route(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.
         "PATCH /api/environment_variables" => .Some(PATCH_SHAPE)
         "POST /api/update_canonical_url" => .Some(URL_SHAPE)
         "POST /api/delete_component" => .Some("{componentId:s?}")
+        "POST /_opencvx/reuse" => .Some("{on:b}")
         _ => .None
     }
     let b: opencvx.Val = match shape { .Some(s) => read_body(body, s)?, .None => .Null }
@@ -85,6 +86,8 @@ pub fn route(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store.
         "GET /api/deployment_info" => return .Some("{\"kind\":\"selfHosted\"}")
         "POST /api/pause_deployment" => set_paused(mut k, mut c, dep, true)?
         "POST /api/unpause_deployment" => set_paused(mut k, mut c, dep, false)?
+        "GET /_opencvx/reuse" => return .Some(jo([("on", .Bool(opencvx.store.flag_of(snapshot(mut k, mut c, dep)?.1.raw, "reuse")))]).json())
+        "POST /_opencvx/reuse" => set_reuse(mut k, mut c, dep, opencvx.store.flag_of(b, "on"))?
         "GET /api/get_indexes" => {
             let (_, meta) = snapshot(mut k, mut c, dep)?
             let app: opencvx.Val = match meta.raw_component("") { .Some(x) => x.to_owned(), .None => .Null }

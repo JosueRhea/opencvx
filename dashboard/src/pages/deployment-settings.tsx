@@ -1,5 +1,6 @@
-import { ArrowRightLeft, KeyRound, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react"
+import { ArrowRightLeft, KeyRound, Pause, Pencil, Play, Plus, Trash2, Zap } from "lucide-react"
 import { useNavigate } from "react-router"
+import useSWR from "swr"
 import { Act, Ask, Code, Confirm, KindBadge, Loading, Nothing, Once, Page, Row, Rows, Section } from "@/components/common"
 import { Button } from "@/components/ui/button"
 import { post, refresh, useApi, useIsAdmin, type Page as List, type Project, type Token } from "@/lib/api"
@@ -16,6 +17,8 @@ export function DeploymentSettings() {
   const state = useSystem<{ state: string }>("deploymentState:deploymentState")?.state
   const vars = useSystem<{ _id: string; name: string; value: string }[]>("listEnvironmentVariables")
   const keys = useApi<Token[]>(`${base}/list_deploy_keys`)
+  const reuse = useSWR([d.name, "reuse"], () => d.ask<{ on: boolean }>("/_opencvx/reuse"))
+  const setReuse = async (on: boolean) => { await d.ask("/_opencvx/reuse", { body: { on } }); await reuse.mutate() }
   const admin = useIsAdmin(d.place.teamId)
   const projects = useApi<List<Project>>(admin ? `/v1/teams/${d.place.teamId}/projects?limit=1000` : null).data?.items.filter((p) => p.id !== d.place.projectId) ?? []
   const project = `/t/${d.place.team}/p/${d.place.project}`
@@ -90,6 +93,19 @@ export function DeploymentSettings() {
         {!keys.data?.length ? <Nothing title="No keys" /> : (
           <Tokens rows={keys.data} remove={async (id) => { await post(`${base}/delete_deploy_key`, { id: String(id) }); await keys.mutate() }} />
         )}
+      </Section>
+      <Section title="Speed">
+        <Rows>
+          <Row icon={Zap} title={reuse.data?.on ? "Code stays loaded between calls" : "Every call loads the code anew"} about="As if each file with queries or mutations had experimental_reuseContext = true. A large app gets many times faster. Without it, only the files that have that line stay loaded, as in Convex.">
+            {reuse.data?.on ? (
+              <Act variant="outline" size="sm" run={() => setReuse(false)} done="Every call loads the code anew.">Turn off</Act>
+            ) : (
+              <Confirm trigger={<Button variant="outline" size="sm" disabled={!reuse.data}>Keep it loaded</Button>} title="Keep the code loaded?" action="Keep it loaded" run={() => setReuse(true)} done="The code stays loaded.">
+                Variables outside of functions then keep their values from one call to the next, also when the next call is of somebody else. Do this only if none of them holds anything about a user. It counts for the app’s own queries and mutations, not for actions and components.
+              </Confirm>
+            )}
+          </Row>
+        </Rows>
       </Section>
       <Section title="Take care">
         <Rows>

@@ -25,6 +25,13 @@ pub fn set_paused(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64,
     edit_meta(mut k, mut c, dep, "state", if paused { js("paused") } else { .Null }, event)?
 }
 
+/// `POST /_opencvx/reuse`: whether the modules of the app stay loaded between calls, as if each of them had
+/// `experimental_reuseContext`. Convex only knows the option in the module.
+priv fn set_reuse(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, on: bool) needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    let event = opencvx.ops.Event.new(k.by, "update_reuse_context", [("on", .Bool(on))])
+    edit_meta(mut k, mut c, dep, "reuse", if on { .Bool(true) } else { .Null }, event)?
+}
+
 priv fn canonical_urls(meta: opencvx.store.Meta) -> opencvx.Val {
     jo([("convexCloudUrl", js(address(meta.raw, "cloud"))), ("convexSiteUrl", js(address(meta.raw, "site")))])
 }

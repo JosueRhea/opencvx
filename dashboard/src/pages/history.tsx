@@ -14,7 +14,7 @@ const WORDS: Record<string, string> = {
   push_config: "Functions deployed", push_config_with_components: "Functions deployed", create_environment_variable: "Environment variable added", update_environment_variable: "Environment variable changed", delete_environment_variable: "Environment variable deleted", replace_environment_variable: "Environment variable renamed",
   build_indexes: "Indexes built", change_deployment_state: "Paused or resumed", snapshot_import: "Data imported", clear_tables: "Tables emptied", update_canonical_url: "Address changed", create_table: "Table created", delete_tables: "Tables deleted", add_documents: "Documents added", delete_documents: "Documents deleted", update_documents: "Documents changed", delete_files: "Files deleted", generate_upload_url: "File uploaded", cancel_scheduled_function: "Scheduled function canceled", cancel_all_scheduled_functions: "Scheduled functions canceled",
   create_integration: "Log stream added", update_integration: "Log stream changed", delete_integration: "Log stream deleted", request_export: "Backup made",
-  pause_deployment: "Paused", unpause_deployment: "Goes on after a pause", download_export: "Backup downloaded",
+  pause_deployment: "Paused", unpause_deployment: "Goes on after a pause", update_reuse_context: "Loaded code: kept or not", download_export: "Backup downloaded",
   set_backup_schedule: "Backup schedule changed", delete_backup_schedule: "Backup schedule turned off",
 }
 

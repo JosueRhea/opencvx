@@ -54,7 +54,7 @@ priv fn control_session(move path: str, move methods: str) -> Route { Route { pa
 priv fn callback(move path: str, slow: bool) -> Route { api(path, "GET,HEAD,POST,DELETE,PATCH,PUT,OPTIONS", .Small, slow) }
 
 /// The first that fits counts.
-const ROUTES: [Route; 161] = [
+const ROUTES: [Route; 162] = [
     api("/api/query", "GET,HEAD,POST", .Small, false)
     api("/api/mutation", "POST", .Small, false)
     api("/api/action", "POST", .Small, true)
@@ -225,6 +225,7 @@ const ROUTES: [Route; 161] = [
     bare("/_opencvx/knows", "GET")
     api("/_opencvx/logs", "GET", .None, false)
     api("/_opencvx/insights", "GET", .None, false)
+    api("/_opencvx/reuse", "GET,POST", .Large, false)
     site("/http/**")
 ]
 

@@ -226,6 +226,8 @@ struct Runner {
   std::unordered_multimap<int, std::string> module_names;
   // How many modules this context had when their compiled code was last taken.
   size_t coded = 0;
+  // The modules that this run has loaded itself, one on each line. Those of a context that was kept are not among them.
+  std::string loaded;
   // Under what name this run may leave its context, and what others have left: all of one deployment, the newest last.
   std::string name;
   std::vector<Kept> kept;
@@ -575,6 +577,7 @@ MaybeLocal<Module> load_module(Local<Context> ctx, const std::string& path) {
     if (!ScriptCompiler::CompileModule(iso, &src).ToLocal(&m)) return {};
   }
   r->modules.emplace(path, Global<Module>(iso, m));
+  r->loaded += path + '\n';
   r->module_names.emplace(m->GetIdentityHash(), path);
   return m;
 }
@@ -2076,6 +2079,7 @@ void reset_run(Runner* r) {
   r->blobs.clear();
   r->modules.clear();
   r->module_names.clear();
+  r->loaded.clear();
   r->coded = 0;
   r->api.Reset();
   r->ctx.Reset();
@@ -2767,8 +2771,7 @@ int32_t jsx_pump(int64_t h) {
 
 void jsx_loaded(int64_t h) {
   auto* r = reinterpret_cast<Runner*>(h);
-  r->out.clear();
-  for (auto& [path, m] : r->modules) r->out += path + '\n';
+  r->out = r->loaded;
 }
 
 // Cancels whatever the run left in flight, and drops the context unless the run was called something and went well.

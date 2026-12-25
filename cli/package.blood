@@ -1,6 +1,6 @@
 Package {
     name: "opencvx-cli"
-    version: "0.1.18"
+    version: "0.1.19"
     src: "src"
     entry: "opencvx.cli.main"
     caps: [.Clock, .Env, .Fs, .Process, .Stdio]

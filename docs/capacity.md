@@ -59,6 +59,15 @@ All modules of an app that have the option share what is loaded, so code that ma
 app: a node has room for a few copies of everything, but not for one copy per file. (In Convex each module has its own.) Put the option in every
 module with queries or mutations that is called often, not only in one.
 
+**Or turn it on for the whole app**, without a change to its code: in the dashboard under Settings, Speed, or with the deployment's admin key:
+
+```sh
+curl -X POST "$URL/_opencvx/reuse" -H "Authorization: Convex $ADMIN_KEY" -H 'Content-Type: application/json' -d '{"on":true}'
+```
+
+Then every module of the app counts as one that has the option, new ones too. Components do not: they are the work of others. It is off until
+somebody turns it on, survives a push, and counts from the next call on. Convex has no such setting.
+
 **The price:** variables at the top level of the modules, and globals, keep what earlier calls put there, also calls by other users of the app, and
 calls of other modules with the option. Use it only where nothing about a caller is kept in them. Whether a call finds anything there is chance. Actions always begin anew, and so does everything
 after a call that failed, a push or a changed environment variable. Contexts of two deployments are never in one isolate.
