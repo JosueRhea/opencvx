@@ -189,6 +189,44 @@ pub fn scan(mut c: Db, dep: u64, range: opencvx.KeyRange, at: u64, desc: bool, l
     the_rows(r)?
 }
 
+// Each step looks where the value of the step before it ends. `$$7` is where that value starts in the key, counted from one.
+const WALK_ASC: str = "WITH RECURSIVE w(n, key, tbl, id) AS (SELECT 1, f.* FROM (SELECT key, tbl, id FROM (SELECT DISTINCT ON (key) key, ts, tbl, id FROM idx WHERE dep = $$1 AND ix = $$2 AND key >= $$3 AND key < $$4 AND ts <= $$5 ORDER BY key ASC, ts DESC) x WHERE id IS NOT NULL LIMIT 1) f UNION ALL SELECT w.n + 1, s.* FROM w, LATERAL (SELECT key, tbl, id FROM (SELECT DISTINCT ON (key) key, ts, tbl, id FROM idx WHERE dep = $$1 AND ix = $$2 AND key >= CASE WHEN substring(w.key FROM $$7 FOR 1) IN ('\\x07', '\\x08') THEN substring(w.key FOR $$7 + position('\\x00'::bytea IN substring(w.key FROM $$7 + 1)) - 1) || '\\x01' WHEN substring(w.key FROM $$7 FOR 1) IN ('\\x03', '\\x04') THEN substring(w.key FOR $$7 + 8) || '\\xff' WHEN substring(w.key FROM $$7 FOR 1) IN ('\\x01', '\\x02', '\\x05', '\\x06') THEN substring(w.key FOR $$7) || '\\xff' END AND key < $$4 AND ts <= $$5 ORDER BY key ASC, ts DESC) x WHERE id IS NOT NULL LIMIT 1) s WHERE w.n < $$6) SELECT w.key, w.tbl, w.id, d.body FROM w, LATERAL (SELECT body FROM docs WHERE dep = $$1 AND tbl = w.tbl AND id = w.id AND ts <= $$5 ORDER BY ts DESC LIMIT 1) d ORDER BY w.n"
+const WALK_DESC: str = "WITH RECURSIVE w(n, key, tbl, id) AS (SELECT 1, f.* FROM (SELECT key, tbl, id FROM (SELECT DISTINCT ON (key) key, ts, tbl, id FROM idx WHERE dep = $$1 AND ix = $$2 AND key >= $$3 AND key < $$4 AND ts <= $$5 ORDER BY key DESC, ts DESC) x WHERE id IS NOT NULL LIMIT 1) f UNION ALL SELECT w.n + 1, s.* FROM w, LATERAL (SELECT key, tbl, id FROM (SELECT DISTINCT ON (key) key, ts, tbl, id FROM idx WHERE dep = $$1 AND ix = $$2 AND key >= $$3 AND key < CASE WHEN substring(w.key FROM $$7 FOR 1) IN ('\\x07', '\\x08') THEN substring(w.key FOR $$7 + position('\\x00'::bytea IN substring(w.key FROM $$7 + 1))) WHEN substring(w.key FROM $$7 FOR 1) IN ('\\x03', '\\x04') THEN substring(w.key FOR $$7 + 8) WHEN substring(w.key FROM $$7 FOR 1) IN ('\\x01', '\\x02', '\\x05', '\\x06') THEN substring(w.key FOR $$7) END AND ts <= $$5 ORDER BY key DESC, ts DESC) x WHERE id IS NOT NULL LIMIT 1) s WHERE w.n < $$6) SELECT w.key, w.tbl, w.id, d.body FROM w, LATERAL (SELECT body FROM docs WHERE dep = $$1 AND tbl = w.tbl AND id = w.id AND ts <= $$5 ORDER BY ts DESC LIMIT 1) d ORDER BY w.n"
+
+/// Walks an index: the first row of `range`, then the first one beyond all that have the same value at `part` of their
+/// key, and so on, at most `most` of them. `part` is where a value starts. What follows a row for which `part_end` does
+/// not say `plain` is not to be used.
+pub fn walk(mut c: Db, dep: u64, range: opencvx.KeyRange, at: u64, desc: bool, part: u64, most: u64) -> Vec<Row> needs { Io } fails { opencvx.StoreError } {
+    let params = scan_params(dep, range, at, most)
+    params.push(int(part + 1))
+    let r = query(mut c, if desc { WALK_DESC } else { WALK_ASC }, params)?
+    the_rows(r)?
+}
+
+/// Where the value that starts at `at` ends in a key, and whether `walk` finds the same end. It takes no lists and no
+/// objects, and the first zero for the end of a string.
+pub fn part_end(key: [u8], at: u64) -> Option<(u64, bool)> {
+    if key.len() > MAX_KEY || at >= key.len() { return .None }
+    let end = match key[at] {
+        1 | 2 | 5 | 6 => at + 1
+        3 | 4 => at + 9
+        7 | 8 => {
+            let i = at + 1
+            let plain = true
+            loop {
+                i = std.bytes.find_byte(key, i, key.len(), 0) + 1
+                if i >= key.len() || key[i] != 0xff { break }
+                plain = false
+                i += 1
+            }
+            if i <= key.len() { return .Some((i, plain)) }
+            return .None
+        }
+        _ => return .None
+    }
+    if end <= key.len() { .Some((end, true)) } else { .None }
+}
+
 priv fn scan_params(dep: u64, range: opencvx.KeyRange, at: u64, limit: u64) -> Vec<pg.Param> {
     // Every tag is below 0xff, so a lone 0xff is above every key.
     let hi: Vec<u8> = match range.hi { .Some(h) => stored_key(h), .None => [0xff] }

@@ -68,6 +68,70 @@ priv fn compare(mut c: opencvx.store.Db) needs { opencvx.store.Io, std.test.Asse
     assert fresh.ahead.waiting.len() == 2 && fresh.usage.docs_read == 0 && fresh.read_set() == before
 }
 
+/// Lists the values of `k` where `g` is as given, as functions do: the first document beyond the last value, until there
+/// is none. Without `ahead` every step is a read of its own. Some documents change on the way.
+priv fn walked(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, g: str, desc: bool, ahead: bool, ids: [str]) -> Vec<str> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    let out: Vec<str> = []
+    let (order, side) = if desc { ("desc", "Lt") } else { ("asc", "Gt") }
+    let beyond = ""
+    for i in 0..2000 {
+        if !ahead { tx.ahead = Ahead {} }
+        open(mut tx, meta, i, "{\"query\":{\"source\":{\"type\":\"IndexRange\",\"indexName\":\"t.by_gk\",\"range\":[{\"type\":\"Eq\",\"fieldPath\":\"g\",\"value\":$g}$beyond],\"order\":\"$order\"},\"operators\":[{\"limit\":1}]},\"version\":\"1.0.0\"}")
+        let got = call(mut tx, meta, mut c, "1.0/queryStreamNext", "{\"queryId\":$i}")? ?? ""
+        out.push(got.clone())
+        let answer = js(got)
+        let .Some(doc) = answer.field("value") else { break }
+        if doc is .Null { break }
+        let k = match doc.field("k") { .Some(k) => k.json(), .None => "{\"$$undefined\":null}" }
+        beyond = ",{\"type\":\"$side\",\"fieldPath\":\"k\",\"value\":$k}"
+        if i % 37 == 5 { let _ = call(mut tx, meta, mut c, "1.0/shallowMerge", "{\"id\":\"${ids[i * 11 % ids.len()]}\",\"value\":{\"k\":\"s0${i * 7}\"},\"version\":\"1.0.0\"}")? }
+    }
+    out
+}
+
+priv fn compare_walks(mut c: opencvx.store.Db) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError, opencvx.Conflict, opencvx.UdfError } {
+    let first = opencvx.store.Meta.read(1, js("{\"next\":{\"ix\":20,\"tablet\":20,\"number\":10009},\"components\":{\"\":{\"tables\":{\"t\":{\"tablet\":16,\"number\":10001,\"indexes\":{\"by_gk\":{\"type\":\"database\",\"fields\":[\"g\",\"k\"],\"ix\":17}}}}}}}"), 5)
+    let d = opencvx.store.create_deployment(mut c, "walks", [1], first.raw.json())?
+    let meta = opencvx.store.Meta.read(d.id, first.raw, 1)
+    // Values of every type in the order of the index, and among them some that a walk in the database cannot step over:
+    // with a zero in them, too long for a key, lists and objects.
+    let long = std.text.repeat("y", 3000)
+    let values: Vec<str> = [
+        "null", "{\"$$integer\":\"AAAAAAAAAIA=\"}", "{\"$$integer\":\"/////////38=\"}", "-1", "0", "1.5", "true", "false", "\"\"", "\"\\u0000\"", "\"a\"", "\"a\\u0000\"", "\"a\\u0000b\"", "\"a\\u0001\"", "\"ab\"",
+        "\"$long\"", "\"${long}z\"", "\"z\"", "{\"$$bytes\":\"AA==\"}", "{\"$$bytes\":\"/w==\"}", "[]", "[1]", "[\"a\"]", "{}", "{\"a\":1}"
+    ]
+    for i in 0..600 { values.push("\"s$i\"") }
+    let tx = Tx.new(d.id, opencvx.store.latest(mut c, d.id)?.0, "", 1000.0, .Mutation, .None)
+    let ids: Vec<str> = []
+    for g in ["1", "\"\\u0000x\"", "2"] {
+        ids.push(tx.insert(meta, "t", js("{\"g\":$g}"))?.encode())
+        for v in values { ids.push(tx.insert(meta, "t", js("{\"g\":$g,\"k\":$v}"))?.encode()) }
+        for v in ["true", "\"a\"", "\"s7\"", "1.5"] { ids.push(tx.insert(meta, "t", js("{\"g\":$g,\"k\":$v}"))?.encode()) }
+    }
+    let writes = tx.txn.writes.clone()
+    let _ = opencvx.store.commit(mut c, opencvx.Txn { dep: d.id, begin: tx.txn.begin, reads: [], writes: writes.clone() }, opencvx.store.entries_of(meta, writes), opencvx.store.new_token()?)?
+    let begin = opencvx.store.latest(mut c, d.id)?.0
+    for g in ["1", "\"\\u0000x\""] {
+        for desc in [false, true] {
+            let one = Tx.new(d.id, begin, "", 1000.0, .Mutation, .None)
+            let many = Tx.new(d.id, begin, "", 1000.0, .Mutation, .None)
+            let want = walked(mut one, meta, mut c, g, desc, false, ids)?
+            let got = walked(mut many, meta, mut c, g, desc, true, ids)?
+            assert want.len() > 600 && want == got
+            assert one.usage == many.usage
+            assert one.read_set() == many.read_set()
+        }
+    }
+    // The second step takes four, of which three wait for the reads to come.
+    let tx = Tx.new(d.id, begin, "", 1000.0, .Query, .None)
+    for i in 0..2 {
+        open(mut tx, meta, i, "{\"query\":{\"source\":{\"type\":\"IndexRange\",\"indexName\":\"t.by_gk\",\"range\":[{\"type\":\"Eq\",\"fieldPath\":\"g\",\"value\":2},{\"type\":\"Gt\",\"fieldPath\":\"k\",\"value\":\"s10${i}\"}],\"order\":\"asc\"},\"operators\":[{\"limit\":1}]},\"version\":\"1.0.0\"}")
+        assert tx.ahead.steps.len() == 0
+        let _ = call(mut tx, meta, mut c, "1.0/queryStreamNext", "{\"queryId\":$i}")?
+    }
+    assert tx.ahead.steps.len() == 3 && tx.usage.docs_read == 2
+}
+
 priv fn on_server(sql: str) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let s = opencvx.store.connect("${PG}postgres")?
     let failed: Option<opencvx.StoreError> = try { let _ = opencvx.store.execute(mut s, sql, [])?; .None } catch { e => .Some(e) }
@@ -83,6 +147,7 @@ test "reads done ahead bring what they would have brought in their turn" {
         let wrong = try {
             opencvx.store.prepare(mut c, std.sys.Fs.read_text("sql/schema.sql") ?? "")?
             compare(mut c)?
+            compare_walks(mut c)?
             ""
         } catch { opencvx.StoreError { why, .. } => why.clone(), opencvx.Conflict { .. } => "conflict", opencvx.UdfError { message, .. } => message.clone() }
         c.close()

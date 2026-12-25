@@ -12,6 +12,10 @@ const MOST_ROWS_AHEAD: u64 = 4096
 /// Small results stay for the rest of the transaction. Functions often ask for the same again: who the caller is, for one.
 const SMALL: u64 = 4096
 const ALL_SMALL: u64 = 1_048_576
+/// Steps of a walk taken in one round trip: at first, and at most.
+const FIRST_STEPS: u64 = 4
+const MOST_STEPS: u64 = 256
+const MOST_WALKS: u64 = 64
 
 struct Ahead {
     /// Done, but not asked for as often as was seen.
@@ -19,6 +23,21 @@ struct Ahead {
     small: Map<Vec<u8>, opencvx.store.Fetched> = Map.new()
     small_bytes: u64 = 0
     rows: u64 = FIRST_ROWS_AHEAD
+    /// By what stays the same from step to step.
+    walks: Map<Vec<u8>, Walk> = Map.new()
+    /// Steps taken, but not asked for yet.
+    steps: Map<Vec<u8>, opencvx.store.Fetched> = Map.new()
+    steps_bytes: u64 = 0
+}
+
+/// A loop that reads the first row of an index range, then the first one beyond that row's value, and so on: this is how
+/// a function lists the different values of a field. Every read depends on the one before it, so no such loop can ask
+/// for its reads together. But the second read shows what the third will be.
+priv struct Walk {
+    /// The key of the row found last.
+    key: Vec<u8>
+    /// Steps taken by the last round trip.
+    steps: u64
 }
 
 priv struct Waiting { found: opencvx.store.Fetched, times: u64 }
@@ -65,7 +84,11 @@ priv fn Tx.turn(mut tx: Tx, mut c: opencvx.store.Db, want: opencvx.store.Want) -
         }
         .None => match want {
             .Doc { tablet, id } => .Doc(opencvx.store.get(mut c, tx.txn.dep, tablet, id, tx.txn.begin)?)
-            .Rows { range, desc, limit } => .Rows(opencvx.store.scan(mut c, tx.txn.dep, range, tx.txn.begin, desc, limit)?)
+            .Rows { range, desc, limit } => if limit == 1 && range.ix != opencvx.store.IX_BY_ID {
+                .Rows(tx.step(mut c, key, range, desc)?)
+            } else {
+                .Rows(opencvx.store.scan(mut c, tx.txn.dep, range, tx.txn.begin, desc, limit)?)
+            }
         }
     }
     let size = size_of(found) + key.len()
@@ -76,6 +99,80 @@ priv fn Tx.turn(mut tx: Tx, mut c: opencvx.store.Db, want: opencvx.store.Want) -
         let _ = tx.ahead.waiting.insert(key, Waiting { found: found.clone(), times: more })
     }
     found
+}
+
+/// The first row of a range, which may be a step of a walk.
+priv fn Tx.step(mut tx: Tx, mut c: opencvx.store.Db, key: [u8], range: opencvx.KeyRange, desc: bool) -> Vec<opencvx.store.Row> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let name = key_of(.Rows { range: moved(range, desc, []), desc, limit: 1 })
+    let walk = tx.ahead.walks.remove(name) ?? Walk { key: [], steps: 1 }
+    let out: Vec<opencvx.store.Row> = match tx.ahead.steps.remove(key.to_vec()) {
+        .Some(.Rows(rows)) => rows
+        _ => match value_passed(walk.key, range, desc) {
+            .Some(part) => {
+                let (rows, steps) = tx.walk_on(mut c, range, desc, part, walk.steps * FIRST_STEPS)?
+                walk.steps = steps
+                rows
+            }
+            .None => {
+                walk.steps = 1
+                opencvx.store.scan(mut c, tx.txn.dep, range, tx.txn.begin, desc, 1)?
+            }
+        }
+    }
+    if out.len() == 0 { return out }
+    walk.key = out[0].key.clone()
+    if tx.ahead.walks.len() >= MOST_WALKS { tx.ahead.walks = Map.new() }
+    let _ = tx.ahead.walks.insert(name, walk)
+    out
+}
+
+/// Takes up to `up_to` steps in one round trip. Gives the first and says how many the next trip may start from; the
+/// others wait under the reads that will ask for them.
+priv fn Tx.walk_on(mut tx: Tx, mut c: opencvx.store.Db, range: opencvx.KeyRange, desc: bool, part: u64, up_to: u64) -> (Vec<opencvx.store.Row>, u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    let most = std.num.min(up_to, MOST_STEPS)
+    let rows = opencvx.store.walk(mut c, tx.txn.dep, range, tx.txn.begin, desc, part, most)?
+    let first: Vec<opencvx.store.Row> = []
+    let bytes = 0u64
+    for r in rows { bytes += r.doc.size() + r.key.len() }
+    if tx.ahead.steps_bytes + bytes > 2 * FETCH_BYTES || tx.ahead.steps.len() > 2 * MOST_STEPS {
+        tx.ahead.steps = Map.new()
+        tx.ahead.steps_bytes = 0
+    }
+    tx.ahead.steps_bytes += bytes
+    let ended = rows.len() < most
+    let n = rows.len()
+    let before: Vec<u8> = if desc && range.hi is .Some(hi) { hi[0..part].to_vec() } else { range.lo[0..part].to_vec() }
+    // The read that the row at hand answers.
+    let asks: Option<Vec<u8>> = .None
+    for row in move rows {
+        // Zero where nobody may go on from.
+        let end = match opencvx.store.part_end(row.key, part) {
+            .Some((end, true)) => if row.key[0..part] == before { end } else { 0 }
+            _ => 0
+        }
+        let next = key_of(.Rows { range: moved(range, desc, row.key[0..end]), desc, limit: 1 })
+        match asks { .Some(k) => { let _ = tx.ahead.steps.insert(k, .Rows([row])) }, .None => first.push(row) }
+        if end == 0 { return (first, most) }
+        asks = .Some(next)
+    }
+    if ended && asks is .Some(k) { let _ = tx.ahead.steps.insert(k, .Rows([])) }
+    // No more than one fetch should bring, judged by these.
+    (first, std.num.max(std.num.min(most, FETCH_BYTES / (bytes / std.num.max(n, 1) + 1) / FIRST_STEPS), 1))
+}
+
+/// `range` from beyond all keys that start with `seen`, in reading order.
+priv fn moved(range: opencvx.KeyRange, desc: bool, seen: [u8]) -> opencvx.KeyRange {
+    if desc { opencvx.KeyRange { ix: range.ix, lo: range.lo.clone(), hi: .Some(seen.to_vec()) } } else { opencvx.KeyRange { ix: range.ix, lo: past(seen), hi: range.hi.clone() } }
+}
+
+/// Where in `key` the value starts that `range` begins right beyond, if it does.
+priv fn value_passed(key: [u8], range: opencvx.KeyRange, desc: bool) -> Option<u64> {
+    let at = 0u64
+    loop {
+        let (end, _) = opencvx.store.part_end(key, at)?
+        if (if desc { range.hi is .Some(hi) && hi == key[0..end] } else { range.lo == past(key[0..end]) }) { return .Some(at) }
+        at = end
+    }
 }
 
 fn Tx.get_ahead(mut tx: Tx, mut c: opencvx.store.Db, tablet: u32, id: opencvx.DocId) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError } {
@@ -104,7 +201,7 @@ pub fn look_ahead(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db,
         }
         let want = wanted_by(tx, meta, opened, opencvx.store.text_of(ms[i], "op"), args) ?? continue
         let key = key_of(want)
-        if tx.ahead.small.contains(key) { continue }
+        if tx.ahead.small.contains(key) || tx.ahead.steps.contains(key) { continue }
         if times.get_cloned(key) is .Some(n) { let _ = times.insert(key, n + 1); continue }
         let more = match want { .Rows { limit, .. } => limit, .Doc { .. } => 1 }
         if wants.len() > 0 && (wants.len() == MOST_AHEAD || rows + more > tx.ahead.rows) { upto = i; break }

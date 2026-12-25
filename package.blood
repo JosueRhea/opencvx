@@ -1,6 +1,6 @@
 Package {
     name: "opencvx"
-    version: "0.1.15"
+    version: "0.1.16"
     src: "src"
     entry: "opencvx.main"
     deps: [

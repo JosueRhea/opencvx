@@ -32,19 +32,27 @@ test "a page costs a page, also when Postgres knows nothing about the table yet"
             let ask = "2, '{1,1}', '{\"\\\\x00000010\",\"\\\\x00000020\"}', 3"
             let _ = execute(mut c, "PREPARE many(bigint, int[], bytea[], bigint) AS $GET_MANY", [])?
             let _ = most_rows(mut c, "many", ask, "docs")?
-            for t in ["idx SELECT d, 16, int4send(k), t, 1, int4send(k)", "docs SELECT d, 1, int4send(k), t, '{}'"] {
+            // A walk over an index whose first value has eight documents each.
+            let steps = "2, 17, '\\x00', '\\xff', 3, 100, 1"
+            for p in [("on", WALK_ASC), ("back", WALK_DESC)] {
+                let _ = execute(mut c, "PREPARE ${p.0}walk(bigint, int, bytea, bytea, bigint, int, int) AS ${p.1}", [])?
+                let _ = most_rows(mut c, "${p.0}walk", steps, "idx")?
+            }
+            for t in ["idx SELECT d, 17, '\\x04'::bytea || int8send(k / 8) || int4send(k), t, 1, int4send(k)", "idx SELECT d, 16, int4send(k), t, 1, int4send(k)", "docs SELECT d, 1, int4send(k), t, '{}'"] {
                 let _ = execute(mut c, "INSERT INTO $t FROM generate_series(1, 3) d, generate_series(1, 8000) k, generate_series(1, 5) t", [])?
             }
             for name in ["up", "down"] { for on in ["idx", "docs"] { out.push(most_rows(mut c, name, args, on)?) } }
             out.push(most_rows(mut c, "many", ask, "docs")?)
+            for name in ["onwalk", "backwalk"] { for on in ["idx", "docs"] { out.push(most_rows(mut c, name, steps, on)?) } }
             .Ok(out)
         } catch { e => .Err(e) }
         c.close()
         let got = costs?
-        assert got.len() == 5
+        assert got.len() == 9
         // Three versions of each key are visible, so a page of 100 needs about 300 entries.
         for i in 0..4 { assert got[i] > 0 && got[i] <= 400 }
         assert got[4] == 2
+        for i in 5..9 { assert got[i] >= 99 && got[i] <= 400 }
         drop_rig(url)?
     }
 }
