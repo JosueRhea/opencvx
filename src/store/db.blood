@@ -95,6 +95,9 @@ pub fn Node.connect(n: Node, url: str) -> Db needs { Io } fails { opencvx.StoreE
     Db { conn, url: url.clone(), broken: false, node, bell, round: 0, checks: [], reply_ns: REPLY_NS }
 }
 
+/// What a thread that works along with the one of `c` needs to `Node.connect`. Release the node at last.
+pub fn Db.origin(c: Db) -> (Node, str) { (c.node.share(), c.url.clone()) }
+
 priv fn dial(url: str) -> pg.Conn needs { Io } fails { pg.Error } {
     let conn = pg.connect(pg.Config.from_url(url)?)?
     let refused: Option<pg.Error> = try {

@@ -2,7 +2,7 @@
 namespace opencvx
 
 /// The same as in package.blood, and the name of the release.
-const VERSION: str = "0.1.19"
+const VERSION: str = "0.1.20"
 
 /// Where the installer has written the settings of the nodes.
 const SETTINGS: str = "/etc/opencvx/env"
@@ -375,7 +375,7 @@ priv fn attend(hub: Hub) needs { opencvx.exec.Env, std.sys.Stdio } {
 }
 
 /// Exports and imports of any deployment.
-priv fn work_on_files(hub: Hub) needs { opencvx.exec.Env, std.sys.Stdio } {
+priv fn work_on_files(hub: Hub) needs { opencvx.exec.Env, std.sys.Stdio, std.tasks.Tasks } {
     let .Some(c) = connect(hub) else { return }
     opencvx.files.work_on_jobs(hub, mut c)
     c.close()

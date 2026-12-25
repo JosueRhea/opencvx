@@ -64,6 +64,8 @@ pub struct SearchRow { pub body: Option<Vec<u8>>, pub remake: Option<opencvx.sea
 /// In the log, this is added to the number of a text index. Its keys are words (see src/search/text.blood),
 /// and unlike other keys they are not in `idx`.
 pub const WORDS: u32 = 0x8000_0000
+/// In the log: a document that came to be in a table that nobody could see yet. The key is that of `IX_BY_ID`.
+pub const UNSEEN: u32 = 0x8000_0000 | IX_BY_ID
 
 /// Fills in the timestamp of the commit.
 pub fn Entry.stamp(mut e: Entry, ts: u64) {
@@ -125,6 +127,12 @@ pub fn get_body(mut c: Db, dep: u64, tablet: u32, id: [u8], at: u64) -> Option<B
     the_body(query(mut c, GET, get_params(dep, tablet, id, at))?)?
 }
 
+/// When the document was last written as of `at`, or 0 if it never was.
+pub fn newest(mut c: Db, dep: u64, tablet: u32, id: [u8], at: u64) -> u64 needs { Io } fails { opencvx.StoreError } {
+    let r = query(mut c, "SELECT ts FROM docs WHERE dep = $$1 AND tbl = $$2 AND id = $$3 AND ts <= $$4 ORDER BY ts DESC LIMIT 1", get_params(dep, tablet, id, at))?
+    if r.rows.len() == 0 { 0 } else { num(r, 0, 0) }
+}
+
 const GET: str = "SELECT body FROM docs WHERE dep = $$1 AND tbl = $$2 AND id = $$3 AND ts <= $$4 ORDER BY ts DESC LIMIT 1"
 priv fn get_params(dep: u64, tablet: u32, id: [u8], at: u64) -> Vec<pg.Param> { [int(dep), int(tablet.to_u64()), bytea(id), int(at)] }
 priv fn the_body(r: pg.QueryResult) -> Option<Body> fails { opencvx.StoreError } {
@@ -175,8 +183,9 @@ pub fn get_many(mut c: Db, dep: u64, wanted: [(u32, opencvx.DocId)], at: u64) ->
     out
 }
 
-/// Which of these was deleted before `at`, so far as it is still known, by its place in `wanted`.
-pub fn first_deleted(mut c: Db, dep: u64, wanted: [(u32, opencvx.DocId)], at: u64) -> Option<u64> needs { Io } fails { opencvx.StoreError } {
+/// Which of these was ever written before `at`, so far as it is still known, by its place in `wanted`, and whether it
+/// is there. The first one that is there, or else the first one that was deleted.
+pub fn first_taken(mut c: Db, dep: u64, wanted: [(u32, opencvx.DocId)], at: u64) -> Option<(u64, bool)> needs { Io } fails { opencvx.StoreError } {
     if wanted.len() == 0 { return .None }
     let tablets: Vec<u64> = []
     let ids: Vec<Vec<u8>> = []
@@ -184,8 +193,8 @@ pub fn first_deleted(mut c: Db, dep: u64, wanted: [(u32, opencvx.DocId)], at: u6
         tablets.push(w.0.to_u64())
         ids.push(w.1.raw[0..16].to_vec())
     }
-    let r = query(mut c, "SELECT min(n) FROM ($GET_MANY) x WHERE body IS NULL", [int(dep), pg.Param.text(ints_text(tablets)), pg.Param.text(byteas_text(ids)), int(at)])?
-    if is_null(r, 0, 0) { .None } else { .Some(num(r, 0, 0) - 1) }
+    let r = query(mut c, "SELECT n, body IS NOT NULL FROM ($GET_MANY) x ORDER BY 2 DESC, 1 LIMIT 1", [int(dep), pg.Param.text(ints_text(tablets)), pg.Param.text(byteas_text(ids)), int(at)])?
+    if r.rows.len() == 0 { .None } else { .Some((num(r, 0, 0) - 1, cell(r, 0, 1) == "t")) }
 }
 
 const GET_MANY: str = "SELECT u.n, d.body FROM unnest($$2::int[], $$3::bytea[]) WITH ORDINALITY AS u(t, i, n), LATERAL (SELECT body FROM docs WHERE dep = $$1 AND tbl = u.t AND id = u.i AND ts <= $$4 ORDER BY ts DESC LIMIT 1) d"
@@ -284,6 +293,14 @@ pub fn pack_keys(entries: [Entry]) -> Vec<u8> {
         out.push_bytes(e.key)
     }
     out.into_vec()
+}
+
+/// The same for a commit to a table that nobody can see yet. No reader can have missed these documents, and there are no
+/// older versions of them to look for, which takes longer than writing them. Only who follows all changes asks for them.
+priv fn pack_unseen(entries: [Entry]) -> Vec<u8> {
+    let some: Vec<Entry> = []
+    for e in entries { if e.ix == IX_BY_ID && e.search is .None { some.push(Entry { ix: UNSEEN, key: e.key.clone(), tablet: e.tablet, id: e.id, present: true }) } }
+    pack_keys(some)
 }
 
 /// Whether a commit's `keys` touch any of `reads`.

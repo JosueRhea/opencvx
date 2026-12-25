@@ -341,6 +341,9 @@ fn Tx.saw(mut tx: Tx, ix: u32, lo: [u8], hi: [u8]) fails { Stop } {
     if tx.usage.queries > MAX_QUERIES && !tx.aside { fail over("Too many reads in a single function execution (limit: $MAX_QUERIES).") }
 }
 
+/// The creation time of the next document that has none. The transaction after this one must not begin before it.
+pub fn Tx.clock(tx: Tx) -> f64 { tx.next_creation }
+
 /// Notes a read of something that is ours, so that it does not count against the function's limits.
 pub fn Tx.look(mut tx: Tx, range: opencvx.KeyRange) {
     let at = tx.reads.find_index({ x => x.ix == range.ix }) ?? tx.reads.len()

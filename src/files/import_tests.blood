@@ -68,7 +68,7 @@ test "what an import asks for" {
 }
 
 /// Imports a content and returns how it ended.
-priv fn run_import(mut c: opencvx.store.Db, dep: u64, want: Options, bytes: [u8]) -> opencvx.Val needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+priv fn run_import(mut c: opencvx.store.Db, dep: u64, want: Options, bytes: [u8]) -> opencvx.Val needs { opencvx.exec.Env, std.tasks.Tasks } fails { opencvx.StoreError } {
     let k = opencvx.exec.Caches.new()
     let content = put(mut c, dep, bytes)?
     let id = add_import(mut k, mut c, dep, want, [Piece { number: 1, key: content.key, size: content.size }], true)?
@@ -84,7 +84,7 @@ priv fn run_import(mut c: opencvx.store.Db, dep: u64, want: Options, bytes: [u8]
     .Null
 }
 
-priv fn check_imports(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.Env, std.test.Asserts } fails { opencvx.StoreError } {
+priv fn check_imports(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.Env, std.tasks.Tasks, std.test.Asserts } fails { opencvx.StoreError } {
     let everything = Options { format: "zip", mode: "ReplaceAll", table: "", component: "" }
     // A component that has no files yet gets the usual number for them, even if the file brings none.
     // Otherwise they would take the number of the next table.
@@ -102,6 +102,23 @@ priv fn check_imports(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.En
     for x in meta.components { if x.path == "new" { for t in x.tables { tables.push("${t.name} ${t.number}") } } }
     tables.sort_by({ a, b => a.cmp(b) })
     assert std.text.join(tables, ", ") == "_storage 540, notes 10001"
+    // A table without a number does not take the one that a later table of the file needs.
+    let late = opencvx.DocId { table: 10001, raw: [8u8; 16] }
+    let before = opencvx.store.latest(mut c, dep)?.0
+    let mixed = run_import(mut c, dep, everything, packed_up([
+        honest("_components/mix/_tables/documents.jsonl", "{\"name\":\"zebras\",\"id\":10001}\n")
+        honest("_components/mix/apes/documents.jsonl", ""), honest("_components/mix/zebras/documents.jsonl", "{\"_id\":\"${late.encode()}\",\"n\":1}\n")
+        honest("_components/mix/zebras/generated_schema.jsonl", "\"uniform\"\n")
+        honest("_components/new/notes/documents.jsonl", "{\"_id\":\"${id.encode()}\",\"n\":1}\n"), honest("_components/new/notes/generated_schema.jsonl", "\"uniform\"\n")
+    ]))?
+    assert field(mixed, "state").field("error_message") == .None
+    // Who follows all changes is told of what was imported.
+    let now = Step.begin(mut k, mut c, dep, "")?
+    let zebras: Set<u32> = Set.new()
+    for x in now.meta.components { if x.path == "mix" { for t in x.tables { if t.name == "zebras" { let _ = zebras.insert(t.tablet) } } } }
+    let told = try { opencvx.store.changes(mut c, dep, before, now.tx.txn.begin, zebras, 1000, 1_000_000)? } catch { opencvx.store.Gone {} => fail trouble("gone"), _ => ? }
+    assert told.rows.len() == 1
+    assert told.rows[0].id == late
     // A mistake far into the file changes nothing at all.
     let text = std.bytes.Bytes.new()
     for n in 0..1200 { text.push_str("{\"n\":$n}\n") }
@@ -116,11 +133,11 @@ priv fn check_imports(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.En
 }
 
 test "imports are whole or nothing" {
-    provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Imports)? }
+    provide { std.sys.Host, opencvx.exec.Jsx, std.tasks.PoolTasks } { in_rig(.Imports)? }
 }
 
 /// Two nodes work on one import, because the first was so slow that the second took it over.
-priv fn check_takeover(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.Env, std.test.Asserts } fails { opencvx.StoreError } {
+priv fn check_takeover(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.Env, std.tasks.Tasks, std.test.Asserts } fails { opencvx.StoreError } {
     let k = opencvx.exec.Caches.new()
     let text = std.bytes.Bytes.new()
     for n in 0..1700 { text.push_str("{\"n\":$n}\n") }
@@ -139,10 +156,15 @@ priv fn check_takeover(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.E
         let batch: Vec<opencvx.Val> = []
         for n in 0..1700u64 { batch.push(fields_of([("n", .Num(n.to_f64()))])) }
         // The second is ahead, and the first goes on with what it has read already.
-        second.write_batch(mut k, mut c, mut j, 0, batch[0..600], 0)?
-        try { first.write_batch(mut k, mut c, mut j, 0, batch[0..500], 0)? } catch { Over {} => over += 1, _ => ? }
+        second.insert(mut k, mut c, 0, 0, batch[0..500], .None, "")?
+        // The metadata changes between the preparation of these and their commit.
+        let ready = second.prepare(mut c, 0, batch[500..600])?
+        opencvx.deploy.set_paused(mut k, mut c, dep, true)?
+        second.insert(mut k, mut c, 0, 500, batch[500..600], .Some(ready), "")?
+        assert second.is_paused()
+        try { first.insert(mut k, mut c, 0, 0, batch[0..500], .None, "")? } catch { Over {} => over += 1, _ => ? }
         assert begin_import_run(mut k, mut c, dep, id, doc)?.at.row == 600
-    } catch { Refused { why } => fail trouble(why), Over {} => fail trouble("over"), _ => ? }
+    } catch { Refused { why } => fail trouble(why), Over {} => fail trouble("over"), opencvx.ApiError { message, .. } => fail trouble(message), _ => ? }
     assert over == 1
     // Whoever takes it next finishes it.
     j.settle(mut c, .After(0))?
@@ -154,8 +176,10 @@ priv fn check_takeover(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.E
     for d in all { let _ = seen.insert(opencvx.store.num_of(d, "n")) }
     assert all.len() == 1700
     assert seen.len() == 1700
+    // Each is younger than those before it in the file, whatever commit they came with.
+    for i in 0..all.len() { assert opencvx.store.num_of(all[i], "n") == 1699 - i }
 }
 
 test "an import that two nodes work on has every row once" {
-    provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Takeover)? }
+    provide { std.sys.Host, opencvx.exec.Jsx, std.tasks.PoolTasks } { in_rig(.Takeover)? }
 }

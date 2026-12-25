@@ -2,7 +2,7 @@
 /// everything else. What this program does not know itself it hands to `npx convex`, with the address of the server.
 namespace opencvx.cli
 
-const VERSION: str = "0.1.19"
+const VERSION: str = "0.1.20"
 
 const USAGE: str = """
 opencvx: your Convex deployments, on your own server

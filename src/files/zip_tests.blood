@@ -134,7 +134,7 @@ priv fn check_zips(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.Env, 
 }
 
 test "ZIP files are written, read and mistrusted" {
-    provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Zips)? }
+    provide { std.sys.Host, opencvx.exec.Jsx, std.tasks.PoolTasks } { in_rig(.Zips)? }
 }
 
 priv fn one_part(dep: u64, content: Content) -> Source {

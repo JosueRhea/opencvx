@@ -17,6 +17,9 @@ bootstrap:
         max_connections: 320
         shared_buffers: 2GB
         wal_compression: lz4
+        # After each checkpoint every page goes into the log whole once more, so they are seldom.
+        max_wal_size: 4GB
+        checkpoint_timeout: 15min
         max_wal_senders: 8
         # A standby that has vanished without a word holds up all commits for so long.
         wal_sender_timeout: 5s

@@ -88,6 +88,8 @@ pub struct Component {
     pub path: str
     pub bundle: str
     pub tables: Vec<Table>
+    /// Where the schema has each table. Every document that is written needs its own, and a large app has hundreds.
+    pub typed: Map<str, u64> = Map.new()
 }
 
 /// `raw` is the document itself; the rest is a parsed view of it.
@@ -142,7 +144,11 @@ pub fn Meta.read(dep: u64, raw: opencvx.Val, ts: u64) -> Meta {
             if fields[i].val.field("tables") is .Some(all) && all.entries() is .Some(all) {
                 for j in 0..all.len() { tables.push(read_table(all[j].key, all[j].val)) }
             }
-            components.push(Component { path: fields[i].key.clone(), bundle: text_of(fields[i].val, "bundle"), tables })
+            let typed: Map<str, u64> = Map.new()
+            if fields[i].val.field("schema") is .Some(schema) && schema.field("tables") is .Some(all) && all.items() is .Some(all) {
+                for j in 0..all.len() { typed.insert(text_of(all[j], "tableName"), j) }
+            }
+            components.push(Component { path: fields[i].key.clone(), bundle: text_of(fields[i].val, "bundle"), tables, typed })
         }
     }
     Meta { dep, ts, raw: raw.clone(), components }

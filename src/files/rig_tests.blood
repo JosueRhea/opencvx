@@ -7,7 +7,7 @@ const SERVER: str = "postgres://opencvx@127.0.0.1:54329/"
 priv enum Case { Zips, Imports, Takeover, Loose }
 
 /// Runs a check with a fresh database and deployment, which it drops afterwards.
-priv fn in_rig(what: Case) needs { opencvx.exec.Env, std.sys.Fs, std.test.Asserts } fails { opencvx.StoreError } {
+priv fn in_rig(what: Case) needs { opencvx.exec.Env, std.tasks.Tasks, std.sys.Fs, std.test.Asserts } fails { opencvx.StoreError } {
     let name = "opencvx_files_test_${std.bytes.load_u32_le(opencvx.store.new_token()?, 0)}"
     let _ = tell("postgres", "CREATE DATABASE $name")?
     let r: Result<(), opencvx.StoreError> = try { .Ok(check_in(name, what)?) } catch { e => .Err(e) }
@@ -22,7 +22,7 @@ priv fn tell(name: str, sql: str) needs { opencvx.store.Io } fails { opencvx.Sto
     r?
 }
 
-priv fn check_in(name: str, what: Case) needs { opencvx.exec.Env, std.sys.Fs, std.test.Asserts } fails { opencvx.StoreError } {
+priv fn check_in(name: str, what: Case) needs { opencvx.exec.Env, std.tasks.Tasks, std.sys.Fs, std.test.Asserts } fails { opencvx.StoreError } {
     let c = opencvx.store.connect("$SERVER$name")?
     let r: Result<(), opencvx.StoreError> = try {
         opencvx.store.prepare(mut c, std.sys.Fs.read_text("sql/schema.sql") ?? "")?

@@ -85,7 +85,7 @@ fn Job.settle(j: Job, mut c: opencvx.store.Db, next: Next) needs { opencvx.store
 priv fn pause(tries: u64) -> u64 { std.num.min(500u64 << std.num.min(tries, 12).to_u32(), MAX_PAUSE_MS) }
 
 /// Works on jobs until the node stops.
-pub fn work_on_jobs(hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.exec.Env } {
+pub fn work_on_jobs(hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.exec.Env, std.tasks.Tasks } {
     let k = opencvx.exec.Caches.new()
     while !hub.jobs.is_closed() && !c.ends() {
         let worked = try {
@@ -112,13 +112,13 @@ pub fn work_on_jobs(hub: opencvx.Hub, mut c: opencvx.store.Db) needs { opencvx.e
 }
 
 /// Works on one job. False if there is none.
-priv fn work_once(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+priv fn work_once(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db) -> bool needs { opencvx.exec.Env, std.tasks.Tasks } fails { opencvx.StoreError } {
     let .Some(j) = take(mut c, [])? else { return false }
     finish(mut k, mut c, j)?
     true
 }
 
-priv fn finish(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, job: Job) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+priv fn finish(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, job: Job) needs { opencvx.exec.Env, std.tasks.Tasks } fails { opencvx.StoreError } {
     let j = job
     let next = try { do_job(mut k, mut c, mut j)? } catch { e => if e.why == LEAVES { Next.After { ms: 0 } } else {
         std.sys.Stdio.eprintln("opencvx: an export or import is tried again: ${e.why}")
@@ -127,7 +127,7 @@ priv fn finish(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, job: Job) ne
     j.settle(mut c, next)?
 }
 
-priv fn do_job(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job) -> Next needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+priv fn do_job(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job) -> Next needs { opencvx.exec.Env, std.tasks.Tasks } fails { opencvx.StoreError } {
     let s = Step.begin(mut k, mut c, j.dep, "")?
     let app = s.meta.component("") ?? return .Missing
     let table = match app.table_of(j.id.table) { .Some(t) => t.name.clone(), .None => return .Missing }

@@ -26,5 +26,5 @@ priv fn check_loose(mut c: opencvx.store.Db, dep: u64, url: str) needs { opencvx
 }
 
 test "a content is not forgotten when its owner goes while somebody looks" {
-    provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Loose)? }
+    provide { std.sys.Host, opencvx.exec.Jsx, std.tasks.PoolTasks } { in_rig(.Loose)? }
 }

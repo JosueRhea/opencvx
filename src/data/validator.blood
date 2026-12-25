@@ -176,14 +176,14 @@ priv fn check_schema(tx: Tx, meta: opencvx.store.Meta, table: str, doc: opencvx.
     let .Some(c) = meta.raw_component(tx.component) else { return }
     let .Some(schema) = c.field("schema") else { return }
     if !opencvx.store.flag_of(schema, "schemaValidation") { return }
+    let .Some(own) = meta.component(tx.component) else { return }
+    let .Some(i) = own.typed.get_cloned(table) else { return }
     let .Some(tables) = schema.field("tables") else { return }
     let .Some(tables) = tables.items() else { return }
-    for i in 0..tables.len() {
-        if opencvx.store.text_of(tables[i], "tableName") != table { continue }
-        let .Some(is) = tables[i].field("documentType") else { return }
-        if is is .Null { return }
-        try { fit(tx, meta, is, doc, true, true)? } catch { u => fail refuse("Failed to insert or update a document in table \"$table\" because it does not match the schema: ${u.text()}") }
-    }
+    if i >= tables.len() { return }
+    let .Some(is) = tables[i].field("documentType") else { return }
+    if is is .Null { return }
+    try { fit(tx, meta, is, doc, true, true)? } catch { u => fail refuse("Failed to insert or update a document in table \"$table\" because it does not match the schema: ${u.text()}") }
 }
 
 /// A validator that a function exported: a string of JSON, or nothing.

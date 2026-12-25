@@ -99,7 +99,7 @@ priv fn add_written(e: LogEntry, tablets: Set<u32>, mut out: Vec<Version>) -> u6
         let len = std.bytes.load_u32_le(e.keys, at + 4).to_u64()
         if at + 8 + len > e.keys.len() { break }
         // `id_key`: the tablet, a tag, the ID as text, a zero.
-        if ix == IX_BY_ID && len > 6 {
+        if (ix == IX_BY_ID || ix == UNSEEN) && len > 6 {
             n += 1
             let key = e.keys.view_of()[at + 8..at + 8 + len]
             let tablet = std.bytes.load_u32_be(key, 0)

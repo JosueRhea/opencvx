@@ -22,6 +22,8 @@ const MAX_ROWS_BYTES: u64 = 8_388_608
 /// How much goes into one commit. The deployment's other commits wait meanwhile.
 const MAX_COMMIT: u64 = 500
 const MAX_COMMIT_BYTES: u64 = 1_048_576
+/// So many times that in a deployment that is paused, where no mutation waits meanwhile.
+const WHEN_PAUSED: u64 = 8
 /// Numbers above it are so far away that tables numbered one after another never get there.
 const FAR_NUMBER: u64 = 1_000_000_000
 /// How many parts an upload may have.
@@ -90,7 +92,7 @@ priv fn age_of(doc: opencvx.Val) -> u64 needs { std.sys.Clock } {
 
 // ---- The job ----------------------------------------------------------------------------------
 
-priv fn work_on_import(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job) -> Next needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+priv fn work_on_import(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job) -> Next needs { opencvx.exec.Env, std.tasks.Tasks } fails { opencvx.StoreError } {
     let .Some(doc) = look_at(mut k, mut c, j.dep, j.id)? else { return .Missing }
     let stage = stage_of(doc)
     let age = age_of(doc)
@@ -214,6 +216,8 @@ struct Importer {
     dep: u64
     id: opencvx.DocId
     doc: opencvx.Val
+    /// The timestamp of `doc`, or 0 if it is not known.
+    seen: u64
     want: Options
     src: Source
     zip: Vec<Zip>
@@ -223,6 +227,8 @@ struct Importer {
     /// The metadata as it will be, made from the latest: large apps have megabytes of it. One or none.
     after: Vec<opencvx.store.Meta>
     at: Place
+    /// When the next document was created that does not say it.
+    clock: f64
     /// When the document last told how far the import is.
     told: u64
 }
@@ -235,7 +241,7 @@ priv fn begin_import_run(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, de
     let src = Source.new(dep)
     for p in parts { src.add(opencvx.store.text_of(p, "$$file"), opencvx.store.num_of(p, "size")) }
     let want = options_of(doc)
-    let x = Importer { dep, id, doc: doc.clone(), want, src, zip: [], sheets: [], exported: [], after: [], at: s.place(mut c, id, doc)?, told: 0 }
+    let x = Importer { dep, id, doc: doc.clone(), seen: 0, want, src, zip: [], sheets: [], exported: [], after: [], at: s.place(mut c, id, doc)?, clock: 0.0, told: 0 }
     if x.want.format != "zip" {
         x.sheets.push(Sheet { component: x.want.component.clone(), table: x.want.table.clone(), entry: 0 })
         return x
@@ -685,7 +691,7 @@ fn Importer.targets(x: Importer, mut c: opencvx.store.Db, mut raw: opencvx.Val, 
             made += 1
             if tables + made > opencvx.store.MAX_TABLES { fail hit(opencvx.store.TOO_MANY_TABLES) }
         }
-        let number = if o.number != 0 { o.number } else if o.table == "_storage" { FILE_NUMBER } else { free_number(live, out, o.component) }
+        let number = if o.number != 0 { o.number } else if o.table == "_storage" { FILE_NUMBER } else { free_number(live, all, out, o.component) }
         let hidden = "${hidden_prefix(x.id)}${out.len()}"
         let entry = hidden_copy(mut raw, table_copy(live.raw, o.component, o.table), o.table)
         opencvx.data.with_in(mut raw, ["components", o.component.clone(), "tables", hidden.clone()], entry)
@@ -714,10 +720,11 @@ priv fn check_numbers(live: opencvx.store.Meta, plan: [Target], all: bool) fails
     }
 }
 
-/// The lowest number that no table of the component has.
-priv fn free_number(live: opencvx.store.Meta, plan: [Target], component: str) -> u32 {
+/// The lowest number that no table of the component has, and none asks for.
+priv fn free_number(live: opencvx.store.Meta, asked: [Numbered], plan: [Target], component: str) -> u32 {
     let taken: Set<u32> = Set.new()
     if live.component(component) is .Some(comp) { for t in comp.tables { let _ = taken.insert(t.number) } }
+    for t in asked { if t.component == component { let _ = taken.insert(t.number) } }
     for t in plan { if t.component == component { let _ = taken.insert(t.number) } }
     let n = 10001u32
     while taken.contains(n) { n += 1 }
@@ -793,23 +800,12 @@ priv fn told_all(move doc: opencvx.Val, news: [opencvx.Val]) -> opencvx.Val {
 @derive(Copy)
 struct Over {}
 
-fn Importer.perform(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
+fn Importer.perform(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job) needs { opencvx.exec.Env, std.tasks.Tasks } fails { opencvx.StoreError, Refused } {
     if x.zip.len() > 0 { for z in x.zip[0].files { if stored_in(z.name) is .Some((_, id)) && opencvx.DocId.decode(id) is .None { fail hit("_storage id '$id' invalid: ${undecodable(id)}") } } }
     if x.doc.field("$$plan") is .None && !x.plan(mut k, mut c, mut j)? { return }
+    let optional: Vec<str> = if x.want.format == "csv" { x.may_be_missing(mut k, mut c, x.want.component, x.want.table)? } else { [] }
     try {
-        for i in x.at.sheet..x.sheets.len() {
-            if x.sheets[i].table == "_tables" { continue }
-            x.note(mut k, mut c, "Importing \"${shown_table(x.sheets[i].table)}\"${in_component(x.sheets[i].component)}")?
-            if x.sheets[i].table == "_storage" { x.write_files(mut k, mut c, mut j, i)?; continue }
-            let rows = x.rows(mut c, x.sheets[i].entry)?
-            let done: Result<Option<Over>, opencvx.StoreError> = try { x.write_rows(mut k, mut c, mut j, i, mut rows)?; .Ok(.None) } catch {
-                Refused { why } => { rows.release(); fail Refused { why } }
-                Over {} => .Ok(.Some(Over {}))
-                opencvx.StoreError { why, unknown } => .Err(opencvx.StoreError { why, unknown })
-            }
-            rows.release()
-            if done? is .Some(_) { return }
-        }
+        x.write_sheets(mut k, mut c, mut j, optional)?
         if x.at.news.len() > 0 { x.update(mut k, mut c, true, { at => at.clone() }, { d => d.clone() })? }
         x.finish(mut k, mut c)?
     } catch {
@@ -828,16 +824,36 @@ fn Importer.perform(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.
 
 priv fn shown_table(table: str) -> str { if table == "_storage" { "_file_storage" } else { table.clone() } }
 
+/// Reads the import's document in `s` and makes sure that it is still in progress. Only a document that has changed is
+/// read whole: with a thousand tables it is large, and every commit asks.
+fn Importer.check(mut x: Importer, mut s: Step, mut c: opencvx.store.Db) needs { opencvx.exec.Env } fails { opencvx.StoreError, Over } {
+    let system = s.meta.component("") ?? fail Over {}
+    let own = system.table(IMPORTS) ?? fail Over {}
+    let ts = opencvx.store.newest(mut c, x.dep, own.tablet, x.id.raw, s.tx.txn.begin)?
+    if x.seen == 0 || ts != x.seen {
+        x.doc = s.doc(mut c, x.id)? ?? fail Over {}
+        x.seen = ts
+    } else { s.tx.look(point(opencvx.store.id_key(own.tablet, x.id.encode()))) }
+    if stage_of(x.doc) != "in_progress" { fail Over {} }
+}
+
+/// The range of the document whose key this is.
+priv fn point(key: [u8]) -> opencvx.KeyRange {
+    let end = key.to_vec()
+    end.push(0)
+    opencvx.KeyRange { ix: opencvx.store.IX_BY_ID, lo: key.to_vec(), hi: .Some(end) }
+}
+
 /// Goes on to another place, while the import must still be in progress. The document only tells of it if `tell`, and
 /// becomes what `edit` makes of it.
 fn Importer.update(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, tell: bool, go: Place -> Place, edit: opencvx.Val -> opencvx.Val) needs { opencvx.exec.Env } fails { opencvx.StoreError, Over } {
     for tries in 0..TRIES {
-        let s = x.step(mut k, mut c)?
-        let doc = s.doc(mut c, x.id)? ?? fail Over {}
-        if stage_of(doc) != "in_progress" { fail Over {} }
-        let at = go(s.place(mut c, x.id, doc)?)
+        let s = x.step(mut c)?
+        x.check(mut s, mut c)?
+        let at = go(s.place(mut c, x.id, x.doc)?)
+        let doc: opencvx.Val = .Null
         if tell {
-            doc = edit(told_all(doc, at.news))
+            doc = edit(told_all(x.doc.clone(), at.news))
             at.news = []
             s.put(mut c, x.id, .Some(doc.clone()))?
         }
@@ -854,9 +870,12 @@ fn Importer.update(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.s
 }
 
 fn Importer.moved(mut x: Importer, doc: opencvx.Val, at: Place, told: bool) needs { std.sys.Clock } {
-    x.doc = doc.clone()
     x.at = at.clone()
-    if told { x.told = std.sys.Clock.now() }
+    if told {
+        x.doc = doc.clone()
+        x.seen = 0
+        x.told = std.sys.Clock.now()
+    }
 }
 
 /// Whether it is time to tell again how far the import is. Nobody reads faster than this.
@@ -879,13 +898,107 @@ fn Importer.end_sheet(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencv
     }, { d => d.clone() })?
 }
 
-fn Importer.write_rows(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job, i: u64, mut rows: Rows) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused, Over } {
+/// What the thread that reads the file has for the one that writes.
+enum Ahead {
+    /// Rows of a sheet for one commit, of which `from` rows are before them. `text` is what to tell of it.
+    Rows { sheet: u64, from: u64, docs: Vec<opencvx.Val>, ready: Ready, text: str }
+    /// The sheet is over, and had `rows` rows.
+    End { sheet: u64, rows: u64 }
+    Bad(str)
+    Failed(opencvx.StoreError)
+}
+
+/// How many commits are read ahead, besides the batch that is being read.
+const AHEAD: u64 = 2
+
+/// Writes all sheets that are left. Another thread with a connection of its own reads and checks what comes next while
+/// the database works, but everything is written in the order of the file.
+fn Importer.write_sheets(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job, optional: [str]) needs { opencvx.exec.Env, std.tasks.Tasks } fails { opencvx.StoreError, Refused, Over } {
+    let (node, url) = c.origin()
+    let reader = x.clone()
+    let ahead = std.sync.Channel.new<Ahead>(AHEAD)
+    let refused: Option<str> = .None
+    let failed: Option<opencvx.StoreError> = .None
+    let over = false
+    scope {
+        let reading = fork { reader.read_ahead(node, url, optional, ahead) }
+        try { x.write_ahead(mut k, mut c, mut j, ahead)? } catch {
+            Refused { why } => refused = .Some(why)
+            Over {} => over = true
+            opencvx.StoreError { why, unknown } => failed = .Some(opencvx.StoreError { why, unknown })
+        }
+        // The reader ends when nobody takes what it has.
+        ahead.close()
+        std.tasks.Task.join_ok(move reading)
+    }
+    ahead.release()
+    node.release()
+    if refused is .Some(why) { fail Refused { why } }
+    if over { fail Over {} }
+    if failed is .Some(e) { fail e }
+}
+
+fn Importer.write_ahead(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job, ahead: std.sync.Channel<Ahead>) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused, Over } {
+    for i in x.at.sheet..x.sheets.len() {
+        let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
+        if table == "_tables" { continue }
+        x.note(mut k, mut c, "Importing \"${shown_table(table)}\"${in_component(component)}")?
+        if table == "_storage" { x.write_files(mut k, mut c, mut j, i)?; continue }
+        loop {
+            j.renew(mut c)?
+            match move ahead.recv_timeout(1_000_000_000) {
+                .Ok(.Rows { sheet, from, docs, ready, text }) => {
+                    if sheet != i { fail trouble("the rows of an import are out of order") }
+                    x.wait_turn(mut c, mut j)?
+                    x.insert(mut k, mut c, i, from, docs, .Some(ready), text)?
+                }
+                .Ok(.End { sheet, rows }) => {
+                    if sheet != i { fail trouble("the rows of an import are out of order") }
+                    x.end_sheet(mut k, mut c, i, "Imported \"$table\"${in_component(component)} (${with_commas(rows)} documents)", rows, rows)?
+                    break
+                }
+                .Ok(.Bad(why)) => fail Refused { why }
+                .Ok(.Failed(e)) => fail e
+                .Err(.Timeout) => ()
+                .Err(.Closed) => fail trouble("the reader of an import is gone")
+            }
+        }
+    }
+}
+
+/// Reads all sheets that are left for `write_ahead`.
+priv fn Importer.read_ahead(x: Importer, node: opencvx.store.Node, url: str, optional: [str], ahead: std.sync.Channel<Ahead>) needs { opencvx.exec.Env } {
+    let opened: Result<opencvx.store.Db, opencvx.StoreError> = try { .Ok(node.connect(url)?) } catch { e => .Err(e) }
+    let c = match move opened { .Ok(c) => c, .Err(e) => { let _ = ahead.send(.Failed(e)); return } }
+    let mine = x.clone()
+    let bad: Option<Ahead> = try {
+        for i in x.at.sheet..x.sheets.len() {
+            if x.sheets[i].table == "_tables" || x.sheets[i].table == "_storage" { continue }
+            let rows = x.rows(mut c, x.sheets[i].entry)?
+            let done: Result<bool, opencvx.StoreError> = try { .Ok(mine.read_rows(mut c, i, mut rows, optional, ahead)?) } catch {
+                Refused { why } => { rows.release(); fail Refused { why } }
+                opencvx.StoreError { why, unknown } => .Err(opencvx.StoreError { why, unknown })
+            }
+            rows.release()
+            if !done? { break }
+        }
+        .None
+    } catch {
+        Refused { why } => .Some(.Bad(why))
+        opencvx.StoreError { why, unknown } => .Some(.Failed(opencvx.StoreError { why, unknown }))
+    }
+    if move bad is .Some(b) { let _ = ahead.send(b) }
+    c.close()
+}
+
+/// Reads one sheet. False if nobody wants the rows any more.
+fn Importer.read_rows(mut x: Importer, mut c: opencvx.store.Db, i: u64, mut rows: Rows, optional: [str], ahead: std.sync.Channel<Ahead>) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
     let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
     let exported = x.exported.any({ e => e.0 == component && e.1 == table })
-    if rows.csv.len() > 0 { rows.csv[0].optional = x.may_be_missing(mut k, mut c, component, table)? }
-    let before = x.at.written(i) ?? fail Over {}
+    if rows.csv.len() > 0 { rows.csv[0].optional = optional.to_vec() }
+    let before = x.at.written(i) ?? 0
     while rows.count < before {
-        j.renew(mut c)?
+        if ahead.is_closed() { return false }
         if rows.next(mut c, true)? is .None { break }
     }
     let over = false
@@ -899,11 +1012,74 @@ fn Importer.write_rows(mut x: Importer, mut k: opencvx.exec.Caches, mut c: openc
             batch.push(doc)
         }
         if batch.len() == 0 { break }
-        x.write_batch(mut k, mut c, mut j, i, batch, rows.count - batch.len())?
+        if !x.send_batch(mut c, ahead, i, move batch, rows.count)? { return false }
     }
-    let done = rows.count
-    let text = "Imported \"$table\"${in_component(component)} (${with_commas(done)} documents)"
-    x.end_sheet(mut k, mut c, i, text, done, done)?
+    ahead.send(.End { sheet: i, rows: rows.count }) is .Ok(_)
+}
+
+/// Passes a batch on, divided into commits. `done` rows have been read with it.
+fn Importer.send_batch(mut x: Importer, mut c: opencvx.store.Db, ahead: std.sync.Channel<Ahead>, i: u64, move batch: Vec<opencvx.Val>, done: u64) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused } {
+    let table = x.sheets[i].table.clone()
+    let ids: Set<str> = Set.new()
+    for d in batch { if d.field("_id") is .Some(.Str(s)) { if !ids.insert(s.clone()) { fail hit("Objects in table \"$table\" have duplicate _id fields") } } }
+    let from = done - batch.len()
+    // What the reference says after as many rows.
+    let last = if batch.len() > MAX_ROWS { "Importing \"$table\" (${with_commas(done)} documents)" } else { "" }
+    let docs: Vec<opencvx.Val> = []
+    let size = 0u64
+    for d in move batch {
+        size += d.size()
+        docs.push(d)
+        let times = if x.is_paused() { WHEN_PAUSED } else { 1 }
+        if docs.len() < MAX_COMMIT * times && size < MAX_COMMIT_BYTES * times { continue }
+        let n = docs.len()
+        let some = std.mem.replace(mut docs, [])
+        let ready = x.prepare(mut c, i, some)?
+        if !(ahead.send(.Rows { sheet: i, from, docs: some, ready, text: if from + n == done { last.clone() } else { "" } }) is .Ok(_)) { return false }
+        from += n
+        size = 0
+    }
+    if docs.len() == 0 { return true }
+    let ready = x.prepare(mut c, i, docs)?
+    ahead.send(.Rows { sheet: i, from, docs, ready, text: last }) is .Ok(_)
+}
+
+/// Documents as they will be committed. That is most of the work, so it is not left to the thread that writes.
+struct Ready {
+    /// The timestamp of the metadata that this was made with.
+    meta: u64
+    /// The IDs that the documents bring along.
+    ids: Vec<(u32, opencvx.DocId)>
+    /// What to commit, or none if a document is refused for `why`.
+    all: Option<opencvx.store.Request>
+    why: str
+}
+
+/// Makes the rows `docs` of the sheet `i` ready. Whether something is in the way is looked at when they are written.
+fn Importer.prepare(mut x: Importer, mut c: opencvx.store.Db, i: u64, docs: [opencvx.Val]) -> Ready needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
+    let s = x.step(mut c)?
+    let target = match s.meta.component(component) { .Some(comp) => match comp.table(table) { .Some(t) => t.clone(), .None => fail trouble("a table that is being imported is gone") }, .None => fail trouble("a component that is being imported is gone") }
+    let out = Ready { meta: s.meta.ts, ids: [], all: .None, why: "" }
+    for d in docs { if opencvx.DocId.decode(opencvx.store.text_of(d, "_id")) is .Some(id) && id.table == target.number { out.ids.push((target.tablet, id)) } }
+    s.tx.component = component.clone()
+    let bad: Option<str> = try {
+        for d in docs { let _ = s.tx.import(s.meta, table, d.clone())? }
+        .None
+    } catch { opencvx.UdfError { message, .. } => .Some(message), _ => ? }
+    x.clock = s.tx.clock()
+    if bad is .Some(message) { out.why = message.clone() } else {
+        let entries = s.tx.finish(s.meta)
+        // In their order, so that Postgres is done with each page of an index at once. The indexes of a large table do not
+        // fit into its memory.
+        entries.sort_by({ a, b => match a.ix.cmp(b.ix) { .Equal => opencvx.cmp_bytes(a.key, b.key), o => o } })
+        let all = opencvx.store.request(s.tx.txn, entries, opencvx.store.new_token()?)
+        if plan_of(x.doc).any({ t => t.component == component && t.table == table && t.hidden != "" }) { all.hide(entries) }
+        out.all = .Some(all)
+    }
+    let Step { meta, .. } = move s
+    x.after = [move meta]
+    out
 }
 
 /// Fields that are optional in the schema are left out of a document where CSV has nothing.
@@ -919,32 +1095,11 @@ fn Importer.may_be_missing(x: Importer, mut k: opencvx.exec.Caches, mut c: openc
     out
 }
 
-/// Writes rows in several commits, each with the place in the file after it. `from` rows are before them.
-fn Importer.write_batch(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, mut j: Job, i: u64, batch: [opencvx.Val], from: u64) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused, Over } {
-    let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
-    let ids: Set<str> = Set.new()
-    for d in batch { if d.field("_id") is .Some(.Str(s)) { if !ids.insert(s.clone()) { fail hit("Objects in table \"$table\" have duplicate _id fields") } } }
-    let at = 0u64
-    while at < batch.len() {
-        j.renew(mut c)?
-        let size = 0u64
-        let to = at
-        while to < batch.len() && to - at < MAX_COMMIT && size < MAX_COMMIT_BYTES {
-            size += batch[to].size()
-            to += 1
-        }
-        x.wait_turn(mut c, mut j)?
-        let done = from + to
-        // What the reference says after as many rows.
-        let text = if to == batch.len() && batch.len() > MAX_ROWS { "Importing \"$table\" (${with_commas(done)} documents)" } else { "" }
-        x.insert(mut k, mut c, i, from + at, batch[at..to], text)?
-        at = to
-    }
-}
-
 /// An import writes half as fast as a deployment may, so that its mutations go on meanwhile. Where those
-/// alone write as much, it takes its chances with them after a while.
+/// alone write as much, it takes its chances with them after a while. In a deployment that is paused there are none, and
+/// somebody waits for the import.
 fn Importer.wait_turn(x: Importer, mut c: opencvx.store.Db, mut j: Job) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    if x.is_paused() { return }
     let waits = 0u64
     loop {
         let _ = opencvx.store.latest(mut c, x.dep)?
@@ -955,15 +1110,17 @@ fn Importer.wait_turn(x: Importer, mut c: opencvx.store.Db, mut j: Job) needs { 
     }
 }
 
+fn Importer.is_paused(x: Importer) -> bool { x.after.any({ meta => opencvx.deploy.is_paused(meta) }) }
+
 /// How many rows of the sheet `i` are written, or `None` if it is done.
 fn Place.written(p: Place, i: u64) -> Option<u64> { if p.sheet > i { .None } else if p.sheet == i { .Some(p.row) } else { .Some(0) } }
 
 /// A transaction in which the tables are what they will be.
-fn Importer.step(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db) -> Step needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+fn Importer.step(mut x: Importer, mut c: opencvx.store.Db) -> Step needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     for _ in 0..TRIES {
         let (begin, changed) = opencvx.store.latest(mut c, x.dep)?
         if (try x.after.pop()).ok() is .Some(meta) && meta.ts == changed {
-            return Step { tx: opencvx.data.Tx.new(x.dep, begin, "", now_ms().to_f64(), .Mutation, .None), meta }
+            return Step { tx: opencvx.data.Tx.new(x.dep, begin, "", std.f64.max(now_ms().to_f64(), x.clock), .Mutation, .None), meta }
         }
         let now = opencvx.exec.current_meta(mut c, x.dep)?
         x.after = [opencvx.store.Meta.read(x.dep, afterwards(now.raw, plan_of(x.doc), x.want.mode == "ReplaceAll"), now.ts)]
@@ -973,40 +1130,40 @@ fn Importer.step(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.sto
 
 /// Inserts the rows of the sheet `i` after its first `from`, and notes the new place in the same commit. If the import
 /// is somewhere else, another node has it now, and this one must not write. Its document tells of `text` if there is any.
-fn Importer.insert(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, i: u64, from: u64, docs: [opencvx.Val], text: str) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused, Over } {
+/// `given` is what `prepare` has made of the documents.
+fn Importer.insert(mut x: Importer, mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, i: u64, from: u64, docs: [opencvx.Val], move given: Option<Ready>, text: str) needs { opencvx.exec.Env } fails { opencvx.StoreError, Refused, Over } {
     let (component, table) = (x.sheets[i].component.clone(), x.sheets[i].table.clone())
+    let made = given
     for tries in 0..TRIES {
-        let s = x.step(mut k, mut c)?
-        let doc = s.doc(mut c, x.id)? ?? fail Over {}
-        let at = s.place(mut c, x.id, doc)?
-        if stage_of(doc) != "in_progress" || at.written(i) != .Some(from) { fail Over {} }
+        let s = x.step(mut c)?
+        if !(made is .Some(r) && r.meta == s.meta.ts) {
+            x.after = [s.meta.clone()]
+            made = .Some(x.prepare(mut c, i, docs)?)
+            continue
+        }
+        let .Some(ready) = made else { continue }
+        x.check(mut s, mut c)?
+        let at = s.place(mut c, x.id, x.doc)?
+        if at.written(i) != .Some(from) { fail Over {} }
         at = Place { id: at.id, sheet: i, row: from + docs.len(), total: at.total, news: at.news }
         let tell = text != "" && x.is_quiet()
+        let doc: opencvx.Val = .Null
         if tell {
-            doc = said(told_all(doc, at.news), text, false)
+            doc = said(told_all(x.doc.clone(), at.news), text, false)
             counted(mut doc, component, table, at.row)
             at.news = []
             s.put(mut c, x.id, .Some(doc.clone()))?
         }
         s.put_place(mut c, x.id, at)?
-        let target = match s.meta.component(component) { .Some(comp) => match comp.table(table) { .Some(t) => t.clone(), .None => fail trouble("a table that is being imported is gone") }, .None => fail trouble("a component that is being imported is gone") }
-        let ids: Vec<(u32, opencvx.DocId)> = []
-        for d in docs { if opencvx.DocId.decode(opencvx.store.text_of(d, "_id")) is .Some(id) && id.table == target.number { ids.push((target.tablet, id)) } }
-        let there = opencvx.store.get_many(mut c, x.dep, ids, s.tx.txn.begin)?
-        for n in 0..there.len() { if there[n] is .Some(_) { fail hit("Cannot create document with _id ${ids[n].1.encode()} that already exists. Try to update it with `db.patch` or `db.replace`.") } }
-        if opencvx.store.first_deleted(mut c, x.dep, ids, s.tx.txn.begin)? is .Some(n) { fail hit("Cannot recreate document with _id ${ids[n].1.encode()} that was deleted. Try to insert it without an _id or insert into another table.") }
-        s.tx.component = component.clone()
-        for d in docs { let _ = try { s.tx.import(s.meta, table, d.clone())? } catch { opencvx.UdfError { message, .. } => fail hit(message), _ => ? } }
-        s.tx.component = ""
+        if opencvx.store.first_taken(mut c, x.dep, ready.ids, s.tx.txn.begin)? is .Some((n, there)) {
+            let id = ready.ids[n].1.encode()
+            fail hit(if there { "Cannot create document with _id $id that already exists. Try to update it with `db.patch` or `db.replace`." } else { "Cannot recreate document with _id $id that was deleted. Try to insert it without an _id or insert into another table." })
+        }
+        let .Some(all) = ready.all else { fail hit(ready.why) }
         let entries = s.tx.finish(s.meta)
         // That there was nothing with these IDs has been looked at too.
-        for t in ids {
-            let key = opencvx.store.id_key(t.0, t.1.encode())
-            let end = key.clone()
-            end.push(0)
-            s.tx.txn.reads.push(opencvx.KeyRange { ix: opencvx.store.IX_BY_ID, lo: key, hi: .Some(end) })
-        }
-        let done = s.send_off(mut c, tries, entries)?
+        for t in ready.ids { s.tx.txn.reads.push(point(opencvx.store.id_key(t.0, t.1.encode()))) }
+        let done = s.send_off_with(mut c, tries, entries, all)?
         let Step { meta, .. } = move s
         x.after = []
         x.after.push(move meta)
@@ -1050,7 +1207,7 @@ fn Importer.write_files(mut x: Importer, mut k: opencvx.exec.Caches, mut c: open
         doc.set("_id", .Some(.Str(files[n].1.clone())))
         if known.time is .Num(_) { doc.set("_creationTime", .Some(known.time)) }
         let text = "Importing \"_storage\" (${with_commas(n + 1)}/${with_commas(total)} files)"
-        x.insert(mut k, mut c, i, n, [doc], text)?
+        x.insert(mut k, mut c, i, n, [doc], .None, text)?
     }
     let n = files.len()
     let text = "Imported \"_storage\"${in_component(component)} (${with_commas(n)} files)"

@@ -224,13 +224,20 @@ fn Step.send_off(s: Step, mut c: opencvx.store.Db, tries: u64, entries: [opencvx
     try {
         let _ = opencvx.store.commit(mut c, s.tx.txn, entries, opencvx.store.new_token()?)?
         true
-    } catch {
-        opencvx.Conflict { .. } => {
-            std.sys.Clock.sleep(std.time.millis(std.num.min(tries * 2, 50).to_i64()))
-            false
-        }
-        _ => ?
-    }
+    } catch { opencvx.Conflict { .. } => put_off(tries), _ => ? }
+}
+
+/// The same together with `more`, which is encoded already.
+fn Step.send_off_with(s: Step, mut c: opencvx.store.Db, tries: u64, entries: [opencvx.store.Entry], more: opencvx.store.Request) -> bool needs { opencvx.exec.Env } fails { opencvx.StoreError } {
+    try {
+        let _ = opencvx.store.commit_with(mut c, s.tx.txn, entries, opencvx.store.new_token()?, more)?
+        true
+    } catch { opencvx.Conflict { .. } => put_off(tries), _ => ? }
+}
+
+priv fn put_off(tries: u64) -> bool needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(std.num.min(tries * 2, 50).to_i64()))
+    false
 }
 
 priv fn now_ms() -> u64 needs { std.sys.Clock } { (std.time.wall_ns() / 1_000_000).to_u64() }

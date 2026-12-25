@@ -12,7 +12,7 @@ const MAX_GROUP_BYTES: u64 = 4_000_000
 
 /// A commit, encoded before any lock is taken. The text fields are the insides of Postgres arrays,
 /// so commits of one group are joined without looking at them again.
-priv struct Request {
+pub struct Request {
     dep: u64
     begin: u64
     reads: Vec<opencvx.KeyRange>
@@ -52,7 +52,7 @@ priv struct Request {
     draft: Option<Draft>
 }
 
-priv struct Draft { txn: opencvx.Txn, entries: Vec<Entry> }
+pub struct Draft { txn: opencvx.Txn, entries: Vec<Entry> }
 
 /// How one commit of a group ended.
 priv enum Fate {
@@ -66,7 +66,7 @@ priv struct Trouble { why: str, sent: bool, again: bool }
 
 priv fn array_inside(p: str) -> str { p[1..p.len() - 1].clone() }
 
-priv fn request(txn: opencvx.Txn, entries: [Entry], token: [u8; 16]) -> Request {
+pub fn request(txn: opencvx.Txn, entries: [Entry], token: [u8; 16]) -> Request {
     let size = 0u64
     // The metadata is megabytes for a large app and written whole by every push and every index that is ready. If it counted,
     // users could write nothing for seconds after a push.
@@ -182,7 +182,63 @@ priv fn weight(d: Option<opencvx.Val>) -> (i64, i64) {
 /// the deployment's row lock is what orders commits. It rides out restarts and lost connections.
 /// The caller's idea of the time counts for nothing. When it fails with `unknown`, even a long search could not find out whether it happened.
 pub fn commit(mut c: Db, txn: opencvx.Txn, entries: [Entry], token: [u8; 16]) -> u64 needs { Io } fails { opencvx.StoreError, opencvx.Conflict } {
+    send_in(mut c, request(txn, entries, token))?
+}
+
+/// The same with `more` in it, which another thread has encoded already. What that one has read does not count: whoever
+/// calls this has made sure of it in `txn`.
+pub fn commit_with(mut c: Db, txn: opencvx.Txn, entries: [Entry], token: [u8; 16], more: Request) -> u64 needs { Io } fails { opencvx.StoreError, opencvx.Conflict } {
     let r = request(txn, entries, token)
+    r.absorb(more, txn, entries)
+    send_in(mut c, move r)?
+}
+
+/// Says that nobody can see yet what `r` writes. `entries` are what it was made of.
+pub fn Request.hide(mut r: Request, entries: [Entry]) { r.keys = pack_unseen(entries) }
+
+/// Adds what `more` writes. `txn` and `entries` are what `r` was made of.
+priv fn Request.absorb(mut r: Request, more: Request, txn: opencvx.Txn, entries: [Entry]) {
+    if r.draft is .Some(_) || more.draft is .Some(_) {
+        let d = more.draft ?? Draft { txn: opencvx.Txn { dep: r.dep, begin: r.begin, reads: [], writes: [] }, entries: [] }
+        let all = Draft { txn: txn.clone(), entries: entries.to_vec() }
+        all.txn.writes.append_move(d.txn.writes)
+        all.txn.due.append_move(d.txn.due)
+        all.entries.append_move(d.entries)
+        r.draft = .Some(all)
+    }
+    r.keys.append_copy(more.keys)
+    r.size += more.size
+    add_part(mut r.doc_tablets, more.doc_tablets, r.docs, more.docs)
+    add_part(mut r.doc_ids, more.doc_ids, r.docs, more.docs)
+    add_part(mut r.doc_bodies, more.doc_bodies, r.docs, more.docs)
+    r.docs += more.docs
+    add_part(mut r.ixs, more.ixs, r.entries, more.entries)
+    add_part(mut r.entry_keys, more.entry_keys, r.entries, more.entries)
+    add_part(mut r.entry_tablets, more.entry_tablets, r.entries, more.entries)
+    add_part(mut r.entry_ids, more.entry_ids, r.entries, more.entries)
+    r.entries += more.entries
+    add_part(mut r.search_ids, more.search_ids, r.searches, more.searches)
+    add_part(mut r.search_ixs, more.search_ixs, r.searches, more.searches)
+    add_part(mut r.search_bodies, more.search_bodies, r.searches, more.searches)
+    r.searches += more.searches
+    add_part(mut r.size_ids, more.size_ids, r.sizes, more.sizes)
+    add_part(mut r.size_docs, more.size_docs, r.sizes, more.sizes)
+    add_part(mut r.size_bytes, more.size_bytes, r.sizes, more.sizes)
+    r.sizes += more.sizes
+    add_part(mut r.due_pools, more.due_pools, r.dues, more.dues)
+    add_part(mut r.due_ids, more.due_ids, r.dues, more.dues)
+    add_part(mut r.due_ats, more.due_ats, r.dues, more.dues)
+    r.dues += more.dues
+}
+
+/// Appends the inside of an array with `n` elements to one with `had`.
+priv fn add_part(mut to: str, part: str, had: u64, n: u64) {
+    if n == 0 { return }
+    if had > 0 { to.push(",") }
+    to.push(part)
+}
+
+priv fn send_in(mut c: Db, move r: Request) -> u64 needs { Io } fails { opencvx.StoreError, opencvx.Conflict } {
     let fate = commit_grouped(mut c, move r)
     match fate {
         .Done(ts) => ts

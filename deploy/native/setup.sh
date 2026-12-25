@@ -79,11 +79,14 @@ database() {
   [ "$megabytes" -lt 4096 ] || megabytes=4096
   # docs/capacity.md says how many connections a node needs. The rest is what backups need (docs/backup.md). The log comes in
   # pieces of 16 MB, one a minute, which are mostly empty: packed they are small. One that is there already, from before a crash, is well.
+  # After each checkpoint every page goes into the log whole once more, so they are seldom. After a crash Postgres takes a minute longer.
   cat >/etc/postgresql/18/opencvx/conf.d/opencvx.conf <<-CONF
 	listen_addresses = '127.0.0.1'
 	max_connections = 320
 	shared_buffers = ${megabytes}MB
 	wal_compression = lz4
+	max_wal_size = 4GB
+	checkpoint_timeout = 15min
 	archive_mode = on
 	archive_command = 'gzip -dc $backups/wal/%f.gz 2>/dev/null | cmp -s - %p || { test ! -f $backups/wal/%f.gz && gzip -1 <%p >$backups/wal/%f.part && sync $backups/wal/%f.part && mv $backups/wal/%f.part $backups/wal/%f.gz; }'
 	archive_timeout = 60
