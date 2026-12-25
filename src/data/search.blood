@@ -138,7 +138,7 @@ priv fn Tx.take_own_text(mut tx: Tx, f: Finding) -> OwnText {
 }
 
 /// The next document of a search, before any filter.
-fn Tx.pull_found(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, hint: u64) -> Option<opencvx.store.Row> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError, Stop } {
+fn Tx.pull_found(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, hint: u64) -> Option<opencvx.store.Read> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError, Stop } {
     let taken = std.mem.replace(mut s.search, .None)
     if move taken is .Some(finding) {
         let f = finding
@@ -147,11 +147,15 @@ fn Tx.pull_found(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, hint: u64) 
         s.search = .Some(f)
     }
     if s.ready.try_pop() is .Some(row) {
-        tx.charge_read(row.tablet, row.size)?
-        tx.saw(opencvx.store.IX_BY_ID, opencvx.store.id_key(row.tablet, row.id.encode()), past(opencvx.store.id_key(row.tablet, row.id.encode())))?
+        let size = row.body.size()
+        tx.charge_read(row.tablet, size)?
+        if row.id is .Some(id) {
+            let key = opencvx.store.id_key(row.tablet, id.encode())
+            tx.saw(opencvx.store.IX_BY_ID, key, past(key))?
+        }
         s.position = .Some(.After(row.key.clone()))
         s.rows += 1
-        s.bytes += row.size
+        s.bytes += size
         return .Some(row)
     }
     if s.rows >= opencvx.search.MAX_HITS { fail refuse(SCANNED_TOO_MANY) }
@@ -198,9 +202,8 @@ priv fn Tx.fetch_found(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, mut f
     for i in 0..some.len() {
         let id = opencvx.DocId { table: f.number, raw: some[i].id.raw() }
         let doc = mine[i].clone() ?? (theirs.try_pop() ?? .None) ?? fail opencvx.StoreError { why: "the search index names a document that is not there", unknown: false }
-        let size = doc.size()
-        bytes += size
-        s.ready.push(opencvx.store.Row { key: hit_key(some[i]), tablet: f.tablet, id, doc, size })
+        bytes += doc.size()
+        s.ready.push(opencvx.store.Read { key: hit_key(some[i]), tablet: f.tablet, id: .Some(id), body: .Made(doc) })
     }
     s.ready.reverse()
     s.batch = std.num.min(std.num.min(s.batch * 2, LARGEST_FETCH), std.num.max(FETCH_BYTES / (bytes / std.num.max(some.len(), 1) + 1), 1))

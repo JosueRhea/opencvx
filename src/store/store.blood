@@ -20,11 +20,27 @@ pub struct Row {
     pub tablet: u32
     pub id: opencvx.DocId
     pub doc: opencvx.Val
-    /// What `doc.size()` says.
-    pub size: u64
-    /// The document as the database has it, so that nobody writes out again what is only passed on. Empty if unknown.
-    pub text: str = ""
 }
+
+/// A document on its way to a function. Most are only passed on, so one that was read stays the text that the database
+/// has, unless it has something in it that is not for everybody. Whoever looks into it takes it apart.
+pub enum Body { Text { json: str, size: u64 }, Made(opencvx.Val) }
+
+/// What a scan for a function finds. `id` is only set for a search.
+pub struct Read {
+    pub key: Vec<u8>
+    pub tablet: u32
+    pub id: Option<opencvx.DocId> = .None
+    pub body: Body
+}
+
+priv fn body_of(move json: str) -> Body fails { opencvx.StoreError } {
+    match opencvx.plain_size(json) { .Some(size) => .Text { json, size }, .None => .Made(parse_doc(json)?) }
+}
+
+pub fn Body.size(b: Body) -> u64 { match b { .Text { size, .. } => size, .Made(v) => v.size() } }
+pub fn Body.json(b: Body) -> str { match b { .Text { json, .. } => json.clone(), .Made(v) => v.json() } }
+pub fn Body.val(b: Body) -> opencvx.Val fails { opencvx.StoreError } { match b { .Text { json, .. } => parse_doc(json)?, .Made(v) => v.clone() } }
 
 /// One index entry to write. `present` is false when the key leaves the index.
 pub struct Entry {
@@ -101,22 +117,26 @@ pub fn latest(mut c: Db, dep: u64) -> (u64, u64) needs { Io } fails { opencvx.St
 
 /// The document as of `at`.
 pub fn get(mut c: Db, dep: u64, tablet: u32, id: [u8], at: u64) -> Option<opencvx.Val> needs { Io } fails { opencvx.StoreError } {
-    let r = query(mut c, GET, get_params(dep, tablet, id, at))?
-    the_doc(r)?
+    match get_body(mut c, dep, tablet, id, at)? { .Some(b) => .Some(b.val()?), .None => .None }
+}
+
+/// The same for a function.
+pub fn get_body(mut c: Db, dep: u64, tablet: u32, id: [u8], at: u64) -> Option<Body> needs { Io } fails { opencvx.StoreError } {
+    the_body(query(mut c, GET, get_params(dep, tablet, id, at))?)?
 }
 
 const GET: str = "SELECT body FROM docs WHERE dep = $$1 AND tbl = $$2 AND id = $$3 AND ts <= $$4 ORDER BY ts DESC LIMIT 1"
 priv fn get_params(dep: u64, tablet: u32, id: [u8], at: u64) -> Vec<pg.Param> { [int(dep), int(tablet.to_u64()), bytea(id), int(at)] }
-priv fn the_doc(r: pg.QueryResult) -> Option<opencvx.Val> fails { opencvx.StoreError } {
+priv fn the_body(r: pg.QueryResult) -> Option<Body> fails { opencvx.StoreError } {
     if r.rows.len() == 0 || is_null(r, 0, 0) { return .None }
-    .Some(parse_doc(cell(r, 0, 0))?)
+    .Some(body_of(cell(r, 0, 0))?)
 }
 
 /// A read, and what it brought.
 pub enum Want { Doc { tablet: u32, id: [u8; 16] }, Rows { range: opencvx.KeyRange, desc: bool, limit: u64 } }
-pub enum Fetched { Doc(Option<opencvx.Val>), Rows(Vec<Row>) }
+pub enum Fetched { Doc(Option<Body>), Rows(Vec<Read>) }
 
-/// Does several reads as of `at` in one round trip, as `get` and `scan` would one by one. It is not tried again.
+/// Does several reads as of `at` in one round trip, as `get_body` and `find` would one by one. It is not tried again.
 pub fn read_all(mut c: Db, dep: u64, wants: [Want], at: u64) -> Vec<Fetched> needs { Io } fails { opencvx.StoreError } {
     let all = try {
         revive(mut c)?
@@ -131,7 +151,7 @@ pub fn read_all(mut c: Db, dep: u64, wants: [Want], at: u64) -> Vec<Fetched> nee
     } catch { e => fail unavailable(e) }
     if all.len() != wants.len() { fail opencvx.StoreError { why: "the database left out an answer", unknown: false } }
     let out: Vec<Fetched> = []
-    for i in 0..wants.len() { out.push(match wants[i] { .Doc { .. } => .Doc(the_doc(all[i])?), .Rows { .. } => .Rows(the_rows(all[i])?) }) }
+    for i in 0..wants.len() { out.push(match wants[i] { .Doc { .. } => .Doc(the_body(all[i])?), .Rows { .. } => .Rows(the_found(all[i])?) }) }
     out
 }
 
@@ -189,8 +209,19 @@ const SCAN_DESC: str = "SELECT s.key, s.tbl, s.id, d.body FROM (SELECT * FROM (S
 /// Up to `limit` documents whose index key lies in `range`, in key order, as of `at`. The bounds are
 /// compared with stored keys as they are: who has longer ones widens the range and looks again.
 pub fn scan(mut c: Db, dep: u64, range: opencvx.KeyRange, at: u64, desc: bool, limit: u64) -> Vec<Row> needs { Io } fails { opencvx.StoreError } {
-    let r = query(mut c, if desc { SCAN_DESC } else { SCAN_ASC }, scan_params(dep, range, at, limit))?
-    the_rows(r)?
+    let out: Vec<Row> = []
+    for f in move find(mut c, dep, range, at, desc, limit)? {
+        let doc = f.body.val()?
+        let text = match doc.field("_id") { .Some(v) => match v.as_str() { .Some(s) => s.to_owned(), .None => "" }, .None => "" }
+        let .Some(id) = opencvx.DocId.decode(text) else { fail opencvx.StoreError { why: "corrupt document ID", unknown: false } }
+        out.push(Row { key: f.key, tablet: f.tablet, id, doc })
+    }
+    out
+}
+
+/// The same for a function.
+pub fn find(mut c: Db, dep: u64, range: opencvx.KeyRange, at: u64, desc: bool, limit: u64) -> Vec<Read> needs { Io } fails { opencvx.StoreError } {
+    the_found(query(mut c, if desc { SCAN_DESC } else { SCAN_ASC }, scan_params(dep, range, at, limit))?)?
 }
 
 // Each step looks where the value of the step before it ends. `$$7` is where that value starts in the key, counted from one.
@@ -200,11 +231,11 @@ const WALK_DESC: str = "WITH RECURSIVE w(n, key, tbl, id) AS (SELECT 1, f.* FROM
 /// Walks an index: the first row of `range`, then the first one beyond all that have the same value at `part` of their
 /// key, and so on, at most `most` of them. `part` is where a value starts. What follows a row for which `part_end` does
 /// not say `plain` is not to be used.
-pub fn walk(mut c: Db, dep: u64, range: opencvx.KeyRange, at: u64, desc: bool, part: u64, most: u64) -> Vec<Row> needs { Io } fails { opencvx.StoreError } {
+pub fn walk(mut c: Db, dep: u64, range: opencvx.KeyRange, at: u64, desc: bool, part: u64, most: u64) -> Vec<Read> needs { Io } fails { opencvx.StoreError } {
     let params = scan_params(dep, range, at, most)
     params.push(int(part + 1))
     let r = query(mut c, if desc { WALK_DESC } else { WALK_ASC }, params)?
-    the_rows(r)?
+    the_found(r)?
 }
 
 /// Where the value that starts at `at` ends in a key, and whether `walk` finds the same end. It takes no lists and no
@@ -237,15 +268,9 @@ priv fn scan_params(dep: u64, range: opencvx.KeyRange, at: u64, limit: u64) -> V
     [int(dep), int(range.ix.to_u64()), bytea(stored_key(range.lo)), bytea(hi), int(at), int(limit)]
 }
 
-priv fn the_rows(r: pg.QueryResult) -> Vec<Row> fails { opencvx.StoreError } {
-    let out: Vec<Row> = []
-    for i in 0..r.rows.len() {
-        let body = cell(r, i, 3)
-        let doc = parse_doc(body)?
-        let text = match doc.field("_id") { .Some(v) => match v.as_str() { .Some(s) => s.to_owned(), .None => "" }, .None => "" }
-        let .Some(id) = opencvx.DocId.decode(text) else { fail opencvx.StoreError { why: "corrupt document ID", unknown: false } }
-        out.push(Row { key: bytes_of(r, i, 0), tablet: num(r, i, 1).to_u32(), id, size: doc.size(), doc, text: body })
-    }
+priv fn the_found(r: pg.QueryResult) -> Vec<Read> fails { opencvx.StoreError } {
+    let out: Vec<Read> = []
+    for i in 0..r.rows.len() { out.push(Read { key: bytes_of(r, i, 0), tablet: num(r, i, 1).to_u32(), body: body_of(cell(r, i, 3))? }) }
     out
 }
 

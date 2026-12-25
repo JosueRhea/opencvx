@@ -18,7 +18,7 @@ pub fn Tx.matching(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db
     while out.len() < most {
         let doc = try { tx.pull(mut c, mut s, most - out.len())? } catch { Stop { message, .. } => fail refuse(message), _ => ? }
         let .Some(r) = doc else { break }
-        out.push(r.doc)
+        out.push(r.body.val()?)
     }
     out
 }

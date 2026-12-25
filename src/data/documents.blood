@@ -51,7 +51,7 @@ priv fn asked_for(tx: Tx, meta: opencvx.store.Meta, args: str) -> (opencvx.DocId
 priv fn get(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, args: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let (id, table) = asked_for(tx, meta, args)?
     let .Some(r) = table else { return "null" }
-    match tx.get(meta, mut c, r, id)? { .Some(d) => d.json(), .None => "null" }
+    match tx.body(meta, mut c, r, id)? { .Some(b) => visible(b).json(), .None => "null" }
 }
 
 priv fn insert(mut tx: Tx, meta: opencvx.store.Meta, args: str) -> str needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
@@ -152,7 +152,7 @@ pub fn Tx.select(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, 
     while out.len() < most {
         let doc = try { tx.pull(mut c, mut s, most - out.len())? } catch { Stop { message, .. } => fail refuse(message), _ => ? }
         let .Some(r) = doc else { break }
-        out.push(r.doc)
+        out.push(r.body.val()?)
     }
     out
 }
@@ -316,5 +316,5 @@ priv fn stream_next(mut tx: Tx, mut c: opencvx.store.Db, args: str) -> str needs
         _ => ?
     }
     tx.streams.push(s)
-    match doc { .Some(r) => "{\"value\":${json_of(r)},\"done\":false}", .None => "{\"value\":null,\"done\":true}" }
+    match doc { .Some(r) => "{\"value\":${r.body.json()},\"done\":false}", .None => "{\"value\":null,\"done\":true}" }
 }

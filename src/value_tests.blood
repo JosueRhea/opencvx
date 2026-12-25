@@ -54,3 +54,56 @@ test "a key plus 0xff is above everything it prefixes" {
     assert cmp_bytes(inner, top) is .Less
     assert cmp_bytes(key_of(.Str("a\0")), top) is .Greater
 }
+
+priv fn some_value(mut r: u64, depth: u64) -> Val {
+    r = (r * 1103515245 + 12345) & 0xffff_ffff
+    let texts = ["", "a", "h\"i\\", "é😀", "line\nfeed\ttab\r", "\u{0}", "\u{1f}\u{7f}", "a longer text that has more bytes than a machine word, \"quoted\" too"]
+    match (r >> 8) % (if depth < 4 { 10 } else { 7 }) {
+        0 => .Null
+        1 => .Bool(r >> 16 & 1 == 1)
+        2 => .Num((r >> 4).to_f64() / 7.0 - 9999.0)
+        3 => .Num(if r >> 16 & 1 == 1 { -0.0 } else { 1.0 / 0.0 })
+        4 => .Int(r.to_i64() * -77)
+        5 => .Str(texts[(r >> 16) % 8].clone())
+        6 => {
+            let b: Vec<u8> = []
+            for i in 0..(r >> 16) % 9 { b.push((r >> i & 255).to_u8()) }
+            .Bin(b)
+        }
+        7 => {
+            let items: Vec<Val> = []
+            for _i in 0..(r >> 16) % 5 { items.push(some_value(mut r, depth + 1)) }
+            .List(items)
+        }
+        _ => {
+            let v = Val.empty_obj()
+            for i in 0..(r >> 16) % 6 { v.set(["b", "a", "_id", "Zed", "naïve", "a1"][(i + r) % 6], .Some(some_value(mut r, depth + 1))) }
+            v
+        }
+    }
+}
+
+test "the size of a document is known from its text" (seed: u64) {
+    let r = seed * 2654435761 % 4294967296 + 1
+    let sizes = 0u64
+    for _i in 0..300 {
+        let v = some_value(mut r, 0)
+        let text = v.json()
+        assert plain_size(text) == .Some(v.size())
+        // Whatever is not as it should be is refused, or has the size that it has as a value.
+        let b = std.bytes.of_str(text)
+        for _j in 0..1 + r % 3 {
+            if b.len() == 0 { break }
+            r = (r * 1103515245 + 12345) & 0xffff_ffff
+            let at = (r >> 8) % b.len()
+            let c = "{}[]\":,\\$.-/|%e09 \nu".byte((r >> 3) % 20)
+            match (r >> 24) % 4 { 0 => b[at] = c, 1 => { let _ = b.try_remove(at) }, 2 => b.insert(at, c) ?? (), _ => b.truncate(at + 1) }
+        }
+        let hurt = std.text.from_utf8_lossy(b)
+        let made: Option<Val> = try { .Some(Val.parse(hurt)?) } catch { BadValue { .. } => .None }
+        if plain_size(hurt) is .Some(n) && made is .Some(w) { sizes += 1; assert w.size() == n }
+    }
+    assert sizes > 0
+    // These only the parser can tell: out of order, or with fields that are not for everybody.
+    for t in ["{\"b\":1,\"a\":2}", "{\"$$x\":1,\"a\":2}", "{\"$$commitTs\":null}", "{\"a\":{\"$$integer\":\"AA==\"}}", "\"\\u00e9\"", "{\"a\":1} ", ""] { assert plain_size(t) is .None }
+}

@@ -225,7 +225,7 @@ priv struct Stream {
     /// The range has a bound longer than a stored key, so rows have to be checked against it.
     long: bool
     /// Fetched rows, the next one last.
-    ready: Vec<opencvx.store.Row>
+    ready: Vec<opencvx.store.Read>
     fetched: bool
     batch: u64
     /// The last fetch brought nothing.
@@ -334,7 +334,7 @@ priv fn in_schema(meta: opencvx.store.Meta, component: str, table: str, name: st
 }
 
 /// The next row of the index range itself, before any filter. `hint` is how many the caller wants.
-fn Tx.pull(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, hint: u64) -> Option<opencvx.store.Row> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError, Stop } {
+fn Tx.pull(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, hint: u64) -> Option<opencvx.store.Read> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError, Stop } {
     if s.refused is .Some(e) { fail opencvx.UdfError { message: e.message.clone(), data: e.data.clone() } }
     if s.search is .Some(_) { return tx.pull_found(mut c, mut s, hint)? }
     // A page with a given end must reach it whatever it costs, or pages would not meet.
@@ -347,13 +347,14 @@ fn Tx.pull(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, hint: u64) -> Opt
     loop {
         if max_bytes is .Some(m) && s.bytes >= m { fail Stop { message: "Query scanned too much data", limit: true } }
         if s.ready.try_pop() is .Some(row) {
-            tx.charge_read(row.tablet, row.size)?
-            tx.charge_entry(row.tablet, s.fields, row.doc)
+            let size = row.body.size()
+            tx.charge_read(row.tablet, size)?
+            tx.charge_entry(s.fields, row)?
             s.position = .Some(.After(row.key.clone()))
             if s.page is .Some(_) { note_key(mut s.page, row.key) }
             if s.desc { tx.saw(s.ix, floor_key(row.key), s.hi)? } else { tx.saw(s.ix, s.lo, seen_to(row.key))? }
             s.rows += 1
-            s.bytes += row.size
+            s.bytes += size
             return .Some(row)
         }
         if s.fetched {
@@ -384,7 +385,7 @@ priv fn note_key(mut p: Option<PageRules>, key: [u8]) {
 fn Tx.fetch(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, want: u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let rows = tx.scan_ahead(mut c, opencvx.KeyRange { ix: s.ix, lo: s.from.clone(), hi: .Some(s.to.clone()) }, s.desc, want)?
     let bytes = 0u64
-    for r in rows { bytes += r.size }
+    for r in rows { bytes += r.body.size() }
     s.batch = std.num.min(std.num.min(s.batch * 2, LARGEST_FETCH), std.num.max(FETCH_BYTES / (bytes / std.num.max(rows.len(), 1) + 1), 1))
     // Everything up to `limit` is known now. Beyond it there may be more in the store.
     let limit: Option<Vec<u8>> = if rows.len() == want { .Some(rows[rows.len() - 1].key.clone()) } else { .None }
@@ -394,7 +395,7 @@ fn Tx.fetch(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, want: u64) needs
         let last = mine[mine.len() - 1].0.clone()
         limit = match limit { .Some(l) => .Some(if comes_before(last, l, s.desc) { last } else { l }), .None => .Some(last) }
     }
-    let out: Vec<opencvx.store.Row> = []
+    let out: Vec<opencvx.store.Read> = []
     let i = 0u64
     for row in move rows {
         if limit is .Some(l) && comes_before(l, row.key, s.desc) { break }
@@ -419,7 +420,8 @@ fn Tx.fetch(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, want: u64) needs
     if !(opencvx.cmp_bytes(s.from, s.to) is .Less) { s.fetched = true }
     if s.long {
         let exact = opencvx.KeyRange { ix: s.ix, lo: s.lo.clone(), hi: .Some(s.hi.clone()) }
-        out.retain({ r => opencvx.store.within(opencvx.store.index_key(s.fields, r.doc), exact) })
+        let all = std.mem.replace(mut out, [])
+        for f in move all { if opencvx.store.within(opencvx.store.index_key(s.fields, f.body.val()?), exact) { out.push(f) } }
     }
     out.reverse()
     s.dry = out.len() == 0
@@ -427,11 +429,11 @@ fn Tx.fetch(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, want: u64) needs
 }
 
 /// The document this transaction put at a key, or `None` if it took it away.
-fn Tx.own_row(tx: Tx, at: (Vec<u8>, Own)) -> Option<opencvx.store.Row> {
+fn Tx.own_row(tx: Tx, at: (Vec<u8>, Own)) -> Option<opencvx.store.Read> {
     if !at.1.present { return .None }
     let w = tx.txn.writes.get_view(at.1.slot) ?? return .None
     let .Some(d) = w.new else { return .None }
-    .Some(opencvx.store.Row { key: at.0.clone(), tablet: w.tablet, id: w.id, size: d.size(), doc: d.clone() })
+    .Some(opencvx.store.Read { key: at.0.clone(), tablet: w.tablet, body: .Made(d.clone()) })
 }
 
 priv fn comes_before(a: [u8], b: [u8], desc: bool) -> bool {
@@ -467,7 +469,8 @@ priv fn own_range(keys: std.BTreeMap<Vec<u8>, Own>, from: [u8], to: [u8], desc: 
 }
 
 /// Whether `doc` passes every filter. A limit counts what the steps before it let through.
-priv fn Stream.admits(mut s: Stream, doc: opencvx.Val) -> bool fails { opencvx.UdfError } {
+priv fn Stream.admits(mut s: Stream, body: opencvx.store.Body) -> bool fails { opencvx.StoreError, opencvx.UdfError } {
+    let doc: opencvx.Val = if s.nodes.any({ n => n is .Filter(_) }) { body.val()? } else { .Null }
     for i in 0..s.nodes.len() {
         match s.nodes[i] {
             .Limit(_) => s.passed[i] += 1
@@ -497,18 +500,13 @@ priv fn asks(s: Stream, hint: u64) -> Option<(opencvx.KeyRange, u64)> {
     .Some((range, std.num.max(if s.dry { s.batch } else { std.num.min(s.room(hint), s.batch) }, 1)))
 }
 
-priv fn json_of(r: opencvx.store.Row) -> str { if r.text == "" { r.doc.json() } else { r.text.clone() } }
-
 /// The next document that passes every filter and limit.
-fn Tx.next(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, hint: u64) -> Option<opencvx.store.Row> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError, Stop } {
+fn Tx.next(mut tx: Tx, mut c: opencvx.store.Db, mut s: Stream, hint: u64) -> Option<opencvx.store.Read> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError, Stop } {
     let want = s.room(hint)
     loop {
         for i in 0..s.nodes.len() { if s.nodes[i] is .Limit(n) && s.passed[i] >= n { return .None } }
         let row = tx.pull(mut c, mut s, want)? ?? return .None
-        if hides(row.doc) {
-            row.text = ""
-            row.doc = shown(std.mem.replace(mut row.doc, .Null))
-        }
-        if s.admits(row.doc)? { return .Some(row) }
+        row.body = visible(std.mem.replace(mut row.body, .Made(.Null)))
+        if s.admits(row.body)? { return .Some(row) }
     }
 }

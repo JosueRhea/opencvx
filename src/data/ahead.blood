@@ -66,7 +66,7 @@ priv fn size_of(f: opencvx.store.Fetched) -> u64 {
         .Doc(d) => match d { .Some(d) => d.size(), .None => 0 }
         .Rows(rows) => {
             let n = 0u64
-            for r in rows { n += r.size + r.key.len() }
+            for r in rows { n += r.body.size() + r.key.len() }
             n
         }
     }
@@ -83,11 +83,11 @@ priv fn Tx.turn(mut tx: Tx, mut c: opencvx.store.Db, want: opencvx.store.Want) -
             w.found
         }
         .None => match want {
-            .Doc { tablet, id } => .Doc(opencvx.store.get(mut c, tx.txn.dep, tablet, id, tx.txn.begin)?)
+            .Doc { tablet, id } => .Doc(opencvx.store.get_body(mut c, tx.txn.dep, tablet, id, tx.txn.begin)?)
             .Rows { range, desc, limit } => if limit == 1 && range.ix != opencvx.store.IX_BY_ID {
                 .Rows(tx.step(mut c, key, range, desc)?)
             } else {
-                .Rows(opencvx.store.scan(mut c, tx.txn.dep, range, tx.txn.begin, desc, limit)?)
+                .Rows(opencvx.store.find(mut c, tx.txn.dep, range, tx.txn.begin, desc, limit)?)
             }
         }
     }
@@ -102,10 +102,10 @@ priv fn Tx.turn(mut tx: Tx, mut c: opencvx.store.Db, want: opencvx.store.Want) -
 }
 
 /// The first row of a range, which may be a step of a walk.
-priv fn Tx.step(mut tx: Tx, mut c: opencvx.store.Db, key: [u8], range: opencvx.KeyRange, desc: bool) -> Vec<opencvx.store.Row> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+priv fn Tx.step(mut tx: Tx, mut c: opencvx.store.Db, key: [u8], range: opencvx.KeyRange, desc: bool) -> Vec<opencvx.store.Read> needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let name = key_of(.Rows { range: moved(range, desc, []), desc, limit: 1 })
     let walk = tx.ahead.walks.remove(name) ?? Walk { key: [], steps: 1 }
-    let out: Vec<opencvx.store.Row> = match tx.ahead.steps.remove(key.to_vec()) {
+    let out: Vec<opencvx.store.Read> = match tx.ahead.steps.remove(key.to_vec()) {
         .Some(.Rows(rows)) => rows
         _ => match value_passed(walk.key, range, desc) {
             .Some(part) => {
@@ -115,7 +115,7 @@ priv fn Tx.step(mut tx: Tx, mut c: opencvx.store.Db, key: [u8], range: opencvx.K
             }
             .None => {
                 walk.steps = 1
-                opencvx.store.scan(mut c, tx.txn.dep, range, tx.txn.begin, desc, 1)?
+                opencvx.store.find(mut c, tx.txn.dep, range, tx.txn.begin, desc, 1)?
             }
         }
     }
@@ -128,12 +128,12 @@ priv fn Tx.step(mut tx: Tx, mut c: opencvx.store.Db, key: [u8], range: opencvx.K
 
 /// Takes up to `up_to` steps in one round trip. Gives the first and says how many the next trip may start from; the
 /// others wait under the reads that will ask for them.
-priv fn Tx.walk_on(mut tx: Tx, mut c: opencvx.store.Db, range: opencvx.KeyRange, desc: bool, part: u64, up_to: u64) -> (Vec<opencvx.store.Row>, u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
+priv fn Tx.walk_on(mut tx: Tx, mut c: opencvx.store.Db, range: opencvx.KeyRange, desc: bool, part: u64, up_to: u64) -> (Vec<opencvx.store.Read>, u64) needs { opencvx.store.Io } fails { opencvx.StoreError } {
     let most = std.num.min(up_to, MOST_STEPS)
     let rows = opencvx.store.walk(mut c, tx.txn.dep, range, tx.txn.begin, desc, part, most)?
-    let first: Vec<opencvx.store.Row> = []
+    let first: Vec<opencvx.store.Read> = []
     let bytes = 0u64
-    for r in rows { bytes += r.size + r.key.len() }
+    for r in rows { bytes += r.body.size() + r.key.len() }
     if tx.ahead.steps_bytes + bytes > 2 * FETCH_BYTES || tx.ahead.steps.len() > 2 * MOST_STEPS {
         tx.ahead.steps = Map.new()
         tx.ahead.steps_bytes = 0
@@ -175,11 +175,11 @@ priv fn value_passed(key: [u8], range: opencvx.KeyRange, desc: bool) -> Option<u
     }
 }
 
-fn Tx.get_ahead(mut tx: Tx, mut c: opencvx.store.Db, tablet: u32, id: opencvx.DocId) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+fn Tx.get_ahead(mut tx: Tx, mut c: opencvx.store.Db, tablet: u32, id: opencvx.DocId) -> Option<opencvx.store.Body> needs { opencvx.store.Io } fails { opencvx.StoreError } {
     match tx.turn(mut c, .Doc { tablet, id: id.raw })? { .Doc(d) => d, .Rows(_) => .None }
 }
 
-fn Tx.scan_ahead(mut tx: Tx, mut c: opencvx.store.Db, move range: opencvx.KeyRange, desc: bool, limit: u64) -> Vec<opencvx.store.Row> needs { opencvx.store.Io } fails { opencvx.StoreError } {
+fn Tx.scan_ahead(mut tx: Tx, mut c: opencvx.store.Db, move range: opencvx.KeyRange, desc: bool, limit: u64) -> Vec<opencvx.store.Read> needs { opencvx.store.Io } fails { opencvx.StoreError } {
     match tx.turn(mut c, .Rows { range, desc, limit })? { .Rows(rows) => rows, .Doc(_) => [] }
 }
 

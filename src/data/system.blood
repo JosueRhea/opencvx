@@ -249,7 +249,7 @@ priv fn read_all(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, 
             _ => ?
         }
         let .Some(r) = doc else { return out }
-        out.push(r.doc)
+        out.push(r.body.val()?)
     }
 }
 

@@ -379,10 +379,11 @@ priv fn add_span(mut spans: Vec<Span>, lo: [u8], hi: [u8]) {
 }
 
 /// Notes for the bill that a document was found through an index of the user's.
-fn Tx.charge_entry(mut tx: Tx, tablet: u32, fields: [str], doc: opencvx.Val) {
+fn Tx.charge_entry(mut tx: Tx, fields: [str], row: opencvx.store.Read) fails { opencvx.StoreError } {
     if tx.aside || fields.len() == 0 || fields[0] == "_creationTime" || fields[0] == "_id" { return }
-    let size = opencvx.store.index_key(fields, doc).len()
-    for s in mut tx.seen { if s.tablet == tablet { s.bytes += size } }
+    // The key at hand is whole unless it is too long to be stored so.
+    let size = if row.key.len() <= WHOLE_KEY { row.key.len() } else { opencvx.store.index_key(fields, row.body.val()?).len() }
+    for s in mut tx.seen { if s.tablet == row.tablet { s.bytes += size } }
 }
 
 /// Counts a document that was read.
@@ -425,12 +426,13 @@ priv fn after(key: [u8]) -> Vec<u8> {
     out
 }
 
-/// Whether a document has fields that are only for the server.
-priv fn hides(doc: opencvx.Val) -> bool { match doc { .Obj(fields) => fields.len() > 0 && fields[0].key.starts_with("$$"), _ => false } }
+/// A document as `shown` leaves it. One that is still text has nothing to hide.
+fn visible(move b: opencvx.store.Body) -> opencvx.store.Body { match move b { .Made(v) => .Made(shown(v)), text => text } }
 
 /// What users see of a document. The fields of system documents that start with `$` are ours.
 pub fn shown(move doc: opencvx.Val) -> opencvx.Val {
-    if !hides(doc) { return doc }
+    let ours = match doc { .Obj(fields) => fields.len() > 0 && fields[0].key.starts_with("$$"), _ => false }
+    if !ours { return doc }
     let .Obj(fields) = move doc else { return .Null }
     fields.retain({ f => !f.key.starts_with("$$") })
     .Obj(fields)
@@ -440,8 +442,13 @@ fn Tx.get(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, r: Tabl
     match tx.whole(meta, mut c, r, id)? { .Some(d) => .Some(shown(d)), .None => .None }
 }
 
-/// The whole document with this ID, or nothing. Absence is a read too.
+/// The whole document with this ID, or nothing.
 fn Tx.whole(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, r: TableRef, id: opencvx.DocId) -> Option<opencvx.Val> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
+    match tx.body(meta, mut c, r, id)? { .Some(b) => .Some(b.val()?), .None => .None }
+}
+
+/// The same as it was read. Absence is a read too.
+fn Tx.body(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, r: TableRef, id: opencvx.DocId) -> Option<opencvx.store.Body> needs { opencvx.store.Io } fails { opencvx.StoreError, opencvx.UdfError } {
     let tablet = at_ref(tx, meta, r).tablet
     let key = opencvx.store.id_key(tablet, id.encode())
     let mine: Option<u64> = match tx.own_of(opencvx.store.IX_BY_ID) {
@@ -451,8 +458,8 @@ fn Tx.whole(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, r: Ta
     // A document inserted by this very function cannot have been anybody else's.
     let fresh = match mine { .Some(slot) => tx.txn.writes[slot].old is .None, .None => false }
     try { if !fresh { tx.saw(opencvx.store.IX_BY_ID, key, past(key))? } } catch { s => fail stopped(s) }
-    let doc = match mine {
-        .Some(slot) => tx.txn.writes[slot].new.clone()
+    let doc: Option<opencvx.store.Body> = match mine {
+        .Some(slot) => match tx.txn.writes[slot].new { .Some(v) => .Some(.Made(v.clone())), .None => .None }
         .None => tx.get_ahead(mut c, tablet, id)?
     }
     if doc is .Some(d) {
