@@ -78,7 +78,7 @@ priv fn ask(pool: Pool, bundle: str, name: str, args: str, path: str = "f.js") -
 }
 
 @derive(Copy)
-priv enum Check { Hostile, Values, Limits, Leaks, Garbage, Waiting, Warm, Litter, Letters, Reuse, Positions }
+priv enum Check { Hostile, Values, Limits, Leaks, Garbage, Waiting, Warm, Litter, Letters, Reuse, Room, Positions }
 
 priv fn check(what: Check) needs { Env, std.test.Asserts } {
     Jsx.init(0)
@@ -285,6 +285,25 @@ priv fn check(what: Check) needs { Env, std.test.Asserts } {
             assert Jsx.kept(h, "1/b\n1\n\n{}") == 2 && Jsx.kept(h, "1/b\n1\nauth\n{}") == 3 && Jsx.kept(h, "1/c\n2\n\n{}") == 3
             let _ = Jsx.drain(pool.at)
         }
+        .Room => {
+            // Three apps run at the same time, and there is room for one of them with its garbage. Without that all three fit, so
+            // each is still loaded when it runs again.
+            let source = "let n = 0; const mine = new Array(1e6).fill(0).map((_, i) => i + 0.5); export const q = { async invokeQuery() { globalThis.junk = new Array(5e5).fill(0).map((_, i) => i + 0.5); return String(mine.length && ++n); } };"
+            let usual = Jsx.quarter(50_000_000)
+            let pool = Pool.new()
+            let hs: Vec<i64> = []
+            let t = Target { path: "f.js", name: "q", bundle: "", env: "{}", pushed: 5.0, about: .Null }
+            for i in 0..3u64 {
+                assert Jsx.bundle_put("$i/room", pack_of(source)) == 0
+                let h = Jsx.new(HEAP_MB)
+                assert Jsx.begin(h, "$i/room", init_text("query", "[]", t, "", ""), 10_000, 0, "$i/room/x") == OK
+                hs.push(h)
+            }
+            for h in hs { pool_give(pool, h, true, true) }
+            for i in 0..3u64 { assert ask(pool, "$i/room", "$i/room/x", "[]") == "2" }
+            let _ = Jsx.drain(pool.at)
+            let _ = Jsx.quarter(usual)
+        }
         .Positions => {
             let source = "export const run = { async invokeAction() { return JSON.stringify(globalThis.__position(run.invokeAction, 'f.js') ?? null); } };"
             assert evaluate(mut k, 1, pack_of(source), "f.js", "", "{}", 1000) == .Ok("null")
@@ -338,6 +357,7 @@ test "isolates stay warm, and the last one is taken first" { provide { std.sys.H
 test "actions that wait do not keep their garbage" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Litter) } }
 test "code may be in any alphabet" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Letters) } }
 test "modules that allow it stay loaded" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Reuse) } }
+test "what is in use stays loaded when there is little room" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Room) } }
 test "threads share what they have loaded" { provide { std.sys.Host, opencvx.exec.Jsx, std.tasks.PoolTasks } { share() } }
 test "positions come from source maps" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Positions) } }
 

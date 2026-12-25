@@ -2214,10 +2214,12 @@ bool tight() {
 // the most. An isolate dies here only when that did not help.
 constexpr size_t kMaxCode = 80 << 20, kMuchCode = 32 << 20, kMaxCodeOfOne = 32 << 20, kSmall = 8 << 20;
 
-size_t max_memory() {
-  static const size_t n = std::min(size_t{1280} << 20, machine_memory() / 4);
+// A quarter of the memory.
+std::atomic<size_t>& quarter() {
+  static std::atomic<size_t> n{machine_memory() / 4};
   return n;
 }
+size_t max_memory() { return std::min(size_t{1280} << 20, quarter().load()); }
 std::atomic<size_t> g_code{0}, g_memory{0};
 
 // The threads inside V8 have room of their own, so the isolates that they use again and again for what never waits
@@ -2227,10 +2229,7 @@ std::atomic<size_t> g_code{0}, g_memory{0};
 constexpr size_t kMaxWarm = size_t{2560} << 20;
 std::atomic<size_t> g_warm{0};
 
-size_t max_warm() {
-  static const size_t n = std::min(kMaxWarm, machine_memory() / 4);
-  return n;
-}
+size_t max_warm() { return std::min(kMaxWarm, quarter().load()); }
 
 void count(Runner* r, size_t code, size_t memory) {
   g_code += code - r->code;
@@ -2241,7 +2240,7 @@ void count(Runner* r, size_t code, size_t memory) {
 
 // Makes `r` a warm isolate if there is room, or lets it count with the others.
 void set_warm(Runner* r, bool warm, bool idle = false) {
-  if (warm && !r->warm && g_warm + r->memory > (idle ? max_warm() / 2 : max_warm())) warm = false;
+  if (warm && !r->warm && g_warm + r->memory > max_warm() / (idle ? 2 : 1)) warm = false;
   if (warm == r->warm) return;
   (r->warm ? g_warm : g_memory) -= r->memory;
   r->warm = warm;
@@ -2630,6 +2629,16 @@ void jsx_free(int64_t h) {
 // Whether there is room for the native code of another run that may wait for long.
 int32_t jsx_room() { return g_code < kMaxCode; }
 
+// Leaves an isolate that has ended without garbage.
+void sweep(Runner* r) {
+  Entered in(r->iso);
+  r->iso->LowMemoryNotification();
+  HeapStatistics all;
+  r->iso->GetHeapStatistics(&all);
+  count(r, r->code, all.total_physical_size() + r->alloc->used);
+  r->live = r->memory;
+}
+
 // Whether an isolate that has ended is kept: 2 if it is a warm one, 1 if there is plenty of room, and none
 // when the node is short of memory: the next run is slower then, but the node lives.
 // Idle ones that count with the waiting actions would take their room for ever.
@@ -2640,15 +2649,13 @@ int32_t jsx_keep(int64_t h) {
     // Two thirds of what one with loaded apps holds is garbage. Without that it may stay: to load them again would take
     // more time, and more memory too.
     if (!r->warm || r->kept.empty() || r->memory < r->live + 2 * kSmall) return 0;
-    Entered in(r->iso);
-    r->iso->LowMemoryNotification();
-    HeapStatistics all;
-    r->iso->GetHeapStatistics(&all);
-    count(r, r->code, all.total_physical_size() + r->alloc->used);
-    r->live = r->memory;
+    sweep(r);
   }
   return r->warm ? 2 : g_memory < max_memory() / 4;
 }
+
+// Sets what a quarter of the memory is, and returns what it was. Only tests need this: to fill the usual room takes gigabytes.
+uint64_t jsx_quarter(uint64_t n) { return quarter().exchange(n); }
 
 // The bytes an isolate holds. Without one: 1 if those that count together hold so much that no more may
 // begin, 2 if one has to go.
@@ -2833,13 +2840,35 @@ int64_t jsx_take(int64_t pool, const char* name, size_t n) {
   return h;
 }
 
+// Makes room for an isolate with loaded apps that has just been used. First its garbage goes, also when it is a warm one: a few
+// that are full of garbage would take the room of all. Then the isolates go that nobody has needed for longest. Without this
+// it would be freed itself, and those that nobody needs would stay.
+void make_room(Idle* p, Runner* r) {
+  if (r->kept.empty() || r->relieved) return;
+  if ((!r->warm || g_warm > max_warm()) && r->memory >= r->live + 2 * kSmall && r->memory > r->live / 2 * 3) sweep(r);
+  if (r->memory > max_warm()) return;
+  set_warm(r, true);
+  while (!r->warm || !jsx_room()) {
+    int64_t old;
+    {
+      std::lock_guard<std::mutex> l(p->mu);
+      if (p->all.empty()) return;
+      old = p->all.front();
+      p->all.erase(p->all.begin());
+    }
+    jsx_free(old);
+    set_warm(r, true);
+  }
+}
+
 // Ends the run and takes its isolate back, or frees it if it died of a timeout or a full heap, or if there is no room.
 // `well`: the run may leave what it has loaded to the next one with its name.
 void jsx_give(int64_t pool, int64_t h, int32_t healthy, int32_t well) {
   jsx_end(h, well);
+  auto* p = reinterpret_cast<Idle*>(pool);
+  if (healthy) make_room(p, reinterpret_cast<Runner*>(h));
   int32_t keep = healthy && jsx_room() ? jsx_keep(h) : 0;
   if (!keep) return jsx_free(h);
-  auto* p = reinterpret_cast<Idle*>(pool);
   std::lock_guard<std::mutex> l(p->mu);
   // Warm ones go to the back. Any other would be used in their place, and lose its compiled code each time.
   p->all.insert(keep == 2 ? p->all.end() : p->all.begin(), h);
