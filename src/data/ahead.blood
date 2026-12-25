@@ -66,7 +66,7 @@ priv fn size_of(f: opencvx.store.Fetched) -> u64 {
         .Doc(d) => match d { .Some(d) => d.size(), .None => 0 }
         .Rows(rows) => {
             let n = 0u64
-            for r in rows { n += r.doc.size() + r.key.len() }
+            for r in rows { n += r.size + r.key.len() }
             n
         }
     }
@@ -133,7 +133,7 @@ priv fn Tx.walk_on(mut tx: Tx, mut c: opencvx.store.Db, range: opencvx.KeyRange,
     let rows = opencvx.store.walk(mut c, tx.txn.dep, range, tx.txn.begin, desc, part, most)?
     let first: Vec<opencvx.store.Row> = []
     let bytes = 0u64
-    for r in rows { bytes += r.doc.size() + r.key.len() }
+    for r in rows { bytes += r.size + r.key.len() }
     if tx.ahead.steps_bytes + bytes > 2 * FETCH_BYTES || tx.ahead.steps.len() > 2 * MOST_STEPS {
         tx.ahead.steps = Map.new()
         tx.ahead.steps_bytes = 0
@@ -216,10 +216,12 @@ pub fn look_ahead(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db,
     if wants.len() < 2 && !again { return upto }
     let all = try { opencvx.store.read_all(mut c, tx.txn.dep, wants, tx.txn.begin)? } catch { opencvx.StoreError { .. } => return upto }
     let (got, bytes) = (0u64, 0u64)
-    for i in 0..all.len() {
-        got += match all[i] { .Rows(rows) => rows.len(), .Doc(_) => 1 }
-        bytes += size_of(all[i])
-        let _ = tx.ahead.waiting.insert(keys[i].clone(), Waiting { found: all[i].clone(), times: times.get_cloned(keys[i]) ?? 1 })
+    let i = 0u64
+    for found in move all {
+        got += match found { .Rows(rows) => rows.len(), .Doc(_) => 1 }
+        bytes += size_of(found)
+        let _ = tx.ahead.waiting.insert(keys[i].clone(), Waiting { found, times: times.get_cloned(keys[i]) ?? 1 })
+        i += 1
     }
     tx.ahead.rows = std.num.min(std.num.min(std.num.max(FETCH_BYTES / (bytes / std.num.max(got, 1) + 1), 1), tx.ahead.rows * 8), MOST_ROWS_AHEAD)
     upto

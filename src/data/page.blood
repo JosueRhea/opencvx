@@ -16,7 +16,8 @@ priv struct PageArgs {
 }
 
 priv struct Page {
-    docs: Vec<opencvx.Val>
+    /// As JSON.
+    docs: Vec<str>
     done: bool
     cursor: str
     split: Option<str>
@@ -35,7 +36,7 @@ priv fn query_page(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db
     out.push_str("{\"page\":[")
     for i in 0..p.docs.len() {
         if i > 0 { out.push_byte(',') }
-        p.docs[i].push_json(mut out)
+        out.push_str(p.docs[i])
     }
     out.push_str("],\"isDone\":${p.done},\"continueCursor\":\"${p.cursor}\",\"splitCursor\":")
     push_opt_quoted(mut out, p.split)
@@ -80,15 +81,15 @@ fn Tx.page(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, move q
     let fixed = rules.end is .Some(_)
     s.page = .Some(rules)
 
-    let docs: Vec<opencvx.Val> = []
+    let docs: Vec<str> = []
     let status: Option<str> = .None
     while fixed || docs.len() < want.size {
-        let next: Result<Option<opencvx.Val>, Stop> = try { .Ok(tx.next(mut c, mut s, if fixed { want.size } else { want.size - docs.len() })?) } catch {
+        let next: Result<Option<opencvx.store.Row>, Stop> = try { .Ok(tx.next(mut c, mut s, if fixed { want.size } else { want.size - docs.len() })?) } catch {
             Stop { message, limit } => .Err(Stop { message, limit })
             _ => ?
         }
         match move next {
-            .Ok(.Some(d)) => docs.push(d)
+            .Ok(.Some(r)) => docs.push(json_of(r))
             .Ok(.None) => break
             .Err(stop) => {
                 // Without a single row there is no place to go on from.

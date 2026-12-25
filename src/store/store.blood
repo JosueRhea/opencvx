@@ -20,6 +20,10 @@ pub struct Row {
     pub tablet: u32
     pub id: opencvx.DocId
     pub doc: opencvx.Val
+    /// What `doc.size()` says.
+    pub size: u64
+    /// The document as the database has it, so that nobody writes out again what is only passed on. Empty if unknown.
+    pub text: str = ""
 }
 
 /// One index entry to write. `present` is false when the key leaves the index.
@@ -236,10 +240,11 @@ priv fn scan_params(dep: u64, range: opencvx.KeyRange, at: u64, limit: u64) -> V
 priv fn the_rows(r: pg.QueryResult) -> Vec<Row> fails { opencvx.StoreError } {
     let out: Vec<Row> = []
     for i in 0..r.rows.len() {
-        let doc = parse_doc(cell(r, i, 3))?
+        let body = cell(r, i, 3)
+        let doc = parse_doc(body)?
         let text = match doc.field("_id") { .Some(v) => match v.as_str() { .Some(s) => s.to_owned(), .None => "" }, .None => "" }
         let .Some(id) = opencvx.DocId.decode(text) else { fail opencvx.StoreError { why: "corrupt document ID", unknown: false } }
-        out.push(Row { key: bytes_of(r, i, 0), tablet: num(r, i, 1).to_u32(), id, doc })
+        out.push(Row { key: bytes_of(r, i, 0), tablet: num(r, i, 1).to_u32(), id, size: doc.size(), doc, text: body })
     }
     out
 }

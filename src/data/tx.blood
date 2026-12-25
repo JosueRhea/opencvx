@@ -425,10 +425,12 @@ priv fn after(key: [u8]) -> Vec<u8> {
     out
 }
 
+/// Whether a document has fields that are only for the server.
+priv fn hides(doc: opencvx.Val) -> bool { match doc { .Obj(fields) => fields.len() > 0 && fields[0].key.starts_with("$$"), _ => false } }
+
 /// What users see of a document. The fields of system documents that start with `$` are ours.
 pub fn shown(move doc: opencvx.Val) -> opencvx.Val {
-    let ours = match doc { .Obj(fields) => fields.len() > 0 && fields[0].key.starts_with("$$"), _ => false }
-    if !ours { return doc }
+    if !hides(doc) { return doc }
     let .Obj(fields) = move doc else { return .Null }
     fields.retain({ f => !f.key.starts_with("$$") })
     .Obj(fields)

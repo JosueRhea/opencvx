@@ -248,8 +248,8 @@ priv fn read_all(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, 
             Stop { message, .. } => fail refuse(message)
             _ => ?
         }
-        let .Some(d) = doc else { return out }
-        out.push(d)
+        let .Some(r) = doc else { return out }
+        out.push(r.doc)
     }
 }
 

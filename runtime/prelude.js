@@ -3777,7 +3777,7 @@
   const sys = (op, args) =>
     new Promise((resolve, reject) => {
       const id = ++callId;
-      calls.set(id, { op, resolve, reject });
+      calls.set(id, { op, args, resolve, reject });
       post({ t: "sys", id, op, args, vars: askedFor() });
     });
   // The same for files, whose bytes do not go through JSON. The answer is [json, bytes].
@@ -3800,6 +3800,21 @@
       return file && new L.Blob([bytes ?? ""], { type: file.type ?? "" });
     },
   };
+  // Convex's client code lists the fields of every object it is given with `Object.entries`. V8 does that several times
+  // faster for objects of a shape whose fields somebody has listed with `Object.keys` before, and never does so by itself.
+  // So for a query that brings many documents a few of them are gone through here, unseen: the 8th, the 16th, the 32nd...
+  const { keys } = Object, { isArray } = Array;
+  const listFields = (v) => {
+    if (v === null || typeof v !== "object") return;
+    if (isArray(v)) for (let i = 0; i < v.length; i++) listFields(v[i]);
+    else for (let i = 0, all = keys(v); i < all.length; i++) listFields(v[all[i]]);
+  };
+  const taken = new Map();
+  const tookDocument = (query, json) => {
+    const n = (taken.get(query) ?? 0) + 1;
+    taken.set(query, n);
+    if (n >= 8 && (n & (n - 1)) === 0) listFields(parse(json));
+  };
   const answered = (id, text, bytes) => {
     if (id === 0) {
       newTables = parse(text).tables;
@@ -3814,6 +3829,7 @@
     const c = calls.get(id);
     if (!c) return;
     calls.delete(id);
+    if (text[0] === "+" && c.op === "1.0/queryStreamNext") tookDocument(c.args, text.slice(1));
     if (text[0] === "+") return c.resolve(c.withBytes ? [text.slice(1), bytes] : text.slice(1));
     const e = new Error(why);
     if (more !== undefined) e.data = more;
@@ -4131,7 +4147,7 @@
     response = null;
     lines = 0;
     newTables = {};
-    for (const m of [broken, clocks, calls, open, known]) m.clear();
+    for (const m of [broken, clocks, calls, open, known, taken]) m.clear();
     for (const k of loadedWith) known.add(k);
     asked = [...loadedWith];
     try {

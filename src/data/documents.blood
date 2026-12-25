@@ -151,8 +151,8 @@ pub fn Tx.select(mut tx: Tx, meta: opencvx.store.Meta, mut c: opencvx.store.Db, 
     let s = tx.stream(meta, 0, Query { table: table.clone(), index: .Some(index.clone()), steps, search: .None, prefixes: true, desc, nodes: [], text: "", ours: true })?
     while out.len() < most {
         let doc = try { tx.pull(mut c, mut s, most - out.len())? } catch { Stop { message, .. } => fail refuse(message), _ => ? }
-        let .Some(d) = doc else { break }
-        out.push(d)
+        let .Some(r) = doc else { break }
+        out.push(r.doc)
     }
     out
 }
@@ -316,5 +316,5 @@ priv fn stream_next(mut tx: Tx, mut c: opencvx.store.Db, args: str) -> str needs
         _ => ?
     }
     tx.streams.push(s)
-    match doc { .Some(d) => "{\"value\":${d.json()},\"done\":false}", .None => "{\"value\":null,\"done\":true}" }
+    match doc { .Some(r) => "{\"value\":${json_of(r)},\"done\":false}", .None => "{\"value\":null,\"done\":true}" }
 }
