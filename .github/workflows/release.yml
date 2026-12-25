@@ -1,8 +1,9 @@
-# Everything that comes to main is built for both processors and installed on new machines. A tag such as v0.1.0 publishes what
-# was built from the same commit, once all of that has worked: nothing is built twice, and it takes seconds if it is done already.
+# Nothing runs here by itself: servers get new versions from scripts/ship.sh, which takes under a minute. For a public release,
+# start this by hand on main: it builds for both processors and installs the result on new machines. A tag such as v0.1.0 then
+# publishes what was built from the same commit, once all of that has worked, in seconds.
 name: release
 on:
-  push: { branches: [main], tags: ["v*"] }
+  push: { tags: ["v*"] }
   workflow_dispatch:
 permissions: { contents: read }
 jobs:
@@ -86,7 +87,7 @@ jobs:
             [ -z "$run" ] || break
             sleep 2
           done
-          [ -n "$run" ] || { echo "Nothing was built from $GITHUB_SHA on main. Push it there first."; exit 1; }
+          [ -n "$run" ] || { echo "Nothing was built from $GITHUB_SHA on main. Start this workflow there first."; exit 1; }
           until [ "$(gh run view "$run" --json status -q .status)" = completed ]; do sleep 5; done
           [ "$(gh run view "$run" --json conclusion -q .conclusion)" = success ] || { echo "Run $run did not pass."; exit 1; }
           gh run download "$run" --dir built
