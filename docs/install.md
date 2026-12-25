@@ -60,6 +60,9 @@ This leaves the data. **These lines delete it**, with the backups: `sudo pg_drop
 
 ## Making a release
 
-Set the version in `package.blood`, `src/main.blood`, `cli/package.blood` and `cli/src/main.blood`, commit, and push `main`. `.github/workflows/release.yml` builds it for
+Set the version in `package.blood`, `src/main.blood`, `cli/package.blood` and `cli/src/main.blood`, commit, push `main`, and start `.github/workflows/release.yml` there by hand (`gh workflow run release.yml`). It builds it for
 both processors and installs it on new machines with Debian and Ubuntu (`deploy/test-install.mjs`). Then push a tag `vVERSION` for the same commit, which publishes what was
 built, as soon as all of that has worked. After this no step in `sql/schema.sql` that was released may change.
+
+To try something on a server of your own without a release: `scripts/ship.sh HOST` builds what is checked out on a Mac for linux-arm64 and has it running in about half a
+minute. It needs `scripts/cross.sh` once.
