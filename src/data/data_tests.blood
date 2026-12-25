@@ -235,6 +235,23 @@ test "the books count each module, component and variable once" {
     assert tx.usage.queries == start + 2
 }
 
+test "the books of an app with many modules take no longer for each one" {
+    let tx = Tx.new(1, 1, "", 0.0, .Query, .None)
+    let start = tx.usage.queries
+    provide { std.sys.Host } {
+        let begun = std.sys.Clock.now()
+        for i in 0..80_000u64 { tx.consult("module /some/folder/module_$i.js") }
+        assert std.sys.Clock.now() - begun < 1_000_000_000
+    }
+    assert tx.usage.queries == start + 80_000
+}
+
+test "a function gets the numbers of its component's tables, sorted, without those of the system" {
+    let one = "\"indexes\":{}"
+    let meta = opencvx.store.Meta.read(1, js("{\"components\":{\"\":{\"tables\":{\"b\":{\"tablet\":17,\"number\":10002,$one},\"_hidden\":{\"tablet\":18,\"number\":31,$one},\"a\":{\"tablet\":16,\"number\":10001,$one}}},\"other\":{\"tables\":{\"c\":{\"tablet\":19,\"number\":10003,$one}}}}}"), 5)
+    assert writer().table_numbers(meta) == "{\"a\":10001,\"b\":10002}"
+}
+
 test "of two fields with one name the last counts, for everybody who looks" {
     assert raw_json("{\"b\":1,\"a\":2,\"b\":3,\"a\":{\"x\":1,\"x\":2}}")?.json() == "{\"a\":{\"x\":2},\"b\":3}"
 }

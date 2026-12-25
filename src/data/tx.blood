@@ -26,7 +26,7 @@ pub struct Tx {
     marks: u64
     nested: bool
     /// What `consult` has counted.
-    consulted: Vec<str>
+    consulted: Set<str>
     misfits: Vec<Misfit>
     /// The server itself is reading, which may see every table.
     aside: bool = false
@@ -118,6 +118,8 @@ pub fn Tx.new(dep: u64, begin: u64, component: str, now_ms: f64, kind: opencvx.U
     // Never before the snapshot, whatever this machine's clock says. With its fraction of a millisecond: rounded up, what
     // two transactions created one after the other could have the same time, and be read in the wrong order.
     let floor = begin.to_f64() / 1_000_000.0
+    let first = Set.new<str>()
+    let _ = first.insert("component $component")
     Tx {
         txn: opencvx.Txn { dep, begin, reads: [], writes: [] }
         component: component.clone()
@@ -135,7 +137,7 @@ pub fn Tx.new(dep: u64, begin: u64, component: str, now_ms: f64, kind: opencvx.U
         undo: []
         marks: 0
         nested: false
-        consulted: ["component $component"]
+        consulted: first
         misfits: []
     }
 }
@@ -143,9 +145,7 @@ pub fn Tx.new(dep: u64, begin: u64, component: str, now_ms: f64, kind: opencvx.U
 /// Counts something that the reference looks up in a table of its own and we do not: `module PATH`,
 /// `component PATH` or `variable NAME`. It reads each of them once in a transaction.
 pub fn Tx.consult(mut tx: Tx, what: str) {
-    if tx.consulted.contains(what) { return }
-    tx.consulted.push(what.clone())
-    tx.usage.queries += 1
+    if tx.consulted.insert(what.clone()) { tx.usage.queries += 1 }
 }
 
 // ---- Nested functions -------------------------------------------------------------------------
@@ -317,10 +317,12 @@ pub fn Tx.new_tables(tx: Tx) -> str {
 
 /// `{"name":number}` of the tables of this component.
 pub fn Tx.table_numbers(tx: Tx, meta: opencvx.store.Meta) -> str {
-    let v = opencvx.Val.empty_obj()
+    let known: Vec<opencvx.Field> = []
     if meta.component(tx.component) is .Some(c) {
-        for t in c.tables { if !t.name.starts_with("_") || is_shown_system_table(t.name) { v.set(t.name, .Some(.Num(t.number.to_f64()))) } }
+        // They are sorted already. This runs in every call, and a large app has hundreds of tables.
+        for t in c.tables { if !t.name.starts_with("_") || is_shown_system_table(t.name) { known.push(opencvx.Field { key: t.name.clone(), val: .Num(t.number.to_f64()) }) } }
     }
+    let v = opencvx.Val.Obj(known)
     for t in tx.created { if t.component == tx.component { v.set(t.table.name, .Some(.Num(t.table.number.to_f64()))) } }
     v.json()
 }
