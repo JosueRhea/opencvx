@@ -43,3 +43,11 @@ test "large unions are compared without copying them" {
         assert size > 0
     }
 }
+
+test "the event of a push tells of issuers as the reference does" {
+    let custom = "{\"type\":\"customJwt\",\"applicationID\":null,\"issuer\":\"https://one.example\",\"jwks\":\"https://one.example/jwks\",\"algorithm\":\"RS256\"}"
+    let diff = auth_diff_of(v("[$custom]"), v("[$custom,{\"domain\":\"https://b.example\",\"applicationID\":\"x\"},{\"domain\":\"https://c.example\",\"applicationID\":\"a\"}]"))
+    assert at(diff, ["added"]) == strs(["{\"applicationID\":\"a\",\"domain\":\"https://c.example\"}", "{\"applicationID\":\"x\",\"domain\":\"https://b.example\"}"])
+    assert at(diff, ["removed"]) == strs([])
+    assert at(auth_diff_of(v("[$custom]"), v("[]")), ["removed"]) == strs(["{\"algorithm\":\"\\\"RS256\\\"\",\"applicationID\":null,\"issuer\":\"https://one.example\",\"jwks\":\"https://one.example/jwks\",\"type\":\"customJwt\"}"])
+}

@@ -9,18 +9,23 @@
 // node run.mjs --jobs N              N pairs of backends share the scenarios (default 4); the split is
 //                                    always the same for the same list and N
 // node run.mjs --once                does not run again what differs
+// node run.mjs --live                runs the reference even where its answers are on record in .reference/;
+//                                    a record counts only while its scenarios, the test app, the harness
+//                                    and the reference are the same
 // node run.mjs --out DIR             where the transcripts go; concurrent runs need their own
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import v8 from "node:v8";
 import { ConvexHttpClient } from "convex/browser";
 import { ROOT, startOracle } from "./lib/targets.mjs";
 import { recordingProxy, freePorts } from "./lib/proxy.mjs";
-import { makeNormalizer, diff } from "./lib/normalize.mjs";
+import { makeNormalizer, helpers, diff } from "./lib/normalize.mjs";
 import { coverage, ownerOf } from "./lib/coverage.mjs";
-import { scenarios } from "./scenarios/index.mjs";
+import { scenarios, fileOf } from "./scenarios/index.mjs";
 
 const flag = (n) => process.argv.includes(`--${n}`);
 const opt = (n) => (flag(n) ? process.argv[process.argv.indexOf(`--${n}`) + 1] : undefined);
@@ -132,30 +137,57 @@ async function runAll(list, start, echo, [port, sitePort, proxyPort], log, tampe
   }
 }
 
+// What the reference answered to a share of the scenarios is kept in a file, named after all it depends on:
+// the test app, the harness with the version of the reference in it, and those scenarios. One finds what
+// the others before it left behind, so a share counts only as a whole.
+function recordOf() {
+  const hash = (...parts) => parts.reduce((h, p) => h.update(p).update("\0"), createHash("sha256")).digest("hex").slice(0, 32);
+  const files = (dir) => fs.readdirSync(dir, { withFileTypes: true }).sort((x, y) => (x.name < y.name ? -1 : 1)).flatMap((e) => {
+    if (e.name === "node_modules" || e.name === ".env.local" || e.name === "opencvx.mjs") return [];
+    return e.isDirectory() ? files(path.join(dir, e.name)) : e.isFile() ? [path.join(dir, e.name)] : [];
+  });
+  const read = (f) => fs.readFileSync(path.join(ROOT, f));
+  const common = hash(process.platform, process.arch, process.version, read("run.mjs"), read("package-lock.json"), read(".oracle/keys.json"), // the keys of scenarios/auth.mjs
+    ...["apps", "lib"].flatMap((d) => files(path.join(ROOT, d))).flatMap((f) => [path.relative(ROOT, f), fs.readFileSync(f)]));
+  // Another scenario in the same file is of no concern, but whatever else the file has is.
+  const around = {};
+  for (const [n, fn] of Object.entries(scenarios)) around[fileOf[n]] = (around[fileOf[n]] ?? read(`scenarios/${fileOf[n]}`).toString()).replace(`${fn}`, "");
+  return (share) => path.join(ROOT, ".reference", `${hash(common, ...share.flatMap(([n, fn]) => [n, `${fn}`, around[fileOf[n]].replace(/\s+/g, " ")]))}.v8`);
+}
+
 const echo = await echoServer();
+helpers.set(new URL(echo.url).host, "<echo>");
 const twin = flag("self") || flag("sabotage");
 const candidate = twin ? startOracle : (await import("./lib/opencvx.mjs")).startOpencvx;
 // Four small lies: a number, an error text, a document order and a boolean.
 const lies = (s) => s.replace(/"value":1(?=[,}])/g, '"value":2').replace(/nonexistent/g, "missing").replace(/"value":\["([^"]+)","([^"]+)"/g, '"value":["$2","$1"').replace(/"value":true/g, '"value":false');
-// Each pair of backends takes a share. Shares are balanced by how long the scenarios took when
-// timing.json was written, and otherwise do not depend on the machine.
-const timed = JSON.parse(fs.readFileSync(path.join(ROOT, "timing.json"), "utf8"));
 const all = Object.entries(scenarios).filter(([n]) => !only || only.includes(n));
-const jobs = Math.max(1, Math.min(+(opt("jobs") ?? 4), all.length));
+// Each pair of backends takes a share. Shares are balanced by how long the scenarios took when timing.json
+// was written (ours: the reference is seldom run), and otherwise do not depend on the machine. What is not in
+// there yet comes last, so that it leaves the other shares as they were.
+const timed = JSON.parse(fs.readFileSync(path.join(ROOT, "timing.json"), "utf8"));
 const cost = ([n]) => timed[n] ?? 1000;
+const jobs = Math.max(1, Math.min(+(opt("jobs") ?? 4), all.length));
 const shares = Array.from({ length: jobs }, () => []);
-for (const s of [...all].sort((x, y) => cost(y) - cost(x) || x[0].localeCompare(y[0]))) shares.reduce((m, x) => (x.reduce((n, y) => n + cost(y), 0) < m.reduce((n, y) => n + cost(y), 0) ? x : m)).push(s);
+for (const s of [...all].sort((x, y) => !timed[x[0]] - !timed[y[0]] || cost(y) - cost(x) || x[0].localeCompare(y[0]))) shares.reduce((m, x) => (x.reduce((n, y) => n + cost(y), 0) < m.reduce((n, y) => n + cost(y), 0) ? x : m)).push(s);
 for (const s of shares) s.sort((x, y) => all.indexOf(x) - all.indexOf(y));
 const join = (rs) => ({ out: Object.assign({}, ...rs.map((r) => r.out)), timing: Object.assign({}, ...rs.map((r) => r.timing)), seen: new Set(rs.flatMap((r) => [...r.seen])), failed: rs.map((r) => r.failed).find(Boolean) });
+// The reference answers the same until something here changes, and it is slower than ours, so its answers
+// are kept. Whatever differs from them is asked of a running reference again, below.
+const recorded = !twin && !opt("app"), records = shares.map(recordOf());
+const kept = records.map((f) => (recorded && !flag("live") && fs.existsSync(f) ? v8.deserialize(fs.readFileSync(f)) : null)); // JSON has no NaN and no -0
 const ports = await freePorts(6 * jobs);
-const pairs = await Promise.all(shares.map((s, i) => Promise.all([runAll(s, startOracle, echo, ports.slice(6 * i, 6 * i + 3), "reference"), runAll(s, candidate, echo, ports.slice(6 * i + 3, 6 * i + 6), "candidate", flag("sabotage") ? lies : undefined)])));
-const [a, b] = [join(pairs.map((p) => p[0])), join(pairs.map((p) => p[1]))];
+const [theirs, ours] = await Promise.all([
+  Promise.all(shares.map((s, i) => kept[i] ?? runAll(s, startOracle, echo, ports.slice(6 * i, 6 * i + 3), "reference"))),
+  Promise.all(shares.map((s, i) => runAll(s, candidate, echo, ports.slice(6 * i + 3, 6 * i + 6), "candidate", flag("sabotage") ? lies : undefined))),
+]);
+const a = join(theirs), b = join(ours);
 a.out = Object.fromEntries(["push", ...all.map(([n]) => n)].filter((n) => a.out[n]).map((n) => [n, a.out[n]]));
 // Side by side on a busy machine the reference meets its own limits, and what one scenario leaves behind
 // can hinder the next. So what differs runs once more on backends of its own. A real difference stays,
 // and one that came only once is still told: it may be a race of ours.
-const apart = (name) => {
-  const want = new Map(a.out[name]), got = new Map(b.out[name] ?? []);
+const apart = (name, reference = a.out[name]) => {
+  const want = new Map(reference), got = new Map(b.out[name] ?? []);
   return [...new Set([...want.keys(), ...got.keys()])].filter((l) => !want.has(l) || !got.has(l) || diff(want.get(l), got.get(l)).length);
 };
 const odd = all.filter(([n]) => a.out[n] && apart(n).length);
@@ -165,6 +197,8 @@ if (odd.length && odd.length <= 12 && !flag("once") && !flag("sabotage") && !a.f
   const again = await Promise.all([runAll(odd, startOracle, echo, p.slice(0, 3), "reference"), runAll(odd, candidate, echo, p.slice(3, 6), "candidate")]);
   fs.mkdirSync(path.resolve(opt("out") ?? path.join(ROOT, ".out")), { recursive: true });
   fs.writeFileSync(path.join(path.resolve(opt("out") ?? path.join(ROOT, ".out")), "first.json"), JSON.stringify(Object.fromEntries(odd.map(([n]) => [n, { reference: a.out[n], candidate: b.out[n] }])), null, 1));
+  // Where the reference itself was hindered the first time, its second answer goes on record.
+  for (const [n] of odd) if (again[0].out[n] && !apart(n, again[0].out[n]).length) { const x = theirs[shares.findIndex((s) => s.some(([m]) => m === n))]; x.out[n] = again[0].out[n]; x.changed = true; }
   for (const [n] of odd) { a.out[n] = again[0].out[n]; b.out[n] = again[1].out[n]; }
   for (const [n] of odd) if (!apart(n).length) console.log(`ONCE  ${n}: differed the first time only: ${first[n].slice(0, 4).join("; ")}`);
 }
@@ -173,7 +207,7 @@ const outDir = path.resolve(opt("out") ?? path.join(ROOT, ".out"));
 fs.mkdirSync(outDir, { recursive: true });
 fs.writeFileSync(path.join(outDir, "reference.json"), JSON.stringify(a.out, null, 1));
 fs.writeFileSync(path.join(outDir, "candidate.json"), JSON.stringify(b.out, null, 1));
-fs.writeFileSync(path.join(outDir, "timing.json"), JSON.stringify(a.timing, null, 1));
+fs.writeFileSync(path.join(outDir, "timing.json"), JSON.stringify(b.timing, null, 1));
 const cov = coverage(a.seen);
 fs.writeFileSync(path.join(outDir, "coverage.json"), JSON.stringify(cov, null, 1));
 
@@ -183,6 +217,14 @@ if (a.failed) broken.push("push failed: " + a.failed);
 if (broken.length) {
   console.log("The reference itself failed, so nothing was compared:\n" + broken.join("\n"));
   process.exit(2);
+}
+if (recorded) {
+  const dir = path.join(ROOT, ".reference");
+  fs.mkdirSync(dir, { recursive: true });
+  theirs.forEach(({ changed, ...x }, i) => { if (kept[i] && !changed) return; fs.writeFileSync(`${records[i]}.${process.pid}`, v8.serialize(x)); fs.renameSync(`${records[i]}.${process.pid}`, records[i]); });
+  for (const f of fs.readdirSync(dir)) { const p = path.join(dir, f); if (!records.includes(p) && Date.now() - fs.statSync(p).mtimeMs > 14 * 86400_000) fs.rmSync(p, { force: true }); }
+  const n = kept.filter(Boolean).length;
+  if (n) console.log(`The reference's answers to ${n} of ${jobs} shares are from its record; what differed was asked again. --live asks for all.`);
 }
 if (b.failed) console.log("candidate push failed:\n" + b.failed);
 let same = 0, total = 0;

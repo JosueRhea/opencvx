@@ -1,6 +1,7 @@
 // Replaces what may legitimately differ between two correct backends (IDs, clocks, opaque
 // cursors, ports) with stable names. The same ID gets the same name everywhere in a transcript,
 // so identity and ordering are still compared.
+export const helpers = new Map(); // where the servers of the scenarios themselves listen: "host:port" -> name
 export function makeNormalizer(target) {
   const names = new Map();
   const name = (kind, raw) => {
@@ -14,7 +15,7 @@ export function makeNormalizer(target) {
     [target.directUrl, "<url>"],
   ].filter(([h]) => h);
   const text = (s) => {
-    for (const [h, n] of hosts) s = s.replaceAll(h, n);
+    for (const [h, n] of [...hosts, ...helpers]) s = s.replaceAll(h, n);
     return s
       .replace(/\b1[6-9]\d{11}(\.\d+)?\b/g, "<time>")
       .replace(/\[Request ID: [0-9a-f]+\]/g, "[Request ID: <req>]")

@@ -574,6 +574,17 @@ export const scenarios = {
   },
 
   // A push says what it changed.
+  // How the event of a push tells of issuers that come and go.
+  async opsPushesAuth(t) {
+    const file = t.tmp("convex/auth.config.ts"), told = async () => (await system(t)("deploymentEvents:lastPushEvent", {})).value.metadata.auth_diff;
+    const jwt = { type: "customJwt", issuer: "https://one.example", jwks: "https://one.example/jwks", algorithm: "RS256" };
+    for (const [l, providers] of Object.entries({ "two come": [jwt, { domain: "https://two.example", applicationID: "two" }], "one changes": [{ ...jwt, algorithm: "ES256", applicationID: "one" }], "none left": null })) {
+      if (providers) t.write(file, `export default { providers: ${JSON.stringify(providers)} };`); else fs.rmSync(file);
+      await t.cli(`deploy: ${l}`, ["deploy", "--typecheck", "disable", "--codegen", "disable", "-y"]);
+      await t.try(l, told);
+    }
+  },
+
   async opsPushes(t) {
     const sys = system(t), last = async () => { const { _id, _creationTime, client_user_agent, ...e } = (await sys("deploymentEvents:lastPushEvent", {})).value; return { ...e, client: client_user_agent?.replace(/[0-9.]+/g, "N") }; };
     await t.try("the first", last);

@@ -728,9 +728,25 @@ priv fn auth_diff_of(old: opencvx.Val, next: opencvx.Val) -> opencvx.Val {
     jo([("added", strs(added)), ("removed", strs(removed))])
 }
 
+/// The issuers as the event of a push writes them, in the reference's order: by application and issuer, the
+/// ones of OpenID Connect first.
 priv fn auth_texts(v: opencvx.Val) -> Vec<str> {
+    let all: Vec<(str, str)> = []
+    if v is .List(xs) {
+        for x in xs {
+            let x = x.clone()
+            let kind = if text(x, "type") == "customJwt" { "1" } else { "0" }
+            let app = if at(x, ["applicationID"]) is .Str(a) { "1${a}" } else { "0" }
+            let algorithm = text(x, "algorithm")
+            let key = "${kind}\n${app}\n${text(x, "domain")}${text(x, "issuer")}\n${text(x, "jwks")}\n${if algorithm == "RS256" { "" } else { algorithm }}"
+            // The algorithm is JSON inside the JSON there.
+            if kind == "1" { x.set("algorithm", .Some(.Str("\"${algorithm}\""))) }
+            all.push((key, x.json()))
+        }
+    }
+    all.sort()
     let out: Vec<str> = []
-    if v is .List(xs) { for x in xs { out.push(x.json()) } }
+    for x in all { out.push(x.1.clone()) }
     out
 }
 

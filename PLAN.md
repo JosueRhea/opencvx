@@ -25,7 +25,7 @@ client library or a new dashboard. The CLI is used in its self-hosted mode.
 
 | Piece | State |
 |---|---|
-| Conformance harness | Works; the full gate takes about two minutes. Official backend against itself: identical |
+| Conformance harness | Works; the full gate takes about a minute. Official backend against itself: identical |
 | Surface exercised by the scenarios | **All 275 items** |
 | Checks equal to the official backend | **8655 of 8657**, on macOS and on Linux (arm64). The two left are OpenAPI documents whose licence is unclear. What differs is run again on servers of its own, because the reference meets its limits under load; `ONCE` tells what that settled |
 | The same checks against three nodes | As right as one node, apart from the order of log entries and what each node remembers itself |

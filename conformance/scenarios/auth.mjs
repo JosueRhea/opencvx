@@ -3,10 +3,11 @@
 // Backends may keep an issuer's keys for minutes, so every case has its own URL.
 // No token here has a time past the year 262142: the official backend dies of one, signed or not,
 // nor a `kid` that names a secret (`oct`) key: it dies of that too.
-import { constants, createHash, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
+import { constants, createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomUUID, sign, verify } from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import WebSocket from "ws";
+import { helpers } from "../lib/normalize.mjs";
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const until = async (f, ms = 8000) => { const end = Date.now() + ms; for (;;) { const v = await f(); if (v || Date.now() > end) return v; await sleep(10); } };
@@ -15,11 +16,19 @@ const LATER = 4102444800;
 const now = () => Math.floor(Date.now() / 1000);
 
 // ---- Keys and tokens ---------------------------------------------------------------------------
-const pair = (type, options) => generateKeyPairSync(type, options);
+// Made once in a checkout: the reference's answers that are on record speak of these keys.
+const made = new URL("../.oracle/keys.json", import.meta.url), options = { publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } };
+const old = fs.existsSync(made) ? JSON.parse(fs.readFileSync(made, "utf8")) : [], fresh = [];
+const pair = (type, more) => {
+  const k = old[fresh.length] ?? generateKeyPairSync(type, { ...options, ...more });
+  fresh.push(k);
+  return { publicKey: createPublicKey(k.publicKey), privateKey: createPrivateKey(k.privateKey) };
+};
 const keys = {
   rsa: pair("rsa", { modulusLength: 2048 }), rsa2: pair("rsa", { modulusLength: 2048 }), small: pair("rsa", { modulusLength: 1024 }),
   p256: pair("ec", { namedCurve: "P-256" }), p384: pair("ec", { namedCurve: "P-384" }), ed: pair("ed25519", {}),
 };
+if (!old.length) { fs.mkdirSync(new URL(".", made), { recursive: true }); fs.writeFileSync(made, JSON.stringify(fresh), { mode: 0o600 }); }
 const jwk = (name, more = {}) => ({ ...keys[name].publicKey.export({ format: "jwk" }), kid: name, use: "sig", ...more });
 const algorithms = {
   RS256: (d, k) => sign("sha256", d, k), RS384: (d, k) => sign("sha384", d, k), RS512: (d, k) => sign("sha512", d, k),
@@ -49,7 +58,7 @@ async function issuers() {
       if (page === undefined) return res.writeHead(404).end("missing");
       res.setHeader("content-type", "application/json").end(typeof page === "string" ? page : JSON.stringify(page));
     });
-    s.listen(0, "127.0.0.1", () => { s.unref(); resolve(`http://127.0.0.1:${s.address().port}`); });
+    s.listen(0, "127.0.0.1", () => { s.unref(); helpers.set(`127.0.0.1:${s.address().port}`, "<issuers>"); resolve(`http://127.0.0.1:${s.address().port}`); });
   });
   return base;
 }

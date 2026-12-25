@@ -1,7 +1,7 @@
 #!/bin/sh
 # The one definition of "it works". Every work package ends with this passing.
 #   scripts/gate.sh [scenario,scenario]   default: every scenario
-#   GATE_JOBS=N   pairs of backends at once (default 4); GATE_OUT=DIR keeps the transcripts for
+#   GATE_JOBS=N   pairs of backends at once (default 8); GATE_OUT=DIR keeps the transcripts for
 #   `node conformance/lib/left.mjs DIR`, which lists what still differs
 set -u
 cd "$(dirname "$0")/.."
@@ -19,7 +19,7 @@ blood build -o bin/opencvx >"$out/build" 2>&1; build=$?
 if [ $check -ne 0 ] || [ $build -ne 0 ]; then cat "$out/check" "$out/build"; echo "GATE FAILED: does not compile"; exit 1; fi
 blood test --timeout=60 >"$out/test" 2>&1 &
 t=$!
-(cd conformance && node run.mjs --jobs "${GATE_JOBS:-4}" --out "${GATE_OUT:-$out/conf}" ${1:+--only "$1"}) >"$out/conf.txt" 2>&1 &
+(cd conformance && node run.mjs --jobs "${GATE_JOBS:-8}" --out "${GATE_OUT:-$out/conf}" ${1:+--only "$1"}) >"$out/conf.txt" 2>&1 &
 c=$!
 wait $t; test=$?
 wait $c; conf=$?

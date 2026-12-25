@@ -8,6 +8,7 @@ conformance/apps/*/convex/_generated/
 *.log
 conformance/.oracle/
 conformance/.out/
+conformance/.reference/
 .ref
 .wt/
 cluster-tests/.out/

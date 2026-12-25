@@ -79,7 +79,10 @@ merged, change them only with their callers' agreement.
 
 - Commit on your branch in small steps, each one compiling. Never push, never rebase or edit another branch, never
   commit secrets. The lead merges.
-- The full gate takes about two minutes with the default `GATE_JOBS=4`. While others work, use `GATE_JOBS=2`.
+- The full gate takes about a minute with the default `GATE_JOBS=8`. While others work, use `GATE_JOBS=2`.
+  The reference's answers are kept in `conformance/.reference/`, so it runs again only for what they depend on:
+  after a change to a scenario its share of the scenarios, after one to the test app or the harness all of them
+  (four minutes). What differs from a record is always asked of a running reference before it is reported.
   `GATE_OUT=DIR` keeps the transcripts; `node conformance/lib/left.mjs DIR [SCENARIO]` lists what differs.
 - In scripts, search output for `identical`: when the reference dies, no `DIFF` line is printed either.
 - The machine is shared: one full gate per agent at a time. Use your own `--out` directory, free
