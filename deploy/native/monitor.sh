@@ -80,7 +80,7 @@ systemctl restart prometheus prometheus-alertmanager prometheus-node-exporter pr
 systemctl enable -q --now opencvx-alive.timer
 for _ in $(seq 30); do
   curl -sf -o /dev/null http://127.0.0.1:9090/-/ready && curl -sf -o /dev/null http://127.0.0.1:9093/-/ready && {
-    curl -sf -m 20 --retry 3 -o /dev/null -H "X-Title: opencvx is being watched" -H "X-Priority: 3" -d "What goes wrong on $(hostname) arrives here." "$alert" || die "$alert does not take messages"
+    curl -sf -m 20 --retry 3 --retry-max-time 60 -o /dev/null -H "X-Title: opencvx is being watched" -H "X-Priority: 3" -d "What goes wrong on $(hostname) arrives here." "$alert" || die "$alert does not take messages"
     echo "opencvx is being watched. A message about this is on its way to you."
     exit 0
   }
