@@ -12,6 +12,8 @@ const OP_TEXT: u8 = 1
 const OP_CLOSE: u8 = 8
 const OP_PING: u8 = 9
 const OP_PONG: u8 = 10
+/// The bit beside the kind of a message that says it is compressed.
+const PACKED: u8 = 0x40
 
 /// The value of `sec-websocket-accept` for a client's key.
 pub fn accept_key(key: str) -> str {

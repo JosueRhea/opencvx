@@ -64,6 +64,8 @@ pub fn described(name: str) -> Option<(opencvx.UdfKind, str)> {
     let page = opencvx.data.object_type([("numItems", NUMBER), ("cursor", TEXT_OR_NULL), ("endCursor?", TEXT_OR_NULL), ("id?", NUMBER), ("maximumRowsRead?", NUMBER), ("maximumBytesRead?", NUMBER)])
     match name {
         "frontend/deploymentEvents.js:lastPushEvent" => .Some((.Query, opencvx.data.object_type([("componentId?", TEXT_OR_NULL)])))
+        // Ours, for the dashboard: the whole entry of a large app has megabytes, and every page asks for its time.
+        "frontend/deploymentEvents.js:lastPushTime" => .Some((.Query, opencvx.data.object_type([])))
         "frontend/listConfiguredSinks.js:default" => .Some((.Query, opencvx.data.object_type([])))
         "frontend/listDeploymentEventsFromTime.js:default" => .Some((.Query, opencvx.data.object_type([("fromTimestamp", NUMBER)])))
         "frontend/paginatedDeploymentEvents.js:default" => {
@@ -101,6 +103,10 @@ pub fn answer(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.
         "frontend/deploymentEvents.js:lastPushEvent" => {
             let all = tx.look_up(meta, mut c, AUDIT, "by_creation_time", [], [is_push()], "desc", 1)?
             if all.len() == 0 { .Null } else { all[0].clone() }
+        }
+        "frontend/deploymentEvents.js:lastPushTime" => {
+            let all = tx.look_up(meta, mut c, AUDIT, "by_creation_time", [], [is_push()], "desc", 1)?
+            if all.len() == 0 { .Null } else { map_of([(time, part(all[0], time).clone())]) }
         }
         "frontend/listConfiguredSinks.js:default" => .List(tx.look_up(meta, mut c, SINKS, "by_creation_time", [], [], "asc", MOST)?)
         "frontend/listDeploymentEventsFromTime.js:default" => .List(tx.look_up(meta, mut c, AUDIT, "by_creation_time", [opencvx.data.condition("Gte", time, part(a, "fromTimestamp"))], [], "asc", ALL)?)

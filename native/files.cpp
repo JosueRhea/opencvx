@@ -215,6 +215,22 @@ int64_t jsx_z_step(int64_t h, const uint8_t* in, size_t n, int32_t last, uint8_t
   return static_cast<int64_t>(static_cast<uint64_t>(n - s->z.avail_in) << 32 | (room - s->z.avail_out));
 }
 
+// One message of a WebSocket that knows nothing of those before it, without the end that every message leaves out (RFC
+// 7692). 0 when it does not fit into `room`. Speed counts for more than size here: the client waits.
+size_t jsx_z_message(const uint8_t* in, size_t n, uint8_t* out, size_t room) {
+  z_stream z{};
+  if (n > (1u << 30) || room > (1u << 30) || deflateInit2(&z, 1, Z_DEFLATED, -15, 8, Z_DEFAULT_STRATEGY) != Z_OK) return 0;
+  z.next_in = const_cast<uint8_t*>(in);
+  z.avail_in = static_cast<uInt>(n);
+  z.next_out = out;
+  z.avail_out = static_cast<uInt>(room);
+  int rc = deflate(&z, Z_SYNC_FLUSH);
+  // With room left everything is out, and its end is the empty block 00 00 ff ff.
+  size_t made = rc == Z_OK && z.avail_in == 0 && z.avail_out > 0 ? room - z.avail_out : 0;
+  deflateEnd(&z);
+  return made > 4 ? made - 4 : 0;
+}
+
 int32_t jsx_z_ended(int64_t h) { return reinterpret_cast<Squeezer*>(h)->ended; }
 
 void jsx_z_free(int64_t h) {

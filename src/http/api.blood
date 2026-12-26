@@ -335,7 +335,9 @@ priv fn upgrade(hub: opencvx.Hub, mut c: opencvx.store.Db, mut f: Finder, r: ope
     let deflate = offer == "permessage-deflate" || offer == "permessage-deflate; client_max_window_bits"
     if deflate { head.add("sec-websocket-extensions", "permessage-deflate") }
     let id = std.Uuid.v4() ?? fail internal()
-    let session: Option<opencvx.sync.Session> = .Some(opencvx.sync.Session.new(conn, dep, std.Uuid.text(id), cl.joins_chunks(), origin_of(r)))
+    let fresh = opencvx.sync.Session.new(conn, dep, std.Uuid.text(id), cl.joins_chunks(), origin_of(r))
+    fresh.packs = deflate
+    let session: Option<opencvx.sync.Session> = .Some(move fresh)
     hub.slots.with({ mut slots => slots.insert(conn, opencvx.Slot { inbox: [], busy: false, dep, session: std.mem.replace(mut session, .None) }) })
     hub.send(.Upgrade { conn, head, deflate })
 }

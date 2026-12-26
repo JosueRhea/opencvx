@@ -49,6 +49,15 @@ http://127.0.0.1:2080 {
 }
 
 {$API_HOSTS} {
+	# JSON of the API, which can be megabytes for a large app. The dashboard's files come compressed from the node.
+	encode {
+		zstd
+		gzip 5
+		minimum_length 1024
+		match {
+			header Content-Type application/json*
+		}
+	}
 	import nodes {$API_NODES:opencvx-1:3210 opencvx-2:3210}
 }
 

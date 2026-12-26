@@ -50,6 +50,8 @@ pub struct Session {
     /// The node goes away.
     stopping: bool
     unpacker: opencvx.net.Unpacker
+    /// The client takes compressed messages.
+    packs: bool = false
     /// What compressed messages have become in this turn.
     unpacked: u64 = 0
 }
@@ -179,8 +181,20 @@ priv fn end_turn(mut slots: Map<u64, opencvx.Slot>, move s: Session) {
     slots.insert(conn, move slot)
 }
 
-priv fn Session.say(mut s: Session, hub: opencvx.Hub, text: str) needs { std.sys.Clock } {
+/// From here on compressing a message takes less time than most networks need for what it saves.
+const WORTH_PACKING: u64 = 4096
+
+priv fn Session.say(mut s: Session, hub: opencvx.Hub, text: str) needs { std.sys.Clock, opencvx.exec.Jsx } {
     s.spoke = std.sys.Clock.now()
+    if s.packs && text.len() >= WORTH_PACKING {
+        let data: Vec<u8> = Vec.filled(text.len() / 8 * 7, 0u8)
+        let n = opencvx.exec.Jsx.z_message(std.bytes.of_str(text), mut data)
+        if n > 0 {
+            data.truncate(n)
+            hub.send(.Packed { conn: s.conn, data })
+            return
+        }
+    }
     hub.send(.Text { conn: s.conn, text: text.clone() })
 }
 
@@ -509,7 +523,7 @@ priv fn Session.apply(mut s: Session, mut l: Live, me: str, now: u64) -> Vec<u64
 }
 
 /// Sends the step if it is complete. False if it is not, or if there is none.
-priv fn Session.finish(mut s: Session, hub: opencvx.Hub) -> bool needs { std.sys.Clock } {
+priv fn Session.finish(mut s: Session, hub: opencvx.Hub) -> bool needs { opencvx.exec.Jsx, std.sys.Clock } {
     let .Some(to) = (match s.step { .Some(p) => if p.missing.len() == 0 { .Some(p.to) } else { .None }, .None => .None }) else { return false }
     // The client drops its optimistic update when it sees the mutation's own effect, and by then it
     // must have the answer. So a picture that shows the running mutation waits for the mutation to end.

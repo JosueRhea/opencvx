@@ -176,6 +176,25 @@ test "compressed messages may refer to earlier ones" {
     assert frames_all(client_frame(0xc1, second), [], true) == "bad"
 }
 
+test "what we compress is what a client reads, message by message" {
+    provide { opencvx.exec.Jsx } {
+        let u = Unpacker.new()
+        let seed = 7u64
+        for n in [1u64, 5, 4096, 100_000, 3_000_000] {
+            let text = std.bytes.Bytes.new()
+            while text.len() < n { text.push_str("{\"id\":${text.len() * seed % 1009},\"name\":\"añb\"},") }
+            let whole = text.into_str_lossy()
+            let out: Vec<u8> = Vec.filled(whole.len() + 100, 0u8)
+            let made = opencvx.exec.Jsx.z_message(std.bytes.of_str(whole), mut out)
+            assert made > 0 && (n < 4096 || made < whole.len() / 2)
+            out.truncate(made)
+            assert u.text(out) == .Some(whole.clone())
+            // No room, no message.
+            assert opencvx.exec.Jsx.z_message(std.bytes.of_str(whole), mut out) == 0
+        }
+    }
+}
+
 /// A fixed-code block holding one match of length 6 at distance 6, flushed.
 priv fn history_match() -> [u8; 4] {
     // BFINAL 0, BTYPE 01, length code 260 (0000100), distance code 4 (00100) + 1 extra bit 1, end of block, flush header.

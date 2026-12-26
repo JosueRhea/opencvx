@@ -39,6 +39,8 @@ pub enum Out {
     /// Answers an upgrade request; from here on the connection speaks WebSocket.
     Upgrade { conn: u64, head: Head, deflate: bool }
     Text { conn: u64, text: str }
+    /// A text as `jsx_z_message` has compressed it, for a client that takes that.
+    Packed { conn: u64, data: Vec<u8> }
     /// Code 0 closes without giving one.
     Close { conn: u64, code: u16, reason: str }
 }
@@ -616,7 +618,7 @@ priv fn take_frame(mut c: Conn, input: [u8], mut at: u64, mut room: Room, into: 
 }
 
 priv fn conn_of(o: Out) -> u64 {
-    match o { .Reply { conn, .. } => conn, .Start { conn, .. } => conn, .Part { conn, .. } => conn, .End(conn) => conn, .Abort(conn) => conn, .More(conn) => conn, .Upgrade { conn, .. } => conn, .Text { conn, .. } => conn, .Close { conn, .. } => conn }
+    match o { .Reply { conn, .. } => conn, .Start { conn, .. } => conn, .Part { conn, .. } => conn, .End(conn) => conn, .Abort(conn) => conn, .More(conn) => conn, .Upgrade { conn, .. } => conn, .Text { conn, .. } => conn, .Packed { conn, .. } => conn, .Close { conn, .. } => conn }
 }
 
 /// An answer for a connection that is gone. Whoever is behind it must learn that.
@@ -697,6 +699,7 @@ priv fn send(mut c: Conn, move o: Out, mut room: Room, into: std.sync.Channel<In
             take(mut c, waiting.view_of(), mut room, into, flows)
         }
         .Text { text, .. } => if c.ending == .No && c.ws { push_frame(mut c.outbox, OP_TEXT, text) }
+        .Packed { data, .. } => if c.ending == .No && c.ws { push_frame(mut c.outbox, OP_TEXT | PACKED, data) }
         .Close { code, reason, .. } => if c.ending == .No && c.ws {
             push_close(mut c.outbox, code, reason)
             c.ending = .Linger
