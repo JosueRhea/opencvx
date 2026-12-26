@@ -32,8 +32,11 @@ title=$(printf %s '{{if eq .status "resolved"}}Over: {{end}}{{.commonLabels.aler
 message=$(printf %s '{{range .alerts}}{{if and (eq .status "resolved") (eq $.status "firing")}}Over: {{end}}{{.annotations.summary}}{{"\n"}}{{end}}' | encoded)
 priority=$(printf %s '{{if eq .status "resolved"}}2{{else if has .commonLabels.alertname (list "AllNodesDown" "DatabaseDown" "NoPrimary")}}5{{else}}4{{end}}' | encoded)
 outside=
-[ -z "$heartbeat" ] || outside=", webhook_configs: [{ url_file: $etc/heartbeat, send_resolved: false }]"
-cat >"$etc/alertmanager.yml" <<YAML
+[ -z "$heartbeat" ] || outside=", webhook_configs: [{ url: '$heartbeat', send_resolved: false }]"
+# The addresses are in here and not in files of their own: with those, the Alertmanager of Ubuntu 24.04 crashes when it is refused
+# a message. Whoever knows them can read the alerts.
+rm -f "$etc/alertmanager.yml" "$etc/send"
+(umask 077 && cat >"$etc/alertmanager.yml") <<YAML
 route:
   receiver: people
   group_by: [alertname]
@@ -46,7 +49,7 @@ inhibit_rules:
   - { source_matchers: [alertname = AllNodesDown], target_matchers: [alertname = NodeDown] }
   - { source_matchers: [alertname = DatabaseDown], target_matchers: [alertname =~ "NodeWithoutDatabase|ManyFailures|WorkWaits"] }
 receivers:
-  - { name: people, webhook_configs: [{ url_file: $etc/send, send_resolved: true }] }
+  - { name: people, webhook_configs: [{ url: '$alert?template=yes&title=$title&message=$message&priority=$priority', send_resolved: true }] }
   - { name: outside$outside }
 YAML
 
@@ -65,9 +68,8 @@ export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends prometheus prometheus-alertmanager prometheus-node-exporter prometheus-postgres-exporter >/dev/null
 
-# Whoever knows these addresses can read the alerts.
-(umask 077 && printf %s "$alert" >"$etc/alert" && printf %s "$alert?template=yes&title=$title&message=$message&priority=$priority" >"$etc/send" && printf %s "$heartbeat" >"$etc/heartbeat")
-chown prometheus "$etc/send" "$etc/heartbeat"
+(umask 077 && printf %s "$alert" >"$etc/alert" && printf %s "$heartbeat" >"$etc/heartbeat")
+chown prometheus "$etc/alertmanager.yml"
 # The exporter logs in as the user of the system that it runs as, without a password.
 runuser -u postgres -- psql -q -v ON_ERROR_STOP=1 -p "$port" >/dev/null <<'SQL'
 SELECT 'CREATE ROLE prometheus LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'prometheus') \gexec
