@@ -45,8 +45,8 @@ sudo opencvx upgrade            # to the newest version
 sudo opencvx upgrade 0.1.0      # to this one, also back
 ```
 
-It downloads the version, compares its checksum, and restarts one node after the other, so that apps notice nothing. Only when Caddy is new too, nobody answers for about a
-second. If the new version does not start, the old one goes on. Going back works as long as the old version can live with the schema of the database, which it checks itself.
+It downloads the version, compares its checksum, and restarts one node after the other, so that apps notice nothing. New settings of the load
+balancer are taken while it runs. Only when Caddy itself is new, nobody answers for about three seconds. If the new version does not start, the old one goes on. Going back works as long as the old version can live with the schema of the database, which it checks itself.
 The checksum is from the same place as the download: it finds damage, not somebody who has taken over the repository on GitHub.
 
 ## Removing it

@@ -114,7 +114,7 @@ settings() {
   [ "$scheme" = http ] || printf 'tls {\n\ton_demand\n}\n' >"$etc/tls/on-demand.caddy"
   printf '# Every other name: domains that people bring along for their deployments.\n%s:// {\n\timport nodes {$API_NODES}\n}\n' "$scheme" >"$etc/sites/domains.caddy"
   cat >"$etc/caddy.env" <<-ENV
-	# What the load balancer answers for. After a change: systemctl restart opencvx-caddy
+	# What the load balancer answers for. After a change: systemctl reload opencvx-caddy
 	API_HOSTS=$scheme://$domain, $scheme://*.$domain
 	SITE_HOSTS=$scheme://*.site.$domain
 	ENV
@@ -174,7 +174,8 @@ fi
 
 old=$(readlink "$root/current" || echo "$new")
 caddy=$(readlink -f "$root/current/bin/caddy" || true)
-cmp -s "$caddy" "$new/bin/caddy" && cmp -s "$old/share/Caddyfile" "$new/share/Caddyfile" && same=yes || same=
+cmp -s "$caddy" "$new/bin/caddy" && balancer=same || balancer=new
+[ $balancer = new ] || cmp -s "$old/share/Caddyfile" "$new/share/Caddyfile" || balancer=changed
 point "$new"
 if ! roll; then
   [ "$old" != "$new" ] || die "it does not start"
@@ -183,8 +184,12 @@ if ! roll; then
   roll || die "${old##*/} does not start either"
   die "still ${old##*/}. Why $version did not start is above"
 fi
-# Only when there is something new in it, because for a second nobody answers then.
-[ -n "$same" ] || systemctl restart opencvx-caddy
+# It takes new settings while it runs. Only for another Caddy it has to stop, and for a few seconds nobody answers. One that
+# refuses its settings goes on with those it has, so it must not be stopped then.
+case $balancer in
+  new) systemctl restart opencvx-caddy ;;
+  changed) systemctl reload-or-restart opencvx-caddy || die "$version runs, but the load balancer refuses its new settings and keeps the old ones. Why: journalctl -u opencvx-caddy" ;;
+esac
 # monitor.sh was run here, and there may be new rules.
 [ ! -d "$etc/monitoring" ] || systemctl restart prometheus
 # The version before stays, for the way back.

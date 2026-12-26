@@ -12,6 +12,8 @@ EnvironmentFile=/etc/opencvx/caddy.env
 Environment=HOME=/var/lib/opencvx-caddy XDG_DATA_HOME=/var/lib/opencvx-caddy XDG_CONFIG_HOME=/var/lib/opencvx-caddy OPENCVX_ETC=/etc/opencvx "API_NODES=127.0.0.1:3210 127.0.0.1:3220" "SITE_NODES=127.0.0.1:3211 127.0.0.1:3221"
 ExecStart=/opt/opencvx/current/bin/caddy run --config /opt/opencvx/current/share/Caddyfile
 ExecReload=/opt/opencvx/current/bin/caddy reload --config /opt/opencvx/current/share/Caddyfile --force
+# It would wait for the last connection to end, which takes minutes where apps stay connected, and let nobody new in meanwhile.
+TimeoutStopSec=3
 Restart=always
 RestartSec=1
 LimitNOFILE=1048576
