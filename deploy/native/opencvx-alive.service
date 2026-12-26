@@ -3,4 +3,6 @@ Description=opencvx, tell the outside that this machine is well
 
 [Service]
 Type=oneshot
+# The timer waits for the end of this one. If it never ended, nobody would be told anything any more.
+TimeoutStartSec=2min
 ExecStart=/bin/sh /opt/opencvx/current/share/alive.sh
