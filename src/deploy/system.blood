@@ -46,6 +46,13 @@ pub fn system(mut tx: opencvx.data.Tx, meta: opencvx.store.Meta, mut c: opencvx.
                 for x in fields(meta.raw, "components") { if text(x.val, "state") != "new" { out.push(.List([if x.key == "" { .Null } else { at(x.val, ["id"]) }, module_list(x.val)])) } }
                 .Some(.List(out))
             }
+            // Ours, for the dashboard, which asks on every page: the same without what only the page of one module needs.
+            "_system/frontend/modules.js:namesForAllComponents" => {
+                expect(args, "")?
+                let out: Vec<opencvx.Val> = []
+                for x in fields(meta.raw, "components") { if text(x.val, "state") != "new" { out.push(.List([if x.key == "" { .Null } else { at(x.val, ["id"]) }, function_names(x.val)])) } }
+                .Some(.List(out))
+            }
             "_system/frontend/modules.js:argsValidator" => {
                 expect(args, "$COMPONENT_ARG,function:string")?
                 // A path without `.js`: with it there is no such module.
@@ -248,6 +255,18 @@ priv fn module_list(comp: opencvx.Val) -> opencvx.Val {
             entry.set("cronSpecs", .Some(.List(specs)))
         }
         out.push(.List([js(m), entry]))
+    }
+    .List(out)
+}
+
+/// The modules with the names and kinds of their functions.
+priv fn function_names(comp: opencvx.Val) -> opencvx.Val {
+    let out: Vec<opencvx.Val> = []
+    for m in listed_modules(comp) {
+        let functions: Vec<opencvx.Val> = []
+        for f in functions_of(comp, m) { functions.push(jo_some([("name", js(f.key[m.len() + 1..].clone())), ("udfType", at(f.val, ["kind"])), ("visibility", visibility(f.val))])) }
+        if m == "http.js" { for r in items(comp, "httpRoutes") { functions.push(jo([("name", js("${text(at(r, ["route"]), "method")} ${text(at(r, ["route"]), "path")}")), ("udfType", js("HttpAction"))])) } }
+        if functions.len() > 0 { out.push(.List([js(m), jo([("functions", .List(functions))])])) }
     }
     .List(out)
 }

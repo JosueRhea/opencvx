@@ -193,12 +193,12 @@ export function useInsights() {
 export type Udf = "query" | "mutation" | "action" | "http"
 /// A function of the app. `id` is how code calls it, `full` how metrics and logs do.
 export type Fn = { id: string; full: string; module: string; name: string; kind: Udf; internal: boolean; component: string; componentId: string | null }
-type Module = [path: string, { functions: { name: string; udfType: string; visibility: { kind: string } | null }[] }]
+type Module = [path: string, { functions: { name: string; udfType: string; visibility?: { kind: string } | null }[] }]
 const KIND: Record<string, Udf> = { Query: "query", Mutation: "mutation", Action: "action", HttpAction: "http" }
 
 /// All functions of the app and of its components, by name.
 export function useFunctions(): Fn[] | undefined {
-  const all = useSystem<[string | null, Module[]][]>("modules:listForAllComponents")
+  const all = useSystem<[string | null, Module[]][]>("modules:namesForAllComponents")
   const components = useSystem<Component[]>("components:list")
   return useMemo(() => {
     if (!all || !components) return undefined

@@ -7,7 +7,7 @@ import { useTheme } from "@/components/theme-provider"
 import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { forget, post, useApi, useMe, useTeams, type Deployment, type Project } from "@/lib/api"
-import { usePlace } from "@/lib/deployment"
+import { useAhead, usePlace } from "@/lib/deployment"
 import { cn } from "@/lib/utils"
 
 const OF_TEAM: [path: string, label: string, icon: LucideIcon][] = [
@@ -156,6 +156,7 @@ function TeamMenu({ team, className }: { team?: string; className: string }) {
 export function Shell() {
   const me = useMe()
   const where = useWhere()
+  useAhead(where.deployment)
   const { pathname, search, key } = useLocation()
   // The menu is open on the page where it was opened, so going anywhere shuts it.
   const [treeOn, setTreeOn] = useState<string | null>(null)

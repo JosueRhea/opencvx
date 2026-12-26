@@ -26,14 +26,43 @@ export const useDeploymentInfo = (name: string) => useApi<Deployment>(`/v1/deplo
 /// A key to a deployment for as long as this browser session lasts.
 export const lend = (name: string) => post<Lent>("/api/deployment/authorize_within_current_project", { selectedDeploymentName: name, projectSelection: { kind: "deploymentName", deploymentName: name } })
 
+const useLent = (name: string | undefined) => useSWR<Lent, ApiError>(name ? ["key", name] : null, () => lend(name!), { revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false, shouldRetryOnError: false })
+
+/// Asks for what a page of a deployment cannot do without, while it is still being found out who is signed in: the server may be
+/// far away.
+export const useAhead = (name: string | undefined) => { useLent(name) }
+
+// Of the round trips until a page shows something, most go into its connections. When the page of a deployment is loaded whose
+// address this browser knows, they are begun at once, without a key.
+const ADDRESS = "address of "
+let early = begin(/^\/d\/([^/]+)/.exec(location.pathname)?.[1])
+function begin(name: string | undefined) {
+  const url = name && localStorage.getItem(ADDRESS + name)
+  if (!url) return null
+  const link = Object.assign(document.createElement("link"), { rel: "preconnect", href: url, crossOrigin: "anonymous" })
+  document.head.append(link)
+  const client = new ConvexReactClient(url, { unsavedChangesWarning: false })
+  // It connects when it is first asked for something.
+  client.connectionState()
+  return { url, client }
+}
+function connect(name: string, url: string) {
+  localStorage.setItem(ADDRESS + name, url)
+  const begun = early
+  early = null
+  if (begun?.url === url) return begun.client
+  void begun?.client.close()
+  return new ConvexReactClient(url, { unsavedChangesWarning: false })
+}
+
 export function DeploymentProvider({ name, children }: { name: string; children: ReactNode }) {
   const place = usePlace(name)
-  const lent = useSWR<Lent, ApiError>(["key", name], () => lend(name), { revalidateOnFocus: false, revalidateOnReconnect: false, revalidateIfStale: false, shouldRetryOnError: false })
+  const lent = useLent(name)
   const [open, setOpen] = useState<{ client: ConvexReactClient; name: string } | null>(null)
   const { adminKey, url } = lent.data ?? {}
   useEffect(() => {
     if (!adminKey || !url) return
-    const client = new ConvexReactClient(url, { unsavedChangesWarning: false })
+    const client = connect(name, url)
     // The client has this method for dashboards, without telling it in its types.
     ;(client as unknown as { setAdminAuth(key: string): void }).setAdminAuth(adminKey)
     // The connection is opened and closed with this effect, so it can only be known here.

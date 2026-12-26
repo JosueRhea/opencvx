@@ -2,7 +2,7 @@
 namespace opencvx
 
 /// The same as in package.blood, and the name of the release.
-const VERSION: str = "0.1.22"
+const VERSION: str = "0.1.23"
 
 /// Where the installer has written the settings of the nodes.
 const SETTINGS: str = "/etc/opencvx/env"
