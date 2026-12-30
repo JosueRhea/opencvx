@@ -7,6 +7,8 @@ priv fn check_loose(mut c: opencvx.store.Db, dep: u64, url: str) needs { opencvx
     let _ = opencvx.store.query(mut c, "INSERT INTO docs VALUES ($$1, 16, '\\x01', 1, '{\"$$file\":\"' || $$2 || '\"}')", these)?
     let _ = opencvx.store.query(mut c, "INSERT INTO blobs VALUES ($$1, $$2, 0, '\\x01')", these)?
     let _ = opencvx.store.query(mut c, "INSERT INTO loose_files VALUES ($$1, $$2, 0)", these)?
+    // What a deployment keeps counts against its limit, and only that.
+    assert room_for(mut c, dep, 10)? == 9 && room_for(mut c, dep, 1)? == 0 && room_for(mut c, dep + 1, 10)? == 10 && room_for(mut c, dep, 0)? == 0xffff_ffff_ffff_ffff
     let other = opencvx.store.connect(url)?
     let r: Result<(), opencvx.StoreError> = try {
         let _ = opencvx.store.execute(mut other, "BEGIN", [])?

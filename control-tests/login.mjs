@@ -127,6 +127,8 @@ await run(async () => {
   for (let i = 0; i < 14; i += 2) guesses.push(...await Promise.all([0, 1].map((n) => enter(`guess number ${i + n}`))));
   ok("guessing ends after a few tries", guesses.filter((g) => g.text.includes("Too many attempts")).length >= 4, guesses.map((g) => g.status));
   ok("even with the right password", (await enter("another password")).text.includes("Too many attempts"));
+  const elsewhere = browser(control, { "opencvx-dashboard": "1", "x-forwarded-for": "203.0.113.9" });
+  ok("but whoever did not guess still gets in", (await elsewhere.post("/app/login", { email: "ada@example.com", password: "another password" })).status === 200);
   await sql("UPDATE login_tries SET until = 1");
   ok("until it is over", (await enter("another password")).status === 200);
   const many = await Promise.all(Array.from({ length: 12 }, (_, i) => browser().post("/app/login", { email: `p${i}@example.com`, password })));

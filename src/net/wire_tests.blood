@@ -388,3 +388,23 @@ test "bodies for one host leave room for those of others" {
     m.let_go("b", 1)
     assert m.held == 0 && m.held_by.len() == 0
 }
+
+test "a body has to keep coming, however fast it began" {
+    let c = blank()
+    c.got = 200_000_000
+    c.held = 200_000_000
+    // Within the first minute nothing is judged, and after it a body that came fast is fine.
+    assert !too_slow(mut c, STALL_TIME) && !too_slow(mut c, STALL_TIME + 1)
+    // Then a minute of a few bytes is too slow, whatever came before it.
+    c.got += 1000
+    assert too_slow(mut c, 2 * STALL_TIME + 2)
+    // Whoever holds little may be as slow as before, whoever holds much may not.
+    c.got += STALL_TIME / BYTE_TIME
+    assert too_slow(mut c, 3 * STALL_TIME + 3)
+    c.held = 0
+    c.got += STALL_TIME / BYTE_TIME
+    assert !too_slow(mut c, 4 * STALL_TIME + 4)
+    c.held = 200_000_000
+    c.got += 200_000_000 / HELD_MINUTES
+    assert !too_slow(mut c, 5 * STALL_TIME + 5)
+}

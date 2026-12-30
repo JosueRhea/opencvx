@@ -100,6 +100,8 @@ const STALL_TIME: u64 = 60_000_000_000
 /// What a client that is slow, but not stalled, may take for each byte. Whoever sends or takes less
 /// than 1000 bytes a second holds up a worker for nothing.
 const BYTE_TIME: u64 = 1_000_000
+/// A body that we hold has to be complete within about this many minutes.
+const HELD_MINUTES: u64 = 64
 const IDLE_TIME: u64 = 180_000_000_000
 const LINGER_TIME: u64 = 2_000_000_000
 const PING_EVERY: u64 = 5_000_000_000
@@ -158,7 +160,9 @@ struct Conn {
     /// Whom `held` is for.
     host: str
     got: u64
+    /// When the body began, or when its pace was last found fast enough, and how much of it had come by then.
     began: u64
+    marked: u64
     http10: bool
     bodyless: bool
     keep: bool
@@ -181,7 +185,7 @@ struct Conn {
 priv fn blank() -> Conn {
     Conn {
         id: 0, fd: -1, peer: "", site: false, reader: Reader.new(), inbox: std.bytes.Bytes.new(), outbox: std.bytes.Bytes.new(), sent: 0, reading: false, writing: false, eof: false, ending: .No, since: 0, moved: 0, stuck: 0, eaten: 0
-        busy: false, whole: false, plan: .Skip, request: .None, body: [], hopeless: false, held: 0, host: "", got: 0, began: 0, http10: false, bodyless: false, keep: false, connection: "", framing: .Nothing, left: 0, flow: false, paused: false, parts: 0
+        busy: false, whole: false, plan: .Skip, request: .None, body: [], hopeless: false, held: 0, host: "", got: 0, began: 0, marked: 0, http10: false, bodyless: false, keep: false, connection: "", framing: .Nothing, left: 0, flow: false, paused: false, parts: 0
         ws: false, frames: Frames.new(false), pinged: 0, full: false
     }
 }
@@ -517,6 +521,7 @@ priv fn begin(mut c: Conn, move request: Request, mut room: Room, into: std.sync
     c.got = 0
     c.since = room.now
     c.began = room.now
+    c.marked = 0
     c.http10 = r.http10
     c.bodyless = r.method == "HEAD"
     c.keep = r.keep_alive
@@ -799,6 +804,17 @@ priv fn flush(mut c: Conn, now: u64, into: std.sync.Channel<In>, flows: std.sync
     true
 }
 
+/// Whether the body of `c` came too slowly in the minute that just ended. Every minute is judged alone: bytes that came fast
+/// before do not buy time to trickle later. Whoever makes us hold much has to be faster, so that nobody keeps the room
+/// that all share for days with a few bytes a minute.
+priv fn too_slow(mut c: Conn, now: u64) -> bool {
+    if now - c.began <= STALL_TIME { return false }
+    let came = c.got - c.marked
+    c.began = now
+    c.marked = c.got
+    came < std.num.max(STALL_TIME / BYTE_TIME, c.held / HELD_MINUTES)
+}
+
 /// Once a second for every connection. True means it has kept us waiting too long.
 priv fn expired(mut c: Conn, now: u64, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool {
     if c.outbox.len() > c.sent && (now - c.moved > STALL_TIME || now - c.stuck > STALL_TIME + c.eaten * BYTE_TIME) { return true }
@@ -818,7 +834,8 @@ priv fn expired(mut c: Conn, now: u64, flows: std.sync.Mutex<Map<u64, Flow>>) ->
         return false
     }
     if !c.busy { return quiet_for > (if c.reader.idle() { IDLE_TIME } else { HEAD_TIME }) }
-    if c.whole || c.paused || (quiet_for <= STALL_TIME && now - c.began <= STALL_TIME + c.got * BYTE_TIME) { return false }
+    if c.whole || c.paused { return false }
+    if quiet_for <= STALL_TIME && !too_slow(mut c, now) { return false }
     // The body has stopped coming, or almost. A worker may be waiting for it.
     if c.request is .Some(_) || c.plan == .Skip { return c.request is .Some(_) }
     broken(mut c, flows)

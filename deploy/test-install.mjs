@@ -158,7 +158,7 @@ JS
     docker(["restart", "-t", "90", machine]);
     check("after a restart of the machine it is back", await answers());
   }
-  const journal = sh("journalctl -u 'opencvx@*' -u opencvx-caddy -u opencvx-heal -o cat --no-pager | grep -iE 'only a guard|turned off|no directory|panic|denied' || true");
+  const journal = sh("journalctl -u 'opencvx@*' -u opencvx-caddy -u opencvx-heal -o cat --no-pager | grep -iE 'only a guard|are refused|turned off|no directory|panic|denied' || true");
   check("nothing complains", journal === "", journal.slice(0, 500));
 } catch (e) {
   check("the test itself", false, (e.stderr?.toString() ?? "") + e.stack);

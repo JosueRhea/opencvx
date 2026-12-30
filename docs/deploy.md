@@ -104,6 +104,8 @@ The rights after `--cap-drop ALL` and the `--tmpfs` are for [actions in Node.js]
   `OPENCVX_S3_ENDPOINT`, `OPENCVX_S3_PREFIX`), the same for all nodes, from the start. Files do not move when this changes.
   For Cloudflare R2 the region is `auto`, the endpoint `https://ACCOUNT_ID.r2.cloudflarestorage.com`, and the key needs "Object Read & Write" for this one bucket.
   Every small file costs a request or more: imports and exports with many of them are slow when the store is far away.
+  Without one, files are in Postgres, which all deployments share, so each deployment may keep 100 GiB of them there:
+  `opencvx serve --file-limit GIB` changes that, and 0 is any amount. An upload beyond it is refused with `FileStorageFull`.
 
 ## What starts again by itself
 
@@ -171,13 +173,14 @@ in each, and what they can reach depends on how opencvx is started:
 | | Files and memory of the server and of other deployments | Postgres, other nodes, cloud metadata |
 |---|---|---|
 | Linux, root with the rights below and `nft` (this is the image, and what the installer sets up) | Closed: each deployment is a user of its own | Closed by the kernel's firewall |
-| Linux, root without `nft` or `NET_ADMIN` | Closed | Guard only |
-| Linux, another user, with bubblewrap that works | Closed: a process sees the system's programs and its own files | Guard only |
+| Linux, root without `nft` or `NET_ADMIN` | These actions are refused, unless `OPENCVX_NODE_GUARD_ONLY=1`: then closed | Guard only |
+| Linux, another user, with bubblewrap that works | These actions are refused, unless `OPENCVX_NODE_GUARD_ONLY=1`: then closed, a process sees the system's programs and its own files | Guard only |
 | Linux, another user, without bubblewrap | These actions are refused, and everything else works | |
 | macOS, for development | Closed by a sandbox | Closed for servers on this machine, guard for its network |
 
 **A guard is not a wall.** It sits inside the process, where all connections of Node.js pass it. It stops what an app does by
-mistake or through a library, not somebody who starts another program. opencvx says at its first such action when there is only the guard.
+mistake or through a library, not somebody who starts another program. So where the firewall cannot be set, opencvx refuses these actions until you set
+`OPENCVX_NODE_GUARD_ONLY=1`, and says so when it starts. It looks every half minute whether the firewall is still there, and sets it again if not.
 Let people deploy whom you do not trust only where the firewall is, or put one of your own in front of Postgres and the other nodes.
 
 - **What is private** is the same as for `fetch` in the default runtime: loopback, private, link-local, shared and multicast

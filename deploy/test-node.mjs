@@ -17,7 +17,7 @@ try {
   const count = (n) => +compose("exec", "-T", n, "bash", "-c", "cat /proc/[0-9]*/cmdline 2>/dev/null | tr '\\0' ' ' | grep -o 's[l]eep 98765' | wc -l");
   await walls({ url, key: compose("exec", "-T", "opencvx-1", "opencvx", "deployment", "create", "one"), check, closed: ["postgres/5432", "opencvx-1/3210", "opencvx-2/3210", "caddy/80", "169.254.169.254/80"], secrets: ["of-the-server"], strays: () => count("opencvx-1") + count("opencvx-2") });
   const said = compose("logs", "opencvx-1", "opencvx-2");
-  check("the servers complain about nothing", !/only a guard|turned off|no directory/.test(said), said.slice(-500));
+  check("the servers complain about nothing", !/only a guard|are refused|turned off|no directory/.test(said), said.slice(-500));
 } finally {
   compose("down", "-v", "--remove-orphans");
   if (!process.argv[2]) try { execFileSync("docker", ["image", "rm", "opencvx-node-test"], { stdio: "ignore" }); } catch {}

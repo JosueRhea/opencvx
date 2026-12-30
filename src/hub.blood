@@ -141,6 +141,8 @@ pub struct Config {
     pub deployment: str
     /// How many bytes a deployment may write in a second, or 0 for any number.
     pub write_limit: u64
+    /// How many bytes of files a deployment may keep in the database, or 0 for any number. Files in S3 do not count.
+    pub file_limit: u64
 }
 
 pub fn Hub.send(h: Hub, move o: opencvx.net.Out) {

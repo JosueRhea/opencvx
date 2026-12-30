@@ -11,7 +11,8 @@ pub fn plan(r: opencvx.net.Request) -> opencvx.net.Plan {
         .Small => if r.method == "POST" { .Whole(MAX_SMALL) } else { .Skip }
         .Large => .Whole(MAX_LARGE)
         .Control => .Whole(MAX_CONTROL)
-        .Push => .Whole(MAX_PUSH)
+        // Only a compressed push may be that large, and one that is not is refused later anyway.
+        .Push => .Whole(if r.header("content-encoding") is .None { MAX_LARGE } else { MAX_PUSH })
         .Site => if r.method == "GET" || r.method == "HEAD" || r.method == "OPTIONS" { .Skip } else { .Whole(MAX_SITE) }
         .Stream => .Stream(if route.path == "/echo" { MAX_ECHO } else { MAX_FILE })
     }

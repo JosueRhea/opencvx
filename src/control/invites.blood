@@ -20,7 +20,7 @@ priv fn ask_in(mut c: opencvx.store.Db, w: Who, t: Team, url: str, text: str) ->
 
 /// `/app/invite/TOKEN`: says who is invited and what they have to give, or lets them in. Whoever has the link is not yet the person
 /// who was invited, because it went through other hands: who has an account also has to be signed in to it, or give its password.
-priv fn join(hub: opencvx.Hub, mut c: opencvx.store.Db, url: str, token: str, get: bool, text: str, me: Option<Who>) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+priv fn join(hub: opencvx.Hub, mut c: opencvx.store.Db, r: opencvx.net.Request, url: str, token: str, get: bool, text: str, me: Option<Who>) -> opencvx.http.Answer needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     let which = opencvx.store.bytea(hash_of(token))
     let found = opencvx.store.query(mut c, "SELECT i.email, t.name, m.id, m.password IS NOT NULL, t.slug FROM invites i JOIN teams t ON t.id = i.team LEFT JOIN members m ON m.email = i.email WHERE i.hash = $$1 AND i.expires > $NOW", [which.clone()])?
     if found.rows.len() == 0 { fail refuse(404, "LinkNotFound", GONE) }
@@ -37,7 +37,7 @@ priv fn join(hub: opencvx.Hub, mut c: opencvx.store.Db, url: str, token: str, ge
     let password = opencvx.store.text_of(opencvx.deploy.read_body(text, "{password:s?}")?, "password")
     let joins = member
     if !here && known {
-        joins = match try_password(hub, mut c, email, password)? { .Ok(id) => id, .Err(why) => fail refuse(403, "WrongPassword", why) }
+        joins = match try_password(hub, mut c, r, email, password)? { .Ok(id) => id, .Err(why) => fail refuse(403, "WrongPassword", why) }
     }
     if member == 0 {
         let made = opencvx.store.execute(mut c, "INSERT INTO members (email, made, password) SELECT email, $NOW, $$2 FROM invites WHERE hash = $$1 ON CONFLICT DO NOTHING RETURNING id", [which.clone(), pg.Param.text(kept_for(hub, password)?)])?

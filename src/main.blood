@@ -2,12 +2,12 @@
 namespace opencvx
 
 /// The same as in package.blood, and the name of the release.
-const VERSION: str = "0.1.27"
+const VERSION: str = "0.1.28"
 
 /// Where the installer has written the settings of the nodes.
 const SETTINGS: str = "/etc/opencvx/env"
 
-const USAGE: str = "usage: opencvx serve [--db URL] [--host IP] [--port N] [--site-port N] [--url URL] [--site-url URL] [--control-url URL] [--workers N] [--deployment NAME] [--notice SECONDS] [--write-limit MIB]\n                  --write-limit: what a deployment may write in a second, 4 MiB unless told otherwise, 0 for any amount\n                  --control-url: where `npx convex login` and projects are; its host must be one that leads here\n       opencvx deployment create NAME [--db URL]   prints its admin key, also when it exists\n       opencvx deployment pause|resume|delete NAME [--db URL]\n       opencvx deployment rotate-key NAME [--db URL]\n       opencvx deployment place NAME TEAM/PROJECT prod|dev|custom [--db URL]   puts it into a project\n       opencvx deployment list [--db URL]\n       opencvx member create EMAIL [--db URL]      somebody who may log in; prints a token\n       opencvx member link EMAIL --control-url URL [--db URL]   prints the address where they choose a password\n       opencvx upgrade [VERSION]                   brings the newest version, or the one named, to this server\n       opencvx version\n       The address of the database is better given in the variable OPENCVX_DB: others can see arguments.\n       Without both it is the one in /etc/opencvx/env, if opencvx was installed here.\n"
+const USAGE: str = "usage: opencvx serve [--db URL] [--host IP] [--port N] [--site-port N] [--url URL] [--site-url URL] [--control-url URL] [--workers N] [--deployment NAME] [--notice SECONDS] [--write-limit MIB] [--file-limit GIB]\n                  --write-limit: what a deployment may write in a second, 4 MiB unless told otherwise, 0 for any amount\n                  --file-limit: how many GiB of files a deployment may keep in the database, 100 unless told otherwise, 0 for any amount; files in S3 do not count\n                  --control-url: where `npx convex login` and projects are; its host must be one that leads here\n       opencvx deployment create NAME [--db URL]   prints its admin key, also when it exists\n       opencvx deployment pause|resume|delete NAME [--db URL]\n       opencvx deployment rotate-key NAME [--db URL]\n       opencvx deployment place NAME TEAM/PROJECT prod|dev|custom [--db URL]   puts it into a project\n       opencvx deployment list [--db URL]\n       opencvx member create EMAIL [--db URL]      somebody who may log in; prints a token\n       opencvx member link EMAIL --control-url URL [--db URL]   prints the address where they choose a password\n       opencvx upgrade [VERSION]                   brings the newest version, or the one named, to this server\n       opencvx version\n       The address of the database is better given in the variable OPENCVX_DB: others can see arguments.\n       Without both it is the one in /etc/opencvx/env, if opencvx was installed here.\n"
 
 const ACTION_THREADS: u64 = 16
 
@@ -80,7 +80,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
         return complain("there is no /bin/sh")
     }
     let wrong = if verb == "serve" {
-        misuse(args, 1, ["--db", "--host", "--url", "--site-url", "--control-url", "--deployment"], ["--port", "--site-port", "--workers", "--notice", "--write-limit"])
+        misuse(args, 1, ["--db", "--host", "--url", "--site-url", "--control-url", "--deployment"], ["--port", "--site-port", "--workers", "--notice", "--write-limit", "--file-limit"])
     } else if verb == "member" {
         misuse(args, 3, ["--db", "--control-url"], [])
     } else {
@@ -103,6 +103,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
                     db, host: host.bits(), port: port.to_u16(), site_port: site.to_u16(), url: option("--url", "http://127.0.0.1:$port"), site_url: option("--site-url", "http://127.0.0.1:$site"), control_url: control, dashboard: std.sys.Env.var("OPENCVX_DASHBOARD") ?? ""
                     workers: std.num.parse_u64(option("--workers", "10")) ?? 10, deployment: option("--deployment", "")
                     write_limit: (std.num.parse_u64(option("--write-limit", "4")) ?? 4).saturating_mul(1_048_576)
+                    file_limit: (std.num.parse_u64(option("--file-limit", "100")) ?? 100).saturating_mul(1_073_741_824)
                 }
                 let notice = std.num.parse_u64(option("--notice", "5")) ?? 5
                 provide { std.tasks.PoolTasks, std.os.Libc } { serve(move config, std.num.min(notice, 3600) * 1_000_000_000)? }

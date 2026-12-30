@@ -340,7 +340,8 @@ CREATE TABLE logins (
   denied  boolean NOT NULL DEFAULT false,
   expires bigint  NOT NULL
 );
--- Attempts to sign in with an address, whether somebody has it or not.
+-- Attempts to sign in, whether somebody has the address or not: `e:EMAIL` from everywhere, `a:SENDER` for everybody,
+-- and `p:SENDER EMAIL`.
 CREATE TABLE login_tries (
   email text   PRIMARY KEY,
   n     int    NOT NULL,

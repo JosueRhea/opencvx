@@ -208,7 +208,14 @@ const firewall = () => {
   fs.writeFileSync(file, rules.join("\n"), { mode: 0o600 });
   return runs(which("nft") ?? "nft", ["-f", file]);
 };
-if (linux && walled && !open && !(separate && firewall())) process.stderr.write("opencvx: only a guard inside their processes keeps actions in Node.js away from private networks: see docs/deploy.md\n");
+// Without the firewall only a guard inside their processes keeps actions away from private networks, and whoever starts
+// another program is past it. So they are refused then, unless the operator has said that the guard is enough.
+const guardOnly = process.env.OPENCVX_NODE_GUARD_ONLY === "1";
+const NO_FIREWALL = "Actions in Node.js are turned off on this server, because the firewall that keeps them away from private networks could not be set. Its operator has to run it as root with nftables and the right NET_ADMIN, or set OPENCVX_NODE_GUARD_ONLY=1: see docs/deploy.md.";
+let fenced = !linux || !walled || open || (separate && firewall());
+if (!fenced) process.stderr.write(guardOnly ? "opencvx: only a guard inside their processes keeps actions in Node.js away from private networks: see docs/deploy.md\n" : "opencvx: actions in Node.js are refused, because their firewall could not be set: see docs/deploy.md\n");
+// Somebody who loads other rules may have removed ours. Then they are set again, and until that works the above holds.
+if (linux && separate && !open) setInterval(() => { if (!fenced || !runs(which("nft") ?? "nft", ["list", "table", "inet", "opencvx"])) fenced = firewall(); }, 30_000).unref();
 
 // Runs first in every process and thread of Node.js there. All connections go through these functions, with an
 // address and no longer with a name.
@@ -471,6 +478,7 @@ const accept = async (id, m) => {
   tasks.set(id, task);
   if (!FIT) return answer(task, { t: "unfit" });
   if (!walled) return failed(task, NO_WALLS);
+  if (!fenced && !guardOnly) return failed(task, NO_FIREWALL);
   try {
     if (m.op !== "install") await prepare(task);
     // Only what is equal in all of this may share a process.

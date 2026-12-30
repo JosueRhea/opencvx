@@ -107,21 +107,22 @@ priv fn set_plan(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db, dep: u64, 
 }
 
 /// Makes the backups that are due. Every node does this once a second, and may do it at once with others: a
-/// deployment has only one export under way at a time, and a backup that finds another one is left out.
+/// deployment has only one export under way at a time, and a backup that finds another one waits for it.
 pub fn back_up(mut k: opencvx.exec.Caches, mut c: opencvx.store.Db) needs { opencvx.exec.Env } fails { opencvx.StoreError } {
     let r = opencvx.store.query(mut c, "SELECT dep, cronspec, keep, files, next FROM backup_plans WHERE next <= $NOW_MS ORDER BY next LIMIT 20", [])?
     for i in 0..r.rows.len() {
         let (dep, due) = (opencvx.store.num(r, i, 0), opencvx.store.num(r, i, 4))
         let p = Plan { cronspec: opencvx.store.cell(r, i, 1), keep: opencvx.store.num(r, i, 2), files: opencvx.store.cell(r, i, 3) == "t" }
-        // One that cannot be asked for now is tried again in a minute, and does not hold up the others.
-        let next = try {
-            let _ = request_export(mut k, mut c, dep, p.files, .Backup { keep_ns: p.keep.saturating_mul(1_000_000_000) })?
-            p.next() ?? 0x7fff_ffff_ffff_ffff
-        } catch { opencvx.StoreError { why, .. } => {
+        // Whoever moves the time on makes the backup, so that two nodes do not make two. One that cannot be asked for now, or
+        // finds another export under way, is tried again in a minute, and does not hold up the others.
+        let then = p.next() ?? 0x7fff_ffff_ffff_ffff
+        let mine = opencvx.store.query(mut c, "UPDATE backup_plans SET next = $$3 WHERE dep = $$1 AND next = $$2 RETURNING 1", [opencvx.store.int(dep), opencvx.store.int(due), opencvx.store.int(then)])?
+        if mine.rows.len() == 0 { continue }
+        let asked = try { request_export(mut k, mut c, dep, p.files, .Backup { keep_ns: p.keep.saturating_mul(1_000_000_000) })? is .Some(_) } catch { opencvx.StoreError { why, .. } => {
             std.sys.Stdio.eprintln("opencvx: a scheduled backup is tried again: $why")
-            now_ms() + 60_000
+            false
         } }
-        let _ = opencvx.store.query(mut c, "UPDATE backup_plans SET next = $$3 WHERE dep = $$1 AND next = $$2", [opencvx.store.int(dep), opencvx.store.int(due), opencvx.store.int(next)])?
+        if !asked { let _ = opencvx.store.query(mut c, "UPDATE backup_plans SET next = $NOW_MS + 60000 WHERE dep = $$1 AND next = $$2", [opencvx.store.int(dep), opencvx.store.int(then)])? }
     }
 }
 

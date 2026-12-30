@@ -25,7 +25,7 @@ function read has changed, and writes. So each deployment has one order of write
 
 ## Where it stands
 
-All but two of about 8,700 checks are equal to Convex's backend, on macOS (arm64) and on Linux (amd64). These two are API documents left out for
+All but two of 8,763 checks are equal to Convex's backend, on macOS and on Linux (both arm64). For Linux on amd64 the releases are built and their installation is tested, the checks have not run there. These two are API documents left out for
 their licence. The writes of one deployment do not get faster with more nodes, and all deployments share one Postgres.
 In a trial with a real app and 2.4 million documents, its answers were
 the same but for two records that are not explained yet, at about the same speed. [What is missing or not proven, and that trial](docs/status.md).

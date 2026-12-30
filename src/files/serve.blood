@@ -170,13 +170,26 @@ pub fn upload(hub: opencvx.Hub, mut k: opencvx.exec.Caches, mut c: opencvx.store
     opencvx.http.json(fields_of([("storageId", .Str(file))]))
 }
 
+/// How many more bytes of files `dep` may keep in the database, of `limit` or of any number if that is 0.
+fn room_for(mut c: opencvx.store.Db, dep: u64, limit: u64) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError } {
+    if limit == 0 { return 0xffff_ffff_ffff_ffff }
+    limit.saturating_sub(opencvx.store.num(opencvx.store.query(mut c, "SELECT coalesce(sum(octet_length(data)), 0) FROM blobs WHERE dep = $$1", [opencvx.store.int(dep)])?, 0, 0))
+}
+
 /// Stores the body of a request. `too_large` is the error if it has more than `most` bytes.
 priv fn receive(hub: opencvx.Hub, mut c: opencvx.store.Db, r: opencvx.net.Request, dep: u64, most: u64, too_large: opencvx.ApiError) -> Content needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+    // The database is one disk for all deployments: no single one may fill it. Two uploads at once may pass the limit by
+    // what one of them brings.
+    let room = if has_s3() { 0xffff_ffff_ffff_ffff } else { room_for(mut c, dep, hub.config.file_limit)? }
     let w = Writer.open(mut c, dep)?
     if r.has_body() {
         loop {
             match hub.read_body(r.conn) {
                 .Data(bytes) => {
+                    if bytes.len() > room - std.num.min(room, w.size) {
+                        discard(mut c, dep, w.key)?
+                        fail opencvx.ApiError { status: 413, code: "FileStorageFull", message: "This deployment keeps as many bytes of files as it may (${hub.config.file_limit / 1_073_741_824} GiB)" }
+                    }
                     if bytes.len() > most - w.size {
                         discard(mut c, dep, w.key)?
                         fail too_large.clone()

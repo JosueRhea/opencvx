@@ -18,8 +18,9 @@ Scaling targets, to be measured rather than assumed. They are my proposal, not y
 2.5x the query throughput of 1; an update reaches subscribers on another node in under 100 ms at
 p99; losing a node loses no acknowledged write.
 
-**Not goals:** Convex's hosted control plane (accounts, teams, billing, WorkOS provisioning), a new
-client library or a new dashboard. The CLI is used in its self-hosted mode.
+**Not goals:** billing, WorkOS provisioning, a new client library. This plan first left out accounts, teams and a
+dashboard too; they were built later (`src/control/`, `dashboard/`, [projects](docs/projects.md)), because the
+self-hosted dashboard of Convex has no backups, projects or members. Convex's CLI is used as it is.
 
 ## Where we are
 
@@ -27,7 +28,7 @@ client library or a new dashboard. The CLI is used in its self-hosted mode.
 |---|---|
 | Conformance harness | Works; the full gate takes about a minute. Official backend against itself: identical |
 | Surface exercised by the scenarios | **All 275 items** |
-| Checks equal to the official backend | **8655 of 8657**, on macOS and on Linux (arm64). The two left are OpenAPI documents whose licence is unclear. What differs is run again on servers of its own, because the reference meets its limits under load; `ONCE` tells what that settled |
+| Checks equal to the official backend | **8761 of 8763**, on macOS and on Linux (arm64). The two left are OpenAPI documents whose licence is unclear. What differs is run again on servers of its own, because the reference meets its limits under load; `ONCE` tells what that settled |
 | The same checks against three nodes | As right as one node, apart from the order of log entries and what each node remembers itself |
 | Waves 1 to 3 | Merged and reviewed by others than their authors |
 | Node failure | 3,000 scheduled mutations ran exactly once while nodes were killed. Histories of concurrent transactions on several nodes are serializable |

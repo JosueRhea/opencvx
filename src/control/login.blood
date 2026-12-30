@@ -14,6 +14,10 @@ const CODE_S: u64 = 600
 const MAX_CODES: u64 = 10_000
 /// So many wrong passwords in as many milliseconds, then nobody gets in with that address until they are over.
 const MAX_TRIES: u64 = 10
+/// For one member from everywhere, and by one sender for everybody. The first bounds guessing from many addresses, the
+/// second keeps one sender from taking all the room for checking passwords.
+const MAX_TRIES_FOR_ONE: u64 = 100
+const MAX_TRIES_BY_ONE: u64 = 60
 const TRIES_MS: u64 = 900_000
 /// So many passwords does a node check at once. Each takes 19 MiB and a good part of a second.
 const MAX_HASHING: u64 = 2
@@ -51,7 +55,7 @@ priv fn session(hub: opencvx.Hub, mut c: opencvx.store.Db, r: opencvx.net.Reques
         "GET pulse" => opencvx.http.json_text(pulse(mut c, who(mut c, url, r)?, r.query())?)
         "POST login" => {
             let b = opencvx.deploy.read_body(text, "{email:s,password:s}")?
-            match try_password(hub, mut c, opencvx.store.text_of(b, "email").trim().ascii_lower_str(), opencvx.store.text_of(b, "password"))? {
+            match try_password(hub, mut c, r, opencvx.store.text_of(b, "email").trim().ascii_lower_str(), opencvx.store.text_of(b, "password"))? {
                 .Err(why) => fail refuse(403, "WrongPassword", why)
                 .Ok(member) => signed_in(mut c, url, member)?
             }
@@ -65,14 +69,14 @@ priv fn session(hub: opencvx.Hub, mut c: opencvx.store.Db, r: opencvx.net.Reques
         "GET welcome" | "POST welcome" => welcome(hub, mut c, url, opencvx.http.segment(r.path(), 2), get, text)?
         "GET invite" | "POST invite" => {
             let me = browser_of(mut c, url, r)?
-            join(hub, mut c, url, opencvx.http.segment(r.path(), 2), get, text, me)?
+            join(hub, mut c, r, url, opencvx.http.segment(r.path(), 2), get, text, me)?
         }
         "POST device" => decide(mut c, browser_of(mut c, url, r)? ?? fail stranger(), text)?
         "POST password" => {
             let w = browser_of(mut c, url, r)? ?? fail stranger()
             let b = opencvx.deploy.read_body(text, "{old:s,password:s}")?
             let m = opencvx.store.query(mut c, "SELECT email FROM members WHERE id = $$1", [opencvx.store.int(w.member)])?
-            if try_password(hub, mut c, opencvx.store.cell(m, 0, 0), opencvx.store.text_of(b, "old"))? is .Err(why) { fail refuse(403, "WrongPassword", why) }
+            if try_password(hub, mut c, r, opencvx.store.cell(m, 0, 0), opencvx.store.text_of(b, "old"))? is .Err(why) { fail refuse(403, "WrongPassword", why) }
             set_password(hub, mut c, w.member, opencvx.store.text_of(b, "password"), w.access)?
             opencvx.http.json_text("{}")
         }
@@ -127,12 +131,18 @@ priv fn hashed(hub: opencvx.Hub, password: str, salt: str) -> str fails { opencv
 }
 
 /// The member with this address and password, or what to tell somebody who is not.
-priv fn try_password(hub: opencvx.Hub, mut c: opencvx.store.Db, email: str, password: str) -> Result<u64, str> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
+priv fn try_password(hub: opencvx.Hub, mut c: opencvx.store.Db, from: opencvx.net.Request, email: str, password: str) -> Result<u64, str> needs { opencvx.exec.Env } fails { opencvx.StoreError, opencvx.ApiError } {
     if email.len() > 254 || password.len() > MAX_PASSWORD { return .Err(WRONG) }
     // It is counted before it is checked, so that many at once are counted too, and for addresses that nobody has, so
-    // that nobody finds out which ones these are.
-    let tries = opencvx.store.query(mut c, "INSERT INTO login_tries VALUES ($$1, 1, $NOW + $$2::bigint) ON CONFLICT (email) DO UPDATE SET n = CASE WHEN login_tries.until < $NOW THEN 1 ELSE login_tries.n + 1 END, until = CASE WHEN login_tries.until < $NOW THEN excluded.until ELSE login_tries.until END RETURNING n", [pg.Param.text(email), opencvx.store.int(TRIES_MS)])?
-    if opencvx.store.num(tries, 0, 0) > MAX_TRIES { return .Err("Too many attempts. Try again in a quarter of an hour.") }
+    // that nobody finds out which ones these are. Three counts: what one sender tries in all, what all try for one member, and
+    // what one sender tries for one member. The last one is the low one, so that a stranger cannot lock a member out.
+    let (sender, all, pair) = ("a:${sender_of(from)}", "e:$email", "p:${sender_of(from)} $email")
+    let tries = opencvx.store.query(mut c, "INSERT INTO login_tries SELECT k, 1, $NOW + $$4::bigint FROM unnest(ARRAY[$$1, $$2, $$3]) k ON CONFLICT (email) DO UPDATE SET n = CASE WHEN login_tries.until < $NOW THEN 1 ELSE login_tries.n + 1 END, until = CASE WHEN login_tries.until < $NOW THEN excluded.until ELSE login_tries.until END RETURNING email, n", [pg.Param.text(sender), pg.Param.text(all), pg.Param.text(pair), opencvx.store.int(TRIES_MS)])?
+    for i in 0..tries.rows.len() {
+        let key = opencvx.store.cell(tries, i, 0)
+        let most = if key == pair { MAX_TRIES } else if key == all { MAX_TRIES_FOR_ONE } else { MAX_TRIES_BY_ONE }
+        if opencvx.store.num(tries, i, 1) > most { return .Err("Too many attempts. Try again in a quarter of an hour.") }
+    }
     let r = opencvx.store.query(mut c, "SELECT id, password FROM members WHERE email = $$1 AND password IS NOT NULL", [pg.Param.text(email)])?
     let kept = if r.rows.len() > 0 { opencvx.store.cell(r, 0, 1) } else { "1$$nobody has this$$" }
     let parts = kept.split("$$")
@@ -140,8 +150,16 @@ priv fn try_password(hub: opencvx.Hub, mut c: opencvx.store.Db, email: str, pass
     // It takes as long when there is no such member.
     let same = std.crypto.ct_eq(hashed(hub, password, parts[1])?, kept)
     if !same || r.rows.len() == 0 { return .Err(WRONG) }
-    let _ = opencvx.store.query(mut c, "DELETE FROM login_tries WHERE email = $$1", [pg.Param.text(email)])?
+    let _ = opencvx.store.query(mut c, "DELETE FROM login_tries WHERE email IN ($$1, $$2)", [pg.Param.text(all), pg.Param.text(pair)])?
     .Ok(opencvx.store.num(r, 0, 0))
+}
+
+/// Where a request comes from: what our load balancer saw, which it writes last, or else the other end of the connection.
+priv fn sender_of(r: opencvx.net.Request) -> str {
+    let .Some(h) = r.header("x-forwarded-for") else { return r.peer.clone() }
+    if !h.is_ascii() { return r.peer.clone() }
+    let last = match (try h.rfind(",")).ok() { .Some(at) => h[at + 1..].trim_view().to_owned(), .None => h.trim_view().to_owned() }
+    if last.len() > 64 { r.peer.clone() } else { last }
 }
 
 const WRONG: str = "The email address or the password is wrong."
