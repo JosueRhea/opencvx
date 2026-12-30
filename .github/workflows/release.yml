@@ -55,7 +55,7 @@ jobs:
         run: |
           v=$(sed -n 's/^BLOOD=//p' deploy/toolchain.sh)
           curl -fsSL --retry 3 -o blood.tgz "https://github.com/anomalyco/blood/releases/download/v$v/blood-$v-macos-arm64.tar.gz"
-          echo "c25990eff1787df0a1be04a66173f5f46c32d0c9c90766ec3b28a70d6f17d5c4  blood.tgz" | shasum -a 256 -c -
+          echo "d057a989731a975d68da322a5cee546b72dff5a0553ae9a7df0bf3cdbe2bf028  blood.tgz" | shasum -a 256 -c -
           mkdir "$RUNNER_TEMP/blood" && tar -xzf blood.tgz -C "$RUNNER_TEMP/blood"
           echo "$RUNNER_TEMP/blood" >>"$GITHUB_PATH"
       - run: |

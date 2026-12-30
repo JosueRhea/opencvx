@@ -1,5 +1,5 @@
 // node control-tests/invites.mjs: how people come into a team and leave it.
-import { ask, command, control, member, ok, run, sql } from "./rig.mjs";
+import { ask, command, control, direct, member, ok, run, sql } from "./rig.mjs";
 
 const visit = async (link, { give, cookie, origin = control } = {}) => {
   const where = link.startsWith("http") ? link.replace("/invite/", "/app/invite/").replace("/welcome/", "/app/welcome/") : control + link;
@@ -54,7 +54,14 @@ await run(async () => {
   const remove = (who, memberId) => ask(who, "POST", `${at}/remove_team_member`, { memberId });
   ok("an admin removes a member", (await remove(bob, ic)).status === 200 && (await id(c)) === undefined);
   ok("who then sees nothing of the team", (await ask(bob, "GET", `${at}/projects`)).status === 200 && !(await visit("/api/teams", { cookie: joined.cookie })).text.includes(`"id" : ${team},`));
+  // What a member made to get in by themself goes with them.
+  await ask(ada, "POST", `${at}/create_project`, { projectName: "Shop", deploymentType: "prod" });
+  const his = (await ask(bob, "POST", "/api/deployment/provision_and_authorize", { teamSlug: "ada", projectSlug: "shop", deploymentType: "dev" })).json?.deploymentName;
+  const key = (await ask(bob, "POST", `/v1/deployments/${his}/create_deploy_key`, { name: "mine" })).json?.deployKey;
+  const opens = () => fetch(`${direct}/api/check_admin_key`, { headers: { authorization: `Convex ${key?.replace(/^[a-z]+:/, "")}`, host: his } }).then((x) => x.status);
+  ok("a member makes a key for a deployment", (await opens()) === 200, { his, key: !!key });
   ok("somebody may leave", (await remove(bob, ib)).status === 200 && (await ask(bob, "GET", `${at}/projects`)).status === 404);
+  ok("and their keys open nothing any more", (await opens()) === 401);
   ok("but not the last admin", (await remove(ada, ia)).status === 400 && (await id(a)) === ia);
   const log = (await ask(ada, "GET", `${at}/list_audit_log_events`)).json.items.map((e) => e.action);
   ok("all of it is in the audit log", ["member:invite", "member:join", "member:cancelInvitation", "member:remove"].every((x) => log.includes(x)), log);

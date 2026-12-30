@@ -21,6 +21,9 @@ const grant = "urn:ietf:params:oauth:grant-type:device_code";
 const password = "correct horse battery";
 
 await run(async () => {
+  // Two bytes of one character around the place where the word ends: once this ended the node, for everybody.
+  const odd = await fetch(`${control}/api/teams`, { headers: { authorization: "abcdef\u00c3\u00a9x" } }).then((x) => x.status, () => 0);
+  ok("a header that is no text is refused, and the node lives", odd === 401 && (await fetch(`${direct}/version`).then((x) => x.ok, () => false)), odd);
   // ---- The first password --------------------------------------------------------------------------
   const link = command("member", "link", "ada@example.com", "--control-url", control);
   ok("a link for a new member", link.startsWith(`${control}/welcome/`), link);

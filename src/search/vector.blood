@@ -151,7 +151,7 @@ pub fn VectorIndex.add(mut x: VectorIndex, id: Id, ts: u64, body: Option<Vec<u8>
     if !read_filters(b, mut at, mut hashes) || b.len() - at != 4 * x.size { return }
     let doc = VectorDoc { id, from: ts, to: FOREVER }
     let place = x.docs.len()
-    let oldest = match x.ended.front() { .Some(n) => n.to_owned(), .None => NONE }
+    let oldest = match x.ended.front() { .Some(n) => n, .None => NONE }
     if oldest != NONE && x.docs[oldest.to_u64()].to <= base { place = oldest.to_u64() }
     if place < x.docs.len() {
         let _ = x.ended.pop_front()

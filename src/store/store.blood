@@ -355,7 +355,7 @@ priv fn log_rows(r: pg.QueryResult, source: u64) -> Vec<LogEntry> {
 }
 
 pub fn committed(mut c: Db, dep: u64, token: [u8; 16]) -> Option<u64> needs { Io } fails { opencvx.StoreError } {
-    let r = query(mut c, "SELECT ts FROM commits WHERE dep = $$1 AND token = $$2", [int(dep), pg.Uuid.from_bytes(token).to_param()])?
+    let r = query(mut c, "SELECT ts FROM commits WHERE dep = $$1 AND token = $$2", [int(dep), pg.Param.uuid(uuid(token))])?
     if r.rows.len() == 0 { .None } else { .Some(num(r, 0, 0)) }
 }
 
@@ -377,6 +377,11 @@ pub fn within(key: [u8], r: opencvx.KeyRange) -> bool {
 }
 
 /// Names one commit attempt, so that its outcome can be looked up later.
+// A commit token as Postgres takes it.
+pub fn uuid(token: [u8; 16]) -> std.Uuid {
+    std.Uuid { hi: std.bytes.load_u64_be(token[..], 0), lo: std.bytes.load_u64_be(token[..], 8) }
+}
+
 pub fn new_token() -> [u8; 16] needs { Io } fails { opencvx.StoreError } {
     let random = std.sys.Random.bytes(16) ?? fail opencvx.StoreError { why: "no entropy", unknown: false }
     let out = [0u8; 16]

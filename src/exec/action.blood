@@ -538,6 +538,7 @@ priv fn start(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, move p: 
     let back = then.clone()
     let opened = try { open_act(mut k, mut c, call, then, depth, id, more)? } catch { e => {
         leave(hub, id)
+        finish_act(hub, call, back, Ran { result: .Err(refused(LOST)) }, false)
         fail e
     } }
     match move opened {
@@ -557,6 +558,10 @@ priv fn start(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, move p: 
         }
     }
 }
+
+/// What the caller of an action hears when the database could not be asked as it began or ended. Without it the
+/// caller would wait until the node restarts.
+const LOST: str = "Your request couldn't be completed. Try again later."
 
 /// There was no place for this one in time.
 priv fn refuse_act(hub: opencvx.Hub, move p: Parked) needs { std.sys.Clock } {
@@ -609,6 +614,7 @@ priv fn step(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, id: u64) 
                 }
                 let ran = try { a.result_of(mut c, over)? } catch { e => {
                     leave(hub, id)
+                    finish_act(hub, a.call, a.then.clone(), Ran { result: .Err(refused(LOST)) }, a.node is .Some(_))
                     fail e
                 } }
                 a.warn(mut ran)
@@ -632,6 +638,7 @@ priv fn step(hub: opencvx.Hub, mut k: Caches, mut c: opencvx.store.Db, id: u64) 
                 a.h = 0
                 let ran = try { a.result_of(mut c, over)? } catch { e => {
                     leave(hub, id)
+                    finish_act(hub, a.call, a.then.clone(), Ran { result: .Err(refused(LOST)) }, a.node is .Some(_))
                     fail e
                 } }
                 a.warn(mut ran)

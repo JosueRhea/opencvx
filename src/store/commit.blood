@@ -199,7 +199,7 @@ pub fn Request.hide(mut r: Request, entries: [Entry]) { r.keys = pack_unseen(ent
 /// Adds what `more` writes. `txn` and `entries` are what `r` was made of.
 priv fn Request.absorb(mut r: Request, more: Request, txn: opencvx.Txn, entries: [Entry]) {
     if r.draft is .Some(_) || more.draft is .Some(_) {
-        let d = more.draft ?? Draft { txn: opencvx.Txn { dep: r.dep, begin: r.begin, reads: [], writes: [] }, entries: [] }
+        let d = more.draft.clone() ?? Draft { txn: opencvx.Txn { dep: r.dep, begin: r.begin, reads: [], writes: [] }, entries: [] }
         let all = Draft { txn: txn.clone(), entries: entries.to_vec() }
         all.txn.writes.append_move(d.txn.writes)
         all.txn.due.append_move(d.txn.due)
@@ -418,7 +418,7 @@ priv fn outcome_of(mut c: Db, rs: [Request], fates: [Fate]) -> Option<bool> need
         let b = new_batch()
         add(mut b, BEGIN, [])
         add(mut b, LOCK, [int(rs[at].dep)])
-        add(mut b, "SELECT ts FROM commits WHERE dep = $$1 AND token = $$2", [int(rs[at].dep), pg.Uuid.from_bytes(rs[at].token).to_param()])
+        add(mut b, "SELECT ts FROM commits WHERE dep = $$1 AND token = $$2", [int(rs[at].dep), pg.Param.uuid(uuid(rs[at].token))])
         add(mut b, FLOOR, [int(rs[at].dep), bytea([0u8; 16])])
         let found: Result<Vec<pg.QueryResult>, Trouble> = try { .Ok(before_commit(mut c, move b)?) } catch { t => .Err(t) }
         if found is .Ok(r) {
@@ -493,7 +493,7 @@ priv fn Group.add(mut g: Group, r: Request, ts: u64) {
     join(mut g.due_ids, r.due_ids, r.dues)
     join(mut g.due_ats, r.due_ats, r.dues)
     join(mut g.ts, "$ts", 1)
-    join(mut g.tokens, pg.Uuid.from_bytes(r.token).to_text(), 1)
+    join(mut g.tokens, uuid(r.token).text(), 1)
     join(mut g.keys, array_inside(byteas_text([r.keys.clone()])), 1)
     g.sources.push(.Some(r.source.clone()))
     join(mut g.written, "${r.size}", 1)

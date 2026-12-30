@@ -174,7 +174,8 @@ priv fn server_file() -> str needs { std.sys.Env } { "${home()}/.opencvx/server"
 
 /// The address of the control plane, or nothing.
 pub fn server() -> str needs { std.sys.Env, std.sys.Fs } {
-    let s = known("CONVEX_PROVISION_HOST")
+    // Not from the files of the app: a folder from somebody else would be sent the login.
+    let s = std.sys.Env.var("CONVEX_PROVISION_HOST") ?? ""
     if s == "" { s = read_file(server_file()).trim() }
     while s.ends_with("/") { s = s[0..s.len() - 1].clone() }
     s

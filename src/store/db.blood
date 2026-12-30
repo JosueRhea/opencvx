@@ -41,22 +41,8 @@ pub linear struct Db {
     priv wrote: u64 = 0
 }
 
-/// Never waits for the server longer than `reply_ns`. The Postgres package has no such limit.
-/// While it sends, it reads without waiting (`eager`), and must go on doing so.
-priv layer Listen(move eager: std.sync.Shared<std.sync.Atomic<u64>>, move reply_ns: u64): std.sys.Net needs { std.sys.Net, std.sys.Poll } {
-    fn set_nonblocking(fd: std.os.Fd, on: bool) fails { std.sys.IoError } {
-        std.sys.Net.set_nonblocking(fd, on)?
-        eager.with { a => a.store(if on { 1 } else { 0 }, .SeqCst) }
-    }
-    fn recv_upto(fd: std.os.Fd, mut into: std.bytes.Bytes, max_bytes: u64) -> u64 fails { std.sys.IoError } {
-        let waits = eager.with { a => a.load(.SeqCst) } == 0
-        if waits { await_reply(fd.borrow(), reply_ns)? }
-        std.sys.Net.recv_upto(fd, mut into, max_bytes)?
-    }
-    ..
-}
-
-/// The same limit for a server that no longer takes what we send.
+/// Never waits for the server longer than `reply_ns`, to hear from it or to be heard. The Postgres package has no such limit,
+/// and since Blood 0.0.26 all its waiting on a connection is done here: the socket never blocks.
 priv layer Heed(move reply_ns: u64): std.sys.Poll needs { std.sys.Poll } {
     fn wait(mut p: std.sys.Poller, mut out: Vec<std.sys.PollEvent>, timeout_ns: Option<u64>) -> u64 fails { std.sys.IoError } {
         if timeout_ns is .Some(_) { return std.sys.Poll.wait(mut p, mut out, timeout_ns)? }
@@ -116,16 +102,12 @@ const ROLE: str = "SELECT pg_is_in_recovery()"
 /// While another server takes over, the address may still lead to one that only follows. It would refuse all writes, and
 /// answer reads with what may be old. A server that begins to follow ends all its connections, so asking once is enough.
 priv fn is_standby(mut conn: pg.Conn) -> bool needs { Io } fails { pg.Error } {
-    let eager = std.sync.Shared.new_atomic<u64>(0)
-    defer std.sync.Shared.release_atomic(move eager)
-    provide { Heed(REPLY_NS), Listen(eager.share(), REPLY_NS) } { cell(conn.query(ROLE, [], std.hash.xxh64(ROLE, 0), .Auto)?, 0, 0) == "t" }
+    provide { Heed(REPLY_NS) } { cell(conn.query(ROLE, [], std.hash.xxh64(ROLE, 0), .Auto)?, 0, 0) == "t" }
 }
 
 /// Statements without parameters, whose answers do not matter.
 priv fn say(mut conn: pg.Conn, sql: str, reply_ns: u64) needs { Io } fails { pg.Error } {
-    let eager = std.sync.Shared.new_atomic<u64>(0)
-    defer std.sync.Shared.release_atomic(move eager)
-    provide { Heed(reply_ns), Listen(eager.share(), reply_ns) } { let _ = conn.simple_query(sql)? }
+    provide { Heed(reply_ns) } { let _ = conn.simple_query(sql)? }
 }
 
 pub fn Db.close(move c: Db) needs { Io } {
@@ -184,9 +166,7 @@ priv fn drop_batch(move b: Batch) {
 
 priv fn send(mut c: Db, move b: Batch) -> Vec<pg.QueryResult> needs { Io } fails { pg.Error } {
     let Batch { p } = move b
-    let eager = std.sync.Shared.new_atomic<u64>(0)
-    defer std.sync.Shared.release_atomic(move eager)
-    let all = try { provide { Heed(c.reply_ns), Listen(eager.share(), c.reply_ns) } { c.conn.run_pipeline(move p)? } } catch { e => {
+    let all = try { provide { Heed(c.reply_ns) } { c.conn.run_pipeline(move p)? } } catch { e => {
         c.broken = c.broken || lost(e) || c.conn.is_closed()
         fail e
     } }
@@ -228,9 +208,7 @@ pub fn execute(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs 
 
 priv fn once(mut c: Db, sql: str, params: [pg.Param]) -> pg.QueryResult needs { Io } fails { pg.Error } {
     revive(mut c)?
-    let eager = std.sync.Shared.new_atomic<u64>(0)
-    defer std.sync.Shared.release_atomic(move eager)
-    try { provide { Heed(c.reply_ns), Listen(eager.share(), c.reply_ns) } { c.conn.query(sql, params, std.hash.xxh64(sql, 0), .Auto)? } } catch { e => {
+    try { provide { Heed(c.reply_ns) } { c.conn.query(sql, params, std.hash.xxh64(sql, 0), .Auto)? } } catch { e => {
         c.broken = lost(e) || c.conn.is_closed()
         fail e
     } }
