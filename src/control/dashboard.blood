@@ -72,7 +72,7 @@ pub fn page(hub: opencvx.Hub, r: opencvx.net.Request) -> opencvx.http.Answer {
 /// What a browser may connect to for the deployments at `url`, such as `https://{}.example.com`: a policy knows `*` only as the
 /// first whole part of a name.
 fn reached(url: str) -> str {
-    let whole = url
+    let whole = url.clone()
     if (try url.find("{}")).ok() is .Some(hole) {
         let scheme = match (try url.find("://")).ok() { .Some(at) => at + 3, .None => 0 }
         let rest = match (try url.find_from(".", hole)).ok() { .Some(dot) => url[dot..].clone(), .None => "" }

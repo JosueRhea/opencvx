@@ -131,7 +131,7 @@ priv fn skipped(mut c: opencvx.store.Db) needs { opencvx.store.Io, std.sys.Stdio
     assert tx.txn.writes.len() == 3
 }
 
-test "a job is leased by one node at a time" { provide { std.sys.Host } { in_rig(.Leases)? } }
-test "jobs come when they should whatever the clocks say" { provide { std.sys.Host } { in_rig(.Skew)? } }
-test "a crowd of one deployment leaves room for others" { provide { std.sys.Host } { in_rig(.Fair)? } }
-test "runs that a cron missed are one line" { provide { std.sys.Host } { in_rig(.Skipped)? } }
+test "a job is leased by one node at a time" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Leases)? } }
+test "jobs come when they should whatever the clocks say" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Skew)? } }
+test "a crowd of one deployment leaves room for others" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Fair)? } }
+test "runs that a cron missed are one line" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Skipped)? } }

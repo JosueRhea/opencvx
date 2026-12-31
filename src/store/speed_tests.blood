@@ -34,7 +34,7 @@ priv fn rate(url: str, meta: Meta, threads: u64, grouped: bool) -> (u64, u64) ne
 }
 
 test "commit throughput" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, std.tasks.PoolTasks } {
         if std.sys.Env.var("OPENCVX_BENCH") is .Some(_) {
             let url = rig()?
             for threads in [1u64, 4, 16] {

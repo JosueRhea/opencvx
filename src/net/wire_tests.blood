@@ -301,7 +301,7 @@ priv fn streamed(status: u16, length: str) -> Vec<Out> {
 }
 
 test "a streamed answer is framed for the client it goes to" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let cookies = "set-cookie: a|set-cookie: b|"
         assert sent_for("GET", true, false, streamed(200, "")) == "HTTP/1.1 200 OK|${cookies}transfer-encoding: chunked|date: D||2|ab|1|c|0||"
         assert sent_for("GET", true, false, streamed(200, "3")) == "HTTP/1.1 200 OK|${cookies}content-length: 3|date: D||abc"
@@ -317,14 +317,14 @@ test "a streamed answer is framed for the client it goes to" {
 }
 
 test "an aborted answer does not look complete" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let head = Head.new(200)
         assert sent_for("GET", true, false, [.Start { conn: 7, head }, .Part { conn: 7, bytes: std.bytes.of_str("ab") }, .Abort(7)]) == "HTTP/1.1 200 OK|transfer-encoding: chunked|date: D||2|ab|<closes>"
     }
 }
 
 test "what a client may not say never reaches a head" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let head = Head.new(200)
         head.add("x-a", "b\r\nx-evil: 1")
         head.add("x b", "c")
@@ -347,7 +347,7 @@ priv fn arrives(mut c: Conn, mut room: Room, input: str) -> str needs { std.sys.
 }
 
 test "an ordinary request needs no room, and neither does an ordinary message" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let room = Room { now: 0, date: "D", held: MAX_HELD, held_by: Map.new(), stopping: false }
         let c = blank()
         assert arrives(mut c, mut room, "POST /api/query HTTP/1.1\r\nHost: x\r\nContent-Length: $FREE\r\n\r\n${"x".repeat(FREE)}") == "$FREE bytes"
@@ -358,7 +358,7 @@ test "an ordinary request needs no room, and neither does an ordinary message" {
 }
 
 test "an unfinished message takes room until it is complete" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let room = Room { now: 0, date: "D", held: 0, held_by: Map.new(), stopping: false }
         let c = blank()
         c.ws = true

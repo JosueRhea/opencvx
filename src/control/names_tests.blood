@@ -1,7 +1,7 @@
 namespace opencvx.control
 
 test "made up names are those of deployments" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         for _ in 0..200 {
             let n = new_name()?
             assert looks_like_a_name(n) && opencvx.cluster.valid_name(n)

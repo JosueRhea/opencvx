@@ -2,7 +2,7 @@
 namespace opencvx.store
 
 /// Everything a Postgres connection needs from the system.
-pub bundle Io = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots }
+pub bundle Io = { std.sys.Net, std.sys.Dns, std.sys.Poll, std.sys.Clock, std.sys.Random, std.sys.TlsRoots, tls.Tls, crypto.Crypto }
 
 /// How long a read keeps trying while the database restarts. Longer than one wait for a reply, so
 /// that a connection which died in silence is still replaced.

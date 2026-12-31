@@ -115,7 +115,7 @@ priv fn check_search(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts
 }
 
 test "a search finds what the documents say, however it gets there" {
-    provide { std.sys.Host } { in_rig(.Search)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Search)? }
 }
 
 priv fn in_index(ix: u32) -> Search { Search { dep: 1, ix, at: 1, what: .Vector { q: opencvx.search.VectorQuery { numbers: [], limit: 1, filters: [] } } } }

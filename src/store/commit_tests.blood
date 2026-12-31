@@ -228,7 +228,7 @@ priv fn serial_run(url: str, clients: u64, each: u64, sabotage: bool, window: u6
 }
 
 test "concurrent transactions are serializable in the order of their timestamps" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, std.tasks.PoolTasks } {
         let url = rig()?
         let _ = serial_run(url, 8, 60, false, 0)?
         drop_rig(url)?
@@ -236,7 +236,7 @@ test "concurrent transactions are serializable in the order of their timestamps"
 }
 
 test "cutting connections at random loses and doubles nothing" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, std.tasks.PoolTasks } {
         let url = rig()?
         let cut = serial_run(url, 8, 150, true, 0)?
         assert cut > 5
@@ -245,7 +245,7 @@ test "cutting connections at random loses and doubles nothing" {
 }
 
 test "forgetting old versions all the time changes nothing that can be seen" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, std.tasks.PoolTasks } {
         let url = rig()?
         let _ = serial_run(url, 8, 150, false, 3_000_000)?
         drop_rig(url)?
@@ -253,7 +253,7 @@ test "forgetting old versions all the time changes nothing that can be seen" {
 }
 
 test "forgetting old versions while connections are cut changes nothing that can be seen" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, std.tasks.PoolTasks } {
         let url = rig()?
         // Long enough for a commit whose connection was cut to find itself in the log. On a busy
         // machine that took 1.4 seconds, and after the window the answer is rightly "unknown".
@@ -279,7 +279,7 @@ priv fn stamped_run(mut c: Db) needs { Io } fails { opencvx.StoreError, opencvx.
 }
 
 test "a document that holds its commit's timestamp is stored and found with it" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, std.tasks.PoolTasks } {
         let url = rig()?
         let c = connect(url)?
         let failed: Option<str> = try { stamped_run(mut c)?; .None } catch {

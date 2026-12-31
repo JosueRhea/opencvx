@@ -107,7 +107,7 @@ priv fn check_past(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { o
 }
 
 test "the log and old tables are read without gaps, in pages of any size" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, std.tasks.PoolTasks } {
         let url = rig()?
         let c = connect(url)?
         let r: Result<(), opencvx.StoreError> = try { .Ok(check_past(mut c, create_deployment(mut c, "d", [1], first_meta())?.id)?) } catch { Gone {} => .Err(opencvx.StoreError { why: "gone", unknown: false }), opencvx.StoreError { why, unknown } => .Err(opencvx.StoreError { why, unknown }) }

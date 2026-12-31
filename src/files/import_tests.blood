@@ -133,7 +133,7 @@ priv fn check_imports(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.En
 }
 
 test "imports are whole or nothing" {
-    provide { std.sys.Host, opencvx.exec.Jsx, std.tasks.PoolTasks } { in_rig(.Imports)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx, std.tasks.PoolTasks } { in_rig(.Imports)? }
 }
 
 /// Two nodes work on one import, because the first was so slow that the second took it over.
@@ -181,5 +181,5 @@ priv fn check_takeover(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.E
 }
 
 test "an import that two nodes work on has every row once" {
-    provide { std.sys.Host, opencvx.exec.Jsx, std.tasks.PoolTasks } { in_rig(.Takeover)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx, std.tasks.PoolTasks } { in_rig(.Takeover)? }
 }

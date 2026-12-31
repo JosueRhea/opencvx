@@ -93,7 +93,7 @@ priv fn check_imports(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.En
 }
 
 test "imports larger than one transaction" {
-    provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Imports)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { in_rig(.Imports)? }
 }
 
 /// Tables by the thousand in one request, and no more than a deployment may have.
@@ -118,7 +118,7 @@ priv fn check_many_tables(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exe
 }
 
 test "a request cannot make more tables than a deployment may have" {
-    provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Tables)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { in_rig(.Tables)? }
 }
 
 /// The error for the body of a request to Airbyte's or Fivetran's route.

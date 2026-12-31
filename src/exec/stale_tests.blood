@@ -62,7 +62,7 @@ priv fn on_server(sql: str) needs { opencvx.store.Io } fails { opencvx.StoreErro
 }
 
 test "a query whose snapshot is gone gives no result instead of a wrong one" {
-    provide { std.sys.Host, std.tasks.PoolTasks, opencvx.exec.Jsx } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, std.tasks.PoolTasks, opencvx.exec.Jsx } {
         Jsx.init(0)
         let name = "opencvx_exec_${std.bytes.load_u32_le(opencvx.store.new_token()?, 0)}"
         on_server("CREATE DATABASE $name")?

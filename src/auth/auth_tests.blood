@@ -49,7 +49,7 @@ const HEAD: str = "{\"alg\":\"ES256\",\"kid\":\"k\"}"
 const NOT_DECODED: str = "InvalidAuthHeader Could not decode token"
 
 test "only a genuine token speaks for somebody" {
-    provide { std.sys.Host, opencvx.exec.Jsx } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } {
         let p = provider(key_set(""), "ES256")
         let good = minted(HEAD, "{$CLAIMS,\"exp\":1800000100}")
         assert verdict(p, good).contains("\"tokenIdentifier\":\"https://i.example|ann\"")
@@ -69,7 +69,7 @@ test "only a genuine token speaks for somebody" {
 }
 
 test "a secret in a public key set signs nothing" {
-    provide { std.sys.Host, opencvx.exec.Jsx } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } {
         let p = provider(key_set(",{\"kid\":\"s\",\"kty\":\"oct\",\"k\":\"AAAA\"}"), "ES256")
         for alg in ["HS256", "ES256"] { assert !verdict(p, minted("{\"alg\":\"$alg\",\"kid\":\"s\"}", "{$CLAIMS,\"exp\":1800000100}")).starts_with("{") }
         assert verdict(p, minted(HEAD, "{$CLAIMS,\"exp\":1800000100}")).starts_with("{")
@@ -77,7 +77,7 @@ test "a secret in a public key set signs nothing" {
 }
 
 test "a token is good for its time and the leeway" {
-    provide { std.sys.Host, opencvx.exec.Jsx } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } {
         let p = provider(key_set(""), "ES256")
         for (times, good) in [
             ("\"exp\":1799999995", true), ("\"exp\":1799999994", false), ("\"exp\":1800000100,\"nbf\":1800000005", true), ("\"exp\":1800000100,\"nbf\":1800000006", false)
@@ -89,7 +89,7 @@ test "a token is good for its time and the leeway" {
 }
 
 test "no text is too odd for a token" {
-    provide { std.sys.Host, opencvx.exec.Jsx } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } {
         let p = provider(key_set(""), "ES256")
         let g = std.rand.seeded(5)
         let good = minted(HEAD, "{$CLAIMS,\"exp\":1800000100}")
@@ -238,7 +238,7 @@ test "only an administrator is known inside components" {
 }
 
 test "a deployment's signing key follows from its secret" {
-    provide { std.sys.Host, opencvx.exec.Jsx } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } {
         let a = public_keys([1u8; 32])?
         assert a == public_keys([1u8; 32])? && a != public_keys([2u8; 32])?
         assert keys_of(std.bytes.of_str(a), true)?.len() == 1

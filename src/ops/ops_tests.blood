@@ -116,7 +116,7 @@ test "names of buckets" {
 test "times as text" { assert iso(1_798_022_051_274) == "2026-12-23T10:34:11.274+00:00" }
 
 test "pauses grow, but not for ever" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let m = manner_of("webhook")
         for tries in 1..80u64 {
             let p = pause_after(m, tries)
@@ -175,7 +175,7 @@ priv fn logs_are_kept(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.I
     for _i in 0..10 { write_logs(mut c, some)? }
     assert count_rows(mut c, dep)?.0 <= 200
 }
-test "logs are trimmed, but not at once if a stream is behind" { provide { std.sys.Host } { in_rig(.Kept)? } }
+test "logs are trimmed, but not at once if a stream is behind" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Kept)? } }
 
 /// One node sends at a time. When it says nothing any more another goes on from the same place, and the
 /// first one can change nothing when it comes back.
@@ -213,9 +213,9 @@ priv fn shares(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.
     for x in first { if x.dep == dep { x.drop_it(mut c, "one")? } }
     assert claim(mut c, "two", 64)?.len() == 2
 }
-test "a deployment with many streams leaves room for others" { provide { std.sys.Host } { in_rig(.Shares)? } }
+test "a deployment with many streams leaves room for others" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Shares)? } }
 
-test "one node sends a stream, and another when it is gone" { provide { std.sys.Host } { in_rig(.Leases)? } }
+test "one node sends a stream, and another when it is gone" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Leases)? } }
 
 /// Entries come in the order of their commits, each once, however few go into a request.
 priv fn entries(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError } {
@@ -242,7 +242,7 @@ priv fn entries(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std
     }
     assert seen == ["a1", "a2", "a3"]
 }
-test "no entry of the audit log is passed over" { provide { std.sys.Host } { in_rig(.Entries)? } }
+test "no entry of the audit log is passed over" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Entries)? } }
 
 /// Of two equal errors the later one is shown, also if its node wrote it first.
 priv fn errors_in_order(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError } {
@@ -254,7 +254,7 @@ priv fn errors_in_order(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store
     assert r.rows.len() == 2
     assert opencvx.store.cell(r, 0, 0).contains("other") && opencvx.store.cell(r, 1, 0).contains("second")
 }
-test "errors are in the order in which they happened" { provide { std.sys.Host } { in_rig(.Errors)? } }
+test "errors are in the order in which they happened" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Errors)? } }
 
 /// Text that does not compress.
 priv fn noise(bytes: u64) -> str needs { std.sys.Random } { std.enc.hex_str(std.sys.Random.bytes(bytes / 2) ?? [0u8]) }
@@ -274,7 +274,7 @@ priv fn long_names(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, 
     assert opencvx.store.num(r, 0, 0) == 3
     assert a_note(dep, 0, long).size() > 20_000
 }
-test "a long name does no harm to others" { provide { std.sys.Host } { in_rig(.Names)? } }
+test "a long name does no harm to others" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Names)? } }
 
 /// Whoever changes a stream while a node is busy with it is heard: the node neither forgets the stream nor
 /// lets it wait.
@@ -294,7 +294,7 @@ priv fn announced_meanwhile(mut c: opencvx.store.Db, dep: u64) needs { opencvx.s
     three[0].put_back(mut c, "one", MAX_PAUSE)?
     assert claim(mut c, "one", 10)?.len() == 0
 }
-test "a change that comes while a node is busy is heard" { provide { std.sys.Host } { in_rig(.Told)? } }
+test "a change that comes while a node is busy is heard" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Told)? } }
 
 /// The best of three times, in microseconds, for 4000 rows of so many deployments.
 priv fn time_to_write(mut c: opencvx.store.Db, first: u64, many: u64) -> u64 needs { opencvx.store.Io } fails { opencvx.StoreError } {
@@ -318,7 +318,7 @@ priv fn crowd(mut c: opencvx.store.Db) needs { opencvx.store.Io, std.sys.Stdio, 
     assert opencvx.store.num(r, 0, 0) == 12_000 && opencvx.store.num(r, 0, 1) == 1000 && opencvx.store.num(r, 0, 2) == 1000
     assert many < few * 5
 }
-test "the logs of many deployments are written at once" { provide { std.sys.Host } { in_rig(.Crowd)? } }
+test "the logs of many deployments are written at once" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Crowd)? } }
 
 /// A ranking of very many names over very many buckets takes little memory: only the first few get a series.
 priv fn many_names(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError } {
@@ -343,7 +343,7 @@ priv fn many_names(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, 
     assert names == ["m:f3000", "m:f2000", "_rest"]
     assert most[0] == 40.0 && most[1] == 30.0 && most[2] > 19.0 && most[2] < 21.0
 }
-test "the first few of many names are found in little memory" { provide { std.sys.Host } { in_rig(.Top)? } }
+test "the first few of many names are found in little memory" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Top)? } }
 
 /// A client that asks for the lines of its own request gets each once, however long they are.
 priv fn own_lines(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, std.test.Asserts } fails { opencvx.StoreError } {
@@ -363,7 +363,7 @@ priv fn own_lines(mut c: opencvx.store.Db, dep: u64) needs { opencvx.store.Io, s
     }
     assert seen == 13
 }
-test "the lines of one request come once each" { provide { std.sys.Host } { in_rig(.Roots)? } }
+test "the lines of one request come once each" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Roots)? } }
 
 test "actions in Node.js have a limit of their own" {
     let u = Note { udf: .Action, ran: true, node: true, user: .None, took: 3_600_000_000_000, ..a_note(1, 0, "m:f") }.used()
@@ -374,7 +374,7 @@ test "actions in Node.js have a limit of their own" {
 
 /// Nobody has shown a key when a body is read, so it must not cost more than its size.
 test "a body with many fields is read quickly" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let body = std.bytes.Bytes.new()
         body.push_str("{\"logStreamType\":\"s3Export\",\"selection\":{\"_other\":\"excluded\"")
         for i in 0..60_000u64 { body.push_str(",\"t$i\":\"excluded\"") }
@@ -392,7 +392,7 @@ test "a body with many fields is read quickly" {
 
 /// What a service wants with every event counts for every event.
 test "a request holds what fits, however long the configuration is" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let own = "x".repeat(500_000)
         for sort in ["{\"type\":\"axiom\",\"apiKey\":\"k\",\"datasetName\":\"d\",\"attributes\":[{\"key\":\"k\",\"value\":\"$own\"}]}", "{\"type\":\"datadog\",\"siteLocation\":\"EU\",\"ddApiKey\":\"k\",\"ddTags\":[\"$own\"]}"] {
             let config = json(sort)

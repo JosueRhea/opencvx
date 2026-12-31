@@ -140,7 +140,7 @@ priv fn on_server(sql: str) needs { opencvx.store.Io } fails { opencvx.StoreErro
 }
 
 test "reads done ahead bring what they would have brought in their turn" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, std.tasks.PoolTasks } {
         let name = "opencvx_ahead_${std.bytes.load_u32_le(opencvx.store.new_token()?, 0)}"
         on_server("CREATE DATABASE $name")?
         let c = opencvx.store.connect("$PG$name")?

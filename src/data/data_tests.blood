@@ -238,7 +238,7 @@ test "the books count each module, component and variable once" {
 test "the books of an app with many modules take no longer for each one" {
     let tx = Tx.new(1, 1, "", 0.0, .Query, .None)
     let start = tx.usage.queries
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let begun = std.sys.Clock.now()
         for i in 0..80_000u64 { tx.consult("module /some/folder/module_$i.js") }
         assert std.sys.Clock.now() - begun < 1_000_000_000
@@ -286,7 +286,7 @@ test "a document is checked without a copy of the schema" {
     for i in 0..300u64 { tables = "$tables${if i == 0 { "" } else { "," }}{\"tableName\":\"${if i == 0 { "t" } else { "t$i" }}\",\"documentType\":{\"type\":\"object\",\"value\":{$fields}}}" }
     let meta = opencvx.store.Meta.read(1, js("{\"components\":{\"\":{\"schema\":{\"schemaValidation\":true,\"tables\":[$tables]},\"tables\":{}}}}"), 5)
     let (tx, good, bad) = (writer(), js("{\"f1\":\"x\"}"), js("{\"f1\":1}"))
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let start = std.sys.Clock.now()
         let size = 0u64
         for _ in 0..20u64 { size += meta.raw.json().len() }
@@ -299,7 +299,7 @@ test "a document is checked without a copy of the schema" {
 }
 
 test "a place deep in large metadata changes without a copy of the rest" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let raw = opencvx.Val.empty_obj()
         let began = std.sys.Clock.now()
         // Each table has some weight. Copying all of them for each takes many times as long.

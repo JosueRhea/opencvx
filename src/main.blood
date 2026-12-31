@@ -2,7 +2,7 @@
 namespace opencvx
 
 /// The same as in package.blood, and the name of the release.
-const VERSION: str = "0.1.28"
+const VERSION: str = "0.1.29"
 
 /// Where the installer has written the settings of the nodes.
 const SETTINGS: str = "/etc/opencvx/env"
@@ -90,7 +90,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Net,
         std.sys.Stdio.eprintln("opencvx: $why\n$USAGE")
         return 2
     }
-    provide { opencvx.exec.Jsx } {
+    provide { tls.Unaudited, crypto.Unaudited, opencvx.exec.Jsx } {
         try {
             if verb == "serve" {
                 let port = std.num.parse_u64(option("--port", "3210")) ?? 3210

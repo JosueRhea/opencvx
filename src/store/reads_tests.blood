@@ -18,7 +18,7 @@ priv fn most_rows(mut c: Db, name: str, args: str, on: str) -> u64 needs { Io } 
 }
 
 test "a page costs a page, also when Postgres knows nothing about the table yet" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let url = rig()?
         let c = connect(url)?
         let costs: Result<Vec<u64>, opencvx.StoreError> = try {
@@ -58,11 +58,11 @@ test "a page costs a page, also when Postgres knows nothing about the table yet"
 }
 
 test "many documents come back in the order asked for" {
-    provide { std.sys.Host } { in_rig(.Reads)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Reads)? }
 }
 
 test "a node that stops in the middle of a commit loses its lock" {
-    provide { std.sys.Host } { in_rig(.Stuck)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Stuck)? }
 }
 
 priv fn check_reads(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
@@ -92,7 +92,7 @@ priv fn check_stuck(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts 
 }
 
 test "a tick finds the deployments that need work" {
-    provide { std.sys.Host } { in_rig(.Tick)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Tick)? }
 }
 
 priv fn check_tick(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {

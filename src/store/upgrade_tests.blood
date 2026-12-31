@@ -41,7 +41,7 @@ priv fn starts(url: str, schema: str) -> str needs { Io } {
 }
 
 test "a database takes the steps it lacks, once, however many nodes start" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, std.tasks.PoolTasks } {
         let url = bare()?
         assert starts(url, FIRST) == "1 1 0 0"
         assert starts(url, FIRST) == "1 1 0 0"
@@ -67,7 +67,7 @@ test "a database takes the steps it lacks, once, however many nodes start" {
 }
 
 test "a step that fails leaves nothing behind and is tried again" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, std.tasks.PoolTasks } {
         let url = bare()?
         assert starts(url, FIRST) == "1 1 0 0"
         assert starts(url, "$FIRST${SECOND}SELECT 1 / 0;\n").contains("division by zero")
@@ -77,7 +77,7 @@ test "a step that fails leaves nothing behind and is tried again" {
 }
 
 test "a database from before there were versions has the first one" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, std.tasks.PoolTasks } {
         let url = bare()?
         sure(url, ["CREATE TABLE deployments (id bigint)"])?
         assert starts(url, "$FIRST$SECOND") == "2 1 1 0"
@@ -86,7 +86,7 @@ test "a database from before there were versions has the first one" {
 }
 
 test "the steps of our schema are numbered as they are counted" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let n = 1u64
         for line in (std.sys.Fs.read_text("sql/schema.sql")?).lines() {
             if !line.starts_with("--@") { continue }

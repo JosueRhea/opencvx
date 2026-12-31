@@ -124,5 +124,5 @@ priv fn check_syncs(mut c: opencvx.store.Db, dep: u64) needs { opencvx.exec.Env,
 }
 
 test "a slow sync ends with what a fresh one gets" {
-    provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Syncs)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { in_rig(.Syncs)? }
 }

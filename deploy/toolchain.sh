@@ -4,14 +4,14 @@
 # builds V8 for Linux too, so Linux and macOS run the same version of it.
 #   needs: curl, patchelf, glibc 2.38 or newer (V8 was built with that)
 set -eu
-BLOOD=0.0.26
+BLOOD=0.0.28
 V8=16.0.141.27
 case "$(uname -m)" in
 aarch64 | arm64)
-  blood_host=linux-arm64 blood_sha=5dfb7513c951b806aa32caf6c2bfedefd07e509571634624f5f27062ad219870
+  blood_host=linux-arm64 blood_sha=657610f36a2c0b04148a651f2f1308f58ef304e11f2991a4b7e0ad2207db1bce
   v8_sha=92a3b21545d470621d904618f322da4fe419ee92f99880ee4bebcfd386a87cd6 ;;
 x86_64)
-  blood_host=linux-x86_64 blood_sha=48d8559540831112ae35d5699db990eec5176566eee8e3ac29505fd34e62c1e6
+  blood_host=linux-x86_64 blood_sha=6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b
   v8_sha=56c980a27f1395f509cc47194536a4e9cc6222e8f2e089d1580a923c64888edf ;;
 *) echo "no build of Blood and V8 for $(uname -m)" >&2; exit 1 ;;
 esac

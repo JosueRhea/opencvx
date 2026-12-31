@@ -352,19 +352,19 @@ priv fn share() needs { Env, std.test.Asserts, std.tasks.Tasks } {
     assert left >= 1 && left <= 6
 }
 
-test "nothing a function calls brings the process down" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Hostile) } }
-test "evaluating gives a string or an error" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Values) } }
-test "a greedy function is stopped, and the next one runs" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Limits) } }
-test "a run leaves nothing behind" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Leaks) } }
-test "the host takes any bytes" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Garbage) } }
-test "waiting costs no thread" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Waiting) } }
-test "isolates stay warm, and the last one is taken first" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Warm) } }
-test "actions that wait do not keep their garbage" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Litter) } }
-test "code may be in any alphabet" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Letters) } }
-test "modules that allow it stay loaded" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Reuse) } }
-test "what is in use stays loaded when there is little room" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Room) } }
-test "threads share what they have loaded" { provide { std.sys.Host, opencvx.exec.Jsx, std.tasks.PoolTasks } { share() } }
-test "positions come from source maps" { provide { std.sys.Host, opencvx.exec.Jsx } { check(.Positions) } }
+test "nothing a function calls brings the process down" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { check(.Hostile) } }
+test "evaluating gives a string or an error" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { check(.Values) } }
+test "a greedy function is stopped, and the next one runs" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { check(.Limits) } }
+test "a run leaves nothing behind" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { check(.Leaks) } }
+test "the host takes any bytes" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { check(.Garbage) } }
+test "waiting costs no thread" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { check(.Waiting) } }
+test "isolates stay warm, and the last one is taken first" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { check(.Warm) } }
+test "actions that wait do not keep their garbage" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { check(.Litter) } }
+test "code may be in any alphabet" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { check(.Letters) } }
+test "modules that allow it stay loaded" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { check(.Reuse) } }
+test "what is in use stays loaded when there is little room" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { check(.Room) } }
+test "threads share what they have loaded" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx, std.tasks.PoolTasks } { share() } }
+test "positions come from source maps" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { check(.Positions) } }
 
 test "a deployment may keep all of its app loaded, but not the components of packages" {
     let functions = "{\"a.js:q\":{\"kind\":\"Query\",\"public\":true},\"a.js:m\":{\"kind\":\"Mutation\",\"public\":true},\"a.js:act\":{\"kind\":\"Action\",\"public\":true},\"b.js:q\":{\"kind\":\"Query\",\"public\":true,\"reuse\":true}}"

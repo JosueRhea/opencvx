@@ -61,7 +61,7 @@ priv fn count_up(url: str, left: std.sync.Shared<std.sync.Atomic<u64>>) -> u64 n
 }
 
 test "a commit happens exactly once wherever an answer gets lost" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let url = rig()?
         let left = std.sync.Shared.new_atomic<u64>(0)
         provide { Cut(left.share(), false) } { assert (count_up(url, left) ?? 0) >= 2 }
@@ -71,7 +71,7 @@ test "a commit happens exactly once wherever an answer gets lost" {
 }
 
 test "a commit happens exactly once wherever a request gets lost" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let url = rig()?
         let left = std.sync.Shared.new_atomic<u64>(0)
         provide { Cut(left.share(), true) } { assert (count_up(url, left) ?? 0) >= 2 }
@@ -81,7 +81,7 @@ test "a commit happens exactly once wherever a request gets lost" {
 }
 
 test "a server that falls silent counts as lost" {
-    provide { std.sys.Host } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } {
         let url = rig()?
         let c = connect(url)?
         c.reply_ns = 200_000_000

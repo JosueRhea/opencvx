@@ -81,7 +81,7 @@ priv fn keep_writing(url: str, dep: u64) -> bool needs { Io } {
 }
 
 test "an index is filled while others write, by two nodes whose connections are cut" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, std.tasks.PoolTasks } {
         let url = rig()?
         let c = connect(url)?
         let good = try {
@@ -188,7 +188,7 @@ priv fn check_once(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { o
 }
 
 test "answers of mutations are forgotten after two weeks" {
-    provide { std.sys.Host } { in_rig(.Once)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Once)? }
 }
 
 const ON_TRIAL: str = "{\"next\":{\"ix\":30,\"tablet\":30,\"number\":10030},\"env\":{},\"components\":{\"\":{\"bundle\":\"\",\"tables\":{\"t\":{\"tablet\":16,\"number\":10001,\"trials\":[{\"run\":\"r1\",\"doc\":{},\"staged\":true}],\"indexes\":{}}}}}}"
@@ -216,11 +216,11 @@ priv fn check_checks(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails {
 }
 
 test "documents are checked as long as a validator is on trial" {
-    provide { std.sys.Host } { in_rig(.Checks)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Checks)? }
 }
 
 test "what a push drops is deleted once nobody can read it" {
-    provide { std.sys.Host } { in_rig(.Drops)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Drops)? }
 }
 
 priv fn check_floor(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
@@ -242,7 +242,7 @@ priv fn check_floor(mut c: Db, dep: u64, url: str) needs { Io, std.test.Asserts 
 }
 
 test "a transaction or a log reader from before the floor is turned away" {
-    provide { std.sys.Host } { in_rig(.Floor)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Floor)? }
 }
 
 priv fn tally_wrote(mut c: Db, dep: u64) -> u64 needs { Io } fails { opencvx.StoreError } { num(query(mut c, "SELECT wrote FROM deployments WHERE id = $$1", [int(dep)])?, 0, 0) }
@@ -273,7 +273,7 @@ priv fn check_sizes(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { 
 }
 
 test "table sizes follow every write" {
-    provide { std.sys.Host } { in_rig(.Sizes)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Sizes)? }
 }
 
 priv fn check_bundles(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { opencvx.StoreError } {
@@ -313,7 +313,7 @@ priv fn check_bundles(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails 
 }
 
 test "bundles live as long as metadata mentions them" {
-    provide { std.sys.Host } { in_rig(.Bundles)? }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { in_rig(.Bundles)? }
 }
 
 test "packages for Node.js are bundles in use" {
@@ -358,4 +358,4 @@ priv fn check_metas(mut c: Db, dep: u64) needs { Io, std.test.Asserts } fails { 
     assert kept(c) == 1
 }
 
-test "metadata is shared" { provide { std.sys.Host, opencvx.exec.Jsx } { in_rig(.Metas)? } }
+test "metadata is shared" { provide { tls.Unaudited, crypto.Unaudited, std.sys.Host, opencvx.exec.Jsx } { in_rig(.Metas)? } }

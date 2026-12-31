@@ -12,7 +12,7 @@ test "options that nobody knows are refused" {
 }
 
 test "the version is that of the package" {
-    provide { std.sys.Host } { assert((std.sys.Fs.read_text("package.blood") ?? "").contains("version: \"$VERSION\"")) }
+    provide { tls.Unaudited, crypto.Unaudited, std.sys.Host } { assert((std.sys.Fs.read_text("package.blood") ?? "").contains("version: \"$VERSION\"")) }
 }
 
 test "settings of the installer" {
