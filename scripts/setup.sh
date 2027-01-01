@@ -14,7 +14,7 @@ fetch() { # name url commit
   [ -e ".ref/$1" ] || ln -sfn "$ref/$1" ".ref/$1"
 }
 fetch convex-backend https://github.com/get-convex/convex-backend 0de5c9845ed6ae53b6278264897c6a8768b75962
-fetch blood https://github.com/anomalyco/blood c3b7430d145ebedb7248e0b92a86780d14c8c211
+fetch blood https://github.com/anomalyco/blood c28f09053cb2fdabfd3bd6ee6aa8222ad3614309
 [ -d conformance/node_modules ] || (cd conformance && npm ci --silent)
 [ native/build/libjsx.dylib -nt native/jsx.cpp ] 2>/dev/null || [ native/build/libjsx.so -nt native/jsx.cpp ] 2>/dev/null || sh native/build.sh
 echo "ready"

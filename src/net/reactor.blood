@@ -248,7 +248,7 @@ priv fn watch(mut p: std.sys.Poller, fd: i32, raw: u64, readable: bool, writable
     try { std.sys.Poll.register(mut p, fd, token, interest)?; true } catch { std.sys.IoError { .. } => false }
 }
 
-priv fn close_fd(fd: i32) needs { std.sys.Net } {
+priv fn close_fd(fd: i32) needs { std.sys.Net, std.os.Libc } {
     let f = std.os.from_raw(fd)
     std.sys.Net.close_quiet(move f)
 }
@@ -394,7 +394,7 @@ priv fn accept_all(mut conns: Vec<Conn>, mut free: Vec<u64>, mut serial: u64, mu
     if stuck { let _ = watch(mut p, listener, raw, false, false) }
 }
 
-priv fn hang_up(mut conns: Vec<Conn>, mut free: Vec<u64>, at: u64, mut p: std.sys.Poller, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Net, std.sys.Poll } {
+priv fn hang_up(mut conns: Vec<Conn>, mut free: Vec<u64>, at: u64, mut p: std.sys.Poller, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Net, std.sys.Poll, std.os.Libc } {
     let c = std.mem.replace(mut conns[at], blank())
     free.push(at)
     room.let_go(c.host, c.held)
@@ -434,7 +434,7 @@ priv fn tell_locked(mut all: Map<u64, Flow>, id: u64, news: News) -> bool {
 }
 
 /// Reads once and deals with what came.
-priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Clock, std.sys.Net } {
+priv fn receive(mut c: Conn, mut scratch: std.bytes.Bytes, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) needs { std.sys.Clock, std.sys.Net, std.os.Libc } {
     if !c.reading { return }
     scratch.clear()
     let f = std.os.from_raw(c.fd)
@@ -734,7 +734,7 @@ priv fn finish(mut c: Conn, mut room: Room, into: std.sync.Channel<In>, flows: s
 }
 
 /// Writes what it can and decides what to wait for next. True means the connection is over.
-priv fn settle(mut c: Conn, mut p: std.sys.Poller, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool needs { std.sys.Net, std.sys.Poll } {
+priv fn settle(mut c: Conn, mut p: std.sys.Poller, mut room: Room, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool needs { std.sys.Net, std.sys.Poll, std.os.Libc } {
     if !flush(mut c, room.now, into, flows) { return true }
     let unsent = c.outbox.len() - c.sent
     if unsent == 0 {
@@ -761,7 +761,7 @@ priv fn settle(mut c: Conn, mut p: std.sys.Poller, mut room: Room, into: std.syn
 
 /// Writes until the outbox is empty or the socket is full. False means the client is gone or has
 /// stopped reading.
-priv fn flush(mut c: Conn, now: u64, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool needs { std.sys.Net } {
+priv fn flush(mut c: Conn, now: u64, into: std.sync.Channel<In>, flows: std.sync.Mutex<Map<u64, Flow>>) -> bool needs { std.sys.Net, std.os.Libc } {
     if c.outbox.len() == c.sent { return true }
     if !c.writing {
         c.moved = now
